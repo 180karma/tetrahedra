@@ -521,7 +521,7 @@ const GY=CH/4+1;
 // noise lattice for overhangs and caves: values at world multiples of 4 blocks, trilinearly interpolated. Chunks and LOD
 // tiles fill their own lattice over their area, so both see exactly the same field.
 function makeLat(n){const m=n*n*GY;return {n,A:new Float32Array(m),B:new Float32Array(m),C:new Float32Array(m),D:new Float32Array(m),E:new Float32Array(m),F:new Float32Array(m),G:new Float32Array(m)};}
-function fillLat(L,n,ox,oz,gyLo,gyHi){L.n=n;for(let gy=gyLo;gy<=gyHi;gy++)for(let gz=0;gz<n;gz++)for(let gx=0;gx<n;gx++){const wx=ox+gx*4+OFX,wy=gy*4,wz=oz+gz*4+OFZ,i=(gy*n+gz)*n+gx;
+function fillLat(L,n,ox,oz,gyLo,gyHi){L.n=n;for(let gy=gyLo;gy<=gyHi;gy++)for(let gz=0;gz<n;gz++)for(let gx=0;gx<n;gx++){const wx=ox+gx*4+OFX,wy=gy*4-YOFF,wz=oz+gz*4+OFZ,i=(gy*n+gz)*n+gx;   // (heights as they were before the deep was added, so caves and overhangs keep their shapes)
 L.A[i]=noise3(wx*0.041,wy*0.068,wz*0.041)*0.72+noise3(wx*0.06+11.1,wy*0.09,wz*0.06)*0.28;
 L.B[i]=noise3(wx*0.021+31.7,wy*0.034,wz*0.021);L.C[i]=noise3(wx*0.021-17.3,wy*0.034+40.1,wz*0.021+9.9);
 L.D[i]=noise3(wx*0.05+7.7,wy*0.065,wz*0.05)*0.7+noise3(wx*0.1,wy*0.12+3.1,wz*0.1)*0.3;
@@ -590,15 +590,20 @@ return m;}
 const LATC=makeLat(5),HH=new Float32Array(18*18),MMK=new Float32Array(18*18),WLK=new Float32Array(18*18),RTK=new Float32Array(18*18);
 // the materials a tunnel's roof takes: those of the mountain surface it continues (a second column setup at the roof's top)
 const COLR={};function roofCols(wx,wz,rt,slope){const C=colSetup(wx,wz,rt,slope);for(const k in C)COLR[k]=C[k];return COLR;}
-// The deep is generated lazily. A new chunk is worked out from DEEPM blocks under its lowest ground up; below that it is
-// plain rock until you come near (deepWork) or dig into it (applyBrush), when deepGen fills in its caves and ores.
-const DEEPM=28;
+// Only what can be seen is generated. A new chunk is worked out as a shell: from a few blocks under its lowest ground
+// (lower still where the mountain overhangs can dip the surface) up to its top. Below that it is plain rock until you go
+// underground near it (deepWork) or dig into it (applyBrush), when deepGen fills in its caves and ores.
+const SHELL=6;
 function genChunk(cx,cz){
-const N=CS*CS*CH,den=new Int8Array(N).fill(-127),mat=new Uint8Array(N),ox=cx*CS,oz=cz*CS;let maxH=0,minH=1e9;
-for(let z=-1;z<=16;z++)for(let x=-1;x<=16;x++){const h=terrainAt(ox+x,oz+z),i=(z+1)*18+x+1;HH[i]=h;MMK[i]=lastMM;WLK[i]=CL.wl;RTK[i]=CL.rt;if(h>maxH)maxH=h;if(CL.rt>maxH)maxH=CL.rt;if(x>=0&&x<16&&z>=0&&z<16&&h<minH)minH=h;}
-let yE=Math.max(0,Math.floor(minH)-DEEPM);{const m=mods.get(ck(cx,cz));if(m)for(const i of m.keys())if(i<yE*256){yE=0;break;}}   // edits down there: the whole column now
-if(yE){den.fill(127,0,yE*256);mat.fill(M_STONE,0,yE*256);}
+const N=CS*CS*CH,den=new Int8Array(N).fill(-127),mat=new Uint8Array(N),ox=cx*CS,oz=cz*CS;let maxH=0,minH=1e9,mmX=0;
+for(let z=-1;z<=16;z++)for(let x=-1;x<=16;x++){const h=terrainAt(ox+x,oz+z),i=(z+1)*18+x+1;HH[i]=h;MMK[i]=lastMM;WLK[i]=CL.wl;RTK[i]=CL.rt;if(h>maxH)maxH=h;if(CL.rt>maxH)maxH=CL.rt;if(h<minH)minH=h;if(lastMM>mmX)mmX=lastMM;}
+let yE=Math.max(0,Math.floor(minH-SHELL-(mmX>0.04?mmX*10:0)));{const m=mods.get(ck(cx,cz));if(m)for(const i of m.keys()){const y=(i>>8)-2;if(y<yE)yE=Math.max(0,y);}}   // down to your deepest edit here, if any
 const yTop=Math.min(CH-1,Math.ceil(maxH+12)),gyN=Math.min(GY-1,Math.ceil(yTop/4)+1);fillLat(LATC,5,ox,oz,yE>>2,gyN);
+// how far the mountain overhangs here can really dip the ground (the lowest overhang value in this chunk's surface band),
+// so the shell reaches just under the lowest ground there is, no further
+if(mmX>0.04){let dMin=0;const D=LATC.D,g0=Math.max(yE>>2,Math.floor((minH-14)/4)),g1=Math.min(GY-1,Math.ceil((maxH+12)/4));for(let gy=g0;gy<=g1;gy++)for(let q=0;q<25;q++){const v=D[gy*25+q];if(v<dMin)dMin=v;}
+ let y2=Math.max(0,Math.floor(minH-SHELL+mmX*10*dMin));{const m=mods.get(ck(cx,cz));if(m)for(const i of m.keys()){const y=(i>>8)-2;if(y<y2)y2=Math.max(0,y);}}if(y2>yE)yE=y2;}
+if(yE){den.fill(127,0,yE*256);mat.fill(M_STONE,0,yE*256);}
 for(let z=0;z<16;z++)for(let x=0;x<16;x++){
 const wx=ox+x,wz=oz+z,hi=(z+1)*18+x+1,h=HH[hi],mm=MMK[hi],slope=Math.max(Math.abs(HH[hi+1]-HH[hi-1]),Math.abs(HH[hi+18]-HH[hi-18]))*0.5,rt=RTK[hi],CR=rt>0?roofCols(wx,wz,rt,slope):null,C=colSetup(wx,wz,h,slope);
 for(let y=yE;y<=yTop;y++){const d=denAt(LATC,x,y,z,h,mm,C,false),i=(y*CS+z)*CS+x;den[i]=Math.max(-127,Math.min(127,Math.round(d*DSCALE)));if(d>-1.5)mat[i]=CR&&y>C.rb+0.5?matAt(wx,y,wz,rt,CR):matAt(wx,y,wz,h,C);}}
@@ -615,9 +620,10 @@ for(let z=0;z<16;z++)for(let x=0;x<16;x++){const wx=ox+x,wz=oz+z,h=terrainAt(wx,
 for(let y=yF;y<yE;y++){const d=denAt(LATC,x,y,z,h,mm,C,false),i=(y*CS+z)*CS+x;den[i]=Math.max(-127,Math.min(127,Math.round(d*DSCALE)));mat[i]=d>-1.5?matAt(wx,y,wz,h,C):0;}}
 const m=mods.get(ck(c.cx,c.cz));if(m)for(const [i,v] of m)if(i>=yF*256&&i<yE*256){den[i]=(v&255)-128;mat[i]=v>>8;}
 c.deepY=yF;if(remesh){if(c.meshed)c.dirty=true;for(const [a,b] of [[-1,0],[0,-1],[-1,-1]])markDirty(c.cx+a,c.cz+b);}}
-// near you and within 48 blocks of a chunk's generated depth: fill the deep in down to 48 below you, nearest chunk first,
-// a slice a frame; the chunk is remeshed once it is done for now
-function deepWork(){if(!P.ready)return;const pcx=Math.floor(P.x)>>4,pcz=Math.floor(P.z)>>4,tgt=Math.max(0,Math.floor(camY)-48);let best=null,bd=1e9;
+// underground: solid rock over your head (a cave, a tunnel, a shaft you dug and roofed). Only then is the deep round
+// you filled in, down to 40 blocks under you, nearest chunk first, a slice a frame; each chunk is remeshed when it is done
+function underground(){const x=Math.floor(P.x),z=Math.floor(P.z),c=getChunk(x>>4,z>>4);return !!c&&camY<c.top[((z&15)<<4)+(x&15)]-0.5;}
+function deepWork(){if(!P.ready||!underground())return;const pcx=Math.floor(P.x)>>4,pcz=Math.floor(P.z)>>4,tgt=Math.max(0,Math.floor(camY)-40);let best=null,bd=1e9;
 for(let dz=-3;dz<=3;dz++)for(let dx=-3;dx<=3;dx++){const c=getChunk(pcx+dx,pcz+dz);if(!c||c.deepY<=tgt)continue;const d=dx*dx+dz*dz;if(d<bd){bd=d;best=c;}}
 if(!best)return;const yF=Math.max(tgt,best.deepY-(isTouch?20:40));deepGen(best,yF,yF<=tgt);}
 function computeMeta(c){const d=c.den;let maxY=SEA;
@@ -710,7 +716,7 @@ const RDROP=new Map(),RFALL=new Map(),RSET=new Map(),LEGACYCUT=new Set(),DLC=new
 const FIB=(()=>{const a=[],n=48;for(let i=0;i<n;i++){const y=1-(i+0.5)*2/n,r=Math.sqrt(1-y*y),t=i*2.39996;a.push([Math.cos(t)*r,Math.sin(t)*r,y]);}return a;})();
 // the overhang lattice (world multiples of 4 blocks), the same values the chunks fill in fillLat
 function dLat(i,j,k){const key=((i+262144)*524288+(k+262144))*32+j;let v=DLC.get(key);
-if(v===undefined){const wx=i*4+OFX,wy=j*4,wz=k*4+OFZ;v=noise3(wx*0.05+7.7,wy*0.065,wz*0.05)*0.7+noise3(wx*0.1,wy*0.12+3.1,wz*0.1)*0.3;if(DLC.size>150000)DLC.clear();DLC.set(key,v);}return v;}
+if(v===undefined){const wx=i*4+OFX,wy=j*4-YOFF,wz=k*4+OFZ;v=noise3(wx*0.05+7.7,wy*0.065,wz*0.05)*0.7+noise3(wx*0.1,wy*0.12+3.1,wz*0.1)*0.3;if(DLC.size>150000)DLC.clear();DLC.set(key,v);}return v;}
 // the generated density at a point (caves left out): the climate height, bent by the overhang noise in the mountains
 function trueDen(x,y,z,h,mm){let d=h-y;const rt=CL.rt,rb=CL.rb;if(rt>0)d=Math.max(d,Math.min(y-rb,rt-y));const nk=rt>0?smooth(rb+2,rb+8,y):1-CL.tq;if(mm>0.04&&d>-14&&d<12&&nk>0){mm*=nk;const gx=x/4,gy=clamp(y/4,0,GY-1.001),gz=z/4,i=Math.floor(gx),j=Math.floor(gy),k=Math.floor(gz),fx=gx-i,fy=gy-j,fz=gz-k;
 const a=dLat(i,j,k),b=dLat(i+1,j,k),c=dLat(i,j,k+1),e=dLat(i+1,j,k+1),f=dLat(i,j+1,k),g=dLat(i+1,j+1,k),q=dLat(i,j+1,k+1),w=dLat(i+1,j+1,k+1);
