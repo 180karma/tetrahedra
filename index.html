@@ -651,12 +651,43 @@ function inGiant(x,y,z){for(const r of giantsIn(x,z,x,z)){if(r.R<1.5)continue;co
 for(let k=0;k<3;k++){const e=S_.E[k],v=(dx*e[0]+dy*e[1]+dz*e[2])/(S_.ax[k]+1);q+=v*v;}if(q<1)return true;}return false;}
 // hollows dug into rocks: for each rock id, the spheres cut out of it ([x,y,z,r] runs), kept with the world's edits
 const ROCKCUT=new Map();
+// ---------- rocks rest on the ground ----------
+// A rock is placed from the climate's smooth height, but the ground actually generated round mountains is that height
+// bent by the overhang noise (metres up or down), so a rock could be left hanging in the air. Each rock is therefore
+// settled once against the true generated field (worked out here without needing its chunks): if no part of it touches
+// the ground it is lowered straight down until it rests on a few points. Deterministic, so every chunk and far tile that
+// builds the rock agrees where it is. After that a rock only moves when you take its support away (RDROP: how far it has
+// fallen since, kept with the world's edits).
+const RDROP=new Map(),RFALL=new Map(),RSET=new Map(),LEGACYCUT=new Set(),DLC=new Map(),RCHK=[];let RSETG=-1;
+const FIB=(()=>{const a=[],n=48;for(let i=0;i<n;i++){const y=1-(i+0.5)*2/n,r=Math.sqrt(1-y*y),t=i*2.39996;a.push([Math.cos(t)*r,Math.sin(t)*r,y]);}return a;})();
+// the overhang lattice (world multiples of 4 blocks), the same values the chunks fill in fillLat
+function dLat(i,j,k){const key=((i+262144)*524288+(k+262144))*32+j;let v=DLC.get(key);
+if(v===undefined){const wx=i*4+OFX,wy=j*4,wz=k*4+OFZ;v=noise3(wx*0.05+7.7,wy*0.065,wz*0.05)*0.7+noise3(wx*0.1,wy*0.12+3.1,wz*0.1)*0.3;if(DLC.size>150000)DLC.clear();DLC.set(key,v);}return v;}
+// the generated density at a point (caves left out): the climate height, bent by the overhang noise in the mountains
+function trueDen(x,y,z,h,mm){let d=h-y;if(mm>0.04&&d>-14&&d<12){const gx=x/4,gy=clamp(y/4,0,GY-1.001),gz=z/4,i=Math.floor(gx),j=Math.floor(gy),k=Math.floor(gz),fx=gx-i,fy=gy-j,fz=gz-k;
+const a=dLat(i,j,k),b=dLat(i+1,j,k),c=dLat(i,j,k+1),e=dLat(i+1,j,k+1),f=dLat(i,j+1,k),g=dLat(i+1,j+1,k),q=dLat(i,j+1,k+1),w=dLat(i+1,j+1,k+1);
+const l0=(a+(b-a)*fx)+((c+(e-c)*fx)-(a+(b-a)*fx))*fz,l1=(f+(g-f)*fx)+((q+(w-q)*fx)-(f+(g-f)*fx))*fz;d+=mm*(l0+(l1-l0)*fy)*10;}return d;}
+// the ground straight below (x,y,z) in that field (y itself if the point is already in the ground), or -1e9
+function groundBelow(x,y,z){const h=terrainAt(x,z),mm=lastMM;let t=Math.min(y,h+(mm>0.04?mm*10+0.6:0.6));if(trueDen(x,t,z,h,mm)>0)return t>=y-1e-6?y:t;
+for(let k=0;k<90;k++){const t2=t-0.5;if(trueDen(x,t2,z,h,mm)>0){let a=t2,b=t;for(let n=0;n<5;n++){const m=(a+b)/2;if(trueDen(x,m,z,h,mm)>0)a=m;else b=m;}return (a+b)/2;}t=t2;if(t<1)break;}return -1e9;}
+// points on a rock's shell, a little inside its rough skin
+function rockPts(c,E,ax,sc){const out=[];for(const s of FIB){let x=c[0],y=c[1],z=c[2];for(let k=0;k<3;k++){const m=ax[k]*sc*s[k];x+=E[k][0]*m;y+=E[k][1]*m;z+=E[k][2]*m;}out.push([x,y,z]);}return out;}
+function rockSettle(r,c,E,ax){if(RSETG!==CLGEN){RSET.clear();RSETG=CLGEN;}let v=RSET.get(r.id);if(v!==undefined)return v;v=0;
+const pts=rockPts(c,E,ax,0.88);let touch=false;
+for(const p of pts){const h=terrainAt(p[0],p[2]);if(trueDen(p[0],p[1],p[2],h,lastMM)>-0.08){touch=true;break;}}
+if(!touch){pts.sort((a,b)=>a[1]-b[1]);const g=[];for(let i=0;i<12;i++){const p=pts[i],gy=groundBelow(p[0],p[1],p[2]);g.push(gy>-1e8?p[1]-gy:1e9);}g.sort((a,b)=>a-b);
+// down until it first touches, then a little further (at most half its height) so it sits on several points, not one
+if(g[0]<1e8)v=Math.max(g[0],Math.min(g[3],g[0]+ax[2]*0.5))+0.05;}
+if(RSET.size>40000)RSET.clear();RSET.set(r.id,v);
+// cuts made in a save from before rocks were settled were made where the rock used to hang: move them down with it
+if(v&&LEGACYCUT.has(r.id)){const K=ROCKCUT.get(r.id);if(K)for(let i=1;i<K.length;i+=4)K[i]=+(K[i]-v).toFixed(2);}LEGACYCUT.delete(r.id);
+return v;}
 // a rock's shape: an ellipsoid in a frame tilted to the slope, roughened with the terrain's own 3-D noise
 function rockShape(r){const R=r.R,s=r.seed,big=R>1.8,n=big?r.n:[r.n[0]*0.4,1,r.n[2]*0.4],nl=Math.hypot(n[0],n[1],n[2]),e3=[n[0]/nl,n[1]/nl,n[2]/nl];
 const a=s*6.2832,d=[Math.cos(a),0,Math.sin(a)];let e1=[d[1]*e3[2]-d[2]*e3[1],d[2]*e3[0]-d[0]*e3[2],d[0]*e3[1]-d[1]*e3[0]];const l1=Math.hypot(...e1)||1;e1=e1.map(v=>v/l1);
 const e2=[e3[1]*e1[2]-e3[2]*e1[1],e3[2]*e1[0]-e3[0]*e1[2],e3[0]*e1[1]-e3[1]*e1[0]];
 const k=hash3(Math.floor(s*1e4),3,7),ax=big?[R*(1.15+k*0.35),R*(0.85+k*0.2),R*(0.5+k*0.25)]:[R*(0.95+k*0.4),R*(0.75+k*0.3),R*(0.55+k*0.35)];
-const sink=(big?ax[2]*0.45:ax[2]*0.3)+(r.drop||0),c=[r.x-e3[0]*sink,r.h-e3[1]*sink,r.z-e3[2]*sink];
+const sink=(big?ax[2]*0.45:ax[2]*0.3)+(r.drop||0),c=[r.x-e3[0]*sink,r.h-e3[1]*sink,r.z-e3[2]*sink];c[1]+=(RDROP.get(r.id)||0)-rockSettle(r,c,[e1,e2,e3],ax);
 const snowy=r.bio===BIO_SNOW||r.bio===BIO_ICESPIKES||(r.bio===BIO_PEAKS&&r.h>SEA+40),mossy=r.bio===BIO_FOREST||r.bio===BIO_DARK||r.bio===BIO_JUNGLE||r.bio===BIO_SWAMP||r.bio===BIO_TAIGA;
 const mat=r.bio===BIO_DESERT||r.bio===BIO_BADLANDS?M_SANDSTONE:r.bio===BIO_BEACH?(k<0.5?M_STONE:M_SANDSTONE):k<0.2&&big?M_BEDROCK:M_STONE;
 return {c,E:[e1,e2,e3],ax,mat,top:snowy?M_SNOW:mossy?M_MOSS:0,big,id:r.id,cuts:ROCKCUT.get(r.id)||null};}
@@ -703,7 +734,7 @@ function emitRockPart(r,putO,ox,oz){const S_=r.shape,ra=S_.ra||(S_.ra=Math.max(.
 const top=rockMesh(r,cs,ox,oz,16,(ax,ay,az,bx,by,bz,qx,qy,qz,nx,ny,nz,mx,my,mz)=>{const lx=mx-ox,lz=mz-oz;if(lx>0&&lx<16&&lz>0&&lz<16&&padSample(lx+nx*0.3,my+ny*0.3,lz+nz*0.3)>0)return false;
 const [mat,ao,jv]=rockFace(r,nx,ny,mx,my,mz);putO(ax,ay,az,bx,by,bz,qx,qy,qz,mx-nx,my-ny,mz-nz,jv,0,0,ao,0,mat);return true;});return top>-1e8?[cs,top]:null;}
 // which rock round it (if any) a point is inside: rocks of every size are solid to the aim, so the dig tool bites into them
-function rockSolid(x,y,z){const c=getChunk(Math.floor(x)>>4,Math.floor(z)>>4);if(!c||!c.rk)return null;for(const r of c.rk){const S_=r.shape,ra=S_.ra||Math.max(...S_.ax);
+function rockSolid(x,y,z,skip){const c=getChunk(Math.floor(x)>>4,Math.floor(z)>>4);if(!c||!c.rk)return null;for(const r of c.rk){if(r.id===skip||(RFALL.size&&RFALL.has(r.id)))continue;const S_=r.shape,ra=S_.ra||Math.max(...S_.ax);
 if(Math.abs(x-S_.c[0])>ra*1.4||Math.abs(y-S_.c[1])>ra*1.4||Math.abs(z-S_.c[2])>ra*1.4)continue;if(rockF(S_,r.seed,x,y,z)>0)return r;}return null;}
 // a rock's outward normal at a point (against its field's slope)
 function rockNormal(r,x,y,z){const S_=r.shape,e=0.06,F=(a,b,c)=>rockF(S_,r.seed,a,b,c),gx=F(x-e,y,z)-F(x+e,y,z),gy=F(x,y-e,z)-F(x,y+e,z),gz=F(x,y,z-e)-F(x,y,z+e),l=Math.hypot(gx,gy,gz)||1;return [gx/l,gy/l,gz/l];}
@@ -879,7 +910,7 @@ cardW(np++,x+(h3-0.5)*0.2,y-0.05,z+(h4-0.5)*0.2,hg*0.95,hg,Sp.tile,0.82+h4*0.36,
 return np;}
 // props: trunks, crystal shards, lamps
 for(const p of c.props)if(p.type!=='rock')emitProp(p,putO,lights);
-{let m=0,y=-1e9;for(const r of RK){const q=emitRockPart(r,putO,ox,oz);if(q){if(q[0]>m)m=q[0];if(q[1]>y)y=q[1];}}c.rkM=m;c.rkY=y;c.rk=RK;}
+{let m=0,y=-1e9;for(const r of RK){if(RFALL.has(r.id))continue;const q=emitRockPart(r,putO,ox,oz);if(q){if(q[0]>m)m=q[0];if(q[1]>y)y=q[1];}}c.rkM=m;c.rkY=y;c.rk=RK;}
 // sort by (section, facing) and record a normal cone per bucket for CPU backface culling
 const nk=NSEC*NBK;sortFaces(nf,oo,nk,c.oCnt,c.oFst);const S8=new Int8Array(SO2,0,oo);
 for(let k=0;k<nk;k++){const n=c.oCnt[k];if(!n){c.oSin[k]=2;continue;}let ax=CONE[k*3],ay=CONE[k*3+1],az=CONE[k*3+2];const l=Math.hypot(ax,ay,az)||1;ax/=l;ay/=l;az/=l;
@@ -2857,8 +2888,8 @@ function saveWorld(){if(noSave)return;const m={};for(const [k,mp] of mods){const
 const fl=[];for(const F of fallen.values()){const T=F.T;fl.push({id:F.id,T:{x:T.x,z:T.z,y0:T.y0,sp:T.sp,k:T.k,th:T.th,R:T.R,r:T.r,r2:T.r2},x:F.x,z:F.z,py:F.py,dir:+F.dir.toFixed(4),tf:+F.tf.toFixed(4),pc:F.pc});}
 const rlv={};for(const [k,st] of removedLeaves)if(st.size)rlv[k]=[...st];
 const hvs={};for(const [k,mp] of harvested)if(mp.size){const a=[];for(const [key,v] of mp)a.push(key,v[0],v[1],v[2]);hvs[k]=a;}
-const rc={};for(const [k,a] of ROCKCUT)if(a.length)rc[k]=a;
-storageOK=saveJSON(SAVE_KEY,{seed:seedStr,mods:m,removed:[...removed],rockcut:rc,placed:pl,fallen:fl,leaves:rlv,harvested:hvs,botany,botanyV:2,worldT:Math.round(worldT),p:[+P.x.toFixed(2),+P.y.toFixed(2),+P.z.toFixed(2),+P.yaw.toFixed(3),+P.pitch.toFixed(3),P.fly?1:0],day:dayT,soil:Math.round(soil),crystals});saveDirty=false;
+const rc={};for(const [k,a] of ROCKCUT)if(a.length)rc[k]=a;const rd={};for(const [k,v] of RDROP)if(v)rd[k]=v;
+storageOK=saveJSON(SAVE_KEY,{seed:seedStr,mods:m,removed:[...removed],rockcut:rc,rockdrop:rd,rsv:1,placed:pl,fallen:fl,leaves:rlv,harvested:hvs,botany,botanyV:2,worldT:Math.round(worldT),p:[+P.x.toFixed(2),+P.y.toFixed(2),+P.z.toFixed(2),+P.yaw.toFixed(3),+P.pitch.toFixed(3),P.fly?1:0],day:dayT,soil:Math.round(soil),crystals});saveDirty=false;
 $('saveHint').textContent=storageOK?'Your edits and position are kept in this browser.':'This browser is not letting the game save (or its storage is full), so recent edits last until you close the page.';}
 
 // ================= player =================
@@ -2891,7 +2922,7 @@ const g=gradAt(px,py,pz),gl2=Math.hypot(g[0],g[1],g[2]);if(gl2<1e-5)continue;con
 const nx=-g[0]/gl2,ny=-g[1]/gl2,nz=-g[2]/gl2,dep=Math.min(0.7,PR-sd);any=true;
 if(ny>0.55){P.y+=Math.min(dep/ny,0.7);if(P.vy<0)P.vy=0;P.ground=true;}
 else{P.x+=nx*dep;P.y+=ny*dep;P.z+=nz*dep;const vn=P.vx*nx+P.vy*ny+P.vz*nz;if(vn<0){P.vx-=vn*nx;P.vy-=vn*ny;P.vz-=vn*nz;}if(ny>-0.3){if(s===2)wallHigh=true;else wallLow=true;}}}
-if(S.rockHit){const c=getChunk(Math.floor(P.x)>>4,Math.floor(P.z)>>4);if(c&&c.rk)for(const p of c.rk){const S_=p.shape,ra=S_.ra||(S_.ra=Math.max(...S_.ax));if(Math.abs(S_.c[0]-P.x)>ra*1.4+1.5||Math.abs(S_.c[2]-P.z)>ra*1.4+1.5||P.y>S_.c[1]+ra*1.4+1||P.y+2<S_.c[1]-ra*1.4)continue;const F=(x,y,z)=>rockF(S_,p.seed,x,y,z);
+if(S.rockHit){const c=getChunk(Math.floor(P.x)>>4,Math.floor(P.z)>>4);if(c&&c.rk)for(const p of c.rk){if(RFALL.size&&RFALL.has(p.id))continue;const S_=p.shape,ra=S_.ra||(S_.ra=Math.max(...S_.ax));if(Math.abs(S_.c[0]-P.x)>ra*1.4+1.5||Math.abs(S_.c[2]-P.z)>ra*1.4+1.5||P.y>S_.c[1]+ra*1.4+1||P.y+2<S_.c[1]-ra*1.4)continue;const F=(x,y,z)=>rockF(S_,p.seed,x,y,z);
 for(let s=0;s<3;s++){const px=P.x,py=P.y+SPH[s],pz=P.z,f=F(px,py,pz);if(f<-0.9)continue;const e=0.07,gx=(F(px+e,py,pz)-F(px-e,py,pz))/(2*e),gy=(F(px,py+e,pz)-F(px,py-e,pz))/(2*e),gz=(F(px,py,pz+e)-F(px,py,pz-e))/(2*e),gl2=Math.hypot(gx,gy,gz);if(gl2<1e-5)continue;
 const sd=-f/gl2;if(sd>=PR)continue;const nx=-gx/gl2,ny=-gy/gl2,nz=-gz/gl2,dep=Math.min(0.7,PR-sd),hl=Math.hypot(nx,nz);any=true;
 if(ny>0.55){P.y+=Math.min(dep/ny,0.7);if(P.vy<0)P.vy=0;P.ground=true;}
@@ -2924,7 +2955,7 @@ if(ghAt(Math.floor(x),Math.floor(z))>=SEA)return [0,0];const a=noise2((x+OFX)*0.
 // would a body standing at (x,y,z) be cut into by the ground or a rock? (each of its three spheres, lifted a little so a
 // sloping floor underfoot doesn't count, and only real overlap; brushing a surface is fine)
 function bodyBlocked(x,y,z){for(let s=0;s<3;s++){const py=y+SPH[s]+0.2,d=densAt(x,py,z);if(d>-2.2){const g=gradAt(x,py,z),gl=Math.hypot(g[0],g[1],g[2]);if(gl>1e-5&&-d/(gl/0.6)<PR*0.7)return true;}}
-const c=S.rockHit&&getChunk(Math.floor(x)>>4,Math.floor(z)>>4);if(c&&c.rk)for(const r of c.rk){const S_=r.shape,ra=S_.ra||(S_.ra=Math.max(...S_.ax));if(Math.abs(S_.c[0]-x)>ra*1.4+1.5||Math.abs(S_.c[2]-z)>ra*1.4+1.5||y>S_.c[1]+ra*1.4+1||y+2<S_.c[1]-ra*1.4)continue;
+const c=S.rockHit&&getChunk(Math.floor(x)>>4,Math.floor(z)>>4);if(c&&c.rk)for(const r of c.rk){if(RFALL.size&&RFALL.has(r.id))continue;const S_=r.shape,ra=S_.ra||(S_.ra=Math.max(...S_.ax));if(Math.abs(S_.c[0]-x)>ra*1.4+1.5||Math.abs(S_.c[2]-z)>ra*1.4+1.5||y>S_.c[1]+ra*1.4+1||y+2<S_.c[1]-ra*1.4)continue;
 for(let s=0;s<3;s++){const py=y+SPH[s]+0.2,f=rockF(S_,r.seed,x,py,z);if(f<-0.6)continue;const e=0.07,F=(a,b,q)=>rockF(S_,r.seed,a,b,q),gl=Math.hypot(F(x+e,py,z)-F(x-e,py,z),F(x,py+e,z)-F(x,py-e,z),F(x,py,z+e)-F(x,py,z-e))/(2*e);if(gl>1e-5&&-f/gl<PR*0.7)return true;}}return false;}
 // trapped = every way out sideways is blocked; then move to the closest free spot (up and out, in rings)
 function unstick(){let boxed=0;for(let k=0;k<8;k++){const a=k*0.785;if(bodyBlocked(P.x+Math.cos(a)*0.55,P.y,P.z+Math.sin(a)*0.55))boxed++;}if(boxed<7)return;
@@ -2995,7 +3026,7 @@ const rockTileQ=new Set();let rockCutT=0,rockTick=0;
 function shareCuts(id,K){for(const c of chunks.values())if(c.rockNear)for(const r of c.rockNear)if(r.id===id)r.shape.cuts=K;for(const L of GIANTC.values())for(const r of L)if(r.id===id&&r.shape)r.shape.cuts=K;}
 function cutRocks(cx,cy,cz,R){let vol=0;const seen=new Set();
 for(let gz=Math.floor(cz-R)>>4;gz<=Math.floor(cz+R)>>4;gz++)for(let gx=Math.floor(cx-R)>>4;gx<=Math.floor(cx+R)>>4;gx++){const c=getChunk(gx,gz);if(!c||!c.rk)continue;
-for(const r of c.rk){if(seen.has(r.id))continue;seen.add(r.id);const S_=r.shape,ra=S_.ra||(S_.ra=Math.max(...S_.ax)),e=ra*1.45+R;
+for(const r of c.rk){if(seen.has(r.id)||RFALL.has(r.id))continue;seen.add(r.id);const S_=r.shape,ra=S_.ra||(S_.ra=Math.max(...S_.ax)),e=ra*1.45+R;
 if(Math.abs(cx-S_.c[0])>e||Math.abs(cy-S_.c[1])>e||Math.abs(cz-S_.c[2])>e)continue;
 // the stone inside the bite, counted on a small lattice (what earlier bites took is already gone from the field)
 const st=clamp(R/5,0.1,0.5);let n=0;for(let z=-R;z<=R;z+=st)for(let y=-R;y<=R;y+=st)for(let x=-R;x<=R;x+=st)if(x*x+y*y+z*z<=R*R&&rockF(S_,r.seed,cx+x,cy+y,cz+z)>0)n++;
@@ -3027,6 +3058,8 @@ for(const c of touched)wWakeAround(c.cx,c.cz);
 if(touched.size){saveDirty=true;for(const [c,p] of propsNear(cx,cz,R+2)){if(densAt(p.x,p.y-0.25,p.z)<=0&&densAt(p.x,p.y-0.9,p.z)<=0)removeProp(c,p,false);}}
 // stone is harder than soil: a rock gives way in smaller, slower bites
 if(mode===0&&rockBite)vol+=cutRocks(cx,cy,cz,R*0.7);
+// taking ground (or stone) away may leave a rock with nothing under it: look again next frame
+if(mode!==1&&(touched.size||vol>0))queueRockCheck(cx,cy,cz,R+1.5);
 return vol;}
 function removeProp(c,p,collect){c.props=c.props.filter(q=>q!==p);if(p.placed){const a=placed.get(ck(c.cx,c.cz));if(a){const i=a.indexOf(p);if(i>=0)a.splice(i,1);}}else removed.add(p.id);
 c.dirty=true;saveDirty=true;
@@ -3158,6 +3191,41 @@ if(d<96)floatStep(F,dt);}
 for(let i=flying.length-1;i>=0;i--){const O=flying[i];O.life-=dt;if(O.life<=0){burst(O.tp[0],O.tp[1],O.tp[2],O.bc,7,false);dynFree(O);flying.splice(i,1);continue;}
 {const inW=O.tp[1]<SEA+NTIER*DT&&waterAt(O.tp[0],O.tp[1],O.tp[2]);O.v[1]-=(inW?2:22)*dt;if(inW){const dm=Math.exp(-3*dt);O.v[0]*=dm;O.v[1]*=dm;O.v[2]*=dm;}}for(let k=0;k<3;k++)O.tp[k]+=O.v[k]*dt;const gy=surfaceY(O.tp[0],O.tp[2]);if(gy>0&&O.tp[1]<gy+0.25&&O.v[1]<0){O.tp[1]=gy+0.25;O.v[1]*=-0.35;O.v[0]*=0.6;O.v[2]*=0.6;O.w*=0.6;}
 O.ang+=O.w*dt;O.R=mul3(rotAxis(O.ax[0],O.ax[1],O.ax[2],O.ang),O.R0);O.s=Math.max(0.02,Math.min(1,O.life/0.3));dynUpload(O);}}
+// ---------- rock gravity: a rock with nothing under it falls straight down until it lands, then stays ----------
+// Support: any point of its shell (still rock, not dug away) with ground or another resting rock just below it.
+// holding the tool down queues a check ten times a second at nearly the same spot: fold those into one
+function queueRockCheck(x,y,z,R){for(const q of RCHK)if(Math.hypot(q[0]-x,q[1]-y,q[2]-z)<1.2){q[3]=Math.max(q[3],R);return;}RCHK.push([x,y,z,R]);}
+function rockSupported(r){const S_=r.shape,ra=S_.ra||(S_.ra=Math.max(...S_.ax)),dn=0.3+ra*0.06;let valid=0;
+for(const p of rockPts(S_.c,S_.E,S_.ax,0.9)){if(rockF(S_,r.seed,p[0],p[1],p[2])<-0.15)continue;valid++;
+if(densAt(p[0],p[1]-dn,p[2])>0||rockSolid(p[0],p[1]-dn,p[2],r.id))return true;}return false;}
+function rocksAround(x,y,z,R){const out=[],seen=new Set();for(let gz=Math.floor(z-R-30)>>4;gz<=Math.floor(z+R+30)>>4;gz++)for(let gx=Math.floor(x-R-30)>>4;gx<=Math.floor(x+R+30)>>4;gx++){const c=getChunk(gx,gz);if(!c||!c.rk)continue;
+for(const r of c.rk){if(seen.has(r.id)||RFALL.has(r.id))continue;seen.add(r.id);const S_=r.shape,e=(S_.ra||(S_.ra=Math.max(...S_.ax)))*1.3+R;if(Math.abs(S_.c[0]-x)<e&&Math.abs(S_.c[1]-y)<e&&Math.abs(S_.c[2]-z)<e)out.push(r);}}return out;}
+function rockChunksDirty(S_,ra){const e=ra*1.3+2;for(let qz=Math.floor(S_.c[2]-e)>>4;qz<=Math.floor(S_.c[2]+e)>>4;qz++)for(let qx=Math.floor(S_.c[0]-e)>>4;qx<=Math.floor(S_.c[0]+e)>>4;qx++)markDirty(qx,qz);}
+function rockTilesDirty(r,S_,ra){if(r.id[0]!=='g')return;const e=ra*1.3;for(const sp of [1,2,4,8]){const TS=TN*sp;for(const [px,pz] of [[S_.c[0]-e,S_.c[2]-e],[S_.c[0]+e,S_.c[2]-e],[S_.c[0]-e,S_.c[2]+e],[S_.c[0]+e,S_.c[2]+e]])rockTileQ.add('c'+sp+'|'+Math.floor(px/TS)*TS+'|'+Math.floor(pz/TS)*TS);}rockCutT=performance.now();}
+// every copy of a rock (chunks build their own copies of the small ones) takes its new place
+function refreshRock(id){for(const c of chunks.values())if(c.rockNear)for(const r of c.rockNear)if(r.id===id)r.shape=rockShape(r);for(const L of GIANTC.values())for(const r of L)if(r.id===id&&r.shape)r.shape=rockShape(r);}
+function startRockFall(r){if(RFALL.has(r.id))return;const S_=r.shape,ra=S_.ra||(S_.ra=Math.max(...S_.ax)),cs=rockCS(r,ra),ext=ra*1.3;
+dbo=0;rockMesh(r,cs,S_.c[0]-ext-1,S_.c[2]-ext-1,2*ext+cs+2,(ax,ay,az,bx,by,bz,qx,qy,qz,nx,ny,nz,mx,my,mz)=>{const [mat,ao,jv]=rockFace(r,nx,ny,mx,my,mz);dbPut(ax,ay,az,bx,by,bz,qx,qy,qz,mx-nx,my-ny,mz-nz,jv,0,0,ao,0,mat);return true;});
+// the points it lands on: its lower shell, still rock
+const pts=rockPts(S_.c,S_.E,S_.ax,0.95).filter(p=>p[1]<S_.c[1]+S_.ax[2]*0.2&&rockF(S_,r.seed,p[0],p[1],p[2])>-0.15);
+const O={r,lt:DBu.slice(0,dbo).buffer,lf:null,R:new Float32Array([1,0,0,0,1,0,0,0,1]),Rc:new Float32Array(9),tp:[0,0,0],s:1,c:[0,0,0],oo:[0,0,0],gO:null,gF:null,wt:null,wf:null,bb:[0,0,0,0,0,0],
+dy:0,vy:0,t:0,pts,ra};
+RFALL.set(r.id,O);dynUpload(O);rockChunksDirty(S_,ra);rockTilesDirty(r,S_,ra);
+burst(S_.c[0],S_.c[1]-S_.ax[2]*0.6,S_.c[2],[150,140,128],8,false);
+// whatever was resting on it goes next
+queueRockCheck(S_.c[0],S_.c[1]+S_.ax[2]*0.5,S_.c[2],ra*1.3+1);}
+function landRock(O){const r=O.r,id=r.id,S0=r.shape,dy=O.dy;RFALL.delete(id);dynFree(O);
+RDROP.set(id,+((RDROP.get(id)||0)+dy).toFixed(3));const K=ROCKCUT.get(id);if(K)for(let i=1;i<K.length;i+=4)K[i]=+(K[i]+dy).toFixed(2);
+refreshRock(id);r.shape=rockShape(r);const S_=r.shape,ra=S_.ra||(S_.ra=Math.max(...S_.ax));rockChunksDirty(S_,ra);rockTilesDirty(r,S_,ra);saveDirty=true;
+if(O.vy>2){burst(S_.c[0],S_.c[1]-S_.ax[2]*0.5,S_.c[2],[140,128,112],Math.min(26,8+ra*4|0),false);sfx('fall',-1);}}
+function rockGravityStep(dt){
+// queued checks (a few a frame): rocks round an edit that no longer have anything under them start to fall
+for(let n=0;n<4&&RCHK.length;n++){const [x,y,z,R]=RCHK.shift();for(const r of rocksAround(x,y,z,R))if(!rockSupported(r))startRockFall(r);}
+for(const O of RFALL.values()){O.t+=dt;O.vy=Math.min(O.vy+20*dt,40);let move=O.vy*dt,hit=false;
+// in steps of at most a quarter metre, so a fast rock can't pass through a thin floor
+while(move>1e-6&&!hit){const st=Math.min(0.25,move);move-=st;const ny=O.dy-st;
+for(const p of O.pts){const y=p[1]+ny;if(y<1||densAt(p[0],y,p[2])>0||rockSolid(p[0],y,p[2],O.r.id)){hit=true;break;}}if(!hit)O.dy=ny;}
+if(hit||O.dy<-80){landRock(O);continue;}O.tp[1]=O.dy;dynUpload(O);}}
 function floatStep(F,dt){if(!F.fw&&(F.fwT||0)+dt<0.5){F.fwT=(F.fwT||0)+dt;return;}fallR(F);const R=F.R,B=F.B,m=F.yB*0.5,mx=B[0]+R[1]*m,my=B[1]+R[4]*m,mz=B[2]+R[7]*m;
 if(!F.fw){F.fwT=0;let wet=0;for(let k=0;k<5;k++){const t=F.yB*(0.1+0.2*k);if(waterAt(B[0]+R[1]*t,B[1]+R[4]*t+0.3,B[2]+R[7]*t))wet++;}if(wet<3)return;F.fw={vy:0};}   // most of the trunk is under water
 const top=waterTop(mx,mz,my);if(top<0){F.fw=null;return;}
@@ -3559,7 +3627,7 @@ gl.uniform1i(u.uHasScene,hasScene?1:0);gl.uniform1i(u.uWQ,S.wq);gl.uniform2f(u.u
 const LSW=new Float32Array([0,1,0]);let lastShadow=false;
 function updateLs(){const l=L.light,cy=Math.max(0.08,l[1]),e=1/1.333,k=1-e*e*(1-cy*cy),t=[-l[0]*e,-cy*e+(e*cy-Math.sqrt(Math.max(0,k))),-l[2]*e],n=Math.hypot(...t)||1;LSW[0]=-t[0]/n;LSW[1]=-t[1]/n;LSW[2]=-t[2]/n;}
 const SECPOOL=[];let secN=0;const SUNV=new Float32Array(4);
-function render(time){DYN.length=0;for(const F of fallen.values())if(F.gO)DYN.push(F);for(const O of flying)if(O.gO)DYN.push(O);resize();const W=canvas.width,H=canvas.height,f=camFwd();ensureTargets(W,H);camPos[0]=P.x;camPos[1]=camY;camPos[2]=P.z;frameNo++;
+function render(time){DYN.length=0;for(const F of fallen.values())if(F.gO)DYN.push(F);for(const O of flying)if(O.gO)DYN.push(O);for(const O of RFALL.values())if(O.gO)DYN.push(O);resize();const W=canvas.width,H=canvas.height,f=camFwd();ensureTargets(W,H);camPos[0]=P.x;camPos[1]=camY;camPos[2]=P.z;frameNo++;
 const rl=Math.hypot(f[0],f[2])||1,right=[-f[2]/rl,0,f[0]/rl],up=[right[1]*f[2]-right[2]*f[1],right[2]*f[0]-right[0]*f[2],right[0]*f[1]-right[1]*f[0]];
 const cRl=Math.hypot(f[2],f[0])||1,cR=[-f[2]/cRl,0,f[0]/cRl],cU=[cR[1]*f[2]-cR[2]*f[1],cR[2]*f[0]-cR[0]*f[2],cR[0]*f[1]-cR[1]*f[0]];
 const fov=S.fov*Math.PI/180,asp=W/H,nearFar=Math.hypot((S.rd+1.5)*16*1.45,Math.max(0,camY))+16;
@@ -3889,9 +3957,9 @@ let confirmWipe=0;
 $('bWipe').addEventListener('click',()=>{const now=performance.now();if(now-confirmWipe>3000){confirmWipe=now;$('bWipe').textContent='Click again to erase everything';setTimeout(()=>{$('bWipe').textContent='Erase all saved data (world + settings)';},3000);return;}wipeAll();});
 if(/[?&]reset\b/.test(location.search))wipeAll();
 $('bReset').addEventListener('click',()=>{const now=performance.now();if(now-confirmReset>3000){confirmReset=now;$('bReset').textContent='Click again to undo every edit';setTimeout(()=>{$('bReset').textContent='Undo all my edits';},3000);return;}
-confirmReset=0;$('bReset').textContent='Undo all my edits';mods.clear();removed.clear();placed.clear();clearFelled();harvested.clear();LEDGER.clear();FELLED.clear();MARKS.length=0;tmpChunks.clear();ROCKCUT.clear();GIANTC.clear();rockTileQ.clear();W_ACT.clear();for(const t of tiles.values())t.stale=true;resetChunks();saveWorld();toast('World restored to how it was generated');});
+confirmReset=0;$('bReset').textContent='Undo all my edits';mods.clear();removed.clear();placed.clear();clearFelled();harvested.clear();LEDGER.clear();FELLED.clear();MARKS.length=0;tmpChunks.clear();ROCKCUT.clear();RDROP.clear();for(const O of RFALL.values())dynFree(O);RFALL.clear();RCHK.length=0;RSET.clear();LEGACYCUT.clear();GIANTC.clear();rockTileQ.clear();W_ACT.clear();for(const t of tiles.values())t.stale=true;resetChunks();saveWorld();toast('World restored to how it was generated');});
 function resetChunks(){for(const c of chunks.values())freeChunk(c);chunks.clear();for(const B of FQ)B.length=0;fqN=0;fqLow=SEA;cacheK=-1;target=null;parts.length=0;}
-function newWorld(seed){setSeed(seed);rebuildFlora();botany={};harvested.clear();LEDGER.clear();FELLED.clear();MARKS.length=0;worldT=0;showSurvey(false);mods.clear();removed.clear();placed.clear();clearFelled();tmpChunks.clear();ROCKCUT.clear();GIANTC.clear();rockTileQ.clear();W_ACT.clear();resetChunks();for(const t of tiles.values())freeTile(t);tiles.clear();lodPlan(true);const s=findSpawn();P.x=s[0];P.z=s[1];P.y=60;P.vx=P.vy=P.vz=0;P.ready=false;P.needY=true;P.fly=false;dayT=0.3;soil=600;crystals=0;updateSoil();$('sSeed').value=seedStr;saveWorld();updatePlayBtn();toast('New world: '+seedStr);}
+function newWorld(seed){setSeed(seed);rebuildFlora();botany={};harvested.clear();LEDGER.clear();FELLED.clear();MARKS.length=0;worldT=0;showSurvey(false);mods.clear();removed.clear();placed.clear();clearFelled();tmpChunks.clear();ROCKCUT.clear();RDROP.clear();for(const O of RFALL.values())dynFree(O);RFALL.clear();RCHK.length=0;RSET.clear();LEGACYCUT.clear();GIANTC.clear();rockTileQ.clear();W_ACT.clear();resetChunks();for(const t of tiles.values())freeTile(t);tiles.clear();lodPlan(true);const s=findSpawn();P.x=s[0];P.z=s[1];P.y=60;P.vx=P.vy=P.vz=0;P.ready=false;P.needY=true;P.fly=false;dayT=0.3;soil=600;crystals=0;updateSoil();$('sSeed').value=seedStr;saveWorld();updatePlayBtn();toast('New world: '+seedStr);}
 function updatePlayBtn(){$('play').textContent=everPlayed?'Resume':'Play';}
 $('play').addEventListener('click',()=>play());
 function play(){audioInit();$('menu').classList.remove('show');playing=true;everPlayed=true;updatePlayBtn();
@@ -3953,7 +4021,8 @@ const saved=loadJSON(SAVE_KEY);
 setSeed(saved&&saved.seed?saved.seed:'chronicles');$('sSeed').value=seedStr;rebuildFlora();
 if(saved){if(saved.mods)for(const k in saved.mods){const arr=saved.mods[k],mp=new Map();for(let i=0;i+1<arr.length;i+=2)mp.set(arr[i],arr[i+1]);mods.set(+k,mp);}
 if(Array.isArray(saved.removed))for(const id of saved.removed)removed.add(id);
-if(saved.rockcut&&typeof saved.rockcut==='object')for(const k in saved.rockcut){const a=saved.rockcut[k];if(Array.isArray(a)&&a.length>=4)ROCKCUT.set(k,a.slice(0,a.length-a.length%4).map(Number));}
+if(saved.rockcut&&typeof saved.rockcut==='object')for(const k in saved.rockcut){const a=saved.rockcut[k];if(Array.isArray(a)&&a.length>=4){ROCKCUT.set(k,a.slice(0,a.length-a.length%4).map(Number));if(!saved.rsv)LEGACYCUT.add(k);}}
+if(saved.rockdrop&&typeof saved.rockdrop==='object')for(const k in saved.rockdrop){const v=+saved.rockdrop[k];if(isFinite(v)&&v<0)RDROP.set(k,v);}
 if(saved.placed)for(const k in saved.placed)placed.set(+k,saved.placed[k]);
 if(Array.isArray(saved.fallen))for(const o of saved.fallen){if(!o||!o.T||!o.id)continue;if(o.T.k==null){const L=treesIn(o.T.x,o.T.z,o.T.x+1,o.T.z+1);o.T.k=L.length?L[0].k:0;}const F=newFallen(o);fallR(F);fallen.set(F.id,F);}
 if(typeof saved.worldT==='number')worldT=saved.worldT;
@@ -3988,14 +4057,14 @@ if(playing)fallFx(dt);else if(fallGain&&AC)fallGain.gain.setTargetAtTime(0,AC.cu
 {const sd=P.fly||P.water;if(sd!==lastSD){lastSD=sd;$('tDown').hidden=!sd;$('tDown').textContent=P.fly?'Down':'Dive';}}
 headWater=waterAt(P.x,camY,P.z);$('under').style.opacity=headWater?1:0;
 updateSky();if(++lightTick>8){lightTick=0;gatherLights();}else placeLamp();
-fallenStep(dt);updateTarget();updateAimName();buildParticles(dt);remeshDirty();
+fallenStep(dt);rockGravityStep(dt);updateTarget();updateAimName();buildParticles(dt);remeshDirty();
 render((now-time0)/1000);drsTick(rdt,performance.now()-t0);
 hudT+=dt;if(hudT>0.25){hudT=0;updateSoil();const KF=climAt(Math.round(P.x),Math.round(P.z)),lf=KF.cyn>0.35?' canyon':KF.gor>0.35?' gorge':KF.wl>SEA&&KF.pl>DT*0.9?' plateau':'',bio=BIO_NAMES[biomeAt(P.x,P.z,terrainAt(P.x,P.z))]+lf,bf=stats.facesTot?Math.round(100*(1-stats.facesDrawn/stats.facesTot)):0;
 $('info').textContent=`X ${P.x.toFixed(1)}  Y ${P.y.toFixed(1)}  Z ${P.z.toFixed(1)}  ·  ${bio}\n${stats.fps} fps${DRS.s<0.999?'  ·  res '+Math.round(DRS.s*100)+'%':''}  ·  ${chunks.size} chunks  ·  ${clock(dayT)}  ·  ${P.fly?'Flying':P.water?'Swimming':'Walking'}\nSections ${stats.secDrawn} drawn, ${stats.secOccl} occluded  ·  back faces skipped ${bf}%  ·  ${S.lod?'LOD '+lodLevels().sp.slice(1).join('/')+'-block rings, '+stats.lod+' tiles drawn':'LOD off'}`;
 if(!playing){const pct=Math.round(stats.meshedIn/Math.max(1,stats.totalIn)*100);$('progbar').style.width=pct+'%';$('status').textContent=pct<100?`Shaping terrain · ${pct}%`:'World ready';}}
 saveT+=dt;if(saveT>5&&playing&&saveDirty){saveT=0;saveWorld();}else if(saveT>15&&playing){saveT=0;saveWorld();}}
 requestAnimationFrame(frame);
-window.TETRA={DRS,drsTick,climAt,wlAt,ghAt,surfAt,W_ACT,runWaterAt,wStep,newWorld,findSpawn,unstick,giantsIn,rocksIn,ROCKCUT,rockSolid,getChunk,rockF,get Lt(){return L;},get atlas(){return atlasCanvas;},starDump(){if(!STB)return null;const f=new Float32Array(STN*28);gl.bindBuffer(gl.ARRAY_BUFFER,STB.b[stFlip]);gl.getBufferSubData(gl.ARRAY_BUFFER,0,f);gl.bindBuffer(gl.ARRAY_BUFFER,null);return Array.from(f);},treesIn,treeTier,wlAt,flowAt,get fallL(){return fallL;},DT,get SPECIES(){return SPECIES;},climAt,get BIO_NAMES(){return BIO_NAMES;},biomeAtXZ:(x,z)=>BIO_NAMES[biomeAt(x,z,terrainAt(x,z))],get parts(){return parts;},get fqN(){return fqN;},floodStep,floodLevel,waterAt,waterTop,currentAt,maskPick,get MASKV(){return MASKV;},DBG,set impForce(v){impForce=v;},get impMs(){return impMs;},get IMPU(){return IMPU;},bakeImpostors,updateTarget,surfaceY,saveWorld,get TREESP(){return TREESP;},get GUILDS(){return GUILDS;},doSurvey,toggleSurvey,get surveyMode(){return surveyMode;},nodesNear,soilAt,habAt,balanceOf,canRegrow,LEDGER,FELLED,MARKS,get worldT(){return worldT;},set worldT(v){worldT=v;},regrowTick,harvestLeaf,harvestPlant,treeAt,plantAt,waterPlantAt,guildAt,patchOf,rebuildFlora,get SPECIES(){return SPECIES;},get botany(){return botany;},harvested,toggleHarvest,openBook,closeBook,get harvestMode(){return harvestMode;},speciesPic,fallen,flying,removedLeaves,treeLeafList,fellTree,snapPiece,propsNear,lodFlush:()=>{lodPlan(true);lodWork(performance.now(),1e9);},get want(){return want;},lodLevels,get lodMs(){return lodMs;},get lodTiles(){return lodTiles;},buildMC,readHDR:(x,y,w,h)=>{gl.bindFramebuffer(gl.FRAMEBUFFER,RT.cFB);const b=new Float32Array(w*h*4);gl.readPixels(x,y,w,h,gl.RGBA,gl.FLOAT,b);gl.bindFramebuffer(gl.FRAMEBUFFER,null);return Array.from(b);},HDR,tilePaintMs,step:stepPlayer,P,S,chunks,tiles,densAt,raycast,applyBrush,useTool,terrainAt,biomeAt,genChunk,meshChunk,buildFoliage,treesIn,stats,play,pause,get target(){return target;},setDay:v=>{dayT=v;},keys,toggleFly,mods,removed,placed,atlasCanvas,lodPlan,setDbg:v=>setDbg(v),get soil(){return soil;},MC_TRI};
+window.TETRA={applyBrush,rockGravityStep,DRS,drsTick,RDROP,RFALL,RSET,RCHK,rockSupported,rocksAround,trueDen,groundBelow,rockShape,get chunks(){return chunks;},climAt,wlAt,ghAt,surfAt,W_ACT,runWaterAt,wStep,newWorld,findSpawn,unstick,giantsIn,rocksIn,ROCKCUT,rockSolid,getChunk,rockF,get Lt(){return L;},get atlas(){return atlasCanvas;},starDump(){if(!STB)return null;const f=new Float32Array(STN*28);gl.bindBuffer(gl.ARRAY_BUFFER,STB.b[stFlip]);gl.getBufferSubData(gl.ARRAY_BUFFER,0,f);gl.bindBuffer(gl.ARRAY_BUFFER,null);return Array.from(f);},treesIn,treeTier,wlAt,flowAt,get fallL(){return fallL;},DT,get SPECIES(){return SPECIES;},climAt,get BIO_NAMES(){return BIO_NAMES;},biomeAtXZ:(x,z)=>BIO_NAMES[biomeAt(x,z,terrainAt(x,z))],get parts(){return parts;},get fqN(){return fqN;},floodStep,floodLevel,waterAt,waterTop,currentAt,maskPick,get MASKV(){return MASKV;},DBG,set impForce(v){impForce=v;},get impMs(){return impMs;},get IMPU(){return IMPU;},bakeImpostors,updateTarget,surfaceY,saveWorld,get TREESP(){return TREESP;},get GUILDS(){return GUILDS;},doSurvey,toggleSurvey,get surveyMode(){return surveyMode;},nodesNear,soilAt,habAt,balanceOf,canRegrow,LEDGER,FELLED,MARKS,get worldT(){return worldT;},set worldT(v){worldT=v;},regrowTick,harvestLeaf,harvestPlant,treeAt,plantAt,waterPlantAt,guildAt,patchOf,rebuildFlora,get SPECIES(){return SPECIES;},get botany(){return botany;},harvested,toggleHarvest,openBook,closeBook,get harvestMode(){return harvestMode;},speciesPic,fallen,flying,removedLeaves,treeLeafList,fellTree,snapPiece,propsNear,lodFlush:()=>{lodPlan(true);lodWork(performance.now(),1e9);},get want(){return want;},lodLevels,get lodMs(){return lodMs;},get lodTiles(){return lodTiles;},buildMC,readHDR:(x,y,w,h)=>{gl.bindFramebuffer(gl.FRAMEBUFFER,RT.cFB);const b=new Float32Array(w*h*4);gl.readPixels(x,y,w,h,gl.RGBA,gl.FLOAT,b);gl.bindFramebuffer(gl.FRAMEBUFFER,null);return Array.from(b);},HDR,tilePaintMs,step:stepPlayer,P,S,chunks,tiles,densAt,raycast,applyBrush,useTool,terrainAt,biomeAt,genChunk,meshChunk,buildFoliage,treesIn,stats,play,pause,get target(){return target;},setDay:v=>{dayT=v;},keys,toggleFly,mods,removed,placed,atlasCanvas,lodPlan,setDbg:v=>setDbg(v),get soil(){return soil;},MC_TRI};
 }
 }
 </script>
