@@ -270,7 +270,7 @@ const LEAFCOL=[[70,134,50],[130,178,70],[40,92,60],[240,168,198],[222,110,38],[8
 const TRR=[0.4,0.3,0.42,0.38,0.42,0.3,0.46],LEAFSZ=[1.3,1.0,1.2,1.35,1.3,1.8];
 const CANOPY=[[-0.3,1.25],[-0.6,0.72],[0,1],[0.3,1.7],[0.1,1.1]];
 const LIGHTCOL=[null,[0.35,0.95,1.0,0.95],[1.0,0.72,0.4,1.5]];
-const REACH=18,FOLD=isTouch?40:64,GRASSFADE=isTouch?[18,26]:[26,38],SOILMAX=2000,BRUSH=[1.4,2.3,3.4],BRUSHN=['small','medium','large'];
+const REACH=18,FOLD=isTouch?40:64,VLOD1=Math.round(FOLD*1.55),VLOD2=Math.round(FOLD*2.3),GRASSFADE=isTouch?[18,26]:[26,38],SOILMAX=2000,BRUSH=[1.4,2.3,3.4],BRUSHN=['small','medium','large'];
 
 // ================= rng / hash / noise =================
 function xmur3(str){let h=1779033703^str.length;for(let i=0;i<str.length;i++){h=Math.imul(h^str.charCodeAt(i),3432918353);h=h<<13|h>>>19;}return function(){h=Math.imul(h^h>>>16,2246822507);h=Math.imul(h^h>>>13,3266489909);return (h^=h>>>16)>>>0;};}
@@ -980,6 +980,8 @@ function splatW(i,x,y,z,rx,ry,r,g,b){if((i+1)*24>SPB.byteLength)growSP();const q
 // one plant card: base point, width and height, atlas tile, brightness and mirror (the billboard's own values)
 function cardW(i,x,y,z,w,h,tile,m,flip){splatW(i,x,y,z,w,h,tile,Math.min(255,Math.round(m*127.5)),flip?255:0);}
 // a gaussian with its own opacity: trees store 128 + opacity*127 in the alpha byte, plants opacity*127
+function vineRecW(i,x,y,z,wd,len,tile,m,flip,nx,ny,nz){splatW(i,x,y,z,wd,len,tile,Math.min(255,Math.round(m*127.5)),(flip?128:0)+clamp(Math.round((ny+1)*63.5),0,127));
+let a=Math.atan2(nz,nx)/(2*Math.PI);a-=Math.floor(a);SPBu[i*24+23]=Math.round(a*256)&255;}
 function splatA(i,x,y,z,rx,ry,r,g,b,op,tree){splatW(i,x,y,z,rx,ry,r,g,b);SPBu[i*24+23]=(tree?128:0)+Math.round(clamp(op,0,1)*127);}
 // every atlas tile's mean colour and leaf coverage (filled when the atlas is uploaded)
 let FOLAVG=null,FOLCOV=null;
@@ -1074,15 +1076,13 @@ return np;}
 // shrubs as single cards from where their billboards fade out to the edge of the detailed terrain
 function patchBushes(c,np){if(!c.bush||!S.grass)return np;const hv=harvested.get(ck(c.cx,c.cz));
 c.bush.forEach((B,j)=>{if(hv&&hv.has(8192+j))return;const Sp=SPECIES[B.sp],hg=Sp.h*B.s;cardW(np++,B.x,B.h-0.08,B.z,hg*Sp.wr,hg,Sp.tile,0.85+hash3(Math.floor(B.x*7),3,Math.floor(B.z*7))*0.3,B.f);});return np;}
-// vines past their billboards: each one a soft gaussian in its species' mean colour, standing just off the rock where its
-// card hangs and as long and wide as the card, from where the billboards fade out to the edge of full detail. Past a pixel
-// or two the splat shader's floor keeps each at its share of one pixel instead of letting it flicker out
-function vineSplatsW(c,vines,ns){if(!S.grass||!FOLAVG||!vines.length)return ns;const hv=harvested.get(ck(c.cx,c.cz));
+// vines past their full cards: one record each (the card's base, width and length, atlas tile, brightness, mirror and
+// the rock face's normal), shared by the two billboard levels and the dots past them
+function vineRecsW(c,vines,ns){if(!S.grass||!vines.length)return ns;const hv=harvested.get(ck(c.cx,c.cz));
 for(let j=0;j<vines.length;j+=7){if(hv&&hv.has(12288+j/7))continue;const x=vines[j],y=vines[j+1],z=vines[j+2],nx=vines[j+3],ny=vines[j+4],nz=vines[j+5],Sp=SPECIES[vines[j+6]];
- let vx=-nx*ny,vy=1-ny*ny,vz=-nz*ny;const vl=Math.hypot(vx,vy,vz)||1;vx/=vl;vy/=vl;vz/=vl;const hl=Math.hypot(nx,nz)||1;
- const hb=hash3(Math.floor(x*5),9,Math.floor(z*5)),len=Sp.h*(0.6+hb*0.5),wd=len*Sp.wr,m=0.85+hb*0.3,t3=Sp.tile*3;
- splatA(ns++,x+nx*0.14-vx*len*0.5+nx/hl*0.25,y+0.25-vy*len*0.5,z+nz*0.14-vz*len*0.5+nz/hl*0.25,wd*0.42,len*0.45,
-  Math.min(255,FOLAVG[t3]*m)|0,Math.min(255,FOLAVG[t3+1]*m)|0,Math.min(255,FOLAVG[t3+2]*m)|0,clamp(0.45+FOLCOV[Sp.tile]*0.8,0,0.95),false);}
+ let vx=-nx*ny,vy=1-ny*ny,vz=-nz*ny;const vl=Math.hypot(vx,vy,vz)||1;vx/=vl;vy/=vl;vz/=vl;
+ const hb=hash3(Math.floor(x*5),9,Math.floor(z*5)),len=Sp.h*(0.6+hb*0.5),wd=len*Sp.wr;
+ vineRecW(ns++,x+nx*0.14-vx*len,y+0.25-vy*len,z+nz*0.14-vz*len,wd,len,Sp.tile,0.85+hb*0.3,hb<0.5,nx,ny,nz);}
 return ns;}
 function patchSplats(c,grass){if(!grass.length||!S.grass)return 0;const ox=c.cx*16,oz=c.cz*16,cnt=new Uint8Array(64),seen=new Set(),hv=harvested.get(ck(c.cx,c.cz));let np=0;
 for(let i=0;i<grass.length;i+=4){const x=grass[i],y=grass[i+1],z=grass[i+2],mm=grass[i+3],lx=Math.floor(x-ox)>>1,lz=Math.floor(z-oz)>>1;if(lx<0||lx>7||lz<0||lz>7)continue;const k=lz*8+lx;if(cnt[k]>=(isTouch?2:3))continue;
@@ -1103,7 +1103,7 @@ upload(c.gO,new Uint8Array(SO2),oo);buildWater(c);
 let ns=0;for(const p of c.props)if(p.type==='tree')impW(ns++,p.T,p.y);
 if(!c.gS)c.gS=makeSplatMesh();gl.bindBuffer(gl.ARRAY_BUFFER,c.gS.vbo);gl.bufferData(gl.ARRAY_BUFFER,SPBu.subarray(0,ns*24),gl.STATIC_DRAW);c.gS.n=ns;
 {const np=patchBushes(c,patchCorals(c,wgrass,patchSplats(c,grass)));if(np){if(!c.gPC)c.gPC=makeSplatMesh();gl.bindBuffer(gl.ARRAY_BUFFER,c.gPC.vbo);gl.bufferData(gl.ARRAY_BUFFER,SPBu.subarray(0,np*24),gl.STATIC_DRAW);c.gPC.n=np;}else if(c.gPC)c.gPC.n=0;}
-{const nv=vineSplatsW(c,vines,0);if(nv){if(!c.gV)c.gV=makeSplatMesh();gl.bindBuffer(gl.ARRAY_BUFFER,c.gV.vbo);gl.bufferData(gl.ARRAY_BUFFER,SPBu.subarray(0,nv*24),gl.STATIC_DRAW);c.gV.n=nv;}else if(c.gV)c.gV.n=0;}
+{const nv=vineRecsW(c,vines,0);if(nv){if(!c.gV)c.gV=makeVineMesh();gl.bindBuffer(gl.ARRAY_BUFFER,c.gV.vbo);gl.bufferData(gl.ARRAY_BUFFER,SPBu.subarray(0,nv*24),gl.STATIC_DRAW);c.gV.n=nv;}else if(c.gV)c.gV.n=0;}
 c.grass=Float32Array.from(grass);c.wgrass=Float32Array.from(wgrass);c.vines=Float32Array.from(vines);c.folBuilt=false;c.lights=lights;c.meshed=true;c.dirty=false;}
 // ================= water volume =================
 // Below sea level, open space in a sea column is sea. Open land up to it and the sea follows: each tick water spreads from
@@ -1573,6 +1573,27 @@ const at=gl.getParameter(gl.ACTIVE_TEXTURE);if(atlasNTex)gl.deleteTexture(atlasN
 gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,size,size,0,gl.RGBA,gl.UNSIGNED_BYTE,out);gl.generateMipmap(gl.TEXTURE_2D);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAX_LEVEL,5);
 gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR_MIPMAP_LINEAR);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.LINEAR);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);
 gl.activeTexture(at);}
+// the vine levels' own texture (unit 14), a 24x28 block per atlas tile: a 24-texel copy of the sprite (colour averaged
+// over the leaves, alpha the share of the texel they cover), then the dot cloud: 48 points on the sprite's opaque pixels,
+// each next one the farthest of a dozen tries from those before (so any first few already spread over the whole vine),
+// each in the colour of the leaves around it, and the sprite's coverage
+let vlTex=null;
+function buildVineLOD(cv){const W=ACOLS*VLW,Hh=ACOLS*VLH,out=new Uint8Array(W*Hh*4),g=cv.getContext('2d',{willReadFrequently:true}),I=AT-6;
+for(const Sp of VINESP){const t=Sp.tile,tx=(t%ACOLS)*AT,ty=((t/ACOLS)|0)*AT,d=g.getImageData(tx,ty,AT,AT).data,bx=(t%ACOLS)*VLW,by=((t/ACOLS)|0)*VLH;
+ const put=(x,y,r,gg,b,a)=>{const p=((by+y)*W+bx+x)*4;out[p]=r;out[p+1]=gg;out[p+2]=b;out[p+3]=a;};
+ for(let y=0;y<VLW;y++)for(let x=0;x<VLW;x++){const x0=3+Math.floor(x*I/VLW),x1=3+Math.floor((x+1)*I/VLW),y0=3+Math.floor(y*I/VLW),y1=3+Math.floor((y+1)*I/VLW);let sr=0,sg=0,sb=0,sa=0,n=0;
+  for(let yy=y0;yy<y1;yy++)for(let xx=x0;xx<x1;xx++){const p=(yy*AT+xx)*4,a=d[p+3]/255;sr+=d[p]*a;sg+=d[p+1]*a;sb+=d[p+2]*a;sa+=a;n++;}
+  put(x,y,sa?Math.round(sr/sa):0,sa?Math.round(sg/sa):0,sa?Math.round(sb/sa):0,Math.round(sa/n*255));}
+ const px=[];for(let y=3;y<AT-3;y++)for(let x=3;x<AT-3;x++)if(d[(y*AT+x)*4+3]>=128)px.push(x,y);const np=px.length/2;if(!np)continue;
+ const R=mulberry32(t*7919+13),cov=np/(I*I),ch=[],K=48;
+ for(let k=0;k<K;k++){let best=0,bd=-1;for(let c=0;c<(k?12:1);c++){const j=Math.floor(R()*np),x=px[2*j],y=px[2*j+1];let md=1e9;for(let m=0;m<ch.length;m+=2){const dx=x-ch[m],dy=y-ch[m+1],dd=dx*dx+dy*dy;if(dd<md)md=dd;}if(md>bd){bd=md;best=j;}}ch.push(px[2*best],px[2*best+1]);}
+ const rr=Math.max(1.5,Math.sqrt(np/(K*Math.PI))),ri=Math.ceil(rr);
+ for(let k=0;k<K;k++){const x=ch[2*k],y=ch[2*k+1];let sr=0,sg=0,sb=0,n=0;
+  for(let yy=Math.max(3,y-ri);yy<=Math.min(AT-4,y+ri);yy++)for(let xx=Math.max(3,x-ri);xx<=Math.min(AT-4,x+ri);xx++){if((xx-x)**2+(yy-y)**2>rr*rr)continue;const p=(yy*AT+xx)*4;if(d[p+3]<128)continue;sr+=d[p];sg+=d[p+1];sb+=d[p+2];n++;}
+  put(k%VLW,VLW+((k/VLW)|0),Math.round((x-2.5)/I*255),Math.round((y-2.5)/I*255),0,Math.round(cov*255));put(k%VLW,VLW+2+((k/VLW)|0),Math.round(sr/n),Math.round(sg/n),Math.round(sb/n),255);}}
+const at=gl.getParameter(gl.ACTIVE_TEXTURE);if(vlTex)gl.deleteTexture(vlTex);vlTex=gl.createTexture();gl.activeTexture(gl.TEXTURE14);gl.bindTexture(gl.TEXTURE_2D,vlTex);
+gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,W,Hh,0,gl.RGBA,gl.UNSIGNED_BYTE,out);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.NEAREST);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.NEAREST);
+gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);gl.activeTexture(at);}
 function uploadAtlas(cv){if(atlasTex)gl.deleteTexture(atlasTex);const tex=atlasTex=gl.createTexture();gl.activeTexture(gl.TEXTURE3);gl.bindTexture(gl.TEXTURE_2D,tex);
 const nt=ACOLS*ACOLS,cov=new Float32Array(nt),avg=new Float32Array(nt*3);FOLAVG=avg;FOLCOV=cov;let src=cv,size=ASZ;
 for(let L=0;L<=5;L++){let data;
@@ -2271,7 +2292,7 @@ if(atlasCanvas){const tx=(S.tile%ACOLS)*AT,ty=((S.tile/ACOLS)|0)*AT;g.drawImage(
 function setBarkU(){const a=new Float32Array(NBARK*4);for(const t of TREESP){const c=t.bc,i=t.k*4;a[i]=c[0]/255/0.55;a[i+1]=c[1]/255/0.55;a[i+2]=c[2]/255/0.55;a[i+3]=t.barkFam+(t.barkFam===TX.CACTUS||t.barkFam===TX.CAP?64:0);COL[t.bark*3]=c[0];COL[t.bark*3+1]=c[1];COL[t.bark*3+2]=c[2];}
 for(const P_ of [PT,PTS]){gl.useProgram(P_.p);gl.uniform4fv(P_.u.uBark,a);}}
 
-function rebuildFlora(){NODEC.clear();nodeGX=1e9;GUC.clear();buildSpecies();paintFlora(atlasCanvas);uploadAtlas(atlasCanvas);PIC.clear();setBarkU();bakeImpostors();}
+function rebuildFlora(){NODEC.clear();nodeGX=1e9;GUC.clear();buildSpecies();paintFlora(atlasCanvas);uploadAtlas(atlasCanvas);buildVineLOD(atlasCanvas);PIC.clear();setBarkU();bakeImpostors();}
 // ================= tree impostors =================
 // Far trees are camera-facing cards showing the species' own model, rendered once per world from 8 directions around
 // at two heights (5 and 48 degrees). Each card blends the two nearest directions (and heights), so a tree turns as you
@@ -2843,6 +2864,74 @@ vec3 V=normalize(vW-uCam);float sl=clamp(uSunDir.y*1.6,0.0,1.0),tr=pow(max(dot(V
 vec4 dn=atDetail(vW,vUV,uCam,1.15);float dif=clamp(dot(dn.xyz,uSunDir)*0.5+0.5,0.0,1.0),dao=mix(1.0,dn.w,0.55);
 vec3 lit=amb*vAO*dao+uSunCol*((0.45+0.55*sl)*vAO*mix(0.68,1.22,dif)*mix(1.0,dao,0.5)+tr)*0.9+vec3(0.021,0.0245,0.0315)*vAO*dao;
 o=vec4(fogApply(tx.rgb*vM*lit*uTint,vW),1.0);}`;
+// vines past their full cards. Each is one record: the card's base, width and length, atlas tile, brightness, mirror, and
+// the rock face's normal in two bytes. Two billboard levels lie on the rock in the same place as the full card: the first
+// cut from the atlas tile with its normal map, the second a 24-texel copy of the sprite whose texels are each on or off by
+// a fixed coin weighted by coverage, flat lit. Past them each vine is a cloud of small dots placed over the sprite's leaves
+// and flowers in their own colours (fewer and bigger as the vine shrinks on screen, never under a pixel)
+const VLW=24,VLH=28,VDK=isTouch?32:48,VDF=12;   // dots per vine: in the detailed chunks, and past them (where a vine never needs more)
+const VINEDEC=`void vineFrame(vec4 c,out vec3 n,out vec3 u,out vec3 v,out bool fl,out int t){int bb=int(c.b*255.0+0.5);fl=bb>=128;
+float ny=float(bb&127)/63.5-1.0,yw=floor(c.a*255.0+0.5)/256.0*6.2832,hl=sqrt(max(1.0-ny*ny,0.0));
+n=vec3(cos(yw)*hl,ny,sin(yw)*hl);u=hl>1e-3?vec3(-n.z,0.0,n.x)/hl:vec3(1.0,0.0,0.0);v=normalize(vec3(-n.x*ny,1.0-ny*ny+1e-4,-n.z*ny));t=int(c.r*255.0+0.5);}`;
+const VBVS=`#version 300 es
+precision highp float;
+layout(location=0) in vec3 iC;layout(location=1) in vec2 iR;layout(location=2) in vec4 iCol;
+uniform mat4 uVP;uniform vec3 uCam;uniform vec2 uFadeIn,uFadeOut;uniform float uPx;uniform int uLow;
+${VINEDEC}
+out vec2 vUV;out vec3 vW;out float vAO;flat out float vIn,vOut,vA,vM;flat out vec3 vN;flat out ivec2 vB;
+void main(){vec2 q=vec2(float(gl_VertexID&1),float((gl_VertexID>>1)&1));vec3 n,u,v;bool fl;int t;vineFrame(iCol,n,u,v,fl,t);
+float d=length(iC.xz-uCam.xz),inK=smoothstep(uFadeIn.x,uFadeIn.y,d),outK=1.0-smoothstep(uFadeOut.x,uFadeOut.y,d);
+float dist=max(length(iC-uCam),0.1),k=max(1.0,2.5/max(iR.y*uPx/dist,1e-3));vA=1.0/(k*k);
+float s=fl?1.0-q.x:q.x;ivec2 o=ivec2(t%${ACOLS},t/${ACOLS});vB=o*ivec2(${VLW},${VLH});
+vUV=uLow==0?(vec2(o*${AT})+vec2(3.0+s*${AT-6}.0,${AT-3}.0-q.y*${AT-6}.0))/${ASZ}.0:vec2(s,1.0-q.y)*${VLW}.0;
+vec3 p=iC+(u*(q.x-0.5)*iR.x+v*q.y*iR.y)*k;vW=p;vN=n;vM=iCol.g*2.0;vAO=uLow==0?1.0:mix(0.8,1.0,q.y);vIn=inK;vOut=outK;
+gl_Position=min(inK,outK)<=0.001?vec4(0.0,0.0,2.0,1.0):uVP*vec4(p,1.0);}`;
+const VBFS=`#version 300 es
+precision highp float;
+in vec2 vUV;in vec3 vW;in float vAO;flat in float vIn,vOut,vA,vM;flat in vec3 vN;flat in ivec2 vB;
+uniform sampler2D uAtlas;uniform highp sampler2D uVL;uniform highp int uLow;uniform vec3 uCam,uSunDir,uSunCol,uSkyCol,uGndCol,uFogCol,uTint;uniform vec2 uFog;uniform float uUnder;
+out vec4 o;
+${BAYER}
+${FOGFN}
+${ATNFN}
+float hs(vec2 p){return fract(sin(dot(p,vec2(12.9898,78.233)))*43758.5453);}
+void main(){float th=bayer8(gl_FragCoord.xy);if(th>=vOut||th<1.0-vIn)discard;
+vec3 V=normalize(vW-uCam);float sl=clamp(uSunDir.y*1.6,0.0,1.0),tr=pow(max(dot(V,uSunDir),0.0),5.0)*0.9,dif,dao;vec3 amb=mix(uGndCol,uSkyCol,0.78),col;
+if(uLow==0){vec4 tx=texture(uAtlas,vUV);if(tx.a<0.5)discard;vec4 dn=atDetail(vW,vUV,uCam,1.15);dif=clamp(dot(dn.xyz,uSunDir)*0.5+0.5,0.0,1.0);dao=mix(1.0,dn.w,0.55);col=tx.rgb;}
+else{ivec2 c=ivec2(clamp(floor(vUV),vec2(0.0),vec2(${VLW-1}.0)));vec4 tx=texelFetch(uVL,vB+c,0);if(tx.a<=hs(vec2(vB+c)*0.731+3.1))discard;
+ vec3 nf=dot(vN,uCam-vW)<0.0?-vN:vN;dif=clamp(dot(nf,uSunDir)*0.5+0.5,0.0,1.0);dao=0.86;col=tx.rgb;}
+if(vA<0.999&&fract(52.9829189*fract(dot(gl_FragCoord.xy,vec2(0.06711056,0.00583715))))>vA)discard;
+vec3 lit=amb*vAO*dao+uSunCol*((0.45+0.55*sl)*vAO*mix(0.68,1.22,dif)*mix(1.0,dao,0.5)+tr)+vec3(0.021,0.0245,0.0315)*vAO*dao;
+o=vec4(fogApply(col*vM*lit*uTint,vW),1.0);}`;
+const VDVS=`#version 300 es
+precision highp float;
+layout(location=0) in vec3 iC;layout(location=1) in vec2 iR;layout(location=2) in vec4 iCol;
+uniform mat4 uVP;uniform vec3 uCam,uRight,uUp;uniform vec2 uFadeIn,uFadeOut;uniform int uInMask,uDK;uniform float uPx;uniform highp sampler2D uVL;
+${MASKFN}
+${VINEDEC}
+out vec2 vQ;out vec3 vW;flat out vec3 vCol,vN;flat out float vA,vR;
+void main(){int k=gl_InstanceID%uDK;vec2 q=vec2(float(gl_VertexID&1),float((gl_VertexID>>1)&1))*2.0-1.0;
+vec3 n,u,v;bool fl;int t;vineFrame(iCol,n,u,v,fl,t);ivec2 B=ivec2(t%${ACOLS},t/${ACOLS})*ivec2(${VLW},${VLH});
+vec4 P=texelFetch(uVL,B+ivec2(k%${VLW},${VLW}+k/${VLW}),0),C=texelFetch(uVL,B+ivec2(k%${VLW},${VLW+2}+k/${VLW}),0);
+float d=length(iC.xz-uCam.xz),inK=smoothstep(uFadeIn.x,uFadeIn.y,d);if(uInMask==1&&!inFull(iC.xz))inK=1.0;float a=inK*(1.0-smoothstep(uFadeOut.x,uFadeOut.y,d));
+float s=fl?1.0-P.x:P.x;vec3 c=iC+u*(s-0.5)*iR.x+v*(1.0-P.y)*iR.y+n*0.12;
+// as many dots as keep them about one and a half pixels apart (the cloud's first dots are spread over the whole sprite),
+// each about half that spacing across, so together they cover most of what the leaves do; one smaller than a pixel is
+// drawn a pixel in area and that much fainter, so the vine thins to a few faint pixels instead of flickering
+float dist=max(length(c-uCam),0.1),sc=uPx/dist,area=max(P.w,0.05)*iR.x*iR.y,ke=floor(clamp(area*sc*sc*0.45,6.0,float(uDK)));
+float rp=0.52*sqrt(area/ke)*sc,R=max(rp,0.56);vA=a*0.95*(rp*rp)/(R*R);vR=R;vCol=C.rgb*iCol.g*2.0;vN=n;vW=c;vQ=q*(R+1.0);
+vec3 p=c+(uRight*q.x+uUp*q.y)*(R+1.0)/sc;
+gl_Position=(float(k)>=ke||vA<0.002)?vec4(0.0,0.0,2.0,1.0):uVP*vec4(p,1.0);}`;
+const VDFS=`#version 300 es
+precision highp float;
+in vec2 vQ;in vec3 vW;flat in vec3 vCol,vN;flat in float vA,vR;
+uniform vec3 uCam,uSunDir,uSunCol,uSkyCol,uGndCol,uFogCol,uTint;uniform vec2 uFog;uniform float uUnder;
+out vec4 o;
+${FOGFN}
+void main(){float g=clamp(vR-length(vQ)+0.5,0.0,1.0)*vA;if(g<0.004)discard;
+vec3 V=normalize(vW-uCam),nf=dot(vN,V)>0.0?-vN:vN;float sl=clamp(uSunDir.y*1.6,0.0,1.0),tr=pow(max(dot(V,uSunDir),0.0),5.0)*0.9,dif=clamp(dot(nf,uSunDir)*0.5+0.5,0.0,1.0);
+vec3 amb=mix(uGndCol,uSkyCol,0.78),lit=amb*0.86+uSunCol*((0.45+0.55*sl)*mix(0.68,1.22,dif)*0.93+tr)+vec3(0.021,0.0245,0.0315)*0.86;
+o=vec4(fogApply(vCol*lit*uTint,vW)*g,g);}`;
 const IVS=`#version 300 es
 precision highp float;
 layout(location=0) in vec3 iC;layout(location=1) in vec2 iR;layout(location=2) in vec4 iCol;
@@ -3161,7 +3250,7 @@ c=tone(c);float l=dot(c,vec3(0.299,0.587,0.114));c=mix(vec3(l),c,1.08);c=mix(c,c
 // rock rather than black), fading out by the mid-tones so daylight scenes keep their contrast
 if(uUnder>0.5)c*=vec3(0.93,1.0,1.03);vec2 q=uv-0.5;c*=1.0-dot(q,q)*0.3;
 c+=(h21(gl_FragCoord.xy+fract(uTime)*91.0)-0.5)/255.0;o=vec4(c,1.0);}`;
-const PMI=prog(MIVS,MIFS),PDR=prog(DRVS,DRFS),PSP=prog(SPVS,SPFS),PT=prog(TVS,mkTFS(false)),PTS=prog(TVS,mkTFS(true)),PWAT=prog(WVS,WFS),PF=prog(FVS,FFS),PS=prog(SVS,SFS),PSF=prog(SFVS,SFFS),PG=prog(GVS,GFS),PCD=prog(CVS,CFS),PI=prog(IVS,IFS),PK=prog(KVS,KFS),PL=prog(LVS,LFS),PB=prog(BVS,SFS);
+const PMI=prog(MIVS,MIFS),PDR=prog(DRVS,DRFS),PSP=prog(SPVS,SPFS),PT=prog(TVS,mkTFS(false)),PTS=prog(TVS,mkTFS(true)),PWAT=prog(WVS,WFS),PF=prog(FVS,FFS),PS=prog(SVS,SFS),PSF=prog(SFVS,SFFS),PG=prog(GVS,GFS),PCD=prog(CVS,CFS),PVB=prog(VBVS,VBFS),PVD=prog(VDVS,VDFS),PI=prog(IVS,IFS),PK=prog(KVS,KFS),PL=prog(LVS,LFS),PB=prog(BVS,SFS);
 const PST=prog(STVS,STFS),PSTU=progTF(STUVS,STUFS,['oA','oB','oC','oD','oE','oF','oG']),PDN=prog(QVS,DNFS),PUP=prog(QVS,UPFS),PSH=prog(QVS,SHFS),PCO=prog(QVS,COFS),PUW=prog(QVS,UWFS),PMP=prog(MPVS,MPFS);
 function makeMesh(){const vao=gl.createVertexArray(),vbo=gl.createBuffer();gl.bindVertexArray(vao);gl.bindBuffer(gl.ARRAY_BUFFER,vbo);
 gl.enableVertexAttribArray(0);gl.vertexAttribPointer(0,3,gl.FLOAT,false,24,0);
@@ -3175,6 +3264,11 @@ gl.enableVertexAttribArray(1);gl.vertexAttribPointer(1,2,gl.UNSIGNED_SHORT,true,
 gl.enableVertexAttribArray(2);gl.vertexAttribPointer(2,4,gl.UNSIGNED_BYTE,true,24,16);
 gl.enableVertexAttribArray(3);gl.vertexAttribPointer(3,4,gl.UNSIGNED_BYTE,true,24,20);
 gl.bindVertexArray(null);return {vao,vbo,n:0};}
+function makeVineMesh(){const m=makeSplatMesh(),vao=gl.createVertexArray();gl.bindVertexArray(vao);gl.bindBuffer(gl.ARRAY_BUFFER,m.vbo);
+gl.enableVertexAttribArray(0);gl.vertexAttribPointer(0,3,gl.FLOAT,false,24,0);gl.vertexAttribDivisor(0,VDK);
+gl.enableVertexAttribArray(1);gl.vertexAttribPointer(1,2,gl.FLOAT,false,24,12);gl.vertexAttribDivisor(1,VDK);
+gl.enableVertexAttribArray(2);gl.vertexAttribPointer(2,4,gl.UNSIGNED_BYTE,true,24,20);gl.vertexAttribDivisor(2,VDK);gl.bindVertexArray(null);m.vao2=vao;return m;}
+function makeFarVineMesh(){const m=makeVineMesh();gl.bindVertexArray(m.vao2);for(let a=0;a<3;a++)gl.vertexAttribDivisor(a,VDF);gl.bindVertexArray(null);return m;}
 function makeInstMesh(div){const m=makeSplatMesh();gl.bindVertexArray(m.vao);for(let a=0;a<3;a++)gl.vertexAttribDivisor(a,div);gl.bindVertexArray(null);return m;}
 function makeSplatMesh(){const vao=gl.createVertexArray(),vbo=gl.createBuffer();gl.bindVertexArray(vao);gl.bindBuffer(gl.ARRAY_BUFFER,vbo);
 gl.enableVertexAttribArray(0);gl.vertexAttribPointer(0,3,gl.FLOAT,false,24,0);gl.vertexAttribDivisor(0,1);
@@ -3182,7 +3276,7 @@ gl.enableVertexAttribArray(1);gl.vertexAttribPointer(1,2,gl.FLOAT,false,24,12);g
 gl.enableVertexAttribArray(2);gl.vertexAttribPointer(2,4,gl.UNSIGNED_BYTE,true,24,20);gl.vertexAttribDivisor(2,1);
 gl.bindVertexArray(null);return {vao,vbo,n:0};}
 function upload(m,u8,bytes){gl.bindBuffer(gl.ARRAY_BUFFER,m.vbo);gl.bufferData(gl.ARRAY_BUFFER,u8.subarray(0,bytes),gl.STATIC_DRAW);m.n=bytes/24;}
-const delMesh=m=>{if(m){gl.deleteBuffer(m.vbo);gl.deleteVertexArray(m.vao);}};
+const delMesh=m=>{if(m){gl.deleteBuffer(m.vbo);gl.deleteVertexArray(m.vao);if(m.vao2)gl.deleteVertexArray(m.vao2);}};
 function freeFol(c){delMesh(c.gF);delMesh(c.gPS);c.gF=c.gPS=null;c.folBuilt=false;}
 function freeChunk(c){delMesh(c.gO);delMesh(c.gT);delMesh(c.gF);delMesh(c.gS);delMesh(c.gPS);delMesh(c.gPC);delMesh(c.gM);delMesh(c.gV);delMesh(c.gSp);delMesh(c.gFo);c.gO=c.gT=c.gF=c.gS=c.gPS=c.gPC=c.gM=c.gV=c.gSp=c.gFo=null;if(c.sq)for(const q of c.sq)if(q.q)gl.deleteQuery(q.q);c.sq=null;}
 const emptyVAO=gl.createVertexArray();
@@ -3203,7 +3297,7 @@ const MS=48,maskData=new Uint8Array(MS*MS);let maskOX=0,maskOZ=0;
 gl.activeTexture(gl.TEXTURE2);const maskTex=gl.createTexture();gl.bindTexture(gl.TEXTURE_2D,maskTex);gl.texImage2D(gl.TEXTURE_2D,0,gl.R8,MS,MS,0,gl.RED,gl.UNSIGNED_BYTE,maskData);
 gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.NEAREST);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.NEAREST);
 const atlasCanvas=paintAtlas();const _tp0=performance.now();const tileMapCanvas=paintTiles();const tilePaintMs=performance.now()-_tp0;
-for(const [P_,names] of [[PI,['uMask',2,'uImpTex',10]],[PT,['uShadow',1,'uMask',2,'uTex',4,'uDet',12]],[PTS,['uShadow',1,'uMask',2,'uTex',4,'uDet',12]],[PF,['uShadow',1,'uAtlas',3,'uAtN',13]],[PSF,['uAtlas',3]],[PG,['uMask',2]],[PCD,['uMask',2,'uAtlas',3,'uAtN',13]],[PWAT,['uMask',2,'uScene',5,'uDepth',6,'uShadow',1]],[PCO,['uScene',5,'uShaft',8,'uBloom',9,'uDep',6]],[PMI,['uDep',6]],[PSP,['uDep',6]],[PUW,['uDepth',6,'uShadow',1]],[PSTU,['uDep',6,'uLevT',11,'uShadow',1]]]){gl.useProgram(P_.p);for(let i=0;i<names.length;i+=2)gl.uniform1i(P_.u[names[i]],names[i+1]);}
+for(const [P_,names] of [[PI,['uMask',2,'uImpTex',10]],[PT,['uShadow',1,'uMask',2,'uTex',4,'uDet',12]],[PTS,['uShadow',1,'uMask',2,'uTex',4,'uDet',12]],[PF,['uShadow',1,'uAtlas',3,'uAtN',13]],[PSF,['uAtlas',3]],[PG,['uMask',2]],[PCD,['uMask',2,'uAtlas',3,'uAtN',13]],[PVB,['uAtlas',3,'uAtN',13,'uVL',14]],[PVD,['uMask',2,'uVL',14]],[PWAT,['uMask',2,'uScene',5,'uDepth',6,'uShadow',1]],[PCO,['uScene',5,'uShaft',8,'uBloom',9,'uDep',6]],[PMI,['uDep',6]],[PSP,['uDep',6]],[PUW,['uDepth',6,'uShadow',1]],[PSTU,['uDep',6,'uLevT',11,'uShadow',1]]]){gl.useProgram(P_.p);for(let i=0;i<names.length;i+=2)gl.uniform1i(P_.u[names[i]],names[i+1]);}
 
 // ================= matrices =================
 const M4={
@@ -3738,21 +3832,22 @@ const rx=tier===1?wd*0.5:Math.max(wd*0.55,cs*(tier===2?0.32:0.4)),ry=tier===1?hg
 splatA(ns++,x,h+ry*0.75,z,rx,ry,Math.min(255,FOLAVG[t3]*j_)|0,Math.min(255,FOLAVG[t3+1]*j_)|0,Math.min(255,FOLAVG[t3+2]*j_)|0,clamp(0.35+cv*0.7,0,0.95)*(tier===1?1:Math.min(1,0.55+rf*0.6)),false);}}
 return ns;}
 // far vines, on the tile's steep faces (neighbouring samples more than 1.4 m apart per metre across), in the same patches
-// and biomes the near ones grow in, as soft gaussians in each species' mean colour lying just off the face: a few per cell
-// on the nearest rings, then one widened splat per cell (each for the little group it stands in for), which the splat
-// shader's pixel floor takes down to a single pixel
+// and biomes the near ones grow in, as the same dot clouds the near vines end in, each lying on the slope between the two
+// samples: a few per cell on the nearest rings, then one per cell (one per pair of cells further out) widened to stand
+// for the little group it stands in for
 function vineTileW(tx,tz,N,NC,A,sp,tier,ns){if(!VINESP.length)return ns;const st=tier>=3?2:1,cs=sp*st;
 for(let j=0;j<N;j+=st)for(let i=0;i<N;i+=st){const q=(j+1)*A+i+1,h=MH[q],ddx=MH[q+st]-h,ddz=MH[q+A*st]-h,ax=Math.abs(ddx)>=Math.abs(ddz),d=ax?ddx:ddz;if(Math.abs(d)<cs*1.4)continue;
  const wx=tx+i*sp,wz=tz+j*sp,hi=Math.max(h,h+d),lo=Math.min(h,h+d),drop=hi-lo,q2=ax?q+st:q+A*st;if(lo<Math.max(MWL[q],MWL[q2])+0.6)continue;
- // the face runs from the high sample down to the low one; it looks toward the low side
- const nx=ax?(d>0?-1:1):0,nz=ax?0:(d>0?-1:1),hx=ax&&d>0?wx+cs:wx,hz=!ax&&d>0?wz+cs:wz,H=n=>hash4(wx,53,wz,n);
- if(noise2((hx+nx*cs*0.5+OFX)*0.045+5,(hz+nz*cs*0.5+OFZ)*0.045-3)<=0.22)continue;
+ // the face runs from the high sample down to the low one; it looks toward the low side, tilted up by the slope
+ const hx_=ax?(d>0?-1:1):0,hz_=ax?0:(d>0?-1:1),hx=ax&&d>0?wx+cs:wx,hz=!ax&&d>0?wz+cs:wz,H=n=>hash4(wx,53,wz,n);
+ if(noise2((hx+hx_*cs*0.5+OFX)*0.045+5,(hz+hz_*cs*0.5+OFZ)*0.045-3)<=0.22)continue;
  const ci=Math.min(NC-1,i),cj=Math.min(NC-1,j);let bio=MBIO[cj*NC+ci];if(bio===255)bio=biomeAt(wx,wz,h);const E=cs*drop*0.12*VINEBIO[bio];if(!(E>0))continue;
- const nv=tier===1?Math.min(4,Math.floor(E+H(1))):(H(1)<E?1:0);
- for(let k=0;k<nv;k++){const u=(H(k*5+2)-0.5)*cs*0.9,yt=hi-0.3-H(k*5+3)*Math.min(drop*0.5,6),spc=vineAt(hx+nx*cs*0.5,yt,hz+nz*cs*0.5);if(spc<0)continue;const Sp=SPECIES[spc];
-  const len=Sp.h*(0.6+H(k*5+4)*0.5),wd=len*Sp.wr,yc=Math.max(lo+0.3,yt-len*0.5),f=clamp((hi-yc)/drop,0,1),off=f*cs+0.35,m=0.85+H(k*5+5)*0.3,t3=Sp.tile*3,big=tier>1;
-  splatA(ns++,hx+nx*off+(ax?0:u),yc,hz+nz*off+(ax?u:0),big?Math.max(wd*0.42,cs*0.22):wd*0.42,big?Math.max(len*0.45,Math.min(drop*0.3,cs*0.35)):len*0.45,
-   Math.min(255,FOLAVG[t3]*m)|0,Math.min(255,FOLAVG[t3+1]*m)|0,Math.min(255,FOLAVG[t3+2]*m)|0,clamp(0.45+FOLCOV[Sp.tile]*0.8,0,0.95)*(big?Math.min(1,0.5+E):1),false);}}
+ const nl=Math.hypot(drop,cs),nx=hx_*drop/nl,ny=cs/nl,nz=hz_*drop/nl,vl=Math.hypot(nx*ny,1-ny*ny,nz*ny),vx=-nx*ny/vl,vy=(1-ny*ny)/vl,vz=-nz*ny/vl;
+ const nv=tier===1?Math.min(4,Math.floor(E+H(1))):(H(1)<E?1:0),big=tier>1;
+ for(let k=0;k<nv;k++){const u=(H(k*5+2)-0.5)*cs*0.9,yt=hi-0.3-H(k*5+3)*Math.min(drop*0.5,6),spc=vineAt(hx+hx_*cs*0.5,yt,hz+hz_*cs*0.5);if(spc<0)continue;const Sp=SPECIES[spc];
+  let len=Sp.h*(0.6+H(k*5+4)*0.5),wd=len*Sp.wr;if(big){wd=Math.max(wd,cs*0.45);len=Math.max(len,Math.min(drop*0.5,cs*0.6));}len=Math.min(len,Math.max(0.6,(yt-lo-0.2)/vy));
+  const f=(hi-yt)/drop*cs;
+  vineRecW(ns++,hx+hx_*f+(ax?0:u)-vx*len+nx*0.4,yt-vy*len+ny*0.4,hz+hz_*f+(ax?u:0)-vz*len+nz*0.4,wd,len,Sp.tile,0.85+H(k*5+5)*0.3,H(k*5+6)<0.5,nx,ny,nz);}}
 return ns;}
 function bushCardsW(ns,tx,tz,size){for(const B of bushesIn(tx,tz,tx+size,tz+size)){const Sp=SPECIES[B.sp],hg=Sp.h*B.s;cardW(ns++,B.x,B.h-0.08,B.z,hg*Sp.wr,hg,Sp.tile,0.85+hash3(Math.floor(B.x*7),3,Math.floor(B.z*7))*0.3,B.f);}return ns;}
 function plantSpecksW(tx,tz,N,NC,A,sp){let ns=0;for(let j=0;j<N;j+=2)for(let i=0;i<N;i+=2){const mm=MTM[j*NC+i];if(!(PDENS[mm]>0))continue;
@@ -3833,14 +3928,15 @@ if(tier===0){let ns=0;
 for(const T of treesIn(tx,tz,tx+size,tz+size)){if(removed.has('t'+T.x+','+T.z))continue;const i=Math.min(N,Math.max(0,Math.round((T.x+0.5-tx)/sp))),j=Math.min(N,Math.max(0,Math.round((T.z+0.5-tz)/sp)));
 let base=-1;for(let k=NY;k>=0;k--){const g=(k*NC+j)*NC+i,v=gd[g];if(v>0){const up=k<NY?gd[g+NN]:-1;base=y0+(k+v/(v-up))*sp;break;}}if(base<SEA-0.6)continue;impW(ns++,T,base-0.35);}
 if(ns){tl.gS=makeSplatMesh();gl.bindBuffer(gl.ARRAY_BUFFER,tl.gS.vbo);gl.bufferData(gl.ARRAY_BUFFER,SPBu.subarray(0,ns*24),gl.STATIC_DRAW);tl.gS.n=ns;}}
-// far trees (past the impostor rings) and far vines, both soft gaussians drawn after the water
-{let ns=tier===0?0:treesFastW(tx,tz,size,sp,A,NC,tier);if(S.grass&&FOLAVG)ns=vineTileW(tx,tz,N,NC,A,sp,Math.max(1,tier),ns);if(ns){tl.gT2=makeSplatMesh();gl.bindBuffer(gl.ARRAY_BUFFER,tl.gT2.vbo);gl.bufferData(gl.ARRAY_BUFFER,SPBu.subarray(0,ns*24),gl.STATIC_DRAW);tl.gT2.n=ns;}}
+// far vines as dot clouds, and far trees (past the impostor rings) as soft gaussians, both drawn after the water
+if(S.grass&&vlTex){const nv=vineTileW(tx,tz,N,NC,A,sp,Math.max(1,tier),0);if(nv){tl.gVD=makeFarVineMesh();gl.bindBuffer(gl.ARRAY_BUFFER,tl.gVD.vbo);gl.bufferData(gl.ARRAY_BUFFER,SPBu.subarray(0,nv*24),gl.STATIC_DRAW);tl.gVD.n=nv;}}
+{let ns=tier===0?0:treesFastW(tx,tz,size,sp,A,NC,tier);if(ns){tl.gT2=makeSplatMesh();gl.bindBuffer(gl.ARRAY_BUFFER,tl.gT2.vbo);gl.bufferData(gl.ARRAY_BUFFER,SPBu.subarray(0,ns*24),gl.STATIC_DRAW);tl.gT2.n=ns;}}
 if(S.grass&&FOLAVG&&lo<SEA){const ns=coralSplatsW(tx,tz,N,A,sp,sp<=2?1:sp<=4?2:3);if(ns){tl.gC=makeSplatMesh();gl.bindBuffer(gl.ARRAY_BUFFER,tl.gC.vbo);gl.bufferData(gl.ARRAY_BUFFER,SPBu.subarray(0,ns*24),gl.STATIC_DRAW);tl.gC.n=ns;}}
 if(sp<=4&&S.grass&&FOLAVG){const ns=bushCardsW(sp<=2?plantSpecksW(tx,tz,N,NC,A,sp):0,tx,tz,size);if(ns){tl.gP=makeSplatMesh();gl.bindBuffer(gl.ARRAY_BUFFER,tl.gP.vbo);gl.bufferData(gl.ARRAY_BUFFER,SPBu.subarray(0,ns*24),gl.STATIC_DRAW);tl.gP.n=ns;}}
 lodMs+=performance.now()-t0;lodTiles++;return tl;}
 function lodWork(t0,budget){for(const w of want){if(performance.now()-t0>budget)return;const t=tiles.get(w.k);if(t&&!t.stale)continue;
 const nt=buildMC(w.x,w.z,w.s,w.sp);if(t)freeTile(t);tiles.set(w.k,nt);}}
-function freeTile(t){delMesh(t.gO);delMesh(t.gW);delMesh(t.gS);delMesh(t.gT2);delMesh(t.gP);delMesh(t.gC);}
+function freeTile(t){delMesh(t.gO);delMesh(t.gW);delMesh(t.gS);delMesh(t.gT2);delMesh(t.gVD);delMesh(t.gP);delMesh(t.gC);}
 function tileCovered(t){const n=t.size/16;if(n>8)return false;const c0x=Math.floor(t.x/16),c0z=Math.floor(t.z/16);for(let a=0;a<n;a++)for(let b=0;b<n;b++){const ix=c0x+a-maskOX,iz=c0z+b-maskOZ;if(ix<0||iz<0||ix>=MS||iz>=MS||!maskData[iz*MS+ix])return false;}return true;}
 function lodGroups(){const V=lodLevels(),R=V.R,G=[null];for(let L=1;L<=V.n;L++)G.push([]);
 for(const w of want){const t=tiles.get(w.k);if(!t)continue;t.used=frameNo;if(w.L>V.n)continue;const [d,dm]=tdist(t.x,t.z,t.size);if(d>R[w.L]+2)continue;if(w.L===1&&dm<R[0]-16&&tileCovered(t))continue;G[w.L].push(t);}
@@ -3935,6 +4031,9 @@ function setFadeU(u,F,Lv=0){gl.uniform2f(u.uFadeIn,F.i[0],F.i[1]);gl.uniform2f(u
 function setImpU(vp,F,fogNear,fogFar,Lv=0){const u=PI.u;gl.useProgram(PI.p);gl.uniformMatrix4fv(u.uVP,false,vp);gl.uniform3fv(u.uCam,camPos);setFadeU(u,F,Lv);gl.uniform2f(u.uMaskO,maskOX,maskOZ);gl.uniform4fv(u.uImp,IMPU);gl.uniform2f(u.uImpN,IMPV*2,impRows);
 gl.uniform3fv(u.uSunDir,L.light);gl.uniform3fv(u.uSunCol,L.sunCol);gl.uniform3fv(u.uSkyCol,L.sky);gl.uniform3fv(u.uGndCol,L.gnd);gl.uniform3fv(u.uFogCol,L.fog);gl.uniform2f(u.uFog,fogNear,fogFar);gl.uniform1f(u.uFogK,fogKv);gl.uniform3fv(u.uFogG,fogG);gl.uniform3fv(u.uFogS,L.sun);gl.uniform4fv(u.uFogP,fogP);gl.uniform1f(u.uUnder,headWater?1:0);}
 function setCardU(vp,F,fogNear,fogFar){const u=PCD.u;gl.useProgram(PCD.p);gl.uniformMatrix4fv(u.uVP,false,vp);gl.uniform1f(u.uPx,canvas.height/(2*Math.tan(S.fov*Math.PI/360)));gl.uniform3fv(u.uCam,camPos);setFadeU(u,F,0);gl.uniform2f(u.uMaskO,maskOX,maskOZ);
+gl.uniform3fv(u.uSunDir,L.light);gl.uniform3fv(u.uSunCol,L.sunCol);gl.uniform3fv(u.uSkyCol,L.sky);gl.uniform3fv(u.uGndCol,L.gnd);gl.uniform3fv(u.uFogCol,L.fog);gl.uniform2f(u.uFog,fogNear,fogFar);gl.uniform1f(u.uFogK,fogKv);gl.uniform3fv(u.uFogG,fogG);gl.uniform3fv(u.uFogS,L.sun);gl.uniform4fv(u.uFogP,fogP);gl.uniform1f(u.uUnder,headWater?1:0);}
+function setVineU(P_,vp,F,fogNear,fogFar,Lv,right,up){const u=P_.u;gl.useProgram(P_.p);gl.uniformMatrix4fv(u.uVP,false,vp);gl.uniform1f(u.uPx,canvas.height/(2*Math.tan(S.fov*Math.PI/360)));gl.uniform3fv(u.uCam,camPos);setFadeU(u,F,Lv);
+if(u.uMaskO)gl.uniform2f(u.uMaskO,maskOX,maskOZ);if(u.uRight){gl.uniform3fv(u.uRight,right);gl.uniform3fv(u.uUp,up);}
 gl.uniform3fv(u.uSunDir,L.light);gl.uniform3fv(u.uSunCol,L.sunCol);gl.uniform3fv(u.uSkyCol,L.sky);gl.uniform3fv(u.uGndCol,L.gnd);gl.uniform3fv(u.uFogCol,L.fog);gl.uniform2f(u.uFog,fogNear,fogFar);gl.uniform1f(u.uFogK,fogKv);gl.uniform3fv(u.uFogG,fogG);gl.uniform3fv(u.uFogS,L.sun);gl.uniform4fv(u.uFogP,fogP);gl.uniform1f(u.uUnder,headWater?1:0);}
 function setSplatU(vp,right,up,F,fogNear,fogFar,Lv=0){const u=PG.u;gl.useProgram(PG.p);gl.uniformMatrix4fv(u.uVP,false,vp);gl.uniform1f(u.uPx,canvas.height/(2*Math.tan(S.fov*Math.PI/360)));gl.uniform3fv(u.uCam,camPos);gl.uniform3fv(u.uRight,right);gl.uniform3fv(u.uUp,up);setFadeU(u,F,Lv);gl.uniform2f(u.uMaskO,maskOX,maskOZ);
 gl.uniform3fv(u.uSunDir,L.light);gl.uniform3fv(u.uSunCol,L.sunCol);gl.uniform3fv(u.uSkyCol,L.sky);gl.uniform3fv(u.uGndCol,L.gnd);gl.uniform3fv(u.uFogCol,L.fog);gl.uniform2f(u.uFog,fogNear,fogFar);gl.uniform1f(u.uFogK,fogKv);gl.uniform3fv(u.uFogG,fogG);gl.uniform3fv(u.uFogS,L.sun);gl.uniform4fv(u.uFogP,fogP);gl.uniform1f(u.uUnder,headWater?1:0);}
@@ -4055,6 +4154,8 @@ for(let Lv=1;Lv<=NL;Lv++){let set=false;for(const t of G[Lv])if(t.gW){if(!set){s
 if(!DBG.noFarSplat){gl.blendFuncSeparate(gl.ONE,gl.ONE_MINUS_SRC_ALPHA,gl.ONE,gl.ONE_MINUS_SRC_ALPHA);
 for(let Lv=NL;Lv>=1;Lv--){const ts=G[Lv].filter(t=>t.gT2&&t.gT2.n);if(!ts.length)continue;setSplatU(VPL,cR,cU,fadeFor(Lv),fogNear,fogFar,Lv);
 for(const t of ts){if(t.gT2&&t.gT2.n){gl.bindVertexArray(t.gT2.vao);gl.drawArraysInstanced(gl.TRIANGLE_STRIP,0,4,t.gT2.n);stats.splats+=t.gT2.n;}}}
+if(vlTex&&S.grass&&!DBG.noVD)for(let Lv=NL;Lv>=1;Lv--){const ts=G[Lv].filter(t=>t.gVD&&t.gVD.n);if(!ts.length)continue;setVineU(PVD,VPL,fadeFor(Lv),fogNear,fogFar,Lv,cR,cU);gl.uniform1i(PVD.u.uDK,VDF);
+for(const t of ts){gl.bindVertexArray(t.gVD.vao2);gl.drawArraysInstanced(gl.TRIANGLE_STRIP,0,4,t.gVD.n*VDF);stats.splats+=t.gVD.n;}}
 gl.blendFuncSeparate(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA,gl.ONE,gl.ONE_MINUS_SRC_ALPHA);}
 gl.disable(gl.BLEND);gl.depthMask(true);gl.clear(gl.DEPTH_BUFFER_BIT);}
 frustum(VP);
@@ -4102,6 +4203,12 @@ if(S.grass&&!DBG.noPS){const cd=c=>Math.hypot(c.cx*16+8-P.x,c.cz*16+8-P.z),cf=gl
 const pp=visC.filter(c=>c.gPS&&c.gPS.n&&!c.allOccl&&cd(c)+12>GRASSFADE[0]&&cd(c)-12<FOLD),pc=visC.filter(c=>c.gPC&&c.gPC.n&&!c.allOccl&&cd(c)+12>FOLD-8);
 if(pp.length){setCardU(VP,{i:GRASSFADE,o:[FOLD-8,FOLD],m:0},fogNear,fogFar);for(const c of pp){gl.bindVertexArray(c.gPS.vao);gl.drawArraysInstanced(gl.TRIANGLE_STRIP,0,4,c.gPS.n);stats.splats+=c.gPS.n;}}
 if(pc.length){setCardU(VP,{i:[FOLD-8,FOLD],o:F0.o,m:0},fogNear,fogFar);for(const c of pc){gl.bindVertexArray(c.gPC.vao);gl.drawArraysInstanced(gl.TRIANGLE_STRIP,0,4,c.gPC.n);stats.splats+=c.gPC.n;}}
+// vines past their full cards: the atlas card on the rock, then the small sprite, each handing over by the same dither
+{const vb=DBG.noVB||!vlTex?[]:visC.filter(c=>c.gV&&c.gV.n&&!c.allOccl&&cd(c)+12>FOLD-8&&cd(c)-12<Math.min(VLOD2,F0.o[1]));
+if(vb.length){const cl=r=>r[1]<F0.o[1]?r:F0.o;
+ for(let lv=0;lv<2;lv++){const Fi=lv?[VLOD1-10,VLOD1]:[FOLD-8,FOLD],Fo=cl(lv?[VLOD2-14,VLOD2]:[VLOD1-10,VLOD1]);if(Fi[0]>=Fo[1])continue;
+  setVineU(PVB,VP,{i:Fi,o:Fo,m:0},fogNear,fogFar,0);gl.uniform1i(PVB.u.uLow,lv);
+  for(const c of vb){const dc=cd(c);if(dc+12<Fi[0]||dc-12>Fo[1])continue;gl.bindVertexArray(c.gV.vao);gl.drawArraysInstanced(gl.TRIANGLE_STRIP,0,4,c.gV.n);stats.splats+=c.gV.n;}}}}
 if(cf)gl.enable(gl.CULL_FACE);}
 // ---- occlusion queries: one box per section, tested against this frame's depth, read next frame
 if(S.occ){gl.useProgram(PB.p);gl.uniformMatrix4fv(PB.u.uVP,false,VP);gl.bindVertexArray(boxVAO);gl.colorMask(false,false,false,false);gl.depthMask(false);
@@ -4125,12 +4232,12 @@ for(const c of ss)if(c.gFo&&c.gFo.n){gl.bindVertexArray(c.gFo.vao);gl.drawArrays
 gl.useProgram(PDR.p);fx(PDR.u);gl.uniform2f(PDR.u.uFadeOut,FOLD*0.55,FOLD*0.85);gl.uniform1f(PDR.u.uPx,canvas.height/(2*Math.tan(S.fov*Math.PI/360)));
 for(const c of ss)if(c.gSp&&c.gSp.n){gl.bindVertexArray(c.gSp.vao);gl.drawArraysInstanced(gl.TRIANGLE_STRIP,0,4,c.gSp.n*DPS);}
 gl.disable(gl.BLEND);gl.depthMask(true);}}
-// vines past their billboards, as soft gaussians out to the edge of full detail (after the water, so a lake behind stays behind)
-if(S.grass&&!DBG.noPS){const cd=c=>Math.hypot(c.cx*16+8-P.x,c.cz*16+8-P.z),vs=visC.filter(c=>c.gV&&c.gV.n&&!c.allOccl&&cd(c)+12>FOLD-8);
-if(vs.length){gl.enable(gl.BLEND);gl.blendFuncSeparate(gl.ONE,gl.ONE_MINUS_SRC_ALPHA,gl.ONE,gl.ONE_MINUS_SRC_ALPHA);gl.depthMask(false);setSplatU(VP,cR,cU,{i:[FOLD-8,FOLD],o:F0.o,m:0},fogNear,fogFar);
-for(const c of vs){gl.bindVertexArray(c.gV.vao);gl.drawArraysInstanced(gl.TRIANGLE_STRIP,0,4,c.gV.n);stats.splats+=c.gV.n;}gl.disable(gl.BLEND);gl.depthMask(true);}}
 if(!DBG.noFloat){gl.useProgram(PF.p);gl.uniform1f(PF.u.uUnder,headWater?1:0);}lastVao=null;const dn=new Set();if(!DBG.noFloat)for(const e of secs){const c=e.c;if(e.sq.occl||!c.flC||!c.folBuilt||!c.tCnt[e.s]||dn.has(c)||e.hd>(FOLD+2)**2)continue;dn.add(c);gl.bindVertexArray(c.gF.vao);gl.drawArrays(gl.TRIANGLES,c.flF,c.flC);}
 if(!headWater&&!DBG.noStar)drawStars();}
+// vines past their billboards, as dot clouds out to the edge of full detail (after the water, so a lake behind stays behind)
+if(S.grass&&!DBG.noPS&&!DBG.noVD&&vlTex){const cd=c=>Math.hypot(c.cx*16+8-P.x,c.cz*16+8-P.z),vs=visC.filter(c=>c.gV&&c.gV.n&&!c.allOccl&&cd(c)+12>VLOD2-14);
+if(vs.length){const cf=gl.isEnabled(gl.CULL_FACE);gl.disable(gl.CULL_FACE);gl.enable(gl.BLEND);gl.blendFuncSeparate(gl.ONE,gl.ONE_MINUS_SRC_ALPHA,gl.ONE,gl.ONE_MINUS_SRC_ALPHA);gl.depthMask(false);setVineU(PVD,VP,{i:[VLOD2-14,VLOD2],o:F0.o,m:0},fogNear,fogFar,0,cR,cU);gl.uniform1i(PVD.u.uDK,VDK);
+for(const c of vs){gl.bindVertexArray(c.gV.vao2);gl.drawArraysInstanced(gl.TRIANGLE_STRIP,0,4,c.gV.n*VDK);stats.splats+=c.gV.n;}gl.disable(gl.BLEND);gl.depthMask(true);if(cf)gl.enable(gl.CULL_FACE);}}
 gl.enable(gl.BLEND);gl.depthMask(false);
 if(headWater&&S.post!==0){gl.useProgram(PMP.p);gl.blendFunc(gl.SRC_ALPHA,gl.ONE);const u=PMP.u,dk=Math.exp(-Math.max(0,SEA-camY)*0.04);gl.uniformMatrix4fv(u.uVP,false,VP);gl.uniform3fv(u.uCam,camPos);gl.uniform1f(u.uTime,time);gl.uniform1f(u.uPx,H/(2*Math.tan(fov/2)));gl.uniform3fv(u.uLs,LSW);
 gl.uniform3f(u.uCol,(L.sunCol[0]*0.35+L.sky[0]*0.5)*dk+0.02,(L.sunCol[1]*0.45+L.sky[1]*0.6)*dk+0.04,(L.sunCol[2]*0.45+L.sky[2]*0.7)*dk+0.05);gl.bindVertexArray(emptyVAO);gl.drawArrays(gl.POINTS,0,isTouch?1400:2800);}
