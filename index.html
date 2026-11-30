@@ -607,7 +607,7 @@ if(yE){den.fill(127,0,yE*256);mat.fill(M_STONE,0,yE*256);}
 const CKW=new Float32Array(256).fill(-1e9);let anyCk=false;
 for(let z=0;z<16;z++)for(let x=0;x<16;x++){
 const wx=ox+x,wz=oz+z,hi=(z+1)*18+x+1,h=HH[hi],mm=MMK[hi],slope=Math.max(Math.abs(HH[hi+1]-HH[hi-1]),Math.abs(HH[hi+18]-HH[hi-18]))*0.5,rt=RTK[hi],CR=rt>0?roofCols(wx,wz,rt,slope):null,C=colSetup(wx,wz,h,slope);
-if(creekAt(wx,wz)&&CKI.d<CKI.hw+0.6){C.top=CKI.pond?M_MUD:M_GRAVEL;C.sub=M_GRAVEL;C.subD=1.6;if(CKI.d<CKI.hw+0.15&&h<CKI.lev-0.02){CKW[(z<<4)+x]=CKI.lev;anyCk=true;}}   // a creek's bed: gravel (mud in a pond), and its water
+if(creekAt(wx,wz)&&!CKI.fall&&CKI.d<CKI.hw+0.6){C.top=CKI.pond?M_MUD:M_GRAVEL;C.sub=M_GRAVEL;C.subD=1.6;if(CKI.d<CKI.hw+0.15&&h<CKI.lev-0.02){CKW[(z<<4)+x]=CKI.lev;anyCk=true;}}   // a creek's bed: gravel (mud in a pond), and its water
 for(let y=yE;y<=yTop;y++){const d=denAt(LATC,x,y,z,h,mm,C,false),i=(y*CS+z)*CS+x;den[i]=Math.max(-127,Math.min(127,Math.round(d*DSCALE)));if(d>-1.5)mat[i]=CR&&y>C.rb+0.5?matAt(wx,y,wz,rt,CR):matAt(wx,y,wz,h,C);}}
 const gh=new Float32Array(256),wl=new Uint8Array(256),roof=new Uint8Array(256);let hasR=false,anyRoof=false;for(let z=0;z<16;z++)for(let x=0;x<16;x++){gh[(z<<4)+x]=HH[(z+1)*18+x+1];if(RTK[(z+1)*18+x+1]>0){roof[(z<<4)+x]=1;anyRoof=true;}const v=WLK[(z+1)*18+x+1]-SEA;wl[(z<<4)+x]=v;if(v>0)hasR=true;}
 const c={cx,cz,den,mat,gh,wl,hasR,roof:anyRoof?roof:null,cw:anyCk?CKW:null,deepY:yE,top:new Int16Array(256),surf:new Float32Array(256),maxY:0,meshed:false,dirty:false,gO:null,gT:null,gF:null,gS:null,lights:[],props:[],grass:null,
@@ -720,7 +720,7 @@ for(let k=0;k<3;k++){const e=S_.E[k],v=(dx*e[0]+dy*e[1]+dz*e[2])/(S_.ax[k]+1);q+
 // that would run into a giant crag is dropped. Its water falls all the way along (never above the ground) and ends at
 // the level of the water it joins; its channel widens from about 1.5 m at the spring to 4.5 m and is shallow, 0.3-0.6 m.
 // Everything is cached per cell and indexed on a 16 m grid, so chunks and rocks can ask about any point cheaply.
-const CKC=56,CKL=360,CKSTEP=3,CREEKC=new Map(),CKIDX=new Map(),CKI={lev:-1e9,hw:0,d:1e9,fx:1,fz:0,dep:0,pond:false,sl:0,c:null};let ckGen=-1;
+const CKC=56,CKL=360,CKSTEP=3,CREEKC=new Map(),CKIDX=new Map(),CKI={lev:-1e9,hw:0,d:1e9,fx:1,fz:0,dep:0,pond:false,pool:false,fall:false,sl:0,c:null};let ckGen=-1;
 function rawH(x,z){climCompute(x,z);CLLX=NaN;return CL.h;}   // (overwrites CL: only used while tracing, before a column is looked at)
 function traceCreek(gx,gz){if(hash3(gx,1201,gz)>0.62)return null;
 let sx=0,sz=0,sh=-1e9;for(let i=0;i<5;i++){const x=gx*CKC+6+hash4(gx,gz,i,1201)*(CKC-12),z=gz*CKC+6+hash4(gx,gz,i,1202)*(CKC-12),h=rawH(x,z);if(h>sh){sh=h;sx=x;sz=z;}}
@@ -743,37 +743,53 @@ for(let s=0;s<nS;s++){const e=1.5,hx=rawH(x+e,z)-h,hz=rawH(x,z+e)-h,gl=Math.hypo
  rawH(x,z);if(h<SEA+0.15){end='sea';endL=SEA;break;}
  if(CL.riv>0.22||(CL.wl>SEA&&h<CL.wl+0.3)||CL.tq>0.02){end='river';endL=CL.wl;break;}
  for(const g of giantsIn(x,z,x,z))if(Math.hypot(g.x-x,g.z-z)<g.R*1.15+1.5)return null;}
-const n=H_.length;if(n<8)return null;
-// water levels: down all the way, at least a little under the ground, ending at the water it joins
-const W=new Float32Array(n);W[0]=H_[0]-0.35;for(let i=1;i<n;i++)W[i]=Math.min(W[i-1]-0.004*CKSTEP,H_[i]-0.35);
+if(H_.length<8)return null;
+// waterfalls: where the ground drops away steeply between two steps (more than 1.3 m per metre, 1.6 m in all) the creek
+// goes over the edge. The lip goes at the edge itself (the first point on the way where the ground has fallen 0.6 m),
+// with the creek running level up to it; from there to the foot of the drop the stretch is a fall (a curtain of water,
+// not a sheet), and where it lands it churns a plunge pool.
+const P2=[],H2=[],FL=[];{const m=H_.length;let prevF=false;for(let i=0;i<m;i++){P2.push(P_[i*2],P_[i*2+1]);H2.push(H_[i]);if(i+1>=m)break;
+ const ax=P_[i*2],az=P_[i*2+1],bx=P_[i*2+2],bz=P_[i*2+3],dl=Math.hypot(bx-ax,bz-az)||1,dr=H_[i]-H_[i+1];
+ if(dr/dl>1.3&&dr>1.6){if(!prevF){let tl=0;for(let q=1;q<=8;q++){const t=q/8;if(rawH(ax+(bx-ax)*t,az+(bz-az)*t)<H_[i]-0.6){tl=(q-1)/8;break;}}
+   if(tl>0.12){P2.push(ax+(bx-ax)*tl,az+(bz-az)*tl);H2.push(H_[i]);FL.push(0);}}FL.push(1);prevF=true;}
+ else{FL.push(0);prevF=false;}}}
+const n=H2.length;
+// water levels: down all the way, at least a little under the ground, ending at the water it joins (level up to a lip)
+const W=new Float32Array(n);W[0]=H2[0]-0.35;for(let i=1;i<n;i++)W[i]=FL[i]===1&&FL[i-1]!==1?W[i-1]:Math.min(W[i-1]-0.004*CKSTEP,H2[i]-0.35);
 if(end!=='pond'){for(let i=0;i<n;i++)W[i]=Math.max(W[i],endL);W[n-1]=endL;}
-const N=new Float32Array(n*4);for(let i=0;i<n;i++){N[i*4]=P_[i*2];N[i*4+1]=P_[i*2+1];N[i*4+2]=W[i];N[i*4+3]=0.75+Math.min(1.5,i*CKSTEP/200);}
+const N=new Float32Array(n*4);for(let i=0;i<n;i++){N[i*4]=P2[i*2];N[i*4+1]=P2[i*2+1];N[i*4+2]=W[i];N[i*4+3]=0.75+Math.min(1.5,i*CKSTEP/200);}
 let pond=null;if(end==='pond'){const r=2.6+hash3(gx,1207,gz)*3.2;let L=W[n-1];for(let k=0;k<10;k++){const an=k*0.628,rh=rawH(x+Math.cos(an)*(r+1.2),z+Math.sin(an)*(r+1.2));if(rh-0.2<L)L=rh-0.2;}
  if(L<SEA+0.3)return null;pond={x,z,r,L};for(let i=0;i<n;i++)N[i*4+2]=Math.max(N[i*4+2],L);}
-return {id:gx+'_'+gz,hs:gx*7919+gz*104729,n,N,end,pond,rocks:null};}
+// each fall: its lip (across the creek), the levels it falls between, and its plunge pool where the next stretch begins
+const falls=[];for(let i=0;i+1<n;i++){if(FL[i]!==1||(i>0&&FL[i-1]===1))continue;let e=i+1;while(e<n-1&&FL[e]===1)e++;
+ const x0=N[i*4],z0=N[i*4+1],ux=N[i*4+4]-x0,uz=N[i*4+5]-z0,l=Math.hypot(ux,uz)||1,top=N[i*4+2],foot=N[e*4+2];if(top-foot<1.2)continue;
+ const last=e===n-1&&end!=='pond';falls.push({x:x0,z:z0,fx:ux/l,fz:uz/l,hw:N[i*4+3],top,foot,px:N[e*4],pz:N[e*4+1],pr:N[e*4+3]+1.1,pool:!last});}
+return {id:gx+'_'+gz,hs:gx*7919+gz*104729,n,N,FL:Uint8Array.from(FL),falls,end,pond,rocks:null};}
 function indexCreek(cr){const add=(x0,z0,x1,z1,e)=>{for(let gz=Math.floor(z0/16);gz<=Math.floor(z1/16);gz++)for(let gx=Math.floor(x0/16);gx<=Math.floor(x1/16);gx++){const k=gx*100003+gz;let a=CKIDX.get(k);if(!a){a=[];CKIDX.set(k,a);}a.push(e);}};
 const N=cr.N;for(let i=0;i+1<cr.n;i++){const m=N[i*4+7]+6;add(Math.min(N[i*4],N[i*4+4])-m,Math.min(N[i*4+1],N[i*4+5])-m,Math.max(N[i*4],N[i*4+4])+m,Math.max(N[i*4+1],N[i*4+5])+m,[cr,i]);}
-if(cr.pond){const P2=cr.pond,m=P2.r+4;add(P2.x-m,P2.z-m,P2.x+m,P2.z+m,[cr,-1]);}}
+if(cr.pond){const P2=cr.pond,m=P2.r+4;add(P2.x-m,P2.z-m,P2.x+m,P2.z+m,[cr,-1]);}
+cr.falls.forEach((F,k)=>{const m=Math.max(F.pr+4,F.hw+3);add(Math.min(F.x,F.px)-m,Math.min(F.z,F.pz)-m,Math.max(F.x,F.px)+m,Math.max(F.z,F.pz)+m,[cr,-2-k]);});}
 function creekCell(gx,gz){const key=gx*100003+gz;let cr=CREEKC.get(key);if(cr!==undefined)return cr;cr=traceCreek(gx,gz);CLLX=NaN;CREEKC.set(key,cr);if(cr)indexCreek(cr);return cr;}
 // trace every creek that could reach this box (before anything there is generated)
 function creekPrep(x0,z0,x1,z1){if(ckGen!==CLGEN||CREEKC.size>30000){CREEKC.clear();CKIDX.clear();ckGen=CLGEN;}
 for(let gz=Math.floor((z0-CKL)/CKC);gz<=Math.floor((z1+CKL)/CKC);gz++)for(let gx=Math.floor((x0-CKL)/CKC);gx<=Math.floor((x1+CKL)/CKC);gx++)creekCell(gx,gz);}
 // the creek (or pond) nearest a point, into CKI: distance to its centre line, half-width, water level, flow and slope there
 function creekAt(x,z){const a=CKIDX.get(Math.floor(x/16)*100003+Math.floor(z/16));if(!a)return false;let best=1e9,ok=false;
-for(const [cr,i] of a){if(i<0){const P2=cr.pond,d=Math.hypot(x-P2.x,z-P2.z),q=d-P2.r;if(q<best&&d<P2.r+4){best=q;ok=true;CKI.d=d;CKI.hw=P2.r;CKI.lev=P2.L;CKI.fx=1;CKI.fz=0;CKI.dep=1.1;CKI.pond=true;CKI.sl=0;CKI.c=cr;}continue;}
+for(const [cr,i] of a){if(i<-1){const F=cr.falls[-2-i];if(!F.pool)continue;const d=Math.hypot(x-F.px,z-F.pz),q=d-F.pr;if(q<best&&d<F.pr+4){best=q;ok=true;CKI.d=d;CKI.hw=F.pr;CKI.lev=F.foot;CKI.fx=F.fx;CKI.fz=F.fz;CKI.dep=0.9;CKI.pond=false;CKI.pool=true;CKI.fall=false;CKI.sl=0;CKI.c=cr;}continue;}
+ if(i<0){const P2=cr.pond,d=Math.hypot(x-P2.x,z-P2.z),q=d-P2.r;if(q<best&&d<P2.r+4){best=q;ok=true;CKI.d=d;CKI.hw=P2.r;CKI.lev=P2.L;CKI.fx=1;CKI.fz=0;CKI.dep=1.1;CKI.pond=true;CKI.pool=false;CKI.fall=false;CKI.sl=0;CKI.c=cr;}continue;}
  const N=cr.N,ax=N[i*4],az=N[i*4+1],bx=N[i*4+4],bz=N[i*4+5],ux=bx-ax,uz=bz-az,l2=ux*ux+uz*uz||1;let t=((x-ax)*ux+(z-az)*uz)/l2;t=t<0?0:t>1?1:t;
- const px=ax+ux*t,pz=az+uz*t,d=Math.hypot(x-px,z-pz),hw=N[i*4+3]+(N[i*4+7]-N[i*4+3])*t,q=d-hw;if(q>=best||d>hw+5.8)continue;best=q;ok=true;const l=Math.sqrt(l2);
- CKI.d=d;CKI.hw=hw;CKI.lev=N[i*4+2]+(N[i*4+6]-N[i*4+2])*t;CKI.fx=ux/l;CKI.fz=uz/l;CKI.dep=0.3+0.25*(hw-0.75)/1.5;CKI.pond=false;CKI.sl=(N[i*4+2]-N[i*4+6])/l;CKI.c=cr;}
+ const px=ax+ux*t,pz=az+uz*t,d=Math.hypot(x-px,z-pz),hw=N[i*4+3]+(N[i*4+7]-N[i*4+3])*t,fl=cr.FL[i]===1,q=d-hw+(fl?0.05:0);if(q>=best||d>hw+5.8)continue;best=q;ok=true;const l=Math.sqrt(l2);
+ CKI.d=d;CKI.hw=hw;CKI.lev=N[i*4+2]+(N[i*4+6]-N[i*4+2])*t;CKI.fx=ux/l;CKI.fz=uz/l;CKI.dep=0.3+0.25*(hw-0.75)/1.5;CKI.pond=false;CKI.pool=false;CKI.fall=fl;CKI.sl=(N[i*4+2]-N[i*4+6])/l;CKI.c=cr;}
 return ok;}
 // the ground with the creek's channel (or pond bowl) cut into it: a shallow rounded bed, then a bank sloping up
-function creekCarve(x,z,h){if(!creekAt(x,z))return h;const d=CKI.d,hw=CKI.hw,L=CKI.lev;
+function creekCarve(x,z,h){if(!creekAt(x,z)||CKI.fall)return h;const d=CKI.d,hw=CKI.hw,L=CKI.lev;
 const e=d-hw-1.5,t=d<hw?L-CKI.dep*(1-(d/hw)*(d/hw))-0.04:L+0.12+(d-hw)*0.6+(e>0?e*e*0.55:0);return t<h?t:h;}   // (the bank steepens away from the water, so a deeper cut meets the ground without a wall)
 // creek water over a column: its level, or -1e9
-function creekWater(x,z,g){if(!creekAt(x,z)||CKI.d>CKI.hw+0.15)return -1e9;return g<CKI.lev-0.02?CKI.lev:-1e9;}
+function creekWater(x,z,g){if(!creekAt(x,z)||CKI.fall||CKI.d>CKI.hw+0.15)return -1e9;return g<CKI.lev-0.02?CKI.lev:-1e9;}
 // rocks in and along a creek: a few boulders standing in the stream (the water breaks white round them) and more on the banks
 function creekRocks(cr){if(cr.rocks)return cr.rocks;const out=[],N=cr.N;
 for(let i=2;i+2<cr.n;i++){const x0=N[i*4],z0=N[i*4+1],hw=N[i*4+3],ux=N[i*4+4]-x0,uz=N[i*4+5]-z0,l=Math.hypot(ux,uz)||1,fx=ux/l,fz=uz/l,H=k=>hash4(cr.hs,i,k,1301);
- if(hw>0.9&&H(1)<0.2){const off=(H(2)-0.5)*hw*1.0,x=x0-fz*off,z=z0+fx*off,R=0.4+H(3)*0.36;out.push({id:'c'+cr.id+','+i+',w',x,z,R,seed:H(4),inW:true,fx,fz,lev:N[i*4+2]});}
+ if(hw>0.9&&H(1)<0.2&&!cr.FL[i]&&!cr.FL[i-1]){const off=(H(2)-0.5)*hw*1.0,x=x0-fz*off,z=z0+fx*off,R=0.4+H(3)*0.36;out.push({id:'c'+cr.id+','+i+',w',x,z,R,seed:H(4),inW:true,fx,fz,lev:N[i*4+2]});}
  if(H(5)<0.3){const side=H(6)<0.5?-1:1,off=side*(hw+0.7+H(7)*2.0),x=x0-fz*off,z=z0+fx*off,R=0.3+Math.pow(H(8),1.4)*0.9;out.push({id:'c'+cr.id+','+i+',b',x,z,R,seed:H(9),inW:false,fx,fz,lev:N[i*4+2]});}}
 if(cr.pond){const P2=cr.pond;for(let k=0;k<5;k++){const H=q=>hash4(cr.hs,k,q,1311);if(H(1)>0.55)continue;const an=H(2)*6.2832,dd=P2.r+0.4+H(3)*1.6;out.push({id:'c'+cr.id+',p'+k,x:P2.x+Math.cos(an)*dd,z:P2.z+Math.sin(an)*dd,R:0.3+H(4)*0.7,seed:H(5),inW:false,fx:1,fz:0,lev:P2.L});}}
 return cr.rocks=out;}
@@ -1263,6 +1279,12 @@ for(const t of [0.3,0.8,1.3]){const lv=LV(Math.round(mx+nx*t),Math.round(mz+nz*t
 if(low>1e8){const cx=Math.round(mx),cz=Math.round(mz);for(let j=-1;j<=1;j++)for(let i=-1;i<=1;i++){const lv=LV(cx+i,cz+j);if(lv<=w-0.6&&lv<low)low=lv;}}
 SG[k+8]=low>1e8?w-0.6:low;if(SG[k+8]-1<lo)lo=Math.floor(SG[k+8]-1);}
 to=drawFallsC(to,SG);}
+// creek falls whose lip lies in this chunk: a curtain across the creek from the lip down to the pool, and mist where it lands
+{const SGc=[],seen=new Set();for(let gz=oz>>4;gz<=(oz+15)>>4;gz++)for(let gx=ox>>4;gx<=(ox+15)>>4;gx++){const a=CKIDX.get(gx*100003+gz);if(!a)continue;
+for(const [cr] of a){if(seen.has(cr))continue;seen.add(cr);for(const F of cr.falls){if(F.x<ox||F.x>=ox+16||F.z<oz||F.z>=oz+16)continue;const px=-F.fz,pz=F.fx,np=Math.max(2,Math.round(F.hw*2/0.5));
+ for(let q=0;q<np;q++){const s0=-F.hw+2*F.hw*q/np,s1=-F.hw+2*F.hw*(q+1)/np;SGc.push(F.x+px*s0,F.z+pz*s0,F.x+px*s1,F.z+pz*s1,F.top+FALL_BR-0.02,F.fx,F.fz,1,F.foot);}
+ for(let s_=-F.hw+0.5;s_<F.hw;s_+=1)falls.push(F.x+px*s_,F.top,F.z+pz*s_,F.fx,F.fz,F.foot);if(F.top+1>hiW)hiW=Math.ceil(F.top+1);if(F.foot-1<lo)lo=Math.floor(F.foot-1);}}}
+if(SGc.length)to=drawFallsC(to,SGc);}
 // mist and spray puffs at the foot of each fall, animated wholly in their shader: two small rising spray puffs per metre of
 // curtain and a broad lingering mist every other metre (r seed, gb outward direction, a big/small; rx size, ry drop)
 {let nm=0;for(let k=0;k<falls.length;k+=6){const H=falls[k+1]-falls[k+5];if(H<1.2)continue;const dx=falls[k+3],dz=falls[k+4],o=0.42*Math.sqrt(H)+0.35,x=falls[k]+dx*o,z=falls[k+2]+dz*o,y=falls[k+5]+0.35,h=n=>hash4(Math.round(x*2),Math.round(z*2),n,57);
@@ -1277,8 +1299,8 @@ if(c.cw){const RW_=[];for(const r of (c.rockNear||[]))if(r.ck&&r.inW&&r.shape&&!
 const tr=Math.round(clamp(0.5+climAt(ox+8,oz+8).t*1.35,0,1)*255),D=[0,0],D1=[0,0],D2=[0,0];
 for(let lz=0;lz<16;lz++)for(let lx=0;lx<16;lx++){const k=(lz<<4)+lx,L0=c.cw[k];if(L0<-1e8)continue;const g=G_[k],X=ox+lx,Z=oz+lz;
 if(g<SEA-0.05||(c.wl[k]>0&&g<SEA+c.wl[k]))continue;   // the sea or a river covers it already
-const cl=(x,z)=>creekAt(x,z)?CKI.lev:L0,l00=cl(X-0.5,Z-0.5),l10=cl(X+0.5,Z-0.5),l01=cl(X-0.5,Z+0.5),l11=cl(X+0.5,Z+0.5);
-creekAt(X,Z);const fx=CKI.fx,fz=CKI.fz,ang=angB(fx,fz),spd=CKI.pond?0.15:0.7+Math.min(2.5,CKI.sl*25),rapid=CKI.pond?0:clamp((CKI.sl-0.05)*7,0,0.65),dv=clamp((L0-g)/10,0,1)*255|0;
+const cl=(x,z)=>creekAt(x,z)&&!CKI.fall?CKI.lev:L0,l00=cl(X-0.5,Z-0.5),l10=cl(X+0.5,Z-0.5),l01=cl(X-0.5,Z+0.5),l11=cl(X+0.5,Z+0.5);
+creekAt(X,Z);const fx=CKI.fx,fz=CKI.fz,ang=angB(fx,fz),spd=CKI.pond?0.15:0.7+Math.min(2.5,CKI.sl*25),rapid=CKI.pond?0:CKI.pool?clamp(1.05-CKI.d/CKI.hw*0.7,0.3,1):clamp((CKI.sl-0.05)*7,0,0.65),dv=clamp((L0-g)/10,0,1)*255|0;
 const near=RW_.filter(q=>Math.abs(q[0]-X)<q[2]+3.4&&Math.abs(q[1]-Z)<q[2]+3.4),NS=near.length?3:1;
 const dist=(x,z,out)=>{let h=0,f=0;for(const q of near){const rx=x-q[0],rz=z-q[1],a=rx*q[3]+rz*q[4],b=-rx*q[4]+rz*q[3],R=q[2],aa=a>0?a:0;
  const bow=Math.exp(-((a+R*0.95)**2)/(0.3*R*R)-b*b/(0.7*R*R)),lee=Math.exp(-((a-R*1.2)**2)/(0.45*R*R)-b*b/(0.5*R*R)),ridge=a>0?Math.exp(-((Math.abs(b)-R*0.8-aa*0.32)**2)/0.05)*Math.exp(-aa/(R*3.5)):0;
