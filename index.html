@@ -2184,7 +2184,7 @@ gl.bindRenderbuffer(gl.RENDERBUFFER,rd);gl.renderbufferStorage(gl.RENDERBUFFER,g
 const mT=makeMesh(),mF=makeFolMesh(),Vm=new Float32Array(16),Pm=new Float32Array(16),VPb=new Float32Array(16),OFF=100,cam=new Float32Array(3);
 // neutral light (sky = ground = white, no sun, no fog): what lands in the atlas is albedo times leaf occlusion
 const setU=(u,fol)=>{gl.uniformMatrix4fv(u.uVP,false,VPb);gl.uniformMatrix4fv(u.uLVP,false,VPb);gl.uniform3fv(u.uCam,cam);gl.uniform3f(u.uSunDir,0,1,0);gl.uniform3f(u.uSunCol,0,0,0);gl.uniform3f(u.uSkyCol,1,1,1);gl.uniform3f(u.uGndCol,1,1,1);
-gl.uniform3f(u.uFogCol,0,0,0);gl.uniform2f(u.uFog,1e6,2e6);gl.uniform1f(u.uFogK,0);gl.uniform1i(u.uShadowOn,0);gl.uniform1f(u.uUnder,0);gl.uniform1i(u.uNL,0);gl.uniform1f(u.uTime,0);
+gl.uniform3f(u.uFogCol,0,0,0);gl.uniform2f(u.uFog,1e6,2e6);gl.uniform1f(u.uFogK,0);gl.uniform1i(u.uShadowOn,0);gl.uniform1f(u.uUnder,0);gl.uniform1i(u.uNL,0);gl.uniform1f(u.uTime,0);gl.uniform1f(u.uLift,0);
 if(fol){gl.uniform2f(u.uFadeLeaf,1e6,2e6);gl.uniform2f(u.uFadeGrass,1e6,2e6);gl.uniform2f(u.uFadeOut,1e6,2e6);}else{gl.uniform3f(u.uTint,1,1,1);gl.uniform1i(u.uObj,0);}};
 gl.enable(gl.DEPTH_TEST);gl.depthFunc(gl.LEQUAL);gl.depthMask(true);gl.disable(gl.BLEND);gl.disable(gl.CULL_FACE);
 for(let k=0;k<n;k++){const Sp=TREESP[k],th=Sp.th0+(Sp.thv>>1),R=Sp.R0+Sp.Rv*0.5,T={x:0,z:0,y0:0,sp:Sp.arch,k,th,R,r:0.37,r2:0.61};Sp.impTh=th;Sp.impR=R;
@@ -2367,6 +2367,11 @@ const SHADOWFN=`float shadowF(vec4 L){vec3 p=L.xyz*0.5+0.5;if(p.x<0.0||p.x>1.0||
 s+=texture(uShadow,vec3(p.xy+vec2(-0.6,-0.6)*uTexel,p.z-b));s+=texture(uShadow,vec3(p.xy+vec2(0.6,-0.6)*uTexel,p.z-b));
 s+=texture(uShadow,vec3(p.xy+vec2(-0.6,0.6)*uTexel,p.z-b));s+=texture(uShadow,vec3(p.xy+vec2(0.6,0.6)*uTexel,p.z-b));
 vec2 e=min(p.xy,1.0-p.xy);return mix(1.0,s*0.25,clamp(min(e.x,e.y)*14.0,0.0,1.0));}`;
+const LIFTFN=`uniform float uLift;
+// shadow brightness: a gamma lift on the light reaching a surface, only where neither the sky nor a lamp reaches it
+// (caves, tunnels, deep overhangs) and only while that light is dim; anything the sun, sky or a lamp lights is left as is
+vec3 liftDark(vec3 lit,float sk,vec3 lamp){if(uLift<=0.0)return lit;float ex=max(smoothstep(0.04,0.4,sk),smoothstep(0.0,0.08,dot(lamp,vec3(0.3,0.59,0.11))));
+float k=(1.0-ex)*(1.0-smoothstep(0.02,0.25,dot(lit,vec3(0.3,0.59,0.11))));return k>0.0?mix(lit,pow(max(lit,vec3(1e-4)),vec3(1.0-uLift)),k):lit;}`;
 const LIGHTSFN=`vec3 pointLights(vec3 W,vec3 n,float wrapK){vec3 lt=vec3(0.0);for(int i=0;i<12;i++){if(i>=uNL)break;vec3 d=uLights[i].xyz-W;float d2=dot(d,d);float att=uLights[i].w*max(0.0,1.0-d2/120.0)/(1.0+d2*0.22);float w=mix(max(dot(n,d*inversesqrt(d2+0.0001)),0.0)*0.75+0.25,1.0,wrapK);lt+=uLCol[i]*att*w;}return lt;}`;
 // fog with sun-tinted in-scattering and a thin layer of haze hugging the water and lowlands
 // colour of the air itself looking along v: the horizon sky, greyed by haze (dust and droplets scatter every colour alike),
@@ -2409,6 +2414,7 @@ ${MASKFN}
 out vec4 o;
 ${SHADOWFN}
 ${LIGHTSFN}
+${LIFTFN}
 ${BAYER}
 ${FOGFN}
 ${H21}
@@ -2466,7 +2472,7 @@ float wet=0.0;if(md==${M_SAND}||md==${M_DIRT}||md==${M_MUD}||md==${M_GRAVEL}||md
 float ndl=max(dot(n,uSunDir),0.0);float shd=(uShadowOn==1&&ndl>0.0)?shadowF(vL):1.0;
 float sk=vSky;vec3 amb=mix(uGndCol,uSkyCol,n.y*0.5+0.5);
 vec3 lit=amb*vAO*dAO*((0.15+0.85*sk)*sk+0.06*(1.0-sk))+uSunCol*ndl*shd*smoothstep(0.08,0.55,sk)*mix(0.7,1.0,vAO)*mix(1.0,dAO,0.45)+vec3(0.0245,0.028,0.035)*vAO*dAO;   // (some of the sky's light bounces even into caves and tunnels)
-if(vW.y<${SEA}.0)lit*=mix(vec3(1.0),exp(-(${SEA}.0-vW.y)*vec3(0.07,0.035,0.025)),0.85);lit+=pointLights(vW,n,0.0)*vAO;
+if(vW.y<${SEA}.0)lit*=mix(vec3(1.0),exp(-(${SEA}.0-vW.y)*vec3(0.07,0.035,0.025)),0.85);{vec3 plc=pointLights(vW,n,0.0)*vAO;lit+=plc;lit=liftDark(lit,sk,plc);}
 vec3 col=alb*lit*(1.0-metal*0.45);
 // specular: Blinn-Phong, tinted by the albedo for metals (gold, hematite, iron)
 // specular: Blinn-Phong scaled to keep its energy as it tightens (so polished stone and ice flash and matt soil only
@@ -2500,7 +2506,7 @@ precision highp float;
 in vec3 vW;centroid in float vD;in float vM;in float vT;in float vK;in vec2 vFd;in float vFo;in float vH;in vec3 vN0;in vec4 vL;in float vCov;
 uniform highp sampler2DShadow uShadow;uniform int uShadowOn;uniform float uTexel;
 uniform vec3 uCam,uSunDir,uSunCol,uSkyCol,uGndCol,uFogCol,uZen,uHor,uGlow,uTint;uniform vec2 uFog,uFadeIn,uFadeOut,uRes,uNF;uniform int uInMask,uHasScene;
-uniform float uTime,uUnder,uNight,uSunset;uniform sampler2D uScene,uDepth;uniform mat4 uVP;uniform int uWQ;
+uniform float uTime,uUnder,uNight,uSunset,uLift;uniform sampler2D uScene,uDepth;uniform mat4 uVP;uniform int uWQ;
 ${MASKFN}
 ${BAYER}
 ${FOGFN}
@@ -2624,6 +2630,8 @@ if(uHasScene==1){vec4 cr=uVP*vec4(vW+Rd*7.0,1.0);if(cr.w>0.0){vec2 ur=cr.xy/cr.w
 vec3 Fc;{vec3 T3[3]=vec3[3](Tr,Tg,Tb);for(int k=0;k<3;k++){vec3 T=T3[k];Fc[k]=dot(T,T)<0.5?1.0:0.02+0.98*pow(1.0-max(dot(T,nu),0.0),5.0);}}
 col=mix(trans,refl,Fc)*(0.9+0.22*fn);
 col=mix(col,(uSkyCol*0.9+uSunCol*0.7)*0.8,foam*0.45*fade);a=1.0;}
+// shadow brightness: water under a roof (a cave pool or a river tunnel) gets the same lift as the rock round it
+if(uLift>0.0&&!below&&vCov>0.0){float k=vCov*(1.0-smoothstep(0.02,0.25,dot(col,vec3(0.3,0.59,0.11))));col=mix(col,pow(max(col,vec3(1e-4)),vec3(1.0-uLift)),k);}
 o=vec4(fogApply(col*uTint,vW),a);}`;
 const ATNFN=`uniform sampler2D uAtN;
 // the atlas detail at this pixel: a normal facing the viewer (billboards are two-sided), bent by the normal map in the
@@ -2647,6 +2655,7 @@ uniform vec4 uLights[12];uniform vec3 uLCol[12];uniform int uNL;
 out vec4 o;
 ${SHADOWFN}
 ${LIGHTSFN}
+${LIFTFN}
 ${BAYER}
 ${FOGFN}
 ${ATNFN}
@@ -2656,7 +2665,7 @@ float sl=clamp(uSunDir.y*1.6,0.0,1.0);float shd=uShadowOn==1?shadowF(vL):1.0;flo
 vec3 amb=mix(uGndCol,uSkyCol,0.78);vec3 V=normalize(vW-uCam);float tr=pow(max(dot(V,uSunDir),0.0),5.0)*0.9;
 // normal and occlusion maps: the sun wraps round each sprite's bulge, and its crevices take less of the sky
 vec4 dn=atDetail(vW,vUV,uCam,1.15);float dif=clamp(dot(dn.xyz,uSunDir)*0.5+0.5,0.0,1.0),dao=mix(1.0,dn.w,0.55);
-vec3 lit=amb*vAO*dao*((0.15+0.85*sk)*sk+0.06*(1.0-sk))+uSunCol*((0.45+0.55*sl)*vAO*mix(0.68,1.22,dif)*mix(1.0,dao,0.5)+tr)*shd*smoothstep(0.08,0.55,sk)+vec3(0.021,0.0245,0.0315)*vAO*dao+pointLights(vW,dn.xyz,0.6)*vAO;
+vec3 lit=amb*vAO*dao*((0.15+0.85*sk)*sk+0.06*(1.0-sk))+uSunCol*((0.45+0.55*sl)*vAO*mix(0.68,1.22,dif)*mix(1.0,dao,0.5)+tr)*shd*smoothstep(0.08,0.55,sk)+vec3(0.021,0.0245,0.0315)*vAO*dao;{vec3 plc=pointLights(vW,dn.xyz,0.6)*vAO;lit+=plc;lit=liftDark(lit,sk,plc);}
 o=vec4(fogApply(tx.rgb*vC*lit,vW),1.0);}`;
 const SVS=`#version 300 es
 layout(location=0) in vec3 aP;uniform mat4 uLVP;void main(){gl_Position=uLVP*vec4(aP,1.0);}`;
@@ -2969,7 +2978,7 @@ void main(){float v;if(vS.x<0.5){float r2=dot(vQ,vQ)/(vS.y*vS.y),h=max(1.0-sqrt(
 else{float t=vQ.y/vS.y,g=max(1.0-t*t*0.16,0.0),g2=g*g,s=max(1.0-abs(vQ.x)/vS.z,0.0);v=g2*g2*g2*s*s*(0.6+0.4*s)*vS.w;}
 o=vec4(vCol*v,0.0);}`;
 const COFS=`#version 300 es
-precision highp float;in vec2 vU;uniform sampler2D uScene,uBloom,uShaft,uDep;uniform float uBloomK,uShaftOn,uUnder,uTime,uPitch,uLift;uniform vec3 uRayCol;uniform vec2 uNF,uBlur,uBlurR;out vec4 o;
+precision highp float;in vec2 vU;uniform sampler2D uScene,uBloom,uShaft,uDep;uniform float uBloomK,uShaftOn,uUnder,uTime,uPitch;uniform vec3 uRayCol;uniform vec2 uNF,uBlur,uBlurR;out vec4 o;
 // how far into the distance softening a pixel is: none close by, full at the edge of the near terrain and beyond (the far
 // rings are drawn first and their depth cleared, so they read as far)
 float bw(vec2 p){float z=texture(uDep,p).r;if(z>=1.0)return 1.0;float n=uNF.x,f=uNF.y,d=2.0*n*f/(f+n-(z*2.0-1.0)*(f-n));return smoothstep(uBlur.x,uBlur.y,d);}
@@ -2984,7 +2993,6 @@ c+=texture(uBloom,uv).rgb*uBloomK;if(uShaftOn>0.5){vec3 sh=texture(uShaft,uv).rg
 c=tone(c);float l=dot(c,vec3(0.299,0.587,0.114));c=mix(vec3(l),c,1.08);c=mix(c,c*c*(3.0-2.0*c),0.18);
 // shadow gamma: the darkest tones are raised by a gamma under 1 (caves, tunnels, the undersides of overhangs read as dim
 // rock rather than black), fading out by the mid-tones so daylight scenes keep their contrast
-if(uLift>0.0){float lm=dot(max(c,0.0),vec3(0.299,0.587,0.114));c=mix(c,pow(max(c,0.0),vec3(1.0-uLift)),1.0-smoothstep(0.0,0.3,lm));}
 if(uUnder>0.5)c*=vec3(0.93,1.0,1.03);vec2 q=uv-0.5;c*=1.0-dot(q,q)*0.3;
 c+=(h21(gl_FragCoord.xy+fract(uTime)*91.0)-0.5)/255.0;o=vec4(c,1.0);}`;
 const PMI=prog(MIVS,MIFS),PT=prog(TVS,mkTFS(false)),PTS=prog(TVS,mkTFS(true)),PWAT=prog(WVS,WFS),PF=prog(FVS,FFS),PS=prog(SVS,SFS),PSF=prog(SFVS,SFFS),PG=prog(GVS,GFS),PCD=prog(CVS,CFS),PI=prog(IVS,IFS),PK=prog(KVS,KFS),PL=prog(LVS,LFS),PB=prog(BVS,SFS);
@@ -3734,10 +3742,10 @@ const TINT=[[1,1,1],[1.45,0.62,0.62],[0.62,0.8,1.6],[1.4,1.25,0.45],[0.6,1.4,0.6
 // the strength of the bright aureole round the sun, and how wide the horizon haze band is
 const blurNF=[0.05,1000],blurD=[40,180];let blurK=0;
 function updateHaze(fogM,fogFar){for(let i=0;i<3;i++)fogG[i]=L.glow[i]*L.sunset;const sx=L.sun[0],sy=L.sun[1],dawn=smooth(-0.1,0.04,sy)*(1-smooth(0.12,0.42,sy))*(sx>0?1:0.4);
-fogP[0]=fogM?fogM*(0.3+1.5*dawn+0.45*L.night)*(0.0005+2.6/fogFar):0;fogP[1]=(0.35+0.65*Math.min(fogM,1.2)/1.2)*(1-L.night*0.5);fogP[2]=fogM;fogP[3]=uwW;}const DBG={};
+fogP[0]=fogM?fogM*(0.3+1.5*dawn+0.45*L.night)*(0.0005+2.6/fogFar):0;fogP[1]=(0.35+0.65*Math.min(fogM,1.2)/1.2)*(1-L.night*0.5);fogP[2]=fogM;fogP[3]=uwW;}const DBG={};const LIFTV=[0,0.15,0.225,0.3];   // shadow brightness levels (Off, Low, Medium, High)
 function setTerrainU(u,vp,lod,shadowOn,fogNear,fogFar,time){gl.uniformMatrix4fv(u.uVP,false,vp);gl.uniformMatrix4fv(u.uLVP,false,LVP);gl.uniform3fv(u.uCam,camPos);gl.uniform3fv(u.uSunDir,L.light);gl.uniform3fv(u.uSunCol,L.sunCol);
 gl.uniform3fv(u.uSkyCol,L.sky);gl.uniform3fv(u.uGndCol,L.gnd);gl.uniform3fv(u.uFogCol,L.fog);gl.uniform2f(u.uFog,fogNear,fogFar);gl.uniform1f(u.uFogK,fogKv);gl.uniform3fv(u.uFogG,fogG);gl.uniform3fv(u.uFogS,L.sun);gl.uniform4fv(u.uFogP,fogP);gl.uniform1i(u.uShadowOn,shadowOn?1:0);
-gl.uniform1f(u.uTexel,1/SM);gl.uniform1f(u.uTime,time);gl.uniform1f(u.uUnder,headWater?1:0);gl.uniform4fv(u.uLights,LU);gl.uniform3fv(u.uLCol,LCu);gl.uniform1i(u.uNL,lod?0:nLights);gl.uniform2f(u.uMaskO,maskOX,maskOZ);gl.uniform3fv(u.uTint,TINT[0]);if(u.uAlphaFade)gl.uniform1i(u.uAlphaFade,0);}
+gl.uniform1f(u.uTexel,1/SM);gl.uniform1f(u.uTime,time);gl.uniform1f(u.uUnder,headWater?1:0);gl.uniform4fv(u.uLights,LU);gl.uniform3fv(u.uLCol,LCu);gl.uniform1i(u.uNL,lod?0:nLights);gl.uniform1f(u.uLift,LIFTV[S.gam]);gl.uniform2f(u.uMaskO,maskOX,maskOZ);gl.uniform3fv(u.uTint,TINT[0]);if(u.uAlphaFade)gl.uniform1i(u.uAlphaFade,0);}
 function setFadeU(u,F,Lv=0){gl.uniform2f(u.uFadeIn,F.i[0],F.i[1]);gl.uniform2f(u.uFadeOut,F.o[0],F.o[1]);gl.uniform1i(u.uInMask,F.m);gl.uniform3fv(u.uTint,TINT[dbgLOD?Math.min(Lv,TINT.length-1):0]);}
 function setImpU(vp,F,fogNear,fogFar,Lv=0){const u=PI.u;gl.useProgram(PI.p);gl.uniformMatrix4fv(u.uVP,false,vp);gl.uniform3fv(u.uCam,camPos);setFadeU(u,F,Lv);gl.uniform2f(u.uMaskO,maskOX,maskOZ);gl.uniform4fv(u.uImp,IMPU);gl.uniform2f(u.uImpN,IMPV*2,impRows);
 gl.uniform3fv(u.uSunDir,L.light);gl.uniform3fv(u.uSunCol,L.sunCol);gl.uniform3fv(u.uSkyCol,L.sky);gl.uniform3fv(u.uGndCol,L.gnd);gl.uniform3fv(u.uFogCol,L.fog);gl.uniform2f(u.uFog,fogNear,fogFar);gl.uniform1f(u.uFogK,fogKv);gl.uniform3fv(u.uFogG,fogG);gl.uniform3fv(u.uFogS,L.sun);gl.uniform4fv(u.uFogP,fogP);gl.uniform1f(u.uUnder,headWater?1:0);}
@@ -3811,7 +3819,7 @@ gl.bindVertexArray(null);gl.enable(gl.DEPTH_TEST);gl.disable(gl.BLEND);gl.depthM
 function setWaterU(vp,hasScene,F,Lv,fogNear,fogFar,time,nf){const u=PWAT.u;gl.useProgram(PWAT.p);gl.uniformMatrix4fv(u.uVP,false,vp);gl.uniform3fv(u.uCam,camPos);gl.uniform1f(u.uTime,time);
 gl.uniform3fv(u.uSunDir,L.light);gl.uniform3fv(u.uSunCol,L.sunCol);gl.uniform3fv(u.uSkyCol,L.sky);gl.uniform3fv(u.uFogCol,L.fog);gl.uniform2f(u.uFog,fogNear,fogFar);gl.uniform1f(u.uFogK,fogKv);gl.uniform3fv(u.uFogG,fogG);gl.uniform3fv(u.uFogS,L.sun);gl.uniform4fv(u.uFogP,fogP);gl.uniform1f(u.uUnder,headWater?1:0);
 gl.uniform3fv(u.uZen,L.zen);gl.uniform3fv(u.uHor,L.hor);gl.uniform3fv(u.uGlow,L.glow);gl.uniform1f(u.uNight,L.night);gl.uniform1f(u.uSunset,L.sunset);gl.uniform2f(u.uMaskO,maskOX,maskOZ);
-gl.uniform1i(u.uHasScene,hasScene?1:0);gl.uniform1i(u.uWQ,S.wq);gl.uniform2f(u.uRes,RT.w,RT.h);gl.uniform2f(u.uNF,nf[0],nf[1]);gl.uniformMatrix4fv(u.uLVP,false,LVP);gl.uniform1i(u.uShadowOn,lastShadow?1:0);gl.uniform1f(u.uTexel,1/SM);setFadeU(u,F,Lv);}
+gl.uniform1i(u.uHasScene,hasScene?1:0);gl.uniform1i(u.uWQ,S.wq);gl.uniform1f(u.uLift,LIFTV[S.gam]);gl.uniform2f(u.uRes,RT.w,RT.h);gl.uniform2f(u.uNF,nf[0],nf[1]);gl.uniformMatrix4fv(u.uLVP,false,LVP);gl.uniform1i(u.uShadowOn,lastShadow?1:0);gl.uniform1f(u.uTexel,1/SM);setFadeU(u,F,Lv);}
 const LSW=new Float32Array([0,1,0]);let lastShadow=false;
 function updateLs(){const l=L.light,cy=Math.max(0.08,l[1]),e=1/1.333,k=1-e*e*(1-cy*cy),t=[-l[0]*e,-cy*e+(e*cy-Math.sqrt(Math.max(0,k))),-l[2]*e],n=Math.hypot(...t)||1;LSW[0]=-t[0]/n;LSW[1]=-t[1]/n;LSW[2]=-t[2]/n;}
 const SECPOOL=[];let secN=0;const SUNV=new Float32Array(4);
@@ -3895,7 +3903,7 @@ if(aF){gl.disable(gl.BLEND);gl.uniform1i(PTS.u.uAlphaFade,0);}
 // ---- billboard foliage (alpha-tested, two-sided)
 gl.disable(gl.CULL_FACE);gl.useProgram(PF.p);{const u=PF.u;gl.uniformMatrix4fv(u.uVP,false,VP);gl.uniformMatrix4fv(u.uLVP,false,LVP);gl.uniform1f(u.uTime,time);gl.uniform3fv(u.uCam,camPos);gl.uniform3fv(u.uSunDir,L.light);gl.uniform3fv(u.uSunCol,L.sunCol);
 gl.uniform3fv(u.uSkyCol,L.sky);gl.uniform3fv(u.uGndCol,L.gnd);gl.uniform3fv(u.uFogCol,L.fog);gl.uniform2f(u.uFog,fogNear,fogFar);gl.uniform1f(u.uFogK,fogKv);gl.uniform3fv(u.uFogG,fogG);gl.uniform3fv(u.uFogS,L.sun);gl.uniform4fv(u.uFogP,fogP);gl.uniform2f(u.uFadeLeaf,impForce?-2:FOLD-8,impForce?-1:FOLD);gl.uniform2f(u.uFadeGrass,GRASSFADE[0],GRASSFADE[1]);gl.uniform2f(u.uFadeOut,F0.o[0],F0.o[1]);
-gl.uniform1i(u.uShadowOn,shadowOn?1:0);gl.uniform1f(u.uTexel,1/SM);gl.uniform1f(u.uUnder,headWater?1:0);gl.uniform4fv(u.uLights,LU);gl.uniform3fv(u.uLCol,LCu);gl.uniform1i(u.uNL,nLights);}
+gl.uniform1i(u.uShadowOn,shadowOn?1:0);gl.uniform1f(u.uTexel,1/SM);gl.uniform1f(u.uUnder,headWater?1:0);gl.uniform4fv(u.uLights,LU);gl.uniform3fv(u.uLCol,LCu);gl.uniform1i(u.uNL,nLights);gl.uniform1f(u.uLift,LIFTV[S.gam]);}
 let lastVao=null;for(const e of secs){if(DBG.noFol||e.sq.occl||!e.c.gF||!e.c.folBuilt)continue;const n=e.c.fCnt[e.s];if(!n||e.hd>(FOLD+2)**2)continue;if(lastVao!==e.c.gF.vao){lastVao=e.c.gF.vao;gl.bindVertexArray(lastVao);}gl.drawArrays(gl.TRIANGLES,e.c.fFst[e.s],n);}
 for(const O of DYN)if(O.gF&&O.gF.n&&boxVis(O.bb[0],O.bb[1],O.bb[2],O.bb[3],O.bb[4],O.bb[5])){gl.bindVertexArray(O.gF.vao);gl.drawArrays(gl.TRIANGLES,0,O.gF.n);}
 // ---- tree impostors past the billboard range (they fade in exactly where the billboards fade out)
@@ -3972,7 +3980,7 @@ const cx=VP[0]*SUNV[0]+VP[4]*SUNV[1]+VP[8]*SUNV[2]+VP[12],cy=VP[1]*SUNV[0]+VP[5]
 if(cw>0){const ux=(cx/cw)*0.5+0.5,uy=(cy/cw)*0.5+0.5;shaftK=smooth(0.05,0.5,facing)*(1-L.night)*(0.55+L.sunset*0.9)*(0.75+0.3*FOGM[S.fogI])*smooth(-0.6,0.1,Math.min(ux,uy,1-ux,1-uy));
 if(shaftK>0.01){gl.useProgram(PSH.p);gl.bindFramebuffer(gl.FRAMEBUFFER,RT.shFB);gl.viewport(0,0,RT.b[1].w,RT.b[1].h);gl.bindTexture(gl.TEXTURE_2D,RT.cCol);gl.uniform1i(PSH.u.uSrc,7);
 gl.uniform2f(PSH.u.uSun,ux,uy);gl.uniform1f(PSH.u.uK,shaftK*0.55);gl.uniform1f(PSH.u.uAsp,W/H);gl.uniform3f(PSH.u.uCol,Math.min(1.4,L.sunCol[0]*1.25),Math.min(1.3,L.sunCol[1]*1.15),L.sunCol[2]*0.95);gl.drawArrays(gl.TRIANGLES,0,3);}}}}
-gl.bindFramebuffer(gl.FRAMEBUFFER,null);gl.viewport(0,0,W,H);gl.useProgram(PCO.p);gl.uniform1f(PCO.u.uLift,[0,0.15,0.225,0.3][S.gam]);
+gl.bindFramebuffer(gl.FRAMEBUFFER,null);gl.viewport(0,0,W,H);gl.useProgram(PCO.p);
 gl.uniform1f(PCO.u.uBloomK,fx?(HDR?0.16:0.22):0);{const r=1.7*blurK*Math.max(1,H/900);gl.uniform2f(PCO.u.uBlurR,r/W,r/H);gl.uniform2f(PCO.u.uNF,blurNF[0],blurNF[1]);gl.uniform2f(PCO.u.uBlur,blurD[0],blurD[1]);}gl.uniform1f(PCO.u.uShaftOn,shaftK>0.01?1:0);gl.uniform1f(PCO.u.uUnder,headWater?1:0);gl.uniform1f(PCO.u.uPitch,f[1]);{const k=(1-L.night)*Math.exp(-Math.max(0,SEA-camY)*0.06);gl.uniform3f(PCO.u.uRayCol,L.sunCol[0]*0.7*k+0.02,L.sunCol[1]*0.95*k+0.04,L.sunCol[2]*0.9*k+0.05);}gl.uniform1f(PCO.u.uTime,time);gl.drawArrays(gl.TRIANGLES,0,3);}
 
 // ================= HUD / UI =================
