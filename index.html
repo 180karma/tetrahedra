@@ -173,6 +173,7 @@ h2{font-family:Unbounded,system-ui,sans-serif;font-size:22px;margin:0}
         <label>Far view (LOD) <span><input type="range" id="sLOD" min="0" max="4" step="1"><output id="oLOD"></output></span></label>
         <label>Distant detail <span><input type="range" id="sLQ" min="0" max="2" step="1"><output id="oLQ"></output></span></label>
         <label>Atmosphere <span><input type="range" id="sFog" min="0" max="3" step="1"><output id="oFog"></output></span></label>
+        <label>Water detail <span><input type="range" id="sWQ" min="0" max="2" step="1"><output id="oWQ"></output></span></label>
         <label>Field of view <span><input type="range" id="sFOV" min="55" max="105" step="1"><output id="oFOV"></output></span></label>
         <label>Look sensitivity <span><input type="range" id="sSens" min="0.3" max="2.5" step="0.1"><output id="oSens"></output></span></label>
         <label class="full">Time of day <span><input type="range" id="sTime" min="0" max="1" step="0.001"><output id="oTime"></output></span></label>
@@ -180,6 +181,7 @@ h2{font-family:Unbounded,system-ui,sans-serif;font-size:22px;margin:0}
         <label class="chk"><input type="checkbox" id="sPost"> Bloom and light shafts</label>
         <label class="chk"><input type="checkbox" id="sGrass"> Grass and flowers</label>
         <label class="chk"><input type="checkbox" id="sOcc"> Occlusion culling</label>
+        <label class="chk"><input type="checkbox" id="sAutoRes"> Auto resolution (keeps the frame rate up)</label>
         <label class="chk"><input type="checkbox" id="sCycle"> Day and night cycle</label>
         <label>Day length <span><input type="range" id="sDayLen" min="1" max="60" step="1"><output id="oDayLen"></output></span></label>
         <label class="chk"><input type="checkbox" id="sAuto"> Auto-jump ledges</label>
@@ -2294,7 +2296,7 @@ precision highp float;
 in vec3 vW;centroid in float vD;in float vM;in float vT;in float vK;in vec2 vFd;in float vFo;in float vH;in vec3 vN0;in vec4 vL;
 uniform highp sampler2DShadow uShadow;uniform int uShadowOn;uniform float uTexel;
 uniform vec3 uCam,uSunDir,uSunCol,uSkyCol,uGndCol,uFogCol,uZen,uHor,uGlow,uTint;uniform vec2 uFog,uFadeIn,uFadeOut,uRes,uNF;uniform int uInMask,uHasScene;
-uniform float uTime,uUnder,uNight,uSunset;uniform sampler2D uScene,uDepth;uniform mat4 uVP;
+uniform float uTime,uUnder,uNight,uSunset;uniform sampler2D uScene,uDepth;uniform mat4 uVP;uniform int uWQ;
 ${MASKFN}
 ${BAYER}
 ${FOGFN}
@@ -2306,6 +2308,9 @@ ${SHADOWFN}
 vec3 skyC(vec3 d){float h=max(d.y,0.0);vec3 c=mix(uHor,uZen,pow(h,0.55));float sd=max(dot(d,uSunDir),0.0);c+=uGlow*pow(sd,5.0)*uSunset*(1.0-clamp(h*1.5,0.0,1.0));
 return mix(c,hazeAir(d,uHor,uFogS,uSunDir,uSunCol,uFogG,uFogP),exp(-h/(0.012+0.035*uFogP.z)));}
 float vnz(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*(3.0-2.0*f);return mix(mix(h21(i),h21(i+vec2(1,0)),f.x),mix(h21(i+vec2(0,1)),h21(i+vec2(1,1)),f.x),f.y);}
+// value noise with its analytic gradient (x: value, yz: d/dp), so one lookup gives a height and the normal to light it
+vec3 vnzd(vec2 p){vec2 i=floor(p),f=fract(p),u=f*f*(3.0-2.0*f),du=6.0*f*(1.0-f);float a=h21(i),b=h21(i+vec2(1,0)),c=h21(i+vec2(0,1)),d=h21(i+vec2(1,1)),k=a-b-c+d;
+return vec3(a+(b-a)*u.x+(c-a)*u.y+k*u.x*u.y,du*(vec2(b-a,c-a)+k*u.yx));}
 void main(){
 float hd=length(vW.xz-uCam.xz),th=bayer8(gl_FragCoord.xy);float inK=smoothstep(uFadeIn.x,uFadeIn.y,hd);if(uInMask==1&&!inFull(vW.xz))inK=1.0;
 if(th>=1.0-smoothstep(uFadeOut.x,uFadeOut.y,hd)||th<1.0-inK)discard;
@@ -2343,16 +2348,22 @@ vec2 sg=abs(dt)>1e-7?vec2(dgx*q2.y-q1.y*dgy,q1.x*dgy-q2.x*dgx)/dt:vec2(0.0,0.0);
 vec2 sdir=sg/max(length(sg),1e-4);                       // direction of increasing depth (out to sea)
 float sS=clamp(dS/sgl,0.0,8.0);                             // distance to the shoreline
 coh*=1.0-smoothstep(1.7,3.2,fwidth(sS)/max(length(q1)+length(q2),1e-3));   // a true distance field changes at ~1 m per metre; reef and plants make it jump   // plants and rocks in the depth give wild slopes: only coherent shelving counts as shore
-float swK=coh*(1.0-rk)*(1.0-smoothstep(1.0,3.2,dS))*(1.0-vM*0.7)*(1.0-smoothstep(40.0,130.0,length(uCam-vW)));
-float lz=vnz(p*0.32+7.3),lz2=vnz(p*0.9-uTime*0.05);
-float swH=0.0,swD=0.0,swF=0.0,swL=0.0;
-for(int i=0;i<3;i++){float fi=float(i),ph=fract(uTime*0.105+fi*0.333+lz*0.35+lz2*0.08),env=sin(3.14159*ph)*swK;
- float fr=mix(4.2,0.18,ph*ph*(3.0-2.0*ph)),d=sS-fr;                  // the front runs in and slows at the beach
- float bump=exp(-d*d/0.22),dbump=-2.0*d/0.22*bump;                   // the breaking crest: a gaussian ridge in s
- float lace=clamp(1.0-d*0.55,0.0,1.0)*step(0.0,d)*exp(-d*0.9);      // the trailing wash behind it
- swH+=env*(bump*0.9+lace*0.12);swD+=env*dbump*0.9;
- swF+=env*smoothstep(0.34,0.0,abs(d+0.06))*(1.0-smoothstep(0.0,0.5,-d));swL+=env*lace;}
-vec3 n=normalize(N0+vec3(-g.x,0.0,-g.y)*(1.0-0.65*bk)+vec3(sdir.x,0.0,sdir.y)*swD*0.22*fade);bool below=uCam.y<vW.y&&(vK<0.5||uUnder>0.5);
+float swK=coh*(1.0-rk)*(1.0-smoothstep(1.2,3.4,dS))*(1.0-vM*0.7)*(1.0-smoothstep(35.0,110.0,length(uCam-vW)));
+// swash: waves arrive in sets (each its own strength), shoal in and slow as they climb, break with a steep shoreward face
+// and a long back, run up as far as their strength takes them, then drain back seaward leaving a thinning lace.
+// All of it is skipped (a coherent branch) wherever the water is not near a gently shelving shore.
+float swD=0.0,swF=0.0,swL=0.0,lz=0.5,fpx=max(length(q1),length(q2)),aaw=fpx*fpx*4.0;   // fpx: metres per pixel here (bigger far off and at grazing angles)
+if(uWQ>0&&swK>0.003){lz=vnz(p*0.27+7.3);                 // slow along-shore variation: fronts bend and arrive out of step
+for(int i=0;i<3;i++){float fi=float(i),tt=uTime*0.11+fi*0.3333+lz*0.45,ph=fract(tt),cyc=floor(tt);
+ float st=0.45+0.55*h21(vec2(cyc*1.37+fi*17.3,fi*3.1+5.7));        // this wave's strength within its set
+ float x=clamp(ph/0.62,0.0,1.0),inK=1.0-(1.0-x)*(1.0-x),back=smoothstep(0.6,1.0,ph);
+ float fr=mix(4.6,mix(0.55,-0.1,st),inK),d=sS-fr;                    // the front: in fast, slowing as it climbs the beach
+ float env=st*swK*smoothstep(0.0,0.1,ph)*(1.0-0.8*back);
+ float w=(d<0.0?0.08:0.5)+aaw,bump=exp(-d*d/w)*(1.0-0.55*inK*inK);        // the crest: steep face shoreward, long back
+ swD+=env*(-2.0*d/w)*bump;
+ swF+=env*exp(-d*d/(0.06+aaw))*sqrt(0.06/(0.06+aaw))*(0.35+0.65*inK)*(1.0-back);               // white where it breaks, whitest as it reaches the beach
+ float dl=sS-fr-back*1.5;swL+=env*step(-0.15,dl)*exp(-max(dl,0.0)*0.75)*(1.0-0.5*back);}}   // the wash behind it, draining back
+vec3 n=normalize(N0+vec3(-g.x,0.0,-g.y)*(1.0-0.65*bk)+vec3(sdir.x,0.0,sdir.y)*swD*0.25*fade);bool below=uCam.y<vW.y&&(vK<0.5||uUnder>0.5);
 float ndv=max(dot(n,V),0.0),F=0.02+0.98*pow(1.0-ndv,5.0);
 vec3 R=reflect(-V,n);R.y=abs(R.y);vec3 refl=skyC(R);
 float sd=max(dot(R,uSunDir),0.0),shW=uShadowOn==1?shadowF(vL):1.0;vec3 glint=uSunCol*(pow(sd,900.0)*40.0+pow(sd,90.0)*0.5)*(1.0-uNight*0.5)*shW;
@@ -2366,9 +2377,9 @@ if(uHasScene==1){vec2 uv=gl_FragCoord.xy/uRes;float wz=linZ(gl_FragCoord.z);thic
 vec2 uv2=uv+n.xz*0.04*clamp(thick*0.35,0.0,1.0)*fade;float z2=linZ(texture(uDepth,uv2).r);if(z2<wz)uv2=uv;else thick=max(z2-wz,0.0);
 depthV=thick*max(V.y,0.0);tr=exp(-thick*ABS);under=texture(uScene,uv2).rgb*tr+deep*(1.0-tr);
 // screen-space occlusion of the bed: taps that sit nearer the camera than the bed point shade it (crevices, rock feet, bank toes)
-{float zs=wz+thick,rr=0.55*uVP[1][1]/max(zs,0.5)*0.5,occ=0.0;for(int i=0;i<8;i++){float aa=float(i)*2.39996,rd=rr*(0.3+0.7*float(i)/7.0);
+if(uWQ>0&&depthV<3.0&&dist<(uWQ>1?45.0:22.0)){int nT=uWQ>1?8:4;float zs=wz+thick,rr=0.55*uVP[1][1]/max(zs,0.5)*0.5,occ=0.0;for(int i=0;i<8;i++){if(i>=nT)break;float aa=float(i)*(uWQ>1?2.39996:1.5708),rd=rr*(0.3+0.7*float(i)/float(nT-1));
 vec2 tq=clamp(uv2+vec2(cos(aa)*rd/(uRes.x/uRes.y),sin(aa)*rd),0.002,0.998);float zt=linZ(texture(uDepth,tq).r),dz=zs-zt;occ+=smoothstep(0.08,0.5,dz)*(1.0-smoothstep(1.2,3.0,dz));}
-under*=1.0-0.3*clamp(occ/8.0*1.5,0.0,1.0)*fade*smoothstep(0.15,0.6,depthV);}
+under*=1.0-0.3*clamp(occ/float(nT)*1.5,0.0,1.0)*fade*smoothstep(0.15,0.6,depthV);}
 // wet bed under the swash: the sand darkens where the wash runs up it
 under*=1.0-0.18*clamp(swL*0.8+swF*0.3,0.0,1.0)*swK;}
 else{tr=exp(-thick*ABS);under=deep*(1.0-tr)+vec3(0.5,0.56,0.42)*(uSkyCol+uSunCol)*0.32*tr;a=clamp(1.0-tr.g*0.65+F*0.3,0.35,0.97);}
@@ -2376,15 +2387,17 @@ vec3 col=min(mix(under,refl,F)+glint,vec3(30.0));
 // foam: an eroded distance field. The waterline itself holds a lacy fringe, each swash front a bright crest with a
 // lace of bubbles behind it; the lace is a noise height, and its gradient lights the bubbles while its troughs are occluded
 float fn=vnz(p*2.3+vec2(uTime*0.25,uTime*0.18))*0.6+vnz(p*5.1-vec2(uTime*0.4,0.0))*0.4;
-vec2 wp=p+sdir*swL*0.3*sin(uTime*0.7);float lc=vnz(wp*3.2+vec2(uTime*0.3,-uTime*0.2))*0.55+vnz(wp*7.0-vec2(0.0,uTime*0.5))*0.3+vnz(wp*13.0)*0.15;
-float lcx=vnz((wp+vec2(0.04,0.0))*3.2+vec2(uTime*0.3,-uTime*0.2))*0.55+vnz((wp+vec2(0.04,0.0))*7.0-vec2(0.0,uTime*0.5))*0.3+vnz((wp+vec2(0.04,0.0))*13.0)*0.15;
-float lcz=vnz((wp+vec2(0.0,0.04))*3.2+vec2(uTime*0.3,-uTime*0.2))*0.55+vnz((wp+vec2(0.0,0.04))*7.0-vec2(0.0,uTime*0.5))*0.3+vnz((wp+vec2(0.0,0.04))*13.0)*0.15;
-float edge=coh*(1.0-smoothstep(0.0,0.55+0.35*lz,sS))*(1.0-smoothstep(0.5,1.4,dS));                 // fringe hugging the shoreline
-float cov=clamp(edge*1.0+swF*1.1+swL*0.5,0.0,1.4);
-float foam=smoothstep(0.3,0.72,lc+(cov-0.62)*0.75)*clamp(cov*1.6,0.0,1.0)*(1.0-vM*0.85)*(1.0-rk*0.5);
-// lit like a bubbly surface: the noise height's gradient against the sun, troughs occluded
-vec3 fN=normalize(vec3(-(lcx-lc)*5.0,1.0,-(lcz-lc)*5.0));float fL=0.72+0.38*clamp(dot(fN,uSunDir),0.0,1.0)*(1.0-uNight*0.6),fO=mix(0.62,1.0,smoothstep(0.25,0.75,lc));
-vec3 foamC=(uSkyCol*0.9+uSunCol*0.8)*0.95*fL*fO;
+float edge=coh*(1.0-rk)*(1.0-smoothstep(0.0,0.5+0.35*lz,sS))*(1.0-smoothstep(0.5,1.4,dS));   // fringe hugging the waterline
+float cov=clamp(edge+swF*1.1+swL*0.5,0.0,1.4),foam=0.0;vec3 foamC=(uSkyCol*0.9+uSunCol*0.8)*0.95;
+if(cov>0.004){if(uWQ>0){vec2 wp=p+sdir*swL*0.25;vec3 n1=vnzd(wp*3.2+vec2(uTime*0.3,-uTime*0.2)),n2=vnzd(wp*7.5-vec2(0.0,uTime*0.5));
+ // octaves finer than a pixel or two fade to their mean, and the threshold widens, so the lace never breaks into pixel speckle
+ float k1=1.0-smoothstep(0.07,0.16,fpx),k2=1.0-smoothstep(0.03,0.07,fpx),aa=clamp(fpx*1.5,0.0,0.3);
+ float lc=0.5+(n1.x-0.5)*0.62*k1+(n2.x-0.5)*0.38*k2;vec2 lg=n1.yz*(3.2*0.62*k1)+n2.yz*(7.5*0.38*k2);
+ foam=smoothstep(0.3-aa,0.72+aa,lc+(cov-0.62)*0.75)*clamp(cov*1.6,0.0,1.0);
+ // lit like a bubbly surface: the lace height's own gradient against the sun, its troughs occluded
+ vec3 fN=normalize(vec3(-lg.x*0.2,1.0,-lg.y*0.2));foamC*=(0.72+0.38*clamp(dot(fN,uSunDir),0.0,1.0)*(1.0-uNight*0.6))*mix(0.62,1.0,smoothstep(0.25,0.75,lc));}
+ else foam=smoothstep(0.45,0.75,fn+(cov-0.6)*0.8)*clamp(cov*1.6,0.0,1.0);
+ foam*=(1.0-vM*0.85)*(1.0-rk*0.5);}
 col=mix(col,foamC,foam*0.88*fade);a=max(a,foam);
 // whitewater streaks on the current, and a churned pool under a fall
 if(rk>0.0){float fs=vnz(vec2(pp.x*0.55-uTime*1.7,pp.y*2.6))*0.65+vnz(vec2(pp.x*1.9-uTime*2.5,pp.y*5.0))*0.35;
@@ -2833,10 +2846,10 @@ const SET_KEY='tetrahedria.settings.v2',SAVE_KEY='tetrahedria.world.v2',LODR=[0,
 function loadJSON(k){try{const s=localStorage.getItem(k);return s?JSON.parse(s):null;}catch(e){return null;}}
 function saveJSON(k,v){try{localStorage.setItem(k,JSON.stringify(v));return true;}catch(e){return false;}}
 const DEFHOT=[M_GRASS,M_DIRT,M_STONE,M_SAND,M_CLAY,M_SNOW,M_MARBLE,IT_LAMP,IT_CRYSTAL];
-const SETL=loadJSON(SET_KEY),S=Object.assign({rd:isTouch?8:12,fov:75,sens:1,shadows:!isTouch,cycle:true,dayLen:12,autojump:isTouch,rockHit:false,rockBox:false,sound:true,grass:true,occ:true,post:true,lodIdx:isTouch?2:3,lodQ:isTouch?0:1,hot:DEFHOT.slice()},SETL||{});
+const SETL=loadJSON(SET_KEY),S=Object.assign({rd:isTouch?8:12,fov:75,sens:1,shadows:!isTouch,cycle:true,dayLen:12,autojump:isTouch,rockHit:false,rockBox:false,sound:true,grass:true,occ:true,post:true,lodIdx:isTouch?2:3,lodQ:isTouch?0:1,wq:isTouch?1:2,autoRes:true,hot:DEFHOT.slice()},SETL||{});
 // older saves: double the full-detail distance once (and undo an earlier version that doubled it twice for new players)
 if(SETL&&!SETL.x2)S.rd=(S.rd|0)*2;else if(SETL&&!SETL.qt&&S.rd===24)S.rd=12;S.x2=1;S.qt=1;
-if(S.fogI==null)S.fogI=2;S.fogI=clamp(S.fogI|0,0,3);S.rd=clamp(S.rd|0,3,24);S.lodIdx=clamp(S.lodIdx|0,0,4);S.lodQ=clamp(S.lodQ|0,0,2);S.lod=LODR[S.lodIdx];if(!Array.isArray(S.hot)||S.hot.length!==9||S.hot.some(v=>!PLACE.includes(v)))S.hot=DEFHOT.slice();
+if(S.fogI==null)S.fogI=2;S.fogI=clamp(S.fogI|0,0,3);S.rd=clamp(S.rd|0,3,24);S.lodIdx=clamp(S.lodIdx|0,0,4);S.lodQ=clamp(S.lodQ|0,0,2);S.wq=clamp(S.wq==null?(isTouch?1:2):S.wq|0,0,2);S.lod=LODR[S.lodIdx];if(!Array.isArray(S.hot)||S.hot.length!==9||S.hot.some(v=>!PLACE.includes(v)))S.hot=DEFHOT.slice();
 let noSave=false;
 const saveSettings=()=>{if(!noSave)saveJSON(SET_KEY,S);};
 let saveDirty=false,storageOK=true,soil=600,crystals=0;
@@ -3434,7 +3447,22 @@ if(!e||e.v!==v){if(built>=6){rboxT=0;continue;}e={v,a:rockCage(L.get(id))};RBOX.
 if(RBOX.size>600)for(const k of [...RBOX.keys()])if(!L.has(k))RBOX.delete(k);
 if(key===rboxKey)return;rboxKey=key;let n=0;for(const a of parts)n+=a.length;const buf=new Float32Array(n);n=0;for(const a of parts){buf.set(a,n);n+=a.length;}
 gl.bindBuffer(gl.ARRAY_BUFFER,rboxVBO);gl.bufferData(gl.ARRAY_BUFFER,buf,gl.DYNAMIC_DRAW);rboxN=n/3;}const time0=performance.now();
-function resize(){const dpr=Math.min(window.devicePixelRatio||1,isTouch?1.5:1.75),w=Math.max(1,Math.floor(innerWidth*dpr)),h=Math.max(1,Math.floor(innerHeight*dpr));if(canvas.width!==w||canvas.height!==h){canvas.width=w;canvas.height=h;}}
+// dynamic resolution: when the frame rate sags the scene is drawn at fewer pixels (the canvas is stretched to fit), and
+// it climbs back when there is headroom. A step that doesn't help (a CPU-bound frame, or a screen capped at 30 Hz) is
+// undone and the floor held there for a while, so a capped phone isn't left blurry for nothing.
+const DRS={s:1,acc:0,n:0,cpu:0,floor:0.55,ceil:1,hold:0,last:null,up:null};
+function drsTick(rdt,cpu){if(!S.autoRes||!playing){if(!S.autoRes)DRS.s=1;DRS.acc=DRS.n=DRS.cpu=0;DRS.last=DRS.up=null;return;}
+DRS.acc+=rdt;DRS.n++;DRS.cpu+=cpu;if(DRS.acc<1.5)return;
+const fps=DRS.n/DRS.acc,cpuF=DRS.cpu/1000/DRS.acc;DRS.acc=DRS.n=DRS.cpu=0;
+if(DRS.hold>0)DRS.hold-=1.5;else{DRS.floor=0.55;DRS.ceil=1;}
+// judge the last step down: if it bought (almost) nothing, take it back and stay at that resolution for a while
+if(DRS.last){const L_=DRS.last;DRS.last=null;if(fps-L_.fps<2.5){DRS.s=L_.s;DRS.floor=L_.s;DRS.hold=25;return;}}
+// and a step up that pushed it back under the line: step down again and stay there for a while (no see-sawing)
+if(DRS.up){const u_=DRS.up;DRS.up=null;if(fps<(isTouch?42:48)){DRS.s=u_;DRS.ceil=u_;DRS.hold=25;return;}}
+const lo=isTouch?42:48,hi=isTouch?55:58;
+if(fps<lo&&cpuF<0.75&&DRS.s>DRS.floor+0.001){DRS.last={fps,s:DRS.s};DRS.s=Math.max(DRS.floor,Math.round(DRS.s*(fps<28?0.84:0.91)*20)/20);}
+else if(fps>hi&&DRS.s<DRS.ceil-0.001){DRS.up=DRS.s;DRS.s=Math.min(DRS.ceil,Math.round(DRS.s*1.08*20)/20);}}
+function resize(){const dpr=Math.min(window.devicePixelRatio||1,isTouch?1.5:1.75)*DRS.s,w=Math.max(1,Math.floor(innerWidth*dpr)),h=Math.max(1,Math.floor(innerHeight*dpr));if(canvas.width!==w||canvas.height!==h){canvas.width=w;canvas.height=h;}}
 function updateMask(maxD2){const pcx=Math.floor(P.x/16),pcz=Math.floor(P.z/16);maskOX=pcx-24;maskOZ=pcz-24;maskData.fill(0);
 for(const c of chunks.values()){if(!c.meshed)continue;const dx=c.cx*16+8-P.x,dz=c.cz*16+8-P.z;if(dx*dx+dz*dz>maxD2)continue;const ix=c.cx-maskOX,iz=c.cz-maskOZ;if(ix>=0&&ix<MS&&iz>=0&&iz<MS)maskData[iz*MS+ix]=255;}
 gl.activeTexture(gl.TEXTURE2);gl.bindTexture(gl.TEXTURE_2D,maskTex);gl.texSubImage2D(gl.TEXTURE_2D,0,0,0,MS,MS,gl.RED,gl.UNSIGNED_BYTE,maskData);}
@@ -3527,7 +3555,7 @@ gl.bindVertexArray(null);gl.enable(gl.DEPTH_TEST);gl.disable(gl.BLEND);gl.depthM
 function setWaterU(vp,hasScene,F,Lv,fogNear,fogFar,time,nf){const u=PWAT.u;gl.useProgram(PWAT.p);gl.uniformMatrix4fv(u.uVP,false,vp);gl.uniform3fv(u.uCam,camPos);gl.uniform1f(u.uTime,time);
 gl.uniform3fv(u.uSunDir,L.light);gl.uniform3fv(u.uSunCol,L.sunCol);gl.uniform3fv(u.uSkyCol,L.sky);gl.uniform3fv(u.uFogCol,L.fog);gl.uniform2f(u.uFog,fogNear,fogFar);gl.uniform1f(u.uFogK,fogKv);gl.uniform3fv(u.uFogG,fogG);gl.uniform3fv(u.uFogS,L.sun);gl.uniform4fv(u.uFogP,fogP);gl.uniform1f(u.uUnder,headWater?1:0);
 gl.uniform3fv(u.uZen,L.zen);gl.uniform3fv(u.uHor,L.hor);gl.uniform3fv(u.uGlow,L.glow);gl.uniform1f(u.uNight,L.night);gl.uniform1f(u.uSunset,L.sunset);gl.uniform2f(u.uMaskO,maskOX,maskOZ);
-gl.uniform1i(u.uHasScene,hasScene?1:0);gl.uniform2f(u.uRes,RT.w,RT.h);gl.uniform2f(u.uNF,nf[0],nf[1]);gl.uniformMatrix4fv(u.uLVP,false,LVP);gl.uniform1i(u.uShadowOn,lastShadow?1:0);gl.uniform1f(u.uTexel,1/SM);setFadeU(u,F,Lv);}
+gl.uniform1i(u.uHasScene,hasScene?1:0);gl.uniform1i(u.uWQ,S.wq);gl.uniform2f(u.uRes,RT.w,RT.h);gl.uniform2f(u.uNF,nf[0],nf[1]);gl.uniformMatrix4fv(u.uLVP,false,LVP);gl.uniform1i(u.uShadowOn,lastShadow?1:0);gl.uniform1f(u.uTexel,1/SM);setFadeU(u,F,Lv);}
 const LSW=new Float32Array([0,1,0]);let lastShadow=false;
 function updateLs(){const l=L.light,cy=Math.max(0.08,l[1]),e=1/1.333,k=1-e*e*(1-cy*cy),t=[-l[0]*e,-cy*e+(e*cy-Math.sqrt(Math.max(0,k))),-l[2]*e],n=Math.hypot(...t)||1;LSW[0]=-t[0]/n;LSW[1]=-t[1]/n;LSW[2]=-t[2]/n;}
 const SECPOOL=[];let secN=0;const SUNV=new Float32Array(4);
@@ -3838,13 +3866,14 @@ bindRange('sLOD','oLOD',()=>S.lodIdx,v=>{S.lodIdx=v;S.lod=LODR[v];lodPlan(true);
 bindRange('sLQ','oLQ',()=>S.lodQ,v=>{S.lodQ=v;lodPlan(true);},v=>LODQN[v]);
 bindRange('sDayLen','oDayLen',()=>S.dayLen,v=>S.dayLen=v,v=>v+' min');
 bindRange('sFog','oFog',()=>S.fogI,v=>S.fogI=v,v=>FOGN[v]);
+bindRange('sWQ','oWQ',()=>S.wq,v=>S.wq=v,v=>['Low','Medium','High'][v]);
 bindRange('sFOV','oFOV',()=>S.fov,v=>S.fov=v,v=>v+'°');
 bindRange('sSens','oSens',()=>S.sens,v=>S.sens=v,v=>v.toFixed(1)+'×');
 const timeEl=bindRange('sTime','oTime',()=>dayT,v=>{dayT=v;saveDirty=true;},v=>clock(v));
 const PHASES=[[0.25,'Dawn'],[0.5,'Noon'],[0.75,'Dusk'],[1,'Midnight']];
 function skipTime(){const n=PHASES.find(p=>p[0]>dayT+0.005)||PHASES[0];dayT=n[0]%1;saveDirty=true;timeEl.value=dayT;$('oTime').textContent=clock(dayT);toast(n[1]+'  '+clock(dayT));}
 function clock(v){const m=Math.floor(v*1440)%1440;return String(Math.floor(m/60)).padStart(2,'0')+':'+String(m%60).padStart(2,'0');}
-for(const [id,key] of [['sShadow','shadows'],['sCycle','cycle'],['sAuto','autojump'],['sRockHit','rockHit'],['sRockBox','rockBox'],['sSound','sound'],['sGrass','grass'],['sOcc','occ'],['sPost','post']]){const el=$(id);el.checked=!!S[key];el.addEventListener('change',()=>{S[key]=el.checked;saveSettings();if(key==='grass')for(const c of chunks.values())c.folBuilt=false;});}
+for(const [id,key] of [['sShadow','shadows'],['sCycle','cycle'],['sAuto','autojump'],['sRockHit','rockHit'],['sRockBox','rockBox'],['sSound','sound'],['sGrass','grass'],['sOcc','occ'],['sPost','post'],['sAutoRes','autoRes']]){const el=$(id);el.checked=!!S[key];el.addEventListener('change',()=>{S[key]=el.checked;saveSettings();if(key==='grass')for(const c of chunks.values())c.folBuilt=false;});}
 if(!shadowOK){$('sShadow').disabled=true;}
 function setDbg(v){dbgLOD=v;$('sDbg').checked=v;}$('sDbg').addEventListener('change',()=>setDbg($('sDbg').checked));
 $('sSeed').addEventListener('keydown',e=>e.stopPropagation());
@@ -3960,13 +3989,13 @@ if(playing)fallFx(dt);else if(fallGain&&AC)fallGain.gain.setTargetAtTime(0,AC.cu
 headWater=waterAt(P.x,camY,P.z);$('under').style.opacity=headWater?1:0;
 updateSky();if(++lightTick>8){lightTick=0;gatherLights();}else placeLamp();
 fallenStep(dt);updateTarget();updateAimName();buildParticles(dt);remeshDirty();
-render((now-time0)/1000);
+render((now-time0)/1000);drsTick(rdt,performance.now()-t0);
 hudT+=dt;if(hudT>0.25){hudT=0;updateSoil();const KF=climAt(Math.round(P.x),Math.round(P.z)),lf=KF.cyn>0.35?' canyon':KF.gor>0.35?' gorge':KF.wl>SEA&&KF.pl>DT*0.9?' plateau':'',bio=BIO_NAMES[biomeAt(P.x,P.z,terrainAt(P.x,P.z))]+lf,bf=stats.facesTot?Math.round(100*(1-stats.facesDrawn/stats.facesTot)):0;
-$('info').textContent=`X ${P.x.toFixed(1)}  Y ${P.y.toFixed(1)}  Z ${P.z.toFixed(1)}  ·  ${bio}\n${stats.fps} fps  ·  ${chunks.size} chunks  ·  ${clock(dayT)}  ·  ${P.fly?'Flying':P.water?'Swimming':'Walking'}\nSections ${stats.secDrawn} drawn, ${stats.secOccl} occluded  ·  back faces skipped ${bf}%  ·  ${S.lod?'LOD '+lodLevels().sp.slice(1).join('/')+'-block rings, '+stats.lod+' tiles drawn':'LOD off'}`;
+$('info').textContent=`X ${P.x.toFixed(1)}  Y ${P.y.toFixed(1)}  Z ${P.z.toFixed(1)}  ·  ${bio}\n${stats.fps} fps${DRS.s<0.999?'  ·  res '+Math.round(DRS.s*100)+'%':''}  ·  ${chunks.size} chunks  ·  ${clock(dayT)}  ·  ${P.fly?'Flying':P.water?'Swimming':'Walking'}\nSections ${stats.secDrawn} drawn, ${stats.secOccl} occluded  ·  back faces skipped ${bf}%  ·  ${S.lod?'LOD '+lodLevels().sp.slice(1).join('/')+'-block rings, '+stats.lod+' tiles drawn':'LOD off'}`;
 if(!playing){const pct=Math.round(stats.meshedIn/Math.max(1,stats.totalIn)*100);$('progbar').style.width=pct+'%';$('status').textContent=pct<100?`Shaping terrain · ${pct}%`:'World ready';}}
 saveT+=dt;if(saveT>5&&playing&&saveDirty){saveT=0;saveWorld();}else if(saveT>15&&playing){saveT=0;saveWorld();}}
 requestAnimationFrame(frame);
-window.TETRA={climAt,wlAt,ghAt,surfAt,W_ACT,runWaterAt,wStep,newWorld,findSpawn,unstick,giantsIn,rocksIn,ROCKCUT,rockSolid,getChunk,rockF,get Lt(){return L;},get atlas(){return atlasCanvas;},starDump(){if(!STB)return null;const f=new Float32Array(STN*28);gl.bindBuffer(gl.ARRAY_BUFFER,STB.b[stFlip]);gl.getBufferSubData(gl.ARRAY_BUFFER,0,f);gl.bindBuffer(gl.ARRAY_BUFFER,null);return Array.from(f);},treesIn,treeTier,wlAt,flowAt,get fallL(){return fallL;},DT,get SPECIES(){return SPECIES;},climAt,get BIO_NAMES(){return BIO_NAMES;},biomeAtXZ:(x,z)=>BIO_NAMES[biomeAt(x,z,terrainAt(x,z))],get parts(){return parts;},get fqN(){return fqN;},floodStep,floodLevel,waterAt,waterTop,currentAt,maskPick,get MASKV(){return MASKV;},DBG,set impForce(v){impForce=v;},get impMs(){return impMs;},get IMPU(){return IMPU;},bakeImpostors,updateTarget,surfaceY,saveWorld,get TREESP(){return TREESP;},get GUILDS(){return GUILDS;},doSurvey,toggleSurvey,get surveyMode(){return surveyMode;},nodesNear,soilAt,habAt,balanceOf,canRegrow,LEDGER,FELLED,MARKS,get worldT(){return worldT;},set worldT(v){worldT=v;},regrowTick,harvestLeaf,harvestPlant,treeAt,plantAt,waterPlantAt,guildAt,patchOf,rebuildFlora,get SPECIES(){return SPECIES;},get botany(){return botany;},harvested,toggleHarvest,openBook,closeBook,get harvestMode(){return harvestMode;},speciesPic,fallen,flying,removedLeaves,treeLeafList,fellTree,snapPiece,propsNear,lodFlush:()=>{lodPlan(true);lodWork(performance.now(),1e9);},get want(){return want;},lodLevels,get lodMs(){return lodMs;},get lodTiles(){return lodTiles;},buildMC,readHDR:(x,y,w,h)=>{gl.bindFramebuffer(gl.FRAMEBUFFER,RT.cFB);const b=new Float32Array(w*h*4);gl.readPixels(x,y,w,h,gl.RGBA,gl.FLOAT,b);gl.bindFramebuffer(gl.FRAMEBUFFER,null);return Array.from(b);},HDR,tilePaintMs,step:stepPlayer,P,S,chunks,tiles,densAt,raycast,applyBrush,useTool,terrainAt,biomeAt,genChunk,meshChunk,buildFoliage,treesIn,stats,play,pause,get target(){return target;},setDay:v=>{dayT=v;},keys,toggleFly,mods,removed,placed,atlasCanvas,lodPlan,setDbg:v=>setDbg(v),get soil(){return soil;},MC_TRI};
+window.TETRA={DRS,drsTick,climAt,wlAt,ghAt,surfAt,W_ACT,runWaterAt,wStep,newWorld,findSpawn,unstick,giantsIn,rocksIn,ROCKCUT,rockSolid,getChunk,rockF,get Lt(){return L;},get atlas(){return atlasCanvas;},starDump(){if(!STB)return null;const f=new Float32Array(STN*28);gl.bindBuffer(gl.ARRAY_BUFFER,STB.b[stFlip]);gl.getBufferSubData(gl.ARRAY_BUFFER,0,f);gl.bindBuffer(gl.ARRAY_BUFFER,null);return Array.from(f);},treesIn,treeTier,wlAt,flowAt,get fallL(){return fallL;},DT,get SPECIES(){return SPECIES;},climAt,get BIO_NAMES(){return BIO_NAMES;},biomeAtXZ:(x,z)=>BIO_NAMES[biomeAt(x,z,terrainAt(x,z))],get parts(){return parts;},get fqN(){return fqN;},floodStep,floodLevel,waterAt,waterTop,currentAt,maskPick,get MASKV(){return MASKV;},DBG,set impForce(v){impForce=v;},get impMs(){return impMs;},get IMPU(){return IMPU;},bakeImpostors,updateTarget,surfaceY,saveWorld,get TREESP(){return TREESP;},get GUILDS(){return GUILDS;},doSurvey,toggleSurvey,get surveyMode(){return surveyMode;},nodesNear,soilAt,habAt,balanceOf,canRegrow,LEDGER,FELLED,MARKS,get worldT(){return worldT;},set worldT(v){worldT=v;},regrowTick,harvestLeaf,harvestPlant,treeAt,plantAt,waterPlantAt,guildAt,patchOf,rebuildFlora,get SPECIES(){return SPECIES;},get botany(){return botany;},harvested,toggleHarvest,openBook,closeBook,get harvestMode(){return harvestMode;},speciesPic,fallen,flying,removedLeaves,treeLeafList,fellTree,snapPiece,propsNear,lodFlush:()=>{lodPlan(true);lodWork(performance.now(),1e9);},get want(){return want;},lodLevels,get lodMs(){return lodMs;},get lodTiles(){return lodTiles;},buildMC,readHDR:(x,y,w,h)=>{gl.bindFramebuffer(gl.FRAMEBUFFER,RT.cFB);const b=new Float32Array(w*h*4);gl.readPixels(x,y,w,h,gl.RGBA,gl.FLOAT,b);gl.bindFramebuffer(gl.FRAMEBUFFER,null);return Array.from(b);},HDR,tilePaintMs,step:stepPlayer,P,S,chunks,tiles,densAt,raycast,applyBrush,useTool,terrainAt,biomeAt,genChunk,meshChunk,buildFoliage,treesIn,stats,play,pause,get target(){return target;},setDay:v=>{dayT=v;},keys,toggleFly,mods,removed,placed,atlasCanvas,lodPlan,setDbg:v=>setDbg(v),get soil(){return soil;},MC_TRI};
 }
 }
 </script>
