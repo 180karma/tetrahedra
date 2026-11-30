@@ -799,9 +799,10 @@ for(let y=y0;y>=1;y--){const v=d[(y*CS+z)*CS+x];if(v>0){const up=d[((y+1)*CS+z)*
 function colGround(X,Z,L){const n=getChunk(X>>4,Z>>4);return n?wGround(n,((Z&15)<<4)+(X&15),L):ghAt(X,Z);}
 // the surface the water falling from level w lands on at a point: the first ground below it, or the water standing on
 // that ground (a river, the sea, a creek or pool, running water), whichever is higher
-function lowAt(x,z,w){const X=Math.round(x),Z=Math.round(z),n=getChunk(X>>4,Z>>4);if(!n)return Math.min(ghAt(X,Z),w-0.6);const lx=X&15,lz=Z&15,k=(lz<<4)+lx,d=n.den;
+let LOWW=false;   // (whether the last lowAt found water)
+function lowAt(x,z,w){const X=Math.round(x),Z=Math.round(z),n=getChunk(X>>4,Z>>4);LOWW=false;if(!n)return Math.min(ghAt(X,Z),w-0.6);const lx=X&15,lz=Z&15,k=(lz<<4)+lx,d=n.den;
 let g=0;for(let y=Math.min(CH-2,Math.floor(w-0.3));y>=1;y--){const v=d[(y*CS+lz)*CS+lx];if(v>0){const up=d[((y+1)*CS+lz)*CS+lx];g=up>0?y+1:y+v/(v-up);break;}}
-let lv=g;const rl=SEA+n.wl[k];if(n.gh[k]<rl&&rl<w-0.3&&rl>lv)lv=rl;if(n.cw&&n.cw[k]>lv&&n.cw[k]<w-0.3)lv=n.cw[k];if(n.wd&&n.wd[k]>0.02&&n.surf[k]+n.wd[k]>lv)lv=n.surf[k]+n.wd[k];return lv;}
+let lv=g;const rl=SEA+n.wl[k];if(n.gh[k]<rl&&rl<w-0.3&&rl>lv)lv=rl;if(n.cw&&n.cw[k]>lv&&n.cw[k]<w-0.3)lv=n.cw[k];if(n.wd&&n.wd[k]>0.02&&n.surf[k]+n.wd[k]>lv)lv=n.surf[k]+n.wd[k];LOWW=lv>g+0.01;return lv;}
 // the creek water each column holds now (its level, or -1e9): in the channel, over ground that lies under the level but
 // hasn't dropped away below the creek's bed (dug out, or past the edge of a fall), and not already under a river or the
 // sea. These columns hold their level for the running water: a creek feeds ground dug open beside or under it.
@@ -1073,6 +1074,16 @@ return np;}
 // shrubs as single cards from where their billboards fade out to the edge of the detailed terrain
 function patchBushes(c,np){if(!c.bush||!S.grass)return np;const hv=harvested.get(ck(c.cx,c.cz));
 c.bush.forEach((B,j)=>{if(hv&&hv.has(8192+j))return;const Sp=SPECIES[B.sp],hg=Sp.h*B.s;cardW(np++,B.x,B.h-0.08,B.z,hg*Sp.wr,hg,Sp.tile,0.85+hash3(Math.floor(B.x*7),3,Math.floor(B.z*7))*0.3,B.f);});return np;}
+// vines past their billboards: each one a soft gaussian in its species' mean colour, standing just off the rock where its
+// card hangs and as long and wide as the card, from where the billboards fade out to the edge of full detail. Past a pixel
+// or two the splat shader's floor keeps each at its share of one pixel instead of letting it flicker out
+function vineSplatsW(c,vines,ns){if(!S.grass||!FOLAVG||!vines.length)return ns;const hv=harvested.get(ck(c.cx,c.cz));
+for(let j=0;j<vines.length;j+=7){if(hv&&hv.has(12288+j/7))continue;const x=vines[j],y=vines[j+1],z=vines[j+2],nx=vines[j+3],ny=vines[j+4],nz=vines[j+5],Sp=SPECIES[vines[j+6]];
+ let vx=-nx*ny,vy=1-ny*ny,vz=-nz*ny;const vl=Math.hypot(vx,vy,vz)||1;vx/=vl;vy/=vl;vz/=vl;const hl=Math.hypot(nx,nz)||1;
+ const hb=hash3(Math.floor(x*5),9,Math.floor(z*5)),len=Sp.h*(0.6+hb*0.5),wd=len*Sp.wr,m=0.85+hb*0.3,t3=Sp.tile*3;
+ splatA(ns++,x+nx*0.14-vx*len*0.5+nx/hl*0.25,y+0.25-vy*len*0.5,z+nz*0.14-vz*len*0.5+nz/hl*0.25,wd*0.42,len*0.45,
+  Math.min(255,FOLAVG[t3]*m)|0,Math.min(255,FOLAVG[t3+1]*m)|0,Math.min(255,FOLAVG[t3+2]*m)|0,clamp(0.45+FOLCOV[Sp.tile]*0.8,0,0.95),false);}
+return ns;}
 function patchSplats(c,grass){if(!grass.length||!S.grass)return 0;const ox=c.cx*16,oz=c.cz*16,cnt=new Uint8Array(64),seen=new Set(),hv=harvested.get(ck(c.cx,c.cz));let np=0;
 for(let i=0;i<grass.length;i+=4){const x=grass[i],y=grass[i+1],z=grass[i+2],mm=grass[i+3],lx=Math.floor(x-ox)>>1,lz=Math.floor(z-oz)>>1;if(lx<0||lx>7||lz<0||lz>7)continue;const k=lz*8+lx;if(cnt[k]>=(isTouch?2:3))continue;
 const bx=Math.floor(x*4),bz=Math.floor(z*4),key=((bx-c.cx*64)<<6)|(bz-c.cz*64);if(seen.has(key))continue;seen.add(key);const H=n=>hash4(bx,13,bz,n),h3=H(303),h4=H(404);
@@ -1092,6 +1103,7 @@ upload(c.gO,new Uint8Array(SO2),oo);buildWater(c);
 let ns=0;for(const p of c.props)if(p.type==='tree')impW(ns++,p.T,p.y);
 if(!c.gS)c.gS=makeSplatMesh();gl.bindBuffer(gl.ARRAY_BUFFER,c.gS.vbo);gl.bufferData(gl.ARRAY_BUFFER,SPBu.subarray(0,ns*24),gl.STATIC_DRAW);c.gS.n=ns;
 {const np=patchBushes(c,patchCorals(c,wgrass,patchSplats(c,grass)));if(np){if(!c.gPC)c.gPC=makeSplatMesh();gl.bindBuffer(gl.ARRAY_BUFFER,c.gPC.vbo);gl.bufferData(gl.ARRAY_BUFFER,SPBu.subarray(0,np*24),gl.STATIC_DRAW);c.gPC.n=np;}else if(c.gPC)c.gPC.n=0;}
+{const nv=vineSplatsW(c,vines,0);if(nv){if(!c.gV)c.gV=makeSplatMesh();gl.bindBuffer(gl.ARRAY_BUFFER,c.gV.vbo);gl.bufferData(gl.ARRAY_BUFFER,SPBu.subarray(0,nv*24),gl.STATIC_DRAW);c.gV.n=nv;}else if(c.gV)c.gV.n=0;}
 c.grass=Float32Array.from(grass);c.wgrass=Float32Array.from(wgrass);c.vines=Float32Array.from(vines);c.folBuilt=false;c.lights=lights;c.meshed=true;c.dirty=false;}
 // ================= water volume =================
 // Below sea level, open space in a sea column is sea. Open land up to it and the sea follows: each tick water spreads from
@@ -1268,12 +1280,12 @@ if(c.hasR){
 // the levels of the cells round the chunk, out to 8 beyond its edge: LV the surface (water, or the ground where it is dry),
 // RW the river's level where a river runs (else -1). Falls are found out to 7 cells beyond the edge so that the churned
 // pools under falls in neighbouring chunks carry on across the seam.
-const M=32,LVg=new Float32Array(M*M),RWg=new Float32Array(M*M);
-for(let j=0;j<M;j++)for(let i=0;i<M;i++){const lx=i-8,lz=j-8,ins=lx>=0&&lx<16&&lz>=0&&lz<16,X=ox+lx,Z=oz+lz,w=ins?SEA+c.wl[(lz<<4)+lx]:wlAt(X,Z),gg=Math.max(ins?G_[(lz<<4)+lx]:ghAt(X,Z),ins?wGround(c,(lz<<4)+lx,w):colGround(X,Z,w));LVg[j*M+i]=gg<w?w:gg;RWg[j*M+i]=w>SEA&&gg<w?w:-1;}
+const M=32,LVg=new Float32Array(M*M),RWg=new Float32Array(M*M),WTg=new Uint8Array(M*M);
+for(let j=0;j<M;j++)for(let i=0;i<M;i++){const lx=i-8,lz=j-8,ins=lx>=0&&lx<16&&lz>=0&&lz<16,X=ox+lx,Z=oz+lz,w=ins?SEA+c.wl[(lz<<4)+lx]:wlAt(X,Z),gg=Math.max(ins?G_[(lz<<4)+lx]:ghAt(X,Z),ins?wGround(c,(lz<<4)+lx,w):colGround(X,Z,w));LVg[j*M+i]=gg<w?w:gg;RWg[j*M+i]=w>SEA&&gg<w?w:-1;WTg[j*M+i]=gg<w?1:0;}
 const LV=(lx,lz)=>LVg[(lz+8)*M+lx+8],RW=(lx,lz)=>RWg[(lz+8)*M+lx+8];
 const FO=new Float32Array(18*18);   // churned water under falls, per cell from -1 to 16
 for(let lz=-7;lz<=22;lz++)for(let lx=-7;lx<=22;lx++){const wl=RW(lx,lz);if(wl<0)continue;const ins=lx>=0&&lx<16&&lz>=0&&lz<16;
-for(const [dx,dz] of DIR4){const lv=LV(lx+dx,lz+dz);if(lv>wl-0.6)continue;const X=ox+lx,Z=oz+lz;if(ins)falls.push(X+dx*0.5,wl,Z+dz*0.5,dx,dz,lv);
+for(const [dx,dz] of DIR4){const lv=LV(lx+dx,lz+dz);if(lv>wl-0.6)continue;const X=ox+lx,Z=oz+lz;if(ins)falls.push(X+dx*0.5,wl,Z+dz*0.5,dx,dz,lv,WTg[(lz+dz+8)*M+lx+dx+8]);
 for(let j=-3;j<=3;j++)for(let k=-3;k<=3;k++){const qx=lx+dx*3+k,qz=lz+dz*3+j;if(qx<-1||qx>16||qz<-1||qz>16)continue;const f=1-Math.hypot(k,j)/4.2,q=(qz+1)*18+qx+1;if(f>FO[q])FO[q]=f;}}}
 // foam per corner (the mean of the four cells round it) so it fades smoothly across the cells instead of filling squares
 const FOC=new Float32Array(17*17);for(let j=0;j<17;j++)for(let i=0;i<17;i++)FOC[j*17+i]=(FO[j*18+i]+FO[j*18+i+1]+FO[(j+1)*18+i]+FO[(j+1)*18+i+1])*0.25;
@@ -1382,17 +1394,25 @@ for(let b=0;b<SUB;b++)for(let a=0;a<SUB;a++){const q00=(lz*SUB+b)*NV+lx*SUB+a,C=
 // each piece of the lip finds what it falls to: the lowest surface just beyond it, at least 0.6 m down (none: no fall).
 // The lowest, not the first: water landing on a ledge part way down spills off it and carries on, so the curtain runs on
 // past the ledge (where the rock stands out in front of it, it hides that stretch) instead of stopping short there
-for(let k=0;k<SGc.length;k+=9){const mx=(SGc[k]+SGc[k+2])/2,mz=(SGc[k+1]+SGc[k+3])/2,w=SGc[k+4]-FALL_BR+0.02,nx=SGc[k+5],nz=SGc[k+6];let low=1e9;
- for(const t of [0.5,1.0,1.6,2.4]){const lv=lowAt(mx+nx*t,mz+nz*t,w);if(lv<=w-0.6&&lv<low)low=lv;}
+const SGw=new Uint8Array(SGc.length/9);for(let k=0;k<SGc.length;k+=9){const mx=(SGc[k]+SGc[k+2])/2,mz=(SGc[k+1]+SGc[k+3])/2,w=SGc[k+4]-FALL_BR+0.02,nx=SGc[k+5],nz=SGc[k+6];let low=1e9;
+ let wet=0;for(const t of [0.5,1.0,1.6,2.4]){const lv=lowAt(mx+nx*t,mz+nz*t,w);if(lv<=w-0.6&&lv<low){low=lv;wet=LOWW?1:0;}}SGw[k/9]=wet;
  if(low>1e8){SGc[k+7]=0;SGc[k+8]=w-0.6;continue;}SGc[k+8]=low;if(low-1<lo)lo=Math.floor(low-1);
- acc+=Math.hypot(SGc[k+2]-SGc[k],SGc[k+3]-SGc[k+1]);if(acc>=1){acc=0;falls.push(mx,w,mz,nx,nz,low);}}   // (mist and spray every metre of lip)
+ acc+=Math.hypot(SGc[k+2]-SGc[k],SGc[k+3]-SGc[k+1]);if(acc>=1){acc=0;falls.push(mx,w,mz,nx,nz,low,SGw[k/9]);}}   // (mist and spray every metre of lip)
 if(ylo<1e8){if(ylo-1<lo)lo=Math.floor(ylo-1);if(yhi+1>hiW)hiW=Math.ceil(yhi+1);}
 if(SGc.length)to=drawFallsC(to,SGc);}}
 // mist and spray puffs at the foot of each fall, animated wholly in their shader: two small rising spray puffs per metre of
 // curtain and a broad lingering mist every other metre (r seed, gb outward direction, a big/small; rx size, ry drop)
-{let nm=0;for(let k=0;k<falls.length;k+=6){const H=falls[k+1]-falls[k+5];if(H<1.2)continue;const dx=falls[k+3],dz=falls[k+4],o=0.42*Math.sqrt(H)+0.35,x=falls[k]+dx*o,z=falls[k+2]+dz*o,y=falls[k+5]+0.35,h=n=>hash4(Math.round(x*2),Math.round(z*2),n,57);
-for(let m=0;m<3;m++){if(m===2&&((k/6)&1))continue;const big=m===2;splatW(nm,x+(h(m)-0.5)*0.8,y,z+(h(m+5)-0.5)*0.8,big?2.8+H*0.2:0.8+H*0.07,H,h(m+9)*255|0,(dx*0.5+0.5)*255|0,(dz*0.5+0.5)*255|0);SPBu[nm*24+23]=big?255:0;nm++;}}
+{let nm=0;for(let k=0;k<falls.length;k+=7){const H=falls[k+1]-falls[k+5];if(H<1.2)continue;const dx=falls[k+3],dz=falls[k+4],o=0.42*Math.sqrt(H)+0.35,x=falls[k]+dx*o,z=falls[k+2]+dz*o,y=falls[k+5]+0.35,h=n=>hash4(Math.round(x*2),Math.round(z*2),n,57);
+for(let m=0;m<3;m++){if(m===2&&((k/7)&1))continue;const big=m===2;splatW(nm,x+(h(m)-0.5)*0.8,y,z+(h(m+5)-0.5)*0.8,big?2.8+H*0.2:0.8+H*0.07,H,h(m+9)*255|0,(dx*0.5+0.5)*255|0,(dz*0.5+0.5)*255|0);SPBu[nm*24+23]=big?255:0;nm++;}}
 if(nm){if(!c.gM)c.gM=makeSplatMesh();gl.bindBuffer(gl.ARRAY_BUFFER,c.gM.vbo);gl.bufferData(gl.ARRAY_BUFFER,SPBu.subarray(0,nm*24),gl.STATIC_DRAW);c.gM.n=nm;}else if(c.gM)c.gM.n=0;}
+// the splash where each metre of curtain lands (just past the foot of its arc): one record for its spray of droplets, and
+// where it lands in water a foam disc on the surface and a whitewater crown (r seed, gb outward direction; rx spread, ry drop)
+{let nd=0;const FR=[];for(let k=0;k<falls.length;k+=7){const H=falls[k+1]-falls[k+5];if(H<0.8)continue;const dx=falls[k+3],dz=falls[k+4],o=fallX(Math.max(H,FALL_BR+0.01))+0.1,
+ x=falls[k]+dx*o,z=falls[k+2]+dz*o,y=falls[k+5]+0.02,sd=hash4(Math.round(x*4),Math.round(z*4),7,61)*255|0,gx=(dx*0.5+0.5)*255|0,gz=(dz*0.5+0.5)*255|0;
+ splatW(nd++,x,y,z,1.1,H,sd,gx,gz);if(H>4)splatW(nd++,x,y,z,1.3,H,(sd+131)&255,gx,gz);if(falls[k+6])FR.push(x+dx*0.25,y+0.02,z+dz*0.25,0.9+Math.min(H,12)*0.1,H,sd,0,x,y-0.05,z,0.9+Math.min(H,12)*0.06,H,(sd+97)&255,255);}
+if(nd){if(!c.gSp)c.gSp=makeInstMesh(DPS);gl.bindBuffer(gl.ARRAY_BUFFER,c.gSp.vbo);gl.bufferData(gl.ARRAY_BUFFER,SPBu.subarray(0,nd*24),gl.STATIC_DRAW);c.gSp.n=nd;}else if(c.gSp)c.gSp.n=0;
+let nf=0;for(let k=0;k<FR.length;k+=7){splatW(nf,FR[k],FR[k+1],FR[k+2],FR[k+3],FR[k+4],FR[k+5],128,128);SPBu[nf*24+23]=FR[k+6];nf++;}
+if(nf){if(!c.gFo)c.gFo=makeSplatMesh();gl.bindBuffer(gl.ARRAY_BUFFER,c.gFo.vbo);gl.bufferData(gl.ARRAY_BUFFER,SPBu.subarray(0,nf*24),gl.STATIC_DRAW);c.gFo.n=nf;}else if(c.gFo)c.gFo.n=0;}
 if(c.wd&&(c.wwet||W_ACT.has(c))){const r=runWaterMesh(c,to);to=r[0];if(r[1]<1e8){lo=Math.min(lo,Math.floor(r[1]));hiW=Math.max(hiW,Math.ceil(r[2]));}}
 c.falls=falls;
 c.tFst.fill(0);c.tCnt.fill(0);c.tCnt[ws]=to/24;if(to){if(c.secY0[ws]>lo)c.secY0[ws]=lo;if(c.secY1[ws]<hiW)c.secY1[ws]=hiW;}
@@ -2932,6 +2952,71 @@ float n=vnz(vQ*2.2+vec2(vS*17.0,uTime*0.25))*0.6+vnz(vQ*5.0-vec2(uTime*0.4,vS*9.
 float soft=clamp((lz(texture(uDep,gl_FragCoord.xy/uRes).r)-lz(gl_FragCoord.z))/1.4,0.0,1.0);g*=soft;if(g<0.002)discard;
 vec3 V=normalize(uCam-vW);float fw=pow(max(dot(-V,uSunDir),0.0),5.0);vec3 col=mix(uGndCol,uSkyCol,0.7)*1.15+uSunCol*(0.45+1.2*fw)*max(uSunDir.y+0.15,0.0);
 o=vec4(fogApply(col,vW)*g,g);}`;
+// spray where a fall lands: stateless particles, each record standing for DPS droplets (the instance's number within its
+// record picks its hashes). Every droplet hops out of the pool on its own ballistic arc (launched harder under a taller
+// fall, outward and to the sides), drawn as a soft streak along its screen-space velocity so it reads as motion, then
+// waits a moment under the water and goes again. Nothing is stored or stepped on the CPU; under ~0.7 px a droplet keeps
+// that size and fades by the area it lost, and they thin away with distance before they could shimmer
+const DPS=18;
+const DRVS=`#version 300 es
+precision highp float;
+layout(location=0) in vec3 iC;layout(location=1) in vec2 iR;layout(location=2) in vec4 iCol;
+uniform mat4 uVP;uniform vec3 uCam;uniform float uTime,uPx;uniform vec2 uFadeOut;
+out vec2 vQ;out vec3 vW;flat out float vA,vK;
+float hh(float n){return fract(sin(n*12.9898+iCol.r*78.233+iC.x*0.1371+iC.z*0.0917)*43758.5453);}
+void main(){vec2 q=vec2(float(gl_VertexID&1),float((gl_VertexID>>1)&1))*2.0-1.0;
+float id=float(gl_InstanceID%${DPS}),H=iR.y;vec2 dir=iCol.gb*2.0-1.0,sd=vec2(-dir.y,dir.x);
+float h1=hh(id+1.0),h2=hh(id+2.3),h3=hh(id+3.7),h4=hh(id+4.1),h5=hh(id+5.9),h6=hh(id+6.2),h7=hh(id+7.5);
+float pw=clamp(sqrt(H)*0.5,0.45,1.8),vy=(1.1+3.6*h1*h1)*pw,T=2.0*vy/9.8,P=T+0.08+0.25*h7,t=fract(uTime/P+h2)*P;
+vec2 vh=(dir*(0.15+1.2*h3)+sd*(h4-0.5)*2.4)*pw*0.7,o=sd*(h5-0.5)*iR.x+dir*(h6-0.35)*0.8;
+vec3 p=iC+vec3(o.x+vh.x*t,vy*t-4.9*t*t,o.y+vh.y*t),v=vec3(vh.x,vy-9.8*t,vh.y);
+float dist=max(length(p-uCam),0.1);vec3 V=(p-uCam)/dist,vp=v-V*dot(v,V);float L=length(vp);vec3 A=L>1e-3?vp/L:vec3(0.0,1.0,0.0),S=normalize(cross(A,V));
+float rad=(0.035+0.08*h7*h7)*clamp(pw,0.7,1.4),px=rad*uPx/dist,k=max(1.0,0.7/max(px,1e-4)),len=rad+L*0.035;rad*=k;len=max(len,rad);
+vA=0.9*smoothstep(0.0,0.05,t)*(1.0-smoothstep(T*0.7,T,t))*step(t,T)*(1.0-smoothstep(uFadeOut.x,uFadeOut.y,dist))*clamp(H/2.0,0.35,1.0)/k;vK=rad/len;
+vQ=q;vW=p;gl_Position=vA<0.003?vec4(0.0,0.0,2.0,1.0):uVP*vec4(p+A*q.y*len+S*q.x*rad,1.0);}`;
+const DRFS=`#version 300 es
+precision highp float;
+in vec2 vQ;in vec3 vW;flat in float vA,vK;
+uniform vec3 uCam,uSunDir,uSunCol,uSkyCol,uGndCol,uFogCol;uniform vec2 uFog;uniform float uUnder;
+out vec4 o;
+${FOGFN}
+void main(){float y=max(abs(vQ.y)-(1.0-vK),0.0)/max(vK,1e-3),d=length(vec2(vQ.x,y));if(d>1.0)discard;float g=(1.0-smoothstep(0.3,1.0,d))*vA;if(g<0.003)discard;
+vec3 V=normalize(uCam-vW);float fw=pow(max(dot(-V,uSunDir),0.0),4.0);vec3 col=mix(uGndCol,uSkyCol,0.65)*1.25+uSunCol*(0.55+1.4*fw)*max(uSunDir.y+0.15,0.0);
+o=vec4(fogApply(col,vW)*g,g);}`;
+// and two billboards per metre where it lands in water (alpha byte: 0 the foam, 255 the crown), animated in their shader:
+// a disc of churned foam lying on the surface, froth boiling outward in rings; and a crown of whitewater, a quad turned
+// about the vertical to face the camera, bubbling up from the pool and thinning as it rises, softened where it meets
+// the ground behind it
+const SPVS=`#version 300 es
+precision highp float;
+layout(location=0) in vec3 iC;layout(location=1) in vec2 iR;layout(location=2) in vec4 iCol;
+uniform mat4 uVP;uniform vec3 uCam;uniform vec2 uFadeOut;
+out vec2 vQ;out vec3 vW;flat out float vA,vS,vC;
+void main(){vec2 q=vec2(float(gl_VertexID&1),float((gl_VertexID>>1)&1))*2.0-1.0;float H=iR.y,pw=clamp(sqrt(H)*0.5,0.45,1.8);bool cr=iCol.a>0.5;vec3 p;
+if(cr){vec2 f=normalize(uCam.xz-iC.xz+vec2(1e-4,0.0));float h=0.4+0.8*pw;p=iC+vec3(-f.y,0.0,f.x)*q.x*iR.x+vec3(0.0,(q.y*0.5+0.5)*h,0.0);vQ=vec2(q.x,q.y*0.5+0.5);}
+else{p=iC+vec3(q.x,0.0,q.y)*iR.x;vQ=q;}
+vA=(1.0-smoothstep(uFadeOut.x,uFadeOut.y,length(iC.xz-uCam.xz)))*clamp(H/2.5,0.35,1.0);vS=iCol.r;vC=cr?1.0:0.0;vW=p;
+gl_Position=vA<0.003?vec4(0.0,0.0,2.0,1.0):uVP*vec4(p,1.0);}`;
+const SPFS=`#version 300 es
+precision highp float;
+in vec2 vQ;in vec3 vW;flat in float vA,vS,vC;
+uniform sampler2D uDep;uniform vec2 uNF,uRes;uniform vec3 uCam,uSunDir,uSunCol,uSkyCol,uGndCol,uFogCol;uniform vec2 uFog;uniform float uUnder,uTime;
+out vec4 o;
+${H21}
+float vnz(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*(3.0-2.0*f);return mix(mix(h21(i),h21(i+vec2(1,0)),f.x),mix(h21(i+vec2(0,1)),h21(i+vec2(1,1)),f.x),f.y);}
+${FOGFN}
+float lz(float z){return 2.0*uNF.x*uNF.y/(uNF.y+uNF.x-(z*2.0-1.0)*(uNF.y-uNF.x));}
+void main(){float g;
+if(vC>0.5){float y=vQ.y,x=vQ.x,hw=0.25+0.75*(1.0-y*y);if(abs(x)>hw)discard;
+ float n=vnz(vec2(x*3.0+vS*13.0,y*2.6-uTime*2.4))*0.6+vnz(vec2(x*7.0-vS*5.0,y*5.5-uTime*3.6))*0.4;
+ g=smoothstep(0.25+0.55*y,0.85,n+(1.0-y)*0.35)*(1.0-smoothstep(hw*0.55,hw,abs(x)))*(1.0-y)*0.95;
+ g*=clamp((lz(texture(uDep,gl_FragCoord.xy/uRes).r)-lz(gl_FragCoord.z))/0.6,0.0,1.0);}
+else{float r=length(vQ);if(r>1.0)discard;float a=atan(vQ.y,vQ.x);
+ float n=vnz(vec2(a*2.5+vS*20.0,r*5.0-uTime*1.4))*0.55+vnz(vQ*7.0+vec2(vS*9.0,-uTime*0.9))*0.45,ring=smoothstep(0.13,0.0,abs(fract(r*2.4-uTime*0.7+vS)-0.5));
+ g=smoothstep(0.42,0.8,n*0.8+(1.0-r)*0.45+ring*0.2)*(1.0-smoothstep(0.6,1.0,r))*0.9;}
+g*=vA;if(g<0.003)discard;
+vec3 V=normalize(uCam-vW);float fw=pow(max(dot(-V,uSunDir),0.0),4.0);vec3 col=mix(uGndCol,uSkyCol,0.7)*1.15+uSunCol*(0.5+0.8*fw)*max(uSunDir.y+0.15,0.0);
+o=vec4(fogApply(col,vW)*g,g);}`;
 const UWFS=`#version 300 es
 precision highp float;precision highp sampler2DShadow;
 in vec2 vU;uniform sampler2D uDepth;uniform sampler2DShadow uShadow;uniform mat4 uIVP,uLVP;uniform vec3 uCam,uLs,uCol;uniform float uTime,uK;uniform int uShadowOn;out vec4 o;
@@ -3076,7 +3161,7 @@ c=tone(c);float l=dot(c,vec3(0.299,0.587,0.114));c=mix(vec3(l),c,1.08);c=mix(c,c
 // rock rather than black), fading out by the mid-tones so daylight scenes keep their contrast
 if(uUnder>0.5)c*=vec3(0.93,1.0,1.03);vec2 q=uv-0.5;c*=1.0-dot(q,q)*0.3;
 c+=(h21(gl_FragCoord.xy+fract(uTime)*91.0)-0.5)/255.0;o=vec4(c,1.0);}`;
-const PMI=prog(MIVS,MIFS),PT=prog(TVS,mkTFS(false)),PTS=prog(TVS,mkTFS(true)),PWAT=prog(WVS,WFS),PF=prog(FVS,FFS),PS=prog(SVS,SFS),PSF=prog(SFVS,SFFS),PG=prog(GVS,GFS),PCD=prog(CVS,CFS),PI=prog(IVS,IFS),PK=prog(KVS,KFS),PL=prog(LVS,LFS),PB=prog(BVS,SFS);
+const PMI=prog(MIVS,MIFS),PDR=prog(DRVS,DRFS),PSP=prog(SPVS,SPFS),PT=prog(TVS,mkTFS(false)),PTS=prog(TVS,mkTFS(true)),PWAT=prog(WVS,WFS),PF=prog(FVS,FFS),PS=prog(SVS,SFS),PSF=prog(SFVS,SFFS),PG=prog(GVS,GFS),PCD=prog(CVS,CFS),PI=prog(IVS,IFS),PK=prog(KVS,KFS),PL=prog(LVS,LFS),PB=prog(BVS,SFS);
 const PST=prog(STVS,STFS),PSTU=progTF(STUVS,STUFS,['oA','oB','oC','oD','oE','oF','oG']),PDN=prog(QVS,DNFS),PUP=prog(QVS,UPFS),PSH=prog(QVS,SHFS),PCO=prog(QVS,COFS),PUW=prog(QVS,UWFS),PMP=prog(MPVS,MPFS);
 function makeMesh(){const vao=gl.createVertexArray(),vbo=gl.createBuffer();gl.bindVertexArray(vao);gl.bindBuffer(gl.ARRAY_BUFFER,vbo);
 gl.enableVertexAttribArray(0);gl.vertexAttribPointer(0,3,gl.FLOAT,false,24,0);
@@ -3090,6 +3175,7 @@ gl.enableVertexAttribArray(1);gl.vertexAttribPointer(1,2,gl.UNSIGNED_SHORT,true,
 gl.enableVertexAttribArray(2);gl.vertexAttribPointer(2,4,gl.UNSIGNED_BYTE,true,24,16);
 gl.enableVertexAttribArray(3);gl.vertexAttribPointer(3,4,gl.UNSIGNED_BYTE,true,24,20);
 gl.bindVertexArray(null);return {vao,vbo,n:0};}
+function makeInstMesh(div){const m=makeSplatMesh();gl.bindVertexArray(m.vao);for(let a=0;a<3;a++)gl.vertexAttribDivisor(a,div);gl.bindVertexArray(null);return m;}
 function makeSplatMesh(){const vao=gl.createVertexArray(),vbo=gl.createBuffer();gl.bindVertexArray(vao);gl.bindBuffer(gl.ARRAY_BUFFER,vbo);
 gl.enableVertexAttribArray(0);gl.vertexAttribPointer(0,3,gl.FLOAT,false,24,0);gl.vertexAttribDivisor(0,1);
 gl.enableVertexAttribArray(1);gl.vertexAttribPointer(1,2,gl.FLOAT,false,24,12);gl.vertexAttribDivisor(1,1);
@@ -3098,7 +3184,7 @@ gl.bindVertexArray(null);return {vao,vbo,n:0};}
 function upload(m,u8,bytes){gl.bindBuffer(gl.ARRAY_BUFFER,m.vbo);gl.bufferData(gl.ARRAY_BUFFER,u8.subarray(0,bytes),gl.STATIC_DRAW);m.n=bytes/24;}
 const delMesh=m=>{if(m){gl.deleteBuffer(m.vbo);gl.deleteVertexArray(m.vao);}};
 function freeFol(c){delMesh(c.gF);delMesh(c.gPS);c.gF=c.gPS=null;c.folBuilt=false;}
-function freeChunk(c){delMesh(c.gO);delMesh(c.gT);delMesh(c.gF);delMesh(c.gS);delMesh(c.gPS);delMesh(c.gPC);delMesh(c.gM);c.gO=c.gT=c.gF=c.gS=c.gPS=c.gPC=c.gM=null;if(c.sq)for(const q of c.sq)if(q.q)gl.deleteQuery(q.q);c.sq=null;}
+function freeChunk(c){delMesh(c.gO);delMesh(c.gT);delMesh(c.gF);delMesh(c.gS);delMesh(c.gPS);delMesh(c.gPC);delMesh(c.gM);delMesh(c.gV);delMesh(c.gSp);delMesh(c.gFo);c.gO=c.gT=c.gF=c.gS=c.gPS=c.gPC=c.gM=c.gV=c.gSp=c.gFo=null;if(c.sq)for(const q of c.sq)if(q.q)gl.deleteQuery(q.q);c.sq=null;}
 const emptyVAO=gl.createVertexArray();
 const lineVAO=gl.createVertexArray(),lineVBO=gl.createBuffer();gl.bindVertexArray(lineVAO);gl.bindBuffer(gl.ARRAY_BUFFER,lineVBO);gl.enableVertexAttribArray(0);gl.vertexAttribPointer(0,3,gl.FLOAT,false,12,0);gl.bindVertexArray(null);
 const boxVAO=gl.createVertexArray(),boxVBO=gl.createBuffer();{const v=[],F=[[0,0,0,1,0,0,1,1,0,0,1,0],[0,0,1,0,1,1,1,1,1,1,0,1],[0,0,0,0,1,0,0,1,1,0,0,1],[1,0,0,1,0,1,1,1,1,1,1,0],[0,0,0,0,0,1,1,0,1,1,0,0],[0,1,0,1,1,0,1,1,1,0,1,1]];
@@ -3117,7 +3203,7 @@ const MS=48,maskData=new Uint8Array(MS*MS);let maskOX=0,maskOZ=0;
 gl.activeTexture(gl.TEXTURE2);const maskTex=gl.createTexture();gl.bindTexture(gl.TEXTURE_2D,maskTex);gl.texImage2D(gl.TEXTURE_2D,0,gl.R8,MS,MS,0,gl.RED,gl.UNSIGNED_BYTE,maskData);
 gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.NEAREST);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.NEAREST);
 const atlasCanvas=paintAtlas();const _tp0=performance.now();const tileMapCanvas=paintTiles();const tilePaintMs=performance.now()-_tp0;
-for(const [P_,names] of [[PI,['uMask',2,'uImpTex',10]],[PT,['uShadow',1,'uMask',2,'uTex',4,'uDet',12]],[PTS,['uShadow',1,'uMask',2,'uTex',4,'uDet',12]],[PF,['uShadow',1,'uAtlas',3,'uAtN',13]],[PSF,['uAtlas',3]],[PG,['uMask',2]],[PCD,['uMask',2,'uAtlas',3,'uAtN',13]],[PWAT,['uMask',2,'uScene',5,'uDepth',6,'uShadow',1]],[PCO,['uScene',5,'uShaft',8,'uBloom',9,'uDep',6]],[PMI,['uDep',6]],[PUW,['uDepth',6,'uShadow',1]],[PSTU,['uDep',6,'uLevT',11,'uShadow',1]]]){gl.useProgram(P_.p);for(let i=0;i<names.length;i+=2)gl.uniform1i(P_.u[names[i]],names[i+1]);}
+for(const [P_,names] of [[PI,['uMask',2,'uImpTex',10]],[PT,['uShadow',1,'uMask',2,'uTex',4,'uDet',12]],[PTS,['uShadow',1,'uMask',2,'uTex',4,'uDet',12]],[PF,['uShadow',1,'uAtlas',3,'uAtN',13]],[PSF,['uAtlas',3]],[PG,['uMask',2]],[PCD,['uMask',2,'uAtlas',3,'uAtN',13]],[PWAT,['uMask',2,'uScene',5,'uDepth',6,'uShadow',1]],[PCO,['uScene',5,'uShaft',8,'uBloom',9,'uDep',6]],[PMI,['uDep',6]],[PSP,['uDep',6]],[PUW,['uDepth',6,'uShadow',1]],[PSTU,['uDep',6,'uLevT',11,'uShadow',1]]]){gl.useProgram(P_.p);for(let i=0;i<names.length;i+=2)gl.uniform1i(P_.u[names[i]],names[i+1]);}
 
 // ================= matrices =================
 const M4={
@@ -3543,7 +3629,7 @@ let AC=null,noiseBuf=null,lastSfx=0;
 let fallSrc=null,fallGain=null,sprayT=0,fallL=0;
 function fallFx(dt){let L=0;const near=[],pcx=Math.floor(P.x)>>4,pcz=Math.floor(P.z)>>4;
 for(let j=-4;j<=4;j++)for(let i=-4;i<=4;i++){const c=getChunk(pcx+i,pcz+j);if(!c||!c.falls||!c.falls.length)continue;const F=c.falls;
-for(let k=0;k<F.length;k+=6){const H=F[k+1]-F[k+5],dx=F[k]-P.x,dy=(F[k+1]+F[k+5])*0.5-camY,dz=F[k+2]-P.z,d2=dx*dx+dy*dy+dz*dz;L+=H/(d2+9);if(d2<1600&&H>1.5)near.push(F,k);}}
+for(let k=0;k<F.length;k+=7){const H=F[k+1]-F[k+5],dx=F[k]-P.x,dy=(F[k+1]+F[k+5])*0.5-camY,dz=F[k+2]-P.z,d2=dx*dx+dy*dy+dz*dz;L+=H/(d2+9);if(d2<1600&&H>1.5)near.push(F,k);}}
 fallL=L;
 if(AC&&S.sound&&AC.state==='running'&&(L>0.004||fallSrc)){try{if(!fallSrc){const len=AC.sampleRate*2,b=AC.createBuffer(1,len,AC.sampleRate),ch=b.getChannelData(0);let br=0;for(let i=0;i<len;i++){br=br*0.6+(Math.random()*2-1)*0.4;ch[i]=br;}
 fallSrc=AC.createBufferSource();fallSrc.buffer=b;fallSrc.loop=true;const lp=AC.createBiquadFilter();lp.type='lowpass';lp.frequency.value=900;fallGain=AC.createGain();fallGain.gain.value=0;fallSrc.connect(lp);lp.connect(fallGain);fallGain.connect(AC.destination);fallSrc.start();}
@@ -3651,6 +3737,23 @@ const Sp=SPECIES[id],t3=Sp.tile*3,hg=Math.min(Sp.h*(0.8+H(k*7+5)*0.4),dp*0.85),w
 const rx=tier===1?wd*0.5:Math.max(wd*0.55,cs*(tier===2?0.32:0.4)),ry=tier===1?hg*0.5:Math.max(hg*0.55,0.35),j_=0.9+H(k*7+6)*0.2;
 splatA(ns++,x,h+ry*0.75,z,rx,ry,Math.min(255,FOLAVG[t3]*j_)|0,Math.min(255,FOLAVG[t3+1]*j_)|0,Math.min(255,FOLAVG[t3+2]*j_)|0,clamp(0.35+cv*0.7,0,0.95)*(tier===1?1:Math.min(1,0.55+rf*0.6)),false);}}
 return ns;}
+// far vines, on the tile's steep faces (neighbouring samples more than 1.4 m apart per metre across), in the same patches
+// and biomes the near ones grow in, as soft gaussians in each species' mean colour lying just off the face: a few per cell
+// on the nearest rings, then one widened splat per cell (each for the little group it stands in for), which the splat
+// shader's pixel floor takes down to a single pixel
+function vineTileW(tx,tz,N,NC,A,sp,tier,ns){if(!VINESP.length)return ns;const st=tier>=3?2:1,cs=sp*st;
+for(let j=0;j<N;j+=st)for(let i=0;i<N;i+=st){const q=(j+1)*A+i+1,h=MH[q],ddx=MH[q+st]-h,ddz=MH[q+A*st]-h,ax=Math.abs(ddx)>=Math.abs(ddz),d=ax?ddx:ddz;if(Math.abs(d)<cs*1.4)continue;
+ const wx=tx+i*sp,wz=tz+j*sp,hi=Math.max(h,h+d),lo=Math.min(h,h+d),drop=hi-lo,q2=ax?q+st:q+A*st;if(lo<Math.max(MWL[q],MWL[q2])+0.6)continue;
+ // the face runs from the high sample down to the low one; it looks toward the low side
+ const nx=ax?(d>0?-1:1):0,nz=ax?0:(d>0?-1:1),hx=ax&&d>0?wx+cs:wx,hz=!ax&&d>0?wz+cs:wz,H=n=>hash4(wx,53,wz,n);
+ if(noise2((hx+nx*cs*0.5+OFX)*0.045+5,(hz+nz*cs*0.5+OFZ)*0.045-3)<=0.22)continue;
+ const ci=Math.min(NC-1,i),cj=Math.min(NC-1,j);let bio=MBIO[cj*NC+ci];if(bio===255)bio=biomeAt(wx,wz,h);const E=cs*drop*0.12*VINEBIO[bio];if(!(E>0))continue;
+ const nv=tier===1?Math.min(4,Math.floor(E+H(1))):(H(1)<E?1:0);
+ for(let k=0;k<nv;k++){const u=(H(k*5+2)-0.5)*cs*0.9,yt=hi-0.3-H(k*5+3)*Math.min(drop*0.5,6),spc=vineAt(hx+nx*cs*0.5,yt,hz+nz*cs*0.5);if(spc<0)continue;const Sp=SPECIES[spc];
+  const len=Sp.h*(0.6+H(k*5+4)*0.5),wd=len*Sp.wr,yc=Math.max(lo+0.3,yt-len*0.5),f=clamp((hi-yc)/drop,0,1),off=f*cs+0.35,m=0.85+H(k*5+5)*0.3,t3=Sp.tile*3,big=tier>1;
+  splatA(ns++,hx+nx*off+(ax?0:u),yc,hz+nz*off+(ax?u:0),big?Math.max(wd*0.42,cs*0.22):wd*0.42,big?Math.max(len*0.45,Math.min(drop*0.3,cs*0.35)):len*0.45,
+   Math.min(255,FOLAVG[t3]*m)|0,Math.min(255,FOLAVG[t3+1]*m)|0,Math.min(255,FOLAVG[t3+2]*m)|0,clamp(0.45+FOLCOV[Sp.tile]*0.8,0,0.95)*(big?Math.min(1,0.5+E):1),false);}}
+return ns;}
 function bushCardsW(ns,tx,tz,size){for(const B of bushesIn(tx,tz,tx+size,tz+size)){const Sp=SPECIES[B.sp],hg=Sp.h*B.s;cardW(ns++,B.x,B.h-0.08,B.z,hg*Sp.wr,hg,Sp.tile,0.85+hash3(Math.floor(B.x*7),3,Math.floor(B.z*7))*0.3,B.f);}return ns;}
 function plantSpecksW(tx,tz,N,NC,A,sp){let ns=0;for(let j=0;j<N;j+=2)for(let i=0;i<N;i+=2){const mm=MTM[j*NC+i];if(!(PDENS[mm]>0))continue;
 const q=(j+1)*A+i+1,h=MH[q];if(h<MWL[q]+0.3||Math.max(Math.abs(MH[q+1]-MH[q-1]),Math.abs(MH[q+A]-MH[q-A]))/(2*sp)>0.8)continue;
@@ -3730,7 +3833,8 @@ if(tier===0){let ns=0;
 for(const T of treesIn(tx,tz,tx+size,tz+size)){if(removed.has('t'+T.x+','+T.z))continue;const i=Math.min(N,Math.max(0,Math.round((T.x+0.5-tx)/sp))),j=Math.min(N,Math.max(0,Math.round((T.z+0.5-tz)/sp)));
 let base=-1;for(let k=NY;k>=0;k--){const g=(k*NC+j)*NC+i,v=gd[g];if(v>0){const up=k<NY?gd[g+NN]:-1;base=y0+(k+v/(v-up))*sp;break;}}if(base<SEA-0.6)continue;impW(ns++,T,base-0.35);}
 if(ns){tl.gS=makeSplatMesh();gl.bindBuffer(gl.ARRAY_BUFFER,tl.gS.vbo);gl.bufferData(gl.ARRAY_BUFFER,SPBu.subarray(0,ns*24),gl.STATIC_DRAW);tl.gS.n=ns;}}
-else{const ns=treesFastW(tx,tz,size,sp,A,NC,tier);if(ns){tl.gT2=makeSplatMesh();gl.bindBuffer(gl.ARRAY_BUFFER,tl.gT2.vbo);gl.bufferData(gl.ARRAY_BUFFER,SPBu.subarray(0,ns*24),gl.STATIC_DRAW);tl.gT2.n=ns;}}
+// far trees (past the impostor rings) and far vines, both soft gaussians drawn after the water
+{let ns=tier===0?0:treesFastW(tx,tz,size,sp,A,NC,tier);if(S.grass&&FOLAVG)ns=vineTileW(tx,tz,N,NC,A,sp,Math.max(1,tier),ns);if(ns){tl.gT2=makeSplatMesh();gl.bindBuffer(gl.ARRAY_BUFFER,tl.gT2.vbo);gl.bufferData(gl.ARRAY_BUFFER,SPBu.subarray(0,ns*24),gl.STATIC_DRAW);tl.gT2.n=ns;}}
 if(S.grass&&FOLAVG&&lo<SEA){const ns=coralSplatsW(tx,tz,N,A,sp,sp<=2?1:sp<=4?2:3);if(ns){tl.gC=makeSplatMesh();gl.bindBuffer(gl.ARRAY_BUFFER,tl.gC.vbo);gl.bufferData(gl.ARRAY_BUFFER,SPBu.subarray(0,ns*24),gl.STATIC_DRAW);tl.gC.n=ns;}}
 if(sp<=4&&S.grass&&FOLAVG){const ns=bushCardsW(sp<=2?plantSpecksW(tx,tz,N,NC,A,sp):0,tx,tz,size);if(ns){tl.gP=makeSplatMesh();gl.bindBuffer(gl.ARRAY_BUFFER,tl.gP.vbo);gl.bufferData(gl.ARRAY_BUFFER,SPBu.subarray(0,ns*24),gl.STATIC_DRAW);tl.gP.n=ns;}}
 lodMs+=performance.now()-t0;lodTiles++;return tl;}
@@ -4012,6 +4116,19 @@ for(const e of secs){if(e.sq.occl)continue;const n=e.c.tCnt[e.s];if(!n)continue;
 {const ms=visC.filter(c=>c.gM&&c.gM.n&&!c.allOccl);if(ms.length&&!DBG.noMist){const u=PMI.u;gl.useProgram(PMI.p);gl.uniformMatrix4fv(u.uVP,false,VP);gl.uniform3fv(u.uCam,camPos);gl.uniform3fv(u.uRight,cR);gl.uniform3fv(u.uUp,cU);gl.uniform1f(u.uTime,time);gl.uniform2f(u.uFadeOut,F0.o[0],F0.o[1]);
 gl.uniform2f(u.uNF,0.05,nearFar);gl.uniform2f(u.uRes,W,H);gl.uniform3fv(u.uSunDir,L.light);gl.uniform3fv(u.uSunCol,L.sunCol);gl.uniform3fv(u.uSkyCol,L.sky);gl.uniform3fv(u.uGndCol,L.gnd);gl.uniform3fv(u.uFogCol,L.fog);gl.uniform2f(u.uFog,fogNear,fogFar);gl.uniform1f(u.uFogK,fogKv);gl.uniform3fv(u.uFogG,fogG);gl.uniform3fv(u.uFogS,L.sun);gl.uniform4fv(u.uFogP,fogP);gl.uniform1f(u.uUnder,headWater?1:0);
 gl.enable(gl.BLEND);gl.blendFunc(gl.ONE,gl.ONE_MINUS_SRC_ALPHA);gl.depthMask(false);for(const c of ms){gl.bindVertexArray(c.gM.vao);gl.drawArraysInstanced(gl.TRIANGLE_STRIP,0,4,c.gM.n);}gl.disable(gl.BLEND);gl.depthMask(true);}}
+// splashes where the falls land: the foam discs and whitewater crowns, then the droplets (premultiplied, over the water)
+{const ss=visC.filter(c=>((c.gSp&&c.gSp.n)||(c.gFo&&c.gFo.n))&&!c.allOccl);if(ss.length&&!DBG.noSplash){gl.enable(gl.BLEND);gl.blendFunc(gl.ONE,gl.ONE_MINUS_SRC_ALPHA);gl.depthMask(false);
+const fx=u=>{gl.uniformMatrix4fv(u.uVP,false,VP);gl.uniform3fv(u.uCam,camPos);gl.uniform1f(u.uTime,time);gl.uniform3fv(u.uSunDir,L.light);gl.uniform3fv(u.uSunCol,L.sunCol);gl.uniform3fv(u.uSkyCol,L.sky);gl.uniform3fv(u.uGndCol,L.gnd);
+ gl.uniform3fv(u.uFogCol,L.fog);gl.uniform2f(u.uFog,fogNear,fogFar);gl.uniform1f(u.uFogK,fogKv);gl.uniform3fv(u.uFogG,fogG);gl.uniform3fv(u.uFogS,L.sun);gl.uniform4fv(u.uFogP,fogP);gl.uniform1f(u.uUnder,headWater?1:0);};
+gl.useProgram(PSP.p);fx(PSP.u);gl.uniform2f(PSP.u.uFadeOut,F0.o[0],F0.o[1]);gl.uniform2f(PSP.u.uNF,0.05,nearFar);gl.uniform2f(PSP.u.uRes,W,H);
+for(const c of ss)if(c.gFo&&c.gFo.n){gl.bindVertexArray(c.gFo.vao);gl.drawArraysInstanced(gl.TRIANGLE_STRIP,0,4,c.gFo.n);}
+gl.useProgram(PDR.p);fx(PDR.u);gl.uniform2f(PDR.u.uFadeOut,FOLD*0.55,FOLD*0.85);gl.uniform1f(PDR.u.uPx,canvas.height/(2*Math.tan(S.fov*Math.PI/360)));
+for(const c of ss)if(c.gSp&&c.gSp.n){gl.bindVertexArray(c.gSp.vao);gl.drawArraysInstanced(gl.TRIANGLE_STRIP,0,4,c.gSp.n*DPS);}
+gl.disable(gl.BLEND);gl.depthMask(true);}}
+// vines past their billboards, as soft gaussians out to the edge of full detail (after the water, so a lake behind stays behind)
+if(S.grass&&!DBG.noPS){const cd=c=>Math.hypot(c.cx*16+8-P.x,c.cz*16+8-P.z),vs=visC.filter(c=>c.gV&&c.gV.n&&!c.allOccl&&cd(c)+12>FOLD-8);
+if(vs.length){gl.enable(gl.BLEND);gl.blendFuncSeparate(gl.ONE,gl.ONE_MINUS_SRC_ALPHA,gl.ONE,gl.ONE_MINUS_SRC_ALPHA);gl.depthMask(false);setSplatU(VP,cR,cU,{i:[FOLD-8,FOLD],o:F0.o,m:0},fogNear,fogFar);
+for(const c of vs){gl.bindVertexArray(c.gV.vao);gl.drawArraysInstanced(gl.TRIANGLE_STRIP,0,4,c.gV.n);stats.splats+=c.gV.n;}gl.disable(gl.BLEND);gl.depthMask(true);}}
 if(!DBG.noFloat){gl.useProgram(PF.p);gl.uniform1f(PF.u.uUnder,headWater?1:0);}lastVao=null;const dn=new Set();if(!DBG.noFloat)for(const e of secs){const c=e.c;if(e.sq.occl||!c.flC||!c.folBuilt||!c.tCnt[e.s]||dn.has(c)||e.hd>(FOLD+2)**2)continue;dn.add(c);gl.bindVertexArray(c.gF.vao);gl.drawArrays(gl.TRIANGLES,c.flF,c.flC);}
 if(!headWater&&!DBG.noStar)drawStars();}
 gl.enable(gl.BLEND);gl.depthMask(false);
