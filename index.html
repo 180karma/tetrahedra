@@ -1202,43 +1202,82 @@ c.wwet=wet;if(!W_ACT.has(c)&&dmax>1e-5)wWake(c);
 // asleep after 3 s of stillness (its flows zeroed so a neighbour doesn't keep reading them)
 if(W_ACT.has(c)){if(dmax<2e-4&&(c.wfmax||0)<2e-3){if(++c.wq>60){W_ACT.delete(c);F.fill(0);}}else c.wq=0;}
 // a visible change: build its water again (and its neighbours', whose edges meet it)
-if(c.wch>0.03){c.wch=0;c.wdirty=true;for(const n of N)if(n&&n.wwet)n.wdirty=true;}}}
+if(c.wch>0.03){c.wch=0;c.wdirty=true;N.forEach((n,q)=>{if(!n)return;let e=!!n.wwet;for(let t=0;t<16&&!e;t++){const x=q===0?15:q===1?0:t,z=q===2?15:q===3?0:t;e=D[(z<<4)+x]>0.02;}if(e)n.wdirty=true;});}}}
 // the running water a column holds (depth, surface) for swimming, or null
 function runWaterAt(x,z){const rx=Math.round(x),rz=Math.round(z),c=getChunk(rx>>4,rz>>4);if(!c||!c.wd)return null;const k=((rz&15)<<4)+(rx&15),d=c.wd[k];if(d<0.12||wHeld(c,k)>-1e8)return null;
 const F=c.wf,o=k*4,e=wNbr(c,k,0),w=wNbr(c,k,1),s_=wNbr(c,k,2),n_=wNbr(c,k,3),fl=(t,q)=>t&&t[0].wf?t[0].wf[t[1]*4+q]:0;
 return {d,top:c.surf[k]+d,vx:((F[o]-fl(e,1))+(fl(w,0)-F[o+1]))*0.5/Math.max(d,0.15),vz:((F[o+2]-fl(s_,3))+(fl(n_,2)-F[o+3]))*0.5/Math.max(d,0.15)};}
-// the chunk's running water as water surface: per wet column a cell whose corners meet the columns round it within 0.9 m
-// (so a stream down a slope is one smooth sheet), streaming the way it flows, white where it runs fast or where a fall
-// lands; and a falling curtain (the rivers' own) over every edge it pours down by more than 0.9 m
-function runWaterMesh(c,to){const ox=c.cx*16,oz=c.cz*16,LW=new Float32Array(18*18).fill(NaN),HLD=new Uint8Array(18*18),LO=new Float32Array(18*18);let lo=1e9,hi=-1e9;
-for(let j=-1;j<=16;j++)for(let i=-1;i<=16;i++){const X=ox+i,Z=oz+j,n=(i>=0&&i<16&&j>=0&&j<16)?c:getChunk(X>>4,Z>>4),q=(j+1)*18+i+1;if(!n||!n.wd)continue;const k=((Z&15)<<4)+(X&15),h=wHeld(n,k);
-LO[q]=n.surf[k];if(h>-1e8){LW[q]=h;HLD[q]=1;}else if(n.wd[k]>0.02)LW[q]=n.surf[k]+n.wd[k];else LO[q]=n.surf[k];}
-const tr=Math.round(clamp(0.5+climAt(ox+8,oz+8).t*1.35,0,1)*255),SG=[],FOAM=new Float32Array(18*18);
-// where falls land: churned white water there and a little round it
-for(let j=0;j<16;j++)for(let i=0;i<16;i++){const q=(j+1)*18+i+1,H=LW[q];if(!(H===H))continue;const k=(j<<4)+i,o=k*4;if(HLD[q]&&c.cw&&c.cw[k]>-1e8)continue;   // (a creek's falls are its own)
-for(let d=0;d<4;d++){const qn=q+W_NX[d]+W_NZ[d]*18,lv=LW[qn]===LW[qn]?LW[qn]:LO[qn];if(lv>H-0.9||c.wf[o+d]<0.003)continue;
-const x0=ox+i+(d===0?0.5:d===1?-0.5:-0.5),z0=oz+j+(d===2?0.5:d===3?-0.5:-0.5),x1=d<2?x0:x0+1,z1=d<2?z0+1:z0;SG.push(x0,z0,x1,z1,H,W_NX[d],W_NZ[d],1,lv);
-for(let b=-1;b<=1;b++)for(let a=-1;a<=1;a++){const qq=qn+a+b*18;if(qq>=0&&qq<324)FOAM[qq]=Math.max(FOAM[qq],a||b?0.5:1);}if(lv<lo)lo=lv;}}
-// per cell: its four corner heights (meeting the cells round within 0.9 m), its slope, and how fast and which way it runs;
-// then per corner the mean of those over the cells that share it, so foam, flow and shading blend smoothly from cell to cell
-const CHh=new Float32Array(256*4),CG=new Float32Array(18*18*2).fill(NaN),CV=new Float32Array(18*18*3);
-const C=(q,H,a,b)=>{let s=0,n=0;for(const qq of [q+a+b*18,q+a,q+b*18,q]){const v=LW[qq];if(v===v&&Math.abs(v-H)<0.9){s+=v;n++;}}return s/n;};
-for(let j=-1;j<=16;j++)for(let i=-1;i<=16;i++){const q=(j+1)*18+i+1,H=LW[q];if(!(H===H))continue;const X=ox+i,Z=oz+j;
-const h00=C(q,H,-1,-1),h10=C(q,H,1,-1),h01=C(q,H,-1,1),h11=C(q,H,1,1);CG[q*2]=((h10+h11)-(h00+h01))*0.5;CG[q*2+1]=((h01+h11)-(h00+h10))*0.5;
-if(i>=0&&i<16&&j>=0&&j<16){const k=(j<<4)+i;CHh[k*4]=h00;CHh[k*4+1]=h10;CHh[k*4+2]=h01;CHh[k*4+3]=h11;}
-if(HLD[q])continue;const rw=runWaterAt(X,Z),vx=rw?rw.vx:0,vz=rw?rw.vz:0,sp=Math.hypot(vx,vz);CV[q*3]=vx;CV[q*3+1]=vz;CV[q*3+2]=Math.max(FOAM[q],clamp((sp-2.5)/5,0,0.8));}
-// a corner's blend (normal and foam) over the cells sharing it (corner a,b sits between cells a-1..a and b-1..b) that are
-// wet and level with H. The way the water runs, and whether it runs at all, are the cell's own (from the 3x3 round it),
-// so a cell's texture never swings round partway across it
-const corner=(q,H,a,b)=>{let gx=0,gz=0,fo=0,n=0,m=0;for(const qq of [q+a+b*18,q+a,q+b*18,q]){const v=LW[qq];if(!(v===v)||Math.abs(v-H)>=0.9)continue;gx+=CG[qq*2];gz+=CG[qq*2+1];n++;if(!HLD[qq]){fo+=CV[qq*3+2];m++;}}
-gx/=n;gz/=n;const l=Math.hypot(gx,1,gz);return [Math.round(-gx/l*127),Math.round(127/l),Math.round(-gz/l*127),m?fo/m:0];};
-for(let j=0;j<16;j++)for(let i=0;i<16;i++){const q=(j+1)*18+i+1,H=LW[q];if(!(H===H)||HLD[q])continue;const k=(j<<4)+i,d=c.wd[k],X=ox+i,Z=oz+j,dv=clamp(d/10,0,1)*255|0;
-let vx=0,vz=0,fm=0;for(let b=-1;b<=1;b++)for(let a=-1;a<=1;a++){const qq=q+a+b*18;if(LW[qq]===LW[qq]&&!HLD[qq]){vx+=CV[qq*3];vz+=CV[qq*3+1];fm=Math.max(fm,CV[qq*3+2]);}}
-const run=Math.hypot(vx,vz)>0.4||fm>0.05,ang=run?angB(vx,vz):38;
-const h00=CHh[k*4],h10=CHh[k*4+1],h01=CHh[k*4+2],h11=CHh[k*4+3],A=corner(q,H,-1,-1),B=corner(q,H,1,-1),D=corner(q,H,-1,1),E=corner(q,H,1,1);if(to+144>ST.byteLength)growT();
-const V=(x,y,z,K)=>{vtx(STf,STi,STu,to,x,y,z,K[0],K[1],K[2],ang,tr,run?100+Math.round(K[3]*40):164,dv,255,2);to+=24;};
-V(X-0.5,h00,Z-0.5,A);V(X-0.5,h01,Z+0.5,D);V(X+0.5,h11,Z+0.5,E);V(X-0.5,h00,Z-0.5,A);V(X+0.5,h11,Z+0.5,E);V(X+0.5,h10,Z-0.5,B);
-lo=Math.min(lo,h00,h10,h01,h11)-1;hi=Math.max(hi,h00,h10,h01,h11)+1;}
+// the chunk's running water as one surface, from a signed distance field. Per column: its ground G and a signed depth s,
+// the water's depth where it is wet and, where it is dry, the water level beside it less the ground there (the vertical
+// signed distance from the water plane down to the ground, negative on a bank). The surface is G+s, sampled on a
+// half-metre grid (each column's cell in four quarters) and cut along s=0 by marching squares, so a stream down a slope
+// is one sheet lying on the ground however steep it runs, and its banks are smooth lines where the water meets the
+// ground instead of the edges of 1 m cells. Only a real break in the ground cuts the sheet: a drop of more than RW_FALLD
+// that is also much steeper than the ground running into it (the wall of a pit, the lip of a cliff, not one step of an
+// even slope). There the water pours over as a falling curtain, white where it lands; elsewhere it streams the way it
+// flows, white where it runs fast.
+const RW_FALLD=1.5,RW_LIFT=0.2;
+function runWaterMesh(c,to){const ox=c.cx*16,oz=c.cz*16,M=22,B=3,NN=M*M;let lo=1e9,hi=-1e9;
+// WS: 0 not loaded, 1 dry, 2 running water, 3 held (river, lake, sea or creek); LV: the water level, or the ground where dry
+const WS=new Uint8Array(NN),G=new Float32Array(NN),S=new Float32Array(NN),LV=new Float32Array(NN),NC=new Array(NN),NK=new Int16Array(NN);let any=false;
+for(let j=-B;j<M-B;j++)for(let i=-B;i<M-B;i++){const X=ox+i,Z=oz+j,n=(i>=0&&i<16&&j>=0&&j<16)?c:getChunk(X>>4,Z>>4),q=(j+B)*M+i+B;if(!n||!n.wl)continue;if(!n.wd)wInit(n);
+ const k=((Z&15)<<4)+(X&15),g=n.surf[k],h=wHeld(n,k);NC[q]=n;NK[q]=k;G[q]=g;
+ if(h>-1e8){WS[q]=3;LV[q]=h;S[q]=Math.max(h-g,0.02);}else if(n.wd[k]>0.02){WS[q]=2;LV[q]=g+n.wd[k];S[q]=n.wd[k];if(i>=-1&&i<=16&&j>=-1&&j<=16)any=true;}else{WS[q]=1;LV[q]=g;}}
+if(!any)return [to,lo,hi];
+// a break in the surface between neighbours a and b (a higher), with u the column beyond a
+const brk=(a,b)=>{const D=LV[a]-LV[b];if(D<=RW_FALLD)return false;const u=a+a-b,Du=WS[u]?LV[u]-LV[a]:0;return D>2*Math.max(Du,0)+0.8;};
+const CX=new Uint8Array(NN),CZ=new Uint8Array(NN);   // the edge to the +x / +z neighbour is cut
+for(let j=1;j<M-2;j++)for(let i=1;i<M-2;i++){const q=j*M+i;for(const [C_,d] of [[CX,1],[CZ,M]]){const p=q+d;C_[q]=!WS[q]||!WS[p]||brk(q,p)||brk(p,q)?1:0;}}
+const cutE=(a,b)=>{const d=b-a;return d===1?CX[a]:d===-1?CX[b]:d===M?CZ[a]:CZ[b];},OFF=[1,-1,M,-M];
+// a dry column's signed depth: the highest water beside it (not across a break) less its ground
+for(let j=1;j<M-1;j++)for(let i=1;i<M-1;i++){const q=j*M+i;if(WS[q]!==1)continue;let L=-1e9;for(const d of OFF){const p=q+d;if(WS[p]>=2&&!cutE(q,p)&&LV[p]>L)L=LV[p];}S[q]=L>-1e8?clamp(L-G[q],-3,-0.05):-0.5;}
+// the height drawn (a thin sheet is lifted a little, so it shows over the ground it runs on) and, per column, the normal
+// of the sheet from its wet neighbours (a dry column takes the mean of the wet ones beside it)
+const lift=s=>RW_LIFT*(1-smooth(0,0.6,s)),YD=new Float32Array(NN),NX=new Float32Array(NN),NZ=new Float32Array(NN),NW=new Uint8Array(NN);
+for(let q=0;q<NN;q++)if(WS[q]){const s=Math.max(S[q],0);YD[q]=G[q]+s+lift(s);}
+for(let j=1;j<M-1;j++)for(let i=1;i<M-1;i++){const q=j*M+i;if(WS[q]<2)continue;let gx=0,nx=0,gz=0,nz=0;
+ if(WS[q+1]>=2&&!CX[q]){gx+=YD[q+1]-YD[q];nx++;}if(WS[q-1]>=2&&!CX[q-1]){gx+=YD[q]-YD[q-1];nx++;}if(WS[q+M]>=2&&!CZ[q]){gz+=YD[q+M]-YD[q];nz++;}if(WS[q-M]>=2&&!CZ[q-M]){gz+=YD[q]-YD[q-M];nz++;}
+ NX[q]=nx?gx/nx:0;NZ[q]=nz?gz/nz:0;NW[q]=1;}
+for(let j=1;j<M-1;j++)for(let i=1;i<M-1;i++){const q=j*M+i;if(NW[q]||!WS[q])continue;let gx=0,gz=0,n=0;for(const d of OFF){const p=q+d;if(NW[p]&&!cutE(q,p)){gx+=NX[p];gz+=NZ[p];n++;}}if(n){NX[q]=gx/n;NZ[q]=gz/n;}}
+// falls: wherever water pours across a break, a curtain down the face between the two columns, and white water where it lands
+const tr=Math.round(clamp(0.5+climAt(ox+8,oz+8).t*1.35,0,1)*255),SG=[],FOAM=new Float32Array(NN),CV=new Float32Array(NN*3);
+for(let j=1;j<M-1;j++)for(let i=1;i<M-1;i++){const q=j*M+i;if(WS[q]<2)continue;const n=NC[q],k=NK[q];if(WS[q]===3&&n.cw&&n.cw[k]>-1e8)continue;   // (a creek's falls are its own)
+ const lx=i-B,lz=j-B,ins=lx>=0&&lx<16&&lz>=0&&lz<16;
+ for(let d=0;d<4;d++){const p=q+OFF[d];if(!cutE(q,p)||LV[p]>LV[q]-RW_FALLD||n.wf[k*4+d]<0.003)continue;const lv=WS[p]>=2?YD[p]:G[p];
+  if(ins){const X=ox+lx,Z=oz+lz,x0=X+(d===0?0.5:-0.5),z0=Z+(d===2?0.5:-0.5),x1=d<2?x0:x0+1,z1=d<2?z0+1:z0;SG.push(x0,z0,x1,z1,YD[q],W_NX[d],W_NZ[d],1,lv);if(lv<lo)lo=lv;}
+  for(let b=-1;b<=1;b++)for(let a=-1;a<=1;a++){const pp=p+a+b*M;if(pp>=0&&pp<NN)FOAM[pp]=Math.max(FOAM[pp],a||b?0.5:1);}}}
+for(let j=1;j<M-1;j++)for(let i=1;i<M-1;i++){const q=j*M+i;if(WS[q]===3){CV[q*3+2]=FOAM[q];continue;}if(WS[q]!==2)continue;const rw=runWaterAt(ox+i-B,oz+j-B),vx=rw?rw.vx:0,vz=rw?rw.vz:0;
+ CV[q*3]=vx;CV[q*3+1]=vz;CV[q*3+2]=Math.max(FOAM[q],clamp((Math.hypot(vx,vz)-2.5)/5,0,0.8));}
+// each quarter of a column's cell: its corner (the column), the midpoints of its two sides and the middle of the four
+// columns round that corner. A side's midpoint is the mean of the two columns, or this column alone across a break; the
+// middle is the mean of the columns joined to this one there without crossing a break. So the surface is continuous
+// wherever the ground is, and stops dead at a break, where the curtain hangs.
+const PX=new Float32Array(4),PZ=new Float32Array(4),PG=new Float32Array(4),PS=new Float32Array(4),PNX=new Float32Array(4),PNZ=new Float32Array(4),PF=new Float32Array(4),MEM=[0,0,0,0],OUT=[];
+const put=(t,q,w)=>{PG[t]+=G[q]*w;PS[t]+=S[q]*w;PNX[t]+=NX[q]*w;PNZ[t]+=NZ[q]*w;PF[t]+=CV[q*3+2]*w;};
+for(let lz=0;lz<16;lz++)for(let lx=0;lx<16;lx++){const q=(lz+B)*M+lx+B;if(WS[q]===0||WS[q]===3)continue;
+ let wet=false;for(let b=-1;b<=1;b++)for(let a=-1;a<=1;a++)if(WS[q+a+b*M]===2)wet=true;if(!wet)continue;
+ const X=ox+lx,Z=oz+lz,dv=v=>clamp(v/10,0,1)*255|0;
+ let vx=0,vz=0,fm=0;for(let b=-1;b<=1;b++)for(let a=-1;a<=1;a++){const qq=q+a+b*M;if(WS[qq]===2){vx+=CV[qq*3];vz+=CV[qq*3+1];fm=Math.max(fm,CV[qq*3+2]);}}
+ const run=Math.hypot(vx,vz)>0.4||fm>0.05,ang=run?angB(vx,vz):38;
+ for(let sz=-1;sz<=1;sz+=2)for(let sx=-1;sx<=1;sx+=2){const e1=q+sx,e2=q+sz*M,o=e1+sz*M,c1=cutE(q,e1),c2=cutE(q,e2),c3=cutE(e1,o),c4=cutE(e2,o);
+  let m1=!c1,m2=!c2,mo=(m1&&!c3)||(m2&&!c4);if(mo){if(!m1&&!c3)m1=true;if(!m2&&!c4)m2=true;}
+  MEM[0]=q;let nm=1;if(m1)MEM[nm++]=e1;if(m2)MEM[nm++]=e2;if(mo)MEM[nm++]=o;
+  PX[0]=X;PZ[0]=Z;PX[1]=X+sx*0.5;PZ[1]=Z;PX[2]=X+sx*0.5;PZ[2]=Z+sz*0.5;PX[3]=X;PZ[3]=Z+sz*0.5;
+  for(let t=0;t<4;t++){PG[t]=PS[t]=PNX[t]=PNZ[t]=PF[t]=0;}
+  put(0,q,1);if(c1)put(1,q,1);else{put(1,q,0.5);put(1,e1,0.5);}if(c2)put(3,q,1);else{put(3,q,0.5);put(3,e2,0.5);}for(let t=0;t<nm;t++)put(2,MEM[t],1/nm);
+  if(PS[0]<=0&&PS[1]<=0&&PS[2]<=0&&PS[3]<=0)continue;
+  // marching squares on s: the corners inside the water and the points where s crosses zero along the sides
+  OUT.length=0;const ord=sx*sz>0?[0,3,2,1]:[0,1,2,3];
+  for(let r=0;r<4;r++){const a=ord[r],b=ord[(r+1)&3],ia=PS[a]>0,ib=PS[b]>0;if(ia)OUT.push(a,1);
+   if(ia!==ib){const t=PS[a]/(PS[a]-PS[b]);OUT.push(a+b*4+16,t);}}
+  const nv=OUT.length>>1;if(nv<3)continue;if(to+(nv-2)*72>ST.byteLength)growT();
+  const V=r=>{const code=OUT[r*2],t=OUT[r*2+1];let x,z,g,s,gx,gz,f;
+   if(code<16){x=PX[code];z=PZ[code];g=PG[code];s=PS[code];gx=PNX[code];gz=PNZ[code];f=PF[code];}
+   else{const a=(code-16)&3,b=(code-16)>>2,u=1-t;x=PX[a]*u+PX[b]*t;z=PZ[a]*u+PZ[b]*t;g=PG[a]*u+PG[b]*t;s=0;gx=PNX[a]*u+PNX[b]*t;gz=PNZ[a]*u+PNZ[b]*t;f=PF[a]*u+PF[b]*t;}
+   s=Math.max(s,0);const y=g+s+lift(s),l=Math.hypot(gx,1,gz);if(y<lo)lo=y;if(y>hi)hi=y;
+   vtx(STf,STi,STu,to,x,y,z,Math.round(-gx/l*127),Math.round(127/l),Math.round(-gz/l*127),ang,tr,run?100+Math.round(f*40):164,dv(s),255,2);to+=24;};
+  for(let r=1;r+1<nv;r++){V(0);V(r);V(r+1);}}}
+lo-=1;hi+=1;
 if(SG.length){to=drawFallsC(to,SG);for(let k=0;k<SG.length;k+=9)hi=Math.max(hi,SG[k+4]+1);}
 return [to,lo,hi];}
 // level of the flooded water at a land column (the top of the wet run reaching up from y), or -1
@@ -1447,7 +1486,7 @@ if(nm){if(!c.gM)c.gM=makeSplatMesh();gl.bindBuffer(gl.ARRAY_BUFFER,c.gM.vbo);gl.
 if(nd){if(!c.gSp)c.gSp=makeInstMesh(DPS);gl.bindBuffer(gl.ARRAY_BUFFER,c.gSp.vbo);gl.bufferData(gl.ARRAY_BUFFER,SPBu.subarray(0,nd*24),gl.STATIC_DRAW);c.gSp.n=nd;}else if(c.gSp)c.gSp.n=0;
 let nf=0;for(let k=0;k<FR.length;k+=7){splatW(nf,FR[k],FR[k+1],FR[k+2],FR[k+3],FR[k+4],FR[k+5],128,128);SPBu[nf*24+23]=FR[k+6];nf++;}
 if(nf){if(!c.gFo)c.gFo=makeSplatMesh();gl.bindBuffer(gl.ARRAY_BUFFER,c.gFo.vbo);gl.bufferData(gl.ARRAY_BUFFER,SPBu.subarray(0,nf*24),gl.STATIC_DRAW);c.gFo.n=nf;}else if(c.gFo)c.gFo.n=0;}
-if(c.wd&&(c.wwet||W_ACT.has(c))){const r=runWaterMesh(c,to);to=r[0];if(r[1]<1e8){lo=Math.min(lo,Math.floor(r[1]));hiW=Math.max(hiW,Math.ceil(r[2]));}}
+if(c.wd&&(c.wwet||W_ACT.has(c)||[[1,0],[-1,0],[0,1],[0,-1]].some(([a,b])=>{const n=getChunk(c.cx+a,c.cz+b);return n&&n.wwet;}))){const r=runWaterMesh(c,to);to=r[0];if(r[1]<1e8){lo=Math.min(lo,Math.floor(r[1]));hiW=Math.max(hiW,Math.ceil(r[2]));}}
 c.falls=falls;
 c.tFst.fill(0);c.tCnt.fill(0);c.tCnt[ws]=to/24;if(to){if(c.secY0[ws]>lo)c.secY0[ws]=lo;if(c.secY1[ws]<hiW)c.secY1[ws]=hiW;}
 if(!c.gT)c.gT=makeMesh();upload(c.gT,STu,to);c.wdirty=false;c.wT=performance.now();levDirty=true;}
