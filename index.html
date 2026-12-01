@@ -182,6 +182,7 @@ h2{font-family:Unbounded,system-ui,sans-serif;font-size:22px;margin:0}
         <label class="chk"><input type="checkbox" id="sPost"> Bloom and light shafts</label>
         <label class="chk"><input type="checkbox" id="sGrass"> Grass and flowers</label>
         <label class="chk"><input type="checkbox" id="sOcc"> Occlusion culling</label>
+        <label class="full">Render resolution <span><input type="range" id="sRes" min="0" max="4" step="1"><output id="oRes"></output></span></label>
         <label class="chk"><input type="checkbox" id="sAutoRes"> Auto resolution (keeps the frame rate up)</label>
         <label class="chk"><input type="checkbox" id="sCycle"> Day and night cycle</label>
         <label>Day length <span><input type="range" id="sDayLen" min="1" max="60" step="1"><output id="oDayLen"></output></span></label>
@@ -3321,13 +3322,14 @@ function boxVis(x0,y0,z0,x1,y1,z1){for(let i=0;i<6;i++){const a=FR[i*4],b=FR[i*4
 // ================= settings & save =================
 const FOGM=[0,0.55,1,1.7],FOGN=['Clear','Light haze','Hazy','Thick'];
 const SET_KEY='tetrahedria.settings.v2',SAVE_KEY='tetrahedria.world.v2',LODR=[0,1024,2048,4096,8192],LODN=['Off','1024 blocks','2048 blocks','4096 blocks','8192 blocks'];
+const RESC=[1,.75,.5,1/3,.25],RESN=['Full','75%','50%','33%','25%'];   // render-resolution steps (1 = every pixel, as before)
 function loadJSON(k){try{const s=localStorage.getItem(k);return s?JSON.parse(s):null;}catch(e){return null;}}
 function saveJSON(k,v){try{localStorage.setItem(k,JSON.stringify(v));return true;}catch(e){return false;}}
 const DEFHOT=[M_GRASS,M_DIRT,M_STONE,M_SAND,M_CLAY,M_SNOW,M_MARBLE,IT_LAMP,IT_CRYSTAL];
-const SETL=loadJSON(SET_KEY),S=Object.assign({rd:isTouch?8:12,fov:75,sens:1,shadows:!isTouch,cycle:true,dayLen:12,autojump:isTouch,rockHit:false,rockBox:false,sound:true,grass:true,occ:true,post:true,lodIdx:isTouch?2:3,lodQ:isTouch?0:1,wq:isTouch?1:2,gam:2,autoRes:true,hot:DEFHOT.slice()},SETL||{});
+const SETL=loadJSON(SET_KEY),S=Object.assign({rd:isTouch?8:12,fov:75,sens:1,shadows:!isTouch,cycle:true,dayLen:12,autojump:isTouch,rockHit:false,rockBox:false,sound:true,grass:true,occ:true,post:true,lodIdx:isTouch?2:3,lodQ:isTouch?0:1,wq:isTouch?1:2,gam:2,autoRes:true,resI:0,hot:DEFHOT.slice()},SETL||{});
 // older saves: double the full-detail distance once (and undo an earlier version that doubled it twice for new players)
 if(SETL&&!SETL.x2)S.rd=(S.rd|0)*2;else if(SETL&&!SETL.qt&&S.rd===24)S.rd=12;S.x2=1;S.qt=1;
-if(S.fogI==null)S.fogI=2;S.fogI=clamp(S.fogI|0,0,3);S.rd=clamp(S.rd|0,3,24);S.lodIdx=clamp(S.lodIdx|0,0,4);S.lodQ=clamp(S.lodQ|0,0,2);S.wq=clamp(S.wq==null?(isTouch?1:2):S.wq|0,0,2);S.gam=clamp(S.gam==null?2:S.gam|0,0,3);S.lod=LODR[S.lodIdx];if(!Array.isArray(S.hot)||S.hot.length!==9||S.hot.some(v=>!PLACE.includes(v)))S.hot=DEFHOT.slice();
+if(S.fogI==null)S.fogI=2;S.fogI=clamp(S.fogI|0,0,3);S.rd=clamp(S.rd|0,3,24);S.lodIdx=clamp(S.lodIdx|0,0,4);S.lodQ=clamp(S.lodQ|0,0,2);S.wq=clamp(S.wq==null?(isTouch?1:2):S.wq|0,0,2);S.gam=clamp(S.gam==null?2:S.gam|0,0,3);S.resI=clamp(S.resI==null?0:S.resI|0,0,RESC.length-1);S.lod=LODR[S.lodIdx];if(!Array.isArray(S.hot)||S.hot.length!==9||S.hot.some(v=>!PLACE.includes(v)))S.hot=DEFHOT.slice();
 let noSave=false;
 const saveSettings=()=>{if(!noSave)saveJSON(SET_KEY,S);};
 let saveDirty=false,storageOK=true,soil=600,crystals=0;
@@ -3995,6 +3997,7 @@ gl.bindBuffer(gl.ARRAY_BUFFER,rboxVBO);gl.bufferData(gl.ARRAY_BUFFER,buf,gl.DYNA
 // dynamic resolution: when the frame rate sags the scene is drawn at fewer pixels (the canvas is stretched to fit), and
 // it climbs back when there is headroom. A step that doesn't help (a CPU-bound frame, or a screen capped at 30 Hz) is
 // undone and the floor held there for a while, so a capped phone isn't left blurry for nothing.
+// Settings → Render resolution (S.resI) is a fixed scale under that: Full draws every pixel, the same as before.
 const DRS={s:1,acc:0,n:0,cpu:0,floor:0.55,ceil:1,hold:0,last:null,up:null};
 function drsTick(rdt,cpu){if(!S.autoRes||!playing){if(!S.autoRes)DRS.s=1;DRS.acc=DRS.n=DRS.cpu=0;DRS.last=DRS.up=null;return;}
 DRS.acc+=rdt;DRS.n++;DRS.cpu+=cpu;if(DRS.acc<1.5)return;
@@ -4007,7 +4010,8 @@ if(DRS.up){const u_=DRS.up;DRS.up=null;if(fps<(isTouch?42:48)){DRS.s=u_;DRS.ceil
 const lo=isTouch?42:48,hi=isTouch?55:58;
 if(fps<lo&&cpuF<0.75&&DRS.s>DRS.floor+0.001){DRS.last={fps,s:DRS.s};DRS.s=Math.max(DRS.floor,Math.round(DRS.s*(fps<28?0.84:0.91)*20)/20);}
 else if(fps>hi&&DRS.s<DRS.ceil-0.001){DRS.up=DRS.s;DRS.s=Math.min(DRS.ceil,Math.round(DRS.s*1.08*20)/20);}}
-function resize(){const dpr=Math.min(window.devicePixelRatio||1,isTouch?1.5:1.75)*DRS.s,w=Math.max(1,Math.floor(innerWidth*dpr)),h=Math.max(1,Math.floor(innerHeight*dpr));if(canvas.width!==w||canvas.height!==h){canvas.width=w;canvas.height=h;}}
+const pixScale=()=>(RESC[S.resI]||1)*DRS.s;   // user render scale, then the automatic one on top
+function resize(){const dpr=Math.min(window.devicePixelRatio||1,isTouch?1.5:1.75)*pixScale(),w=Math.max(1,Math.floor(innerWidth*dpr)),h=Math.max(1,Math.floor(innerHeight*dpr));if(canvas.width!==w||canvas.height!==h){canvas.width=w;canvas.height=h;}}
 function updateMask(maxD2){const pcx=Math.floor(P.x/16),pcz=Math.floor(P.z/16);maskOX=pcx-24;maskOZ=pcz-24;maskData.fill(0);
 for(const c of chunks.values()){if(!c.meshed)continue;const dx=c.cx*16+8-P.x,dz=c.cz*16+8-P.z;if(dx*dx+dz*dz>maxD2)continue;const ix=c.cx-maskOX,iz=c.cz-maskOZ;if(ix>=0&&ix<MS&&iz>=0&&iz<MS)maskData[iz*MS+ix]=255;}
 gl.activeTexture(gl.TEXTURE2);gl.bindTexture(gl.TEXTURE_2D,maskTex);gl.texSubImage2D(gl.TEXTURE_2D,0,0,0,MS,MS,gl.RED,gl.UNSIGNED_BYTE,maskData);}
@@ -4439,6 +4443,7 @@ bindRange('sWQ','oWQ',()=>S.wq,v=>S.wq=v,v=>['Low','Medium','High'][v]);
 bindRange('sGam','oGam',()=>S.gam,v=>S.gam=v,v=>['Off','Low','Medium','High'][v]);
 bindRange('sFOV','oFOV',()=>S.fov,v=>S.fov=v,v=>v+'°');
 bindRange('sSens','oSens',()=>S.sens,v=>S.sens=v,v=>v.toFixed(1)+'×');
+bindRange('sRes','oRes',()=>S.resI,v=>{S.resI=v|0;},v=>RESN[v]).max=RESC.length-1;
 const timeEl=bindRange('sTime','oTime',()=>dayT,v=>{dayT=v;saveDirty=true;},v=>clock(v));
 const PHASES=[[0.25,'Dawn'],[0.5,'Noon'],[0.75,'Dusk'],[1,'Midnight']];
 function skipTime(){const n=PHASES.find(p=>p[0]>dayT+0.005)||PHASES[0];dayT=n[0]%1;saveDirty=true;timeEl.value=dayT;$('oTime').textContent=clock(dayT);toast(n[1]+'  '+clock(dayT));}
@@ -4568,7 +4573,7 @@ updateSky();if(++lightTick>8){lightTick=0;gatherLights();}else placeLamp();
 fallenStep(dt);rockGravityStep(dt);if(playing){deepWork();creekSplash(dt);}updateTarget();updateAimName();buildParticles(dt);remeshDirty();
 render((now-time0)/1000);drsTick(rdt,performance.now()-t0);
 hudT+=dt;if(hudT>0.25){hudT=0;updateSoil();const KF=climAt(Math.round(P.x),Math.round(P.z)),lf=KF.cyn>0.35?' canyon':KF.gor>0.35?' gorge':KF.wl>SEA&&KF.pl>DT*0.9?' plateau':'',bio=BIO_NAMES[biomeAt(P.x,P.z,terrainAt(P.x,P.z))]+lf,bf=stats.facesTot?Math.round(100*(1-stats.facesDrawn/stats.facesTot)):0;
-$('info').textContent=`X ${P.x.toFixed(1)}  Y ${(P.y-YOFF).toFixed(1)}  Z ${P.z.toFixed(1)}  ·  ${bio}\n${stats.fps} fps${DRS.s<0.999?'  ·  res '+Math.round(DRS.s*100)+'%':''}  ·  ${chunks.size} chunks  ·  ${clock(dayT)}  ·  ${P.fly?'Flying':P.water?'Swimming':'Walking'}\nSections ${stats.secDrawn} drawn, ${stats.secOccl} occluded  ·  back faces skipped ${bf}%  ·  ${S.lod?'LOD '+lodLevels().sp.slice(1).join('/')+'-block rings, '+stats.lod+' tiles drawn':'LOD off'}`;
+$('info').textContent=`X ${P.x.toFixed(1)}  Y ${(P.y-YOFF).toFixed(1)}  Z ${P.z.toFixed(1)}  ·  ${bio}\n${stats.fps} fps${pixScale()<0.999?'  ·  res '+Math.round(pixScale()*100)+'%':''}  ·  ${chunks.size} chunks  ·  ${clock(dayT)}  ·  ${P.fly?'Flying':P.water?'Swimming':'Walking'}\nSections ${stats.secDrawn} drawn, ${stats.secOccl} occluded  ·  back faces skipped ${bf}%  ·  ${S.lod?'LOD '+lodLevels().sp.slice(1).join('/')+'-block rings, '+stats.lod+' tiles drawn':'LOD off'}`;
 if(!playing){const pct=Math.round(stats.meshedIn/Math.max(1,stats.totalIn)*100);$('progbar').style.width=pct+'%';$('status').textContent=pct<100?`Shaping terrain · ${pct}%`:'World ready';}}
 saveT+=dt;if(saveT>5&&playing&&saveDirty){saveT=0;saveWorld();}else if(saveT>15&&playing){saveT=0;saveWorld();}}
 requestAnimationFrame(frame);
