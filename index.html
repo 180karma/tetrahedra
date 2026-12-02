@@ -185,6 +185,8 @@ h2{font-family:Unbounded,system-ui,sans-serif;font-size:22px;margin:0}
         <label>Shadow brightness <span><input type="range" id="sGam" min="0" max="3" step="1"><output id="oGam"></output></span></label>
         <label>Field of view <span><input type="range" id="sFOV" min="55" max="105" step="1"><output id="oFOV"></output></span></label>
         <label>Look sensitivity <span><input type="range" id="sSens" min="0.3" max="2.5" step="0.1"><output id="oSens"></output></span></label>
+        <label>Anti-aliasing <span><input type="range" id="sAA" min="0" max="2" step="1"><output id="oAA"></output></span></label>
+        <p class="note" id="gpuNote" style="margin:0;align-self:center"></p>
         <label class="full">Time of day <span><input type="range" id="sTime" min="0" max="1" step="0.001"><output id="oTime"></output></span></label>
         <label class="chk"><input type="checkbox" id="sShadow"> Sun shadows</label>
         <label class="chk"><input type="checkbox" id="sPost"> Bloom and light shafts</label>
@@ -264,6 +266,12 @@ if(!gl){$('status').textContent='This game needs WebGL2, which this browser has 
 else main();
 
 function main(){
+// ================= GPU class =================
+// Laptops and other integrated GPUs count as desktop (no touch) but share memory bandwidth with the CPU, so they open on
+// lighter defaults: no MSAA, the low distant-detail rings, no sun shadows, a 1:1 pixel ratio and a shorter leaf range.
+// Touch devices are left exactly as they were.
+const GPU_NAME=(()=>{try{const e=gl.getExtension('WEBGL_debug_renderer_info');return String(gl.getParameter(e?e.UNMASKED_RENDERER_WEBGL:gl.RENDERER)||'');}catch(_){return '';}})();
+const GPU_LOW=!isTouch&&/intel|iris|uhd graphics|hd graphics|radeon\(tm\) graphics|radeon graphics|radeon vega|vega \d+ graphics|apple|mali|adreno|powervr|swiftshader|llvmpipe|softpipe|software|basic render|microsoft basic/i.test(GPU_NAME)&&!/nvidia|geforce|quadro|rtx|radeon rx|radeon pro|arc a\d/i.test(GPU_NAME);
 // ================= constants, materials, items, species =================
 // the world runs from bedrock (block 0, shown as Y -200) up 304 blocks; the sea stands 230 blocks up (shown as Y 30)
 const YOFF=200,CS=16,CH=304,SEA=230,NSEC=CH/16,DSCALE=24,DMAX=127/DSCALE,NBK=6;
@@ -282,7 +290,7 @@ const LEAFCOL=[[70,134,50],[130,178,70],[40,92,60],[240,168,198],[222,110,38],[8
 const TRR=[0.4,0.3,0.42,0.38,0.42,0.3,0.46],LEAFSZ=[1.3,1.0,1.2,1.35,1.3,1.8];
 const CANOPY=[[-0.3,1.25],[-0.6,0.72],[0,1],[0.3,1.7],[0.1,1.1]];
 const LIGHTCOL=[null,[0.35,0.95,1.0,0.95],[1.0,0.72,0.4,1.5]];
-const REACH=18,FOLD=isTouch?40:64,VLOD1=Math.round(FOLD*1.55),VLOD2=Math.round(FOLD*2.3),GRASSFADE=isTouch?[18,26]:[26,38],SOILMAX=2000,BRUSH=[1.4,2.3,3.4],BRUSHN=['small','medium','large'];
+const REACH=18,FOLD=isTouch?40:GPU_LOW?48:64,VLOD1=Math.round(FOLD*1.55),VLOD2=Math.round(FOLD*2.3),GRASSFADE=isTouch?[18,26]:[26,38],SOILMAX=2000,BRUSH=[1.4,2.3,3.4],BRUSHN=['small','medium','large'];
 
 // ================= rng / hash / noise =================
 function xmur3(str){let h=1779033703^str.length;for(let i=0;i<str.length;i++){h=Math.imul(h^str.charCodeAt(i),3432918353);h=h<<13|h>>>19;}return function(){h=Math.imul(h^h>>>16,2246822507);h=Math.imul(h^h>>>13,3266489909);return (h^=h>>>16)>>>0;};}
@@ -1015,6 +1023,8 @@ for(let i=0;i<n;i++){let ux,uy,uz,l2;do{ux=H()*2-1;uy=H()*2-1;uz=H()*2-1;l2=ux*u
 let SO=new ArrayBuffer(1<<22),SOf=new Float32Array(SO),SOi=new Int8Array(SO),SOu=new Uint8Array(SO),SO2=new ArrayBuffer(1<<22);
 let ST=new ArrayBuffer(1<<20),STf=new Float32Array(ST),STi=new Int8Array(ST),STu=new Uint8Array(ST);
 let FK=new Uint16Array(1<<17);
+let LO=new ArrayBuffer(1<<22),LOf=new Float32Array(LO),LOi=new Int8Array(LO),LOu=new Uint8Array(LO);
+function growLO(){const n=new ArrayBuffer(LO.byteLength*2);new Uint8Array(n).set(LOu);LO=n;LOf=new Float32Array(n);LOi=new Int8Array(n);LOu=new Uint8Array(n);}
 function growO(){const n=new ArrayBuffer(SO.byteLength*2);new Uint8Array(n).set(SOu);SO=n;SOf=new Float32Array(n);SOi=new Int8Array(n);SOu=new Uint8Array(n);}
 function growT(){const n=new ArrayBuffer(ST.byteLength*2);new Uint8Array(n).set(STu);ST=n;STf=new Float32Array(n);STi=new Int8Array(n);STu=new Uint8Array(n);}
 // vertex: pos(3f) normal(3b)+material0 colour(rgb)+ao sky flags material1 material2. Textured triangles use colour.r as a
@@ -3437,12 +3447,16 @@ function vineBudget(full){const f=floraScale();return f>=1?full:Math.max(4,Math.
 function loadJSON(k){try{const s=localStorage.getItem(k);return s?JSON.parse(s):null;}catch(e){return null;}}
 function saveJSON(k,v){try{localStorage.setItem(k,JSON.stringify(v));return true;}catch(e){return false;}}
 const DEFHOT=[M_GRASS,M_DIRT,M_STONE,M_SAND,M_CLAY,M_SNOW,M_MARBLE,IT_LAMP,IT_CRYSTAL];
-const SETL=loadJSON(SET_KEY),S=Object.assign({rd:isTouch?8:12,fov:75,sens:1,shadows:!isTouch,cycle:true,dayLen:12,autojump:isTouch,rockHit:false,rockBox:false,sound:true,grass:true,occ:true,post:true,lodIdx:2,lodQ:isTouch?0:1,wq:isTouch?1:2,gam:2,autoRes:true,resI:0,floraI:0,texI:0,hot:DEFHOT.slice()},SETL||{});
+const SETL=loadJSON(SET_KEY),S=Object.assign({rd:isTouch?8:12,fov:75,sens:1,shadows:!isTouch&&!GPU_LOW,cycle:true,dayLen:12,autojump:isTouch,rockHit:false,rockBox:false,sound:true,grass:true,occ:true,post:true,lodIdx:2,lodQ:isTouch||GPU_LOW?0:1,wq:isTouch||GPU_LOW?1:2,aaI:isTouch||GPU_LOW?0:2,gam:2,autoRes:true,resI:0,floraI:0,texI:0,hot:DEFHOT.slice()},SETL||{});
 // older saves: double the full-detail distance once (and undo an earlier version that doubled it twice for new players)
 if(SETL&&!SETL.x2)S.rd=(S.rd|0)*2;else if(SETL&&!SETL.qt&&S.rd===24)S.rd=12;S.x2=1;S.qt=1;
 // PC far view used to open at 4096 blocks. Bring that horizon in to 2048 so distant terrain and the outer detail ring start closer. Rings inside 2048 stay where they were. Touch already opens at 2048 and is left alone. A PC save still on the old default moves in once; choosing 4096 again after that sticks.
 if(!isTouch&&SETL&&!SETL.lodIn&&S.lodIdx===3)S.lodIdx=2;
 S.lodIn=1;
+// a laptop or integrated GPU with settings saved before GPU classes existed: move the heavy desktop defaults it still has
+// onto the lighter ones, once (whatever is chosen after that sticks)
+let gpuMoved=false;if(GPU_LOW&&SETL&&!SETL.gpuT){if(S.lodQ===1){S.lodQ=0;gpuMoved=true;}if(S.shadows){S.shadows=false;gpuMoved=true;}if(S.wq===2){S.wq=1;gpuMoved=true;}if(SETL.aaI==null)gpuMoved=true;}
+S.gpuT=1;S.aaI=clamp(S.aaI==null?0:S.aaI|0,0,2);
 if(S.fogI==null)S.fogI=2;S.fogI=clamp(S.fogI|0,0,3);S.rd=clamp(S.rd|0,3,24);S.lodIdx=clamp(S.lodIdx|0,0,4);S.lodQ=clamp(S.lodQ|0,0,2);S.wq=clamp(S.wq==null?(isTouch?1:2):S.wq|0,0,2);S.gam=clamp(S.gam==null?2:S.gam|0,0,3);S.resI=clamp(S.resI==null?0:S.resI|0,0,SCRN.length-1);S.floraI=clamp(S.floraI==null?0:S.floraI|0,0,FLORAN.length-1);S.texI=clamp(S.texI==null?0:S.texI|0,0,2);texINow=S.texI;S.lod=LODR[S.lodIdx];if(!Array.isArray(S.hot)||S.hot.length!==9||S.hot.some(v=>!PLACE.includes(v)))S.hot=DEFHOT.slice();
 let noSave=false;
 const saveSettings=()=>{if(!noSave)saveJSON(SET_KEY,S);};
@@ -3874,7 +3888,9 @@ let wn=mods.has(k);for(const [a,b] of [[1,0],[-1,0],[0,1],[0,-1]]){const n=chunk
 function stream(t0,budget){const pcx=Math.floor(P.x/16),pcz=Math.floor(P.z/16),RR=S.rd*S.rd+S.rd;let total=0,meshed=0;
 for(const [dx,dz,d] of OFFS){const cx=pcx+dx,cz=pcz+dz;
 if(d<=RR){total++;const c=chunks.get(ck(cx,cz));if(c&&c.meshed){meshed++;continue;}if(performance.now()-t0>budget)continue;
-const cc=ensure(cx,cz);for(let a=-1;a<=1;a++)for(let b=-1;b<=1;b++)ensure(cx+a,cz+b);meshChunk(cc);meshed++;}
+// its neighbours are generated one per budget check, so a chunk whose eight neighbours are all new is spread over frames
+let late=false;for(let a=-1;a<=1&&!late;a++)for(let b=-1;b<=1;b++){if(chunks.has(ck(cx+a,cz+b)))continue;if(performance.now()-t0>budget){late=true;break;}ensure(cx+a,cz+b);}
+if(late||performance.now()-t0>budget)continue;meshChunk(chunks.get(ck(cx,cz)));meshed++;}
 else if(!chunks.has(ck(cx,cz))&&performance.now()-t0<budget)ensure(cx,cz);}
 stats.meshedIn=meshed;stats.totalIn=total;
 if(++unloadTick>90){unloadTick=0;const lim=S.rd+3;for(const [k,c] of chunks)if(Math.abs(c.cx-pcx)>lim||Math.abs(c.cz-pcz)>lim){freeChunk(c);chunks.delete(k);}cacheK=-1;
@@ -3976,9 +3992,9 @@ const Sp=SPECIES[id];if(Sp.cat!==1)continue;const hg=Sp.h;
 cardW(ns++,x,h-0.05,z,hg*0.95*1.3,hg*1.3,Sp.tile,0.82+H(6)*0.36,H(7)<0.5);}
 return ns;}let MGD=new Float32Array(1<<17),MGM=new Uint8Array(1<<17);
 const LCO=new Int32Array(8);let lodMs=0,lodTiles=0;
-function buildMC(tx,tz,size,sp){const t0=performance.now(),N=size/sp,NC=N+1,A=N+3,NN=NC*NC,mode=sp<=2?1:sp<=4?2:3;let lo=1e9,hi=-1e9;
-if(mode===1)creekPrep(tx,tz,tx+size,tz+size);
-for(let j=0;j<A;j++)for(let i=0;i<A;i++){const q=j*A+i,X=tx+(i-1)*sp,Z=tz+(j-1)*sp;MH[q]=terrainAt(X,Z);MMM[q]=lastMM;MWL[q]=CL.wl;MRT[q]=CL.rt;if(mode===1){const h0=MH[q];MH[q]=creekCarve(X,Z,h0);MMM[q]*=1-FCG;if(MH[q]<MWL[q]&&h0>=MWL[q])MWL[q]=fallWL(MWL[q]);}}
+function* buildMCg(tx,tz,size,sp){const N=size/sp,NC=N+1,A=N+3,NN=NC*NC,mode=sp<=2?1:sp<=4?2:3;let lo=1e9,hi=-1e9;
+const rp=()=>{if(mode===1)creekPrep(tx,tz,tx+size,tz+size);};rp();
+for(let j=0;j<A;j++){for(let i=0;i<A;i++){const q=j*A+i,X=tx+(i-1)*sp,Z=tz+(j-1)*sp;MH[q]=terrainAt(X,Z);MMM[q]=lastMM;MWL[q]=CL.wl;MRT[q]=CL.rt;if(mode===1){const h0=MH[q];MH[q]=creekCarve(X,Z,h0);MMM[q]*=1-FCG;if(MH[q]<MWL[q]&&h0>=MWL[q])MWL[q]=fallWL(MWL[q]);}}if((j&7)===7){yield;rp();}}
 for(let j=0;j<NC;j++)for(let i=0;i<NC;i++){const q=(j+1)*A+i+1,h=MH[q],m=mode<3?MMM[q]*10:0;if(h-m-2<lo)lo=h-m-2;if(Math.max(h,MRT[q])+m+2>hi)hi=Math.max(h,MRT[q])+m+2;}
 // where you've dug or built, read the real voxels
 const fds=new Map();if(mode<3)for(let cz=Math.floor(tz/16);cz<=Math.floor((tz+size)/16);cz++)for(let cx=Math.floor(tx/16);cx<=Math.floor((tx+size)/16);cx++){const k=ck(cx,cz);if(!mods.has(k))continue;const f=fineData(cx,cz);if(!f)continue;fds.set(k,f);
@@ -3988,8 +4004,8 @@ if(lo<SEA+2&&hi<SEA+2)hi=SEA+2;   // keep sea level in range so frozen lakes kee
 let y0=SEA+Math.floor((lo-SEA)/sp)*sp-sp,y1=SEA+Math.ceil((hi-SEA)/sp)*sp+sp;if(sp<=4){while(y0<0)y0+=sp;while(y1>CH-1)y1-=sp;}
 const NY=Math.max(1,(y1-y0)/sp),need=NN*(NY+1);
 if(need>MGD.length){MGD=new Float32Array(need*1.3|0);MGM=new Uint8Array(need*1.3|0);}const gd=MGD,gm=MGM;
-if(mode<3)fillLat(LATT,size/4+2,tx,tz,clamp(Math.floor(y0/4),0,GY-1),clamp(Math.ceil(y1/4)+1,0,GY-1));
-for(let j=0;j<NC;j++)for(let i=0;i<NC;i++){const wx=tx+i*sp,wz=tz+j*sp,q=(j+1)*A+i+1,h=MH[q],mm=MMM[q],f=fds.size?fds.get(ck(wx>>4,wz>>4)):null;let top=-1e9;
+if(mode<3){const g0=clamp(Math.floor(y0/4),0,GY-1),g1=clamp(Math.ceil(y1/4)+1,0,GY-1);for(let gy=g0;gy<=g1;gy++){fillLat(LATT,size/4+2,tx,tz,gy,gy);yield;rp();}}
+for(let j=0;j<NC;j++){for(let i=0;i<NC;i++){const wx=tx+i*sp,wz=tz+j*sp,q=(j+1)*A+i+1,h=MH[q],mm=MMM[q],f=fds.size?fds.get(ck(wx>>4,wz>>4)):null;let top=-1e9;
 if(f){const lx=wx&15,lz=wz&15;for(let k=0;k<=NY;k++){const y=y0+k*sp,g=(k*NC+j)*NC+i,v=y<0?127:y>=CH?-127:f.den[(y*CS+lz)*CS+lx];gd[g]=v/DSCALE;gm[g]=y<0?M_BEDROCK:y>=CH?0:f.mat[(y*CS+lz)*CS+lx];if(v>0)top=y;}MBIO[j*NC+i]=255;MTM[j*NC+i]=0;}
 else{const slp=Math.max(Math.abs(MH[q+1]-MH[q-1]),Math.abs(MH[q+A]-MH[q-A]))/(2*sp),rt=MRT[q],CR=rt>0?roofCols(wx,wz,rt,slp):null,C=colSetup(wx,wz,h,slp);MBIO[j*NC+i]=CR?CR.bio:C.bio;MTM[j*NC+i]=CR?CR.top:C.top;
 for(let k=0;k<=NY;k++){const y=y0+k*sp,g=(k*NC+j)*NC+i;let d;
@@ -3997,13 +4013,13 @@ if(mode<3)d=denAt(LATT,wx-tx,y,wz-tz,h,mm,C,mode);else{d=h-y;if(C.rt>0)d=Math.ma
 gd[g]=d;
 // coarse samples just under the surface take the surface's own material (grass, sand, snow) rather than whatever lies a few blocks down
 gm[g]=d>-1.5*sp?(CR&&y>C.rb+0.5?matAt(wx,(mode>1&&d>0&&rt-y<sp)?rt-0.5:y,wz,rt,CR):matAt(wx,(mode>1&&d>0&&h-y<sp&&!(C.icy&&y===C.iceY))?h-0.5:y,wz,h,C)):0;if(d>0)top=y;}}
-MTOP[j*NC+i]=top;}
+MTOP[j*NC+i]=top;}if((j&3)===3){yield;rp();}}
 const gS=(x,y,z)=>{x=x<0?0:x>N-0.001?N-0.001:x;y=y<0?0:y>NY-0.001?NY-0.001:y;z=z<0?0:z>N-0.001?N-0.001:z;const x0=x|0,y0i=y|0,z0=z|0,fx=x-x0,fy=y-y0i,fz=z-z0,b=(y0i*NC+z0)*NC+x0;
 const a=gd[b],c1=gd[b+1],c2=gd[b+NN],c3=gd[b+NN+1],c4=gd[b+NC],c5=gd[b+NC+1],c6=gd[b+NN+NC],c7=gd[b+NN+NC+1];
 const x00=a+(c1-a)*fx,x10=c2+(c3-c2)*fx,x01=c4+(c5-c4)*fx,x11=c6+(c7-c6)*fx,y0v=x00+(x10-x00)*fy,y1v=x01+(x11-x01)*fy;return y0v+(y1v-y0v)*fz;};
 LCO[0]=0;LCO[1]=1;LCO[2]=NN;LCO[3]=NN+1;LCO[4]=NC;LCO[5]=NC+1;LCO[6]=NN+NC;LCO[7]=NN+NC+1;
 let o=0,minY=1e9,maxY=-1e9;const tier=treeTier(sp);
-for(let k=0;k<NY;k++)for(let j=0;j<N;j++)for(let i=0;i<N;i++){const b=(k*NC+j)*NC+i;let m=0;for(let c=0;c<8;c++)if(gd[b+LCO[c]]>0)m|=1<<c;if(m===0||m===255)continue;const T=MC_TRI[m];stamp++;
+for(let k=0;k<NY;k++){if(k&&(k&1)===0){yield;rp();}for(let j=0;j<N;j++)for(let i=0;i<N;i++){const b=(k*NC+j)*NC+i;let m=0;for(let c=0;c<8;c++)if(gd[b+LCO[c]]>0)m|=1<<c;if(m===0||m===255)continue;const T=MC_TRI[m];stamp++;
 for(let t=0;t<T.length;t+=3){
 for(let q=0;q<3;q++){const e=T[t+q];if(ES[e]===stamp)continue;ES[e]=stamp;const a=MCA[e],w=MCB[e],da=gd[b+LCO[a]],dw=gd[b+LCO[w]],tt=da/(da-dw);
 EX[e]=tx+(i+CXo[a]+(CXo[w]-CXo[a])*tt)*sp;EY[e]=y0+(k+CYo[a]+(CYo[w]-CYo[a])*tt)*sp;EZ[e]=tz+(j+CZo[a]+(CZo[w]-CZo[a])*tt)*sp;EM[e]=gm[b+LCO[da>0?a:w]];}
@@ -4017,22 +4033,28 @@ const occ=(gS(gx,gy,gz)>0)+(gS(gx+t1x,gy+t1y,gz+t1z)>0)+(gS(gx-t1x,gy-t1y,gz-t1z
 const ao=(255*(1-occ*0.13))|0,ci=Math.min(N,Math.max(0,Math.round((cx-tx)/sp))),cj=Math.min(N,Math.max(0,Math.round((cz-tz)/sp))),tp=MTOP[cj*NC+ci];
 let sh=(0.92+hash3(Math.floor(cx*2),Math.floor(cy*2),Math.floor(cz*2))*0.16)*(ny<-0.4?0.85:1);
 const sky=cy<tp-0.5?Math.max(24,(1-(tp-cy)*0.085)*255)|0:255,r=Math.min(255,128*sh)|0;
-const n8x=Math.round(nx*127),n8y=Math.round(ny*127),n8z=Math.round(nz*127);if(o+72>SO.byteLength)growO();
-vtx(SOf,SOi,SOu,o,ax,ay,az,n8x,n8y,n8z,r,255,0,ao,sky,0,m0,m1,m2);vtx(SOf,SOi,SOu,o+24,bx,by,bz,n8x,n8y,n8z,r,0,255,ao,sky,0,m0,m1,m2);vtx(SOf,SOi,SOu,o+48,qx,qy,qz,n8x,n8y,n8z,r,0,0,ao,sky,0,m0,m1,m2);o+=72;
-const lo3=Math.min(ay,by,qy),hi3=Math.max(ay,by,qy);if(lo3<minY)minY=lo3;if(hi3>maxY)maxY=hi3;}}
+const n8x=Math.round(nx*127),n8y=Math.round(ny*127),n8z=Math.round(nz*127);if(o+72>LO.byteLength)growLO();
+vtx(LOf,LOi,LOu,o,ax,ay,az,n8x,n8y,n8z,r,255,0,ao,sky,0,m0,m1,m2);vtx(LOf,LOi,LOu,o+24,bx,by,bz,n8x,n8y,n8z,r,0,255,ao,sky,0,m0,m1,m2);vtx(LOf,LOi,LOu,o+48,qx,qy,qz,n8x,n8y,n8z,r,0,0,ao,sky,0,m0,m1,m2);o+=72;
+const lo3=Math.min(ay,by,qy),hi3=Math.max(ay,by,qy);if(lo3<minY)minY=lo3;if(hi3>maxY)maxY=hi3;}}}
+yield;rp();
 // the giant crags and their big boulders seen from afar: the same rocks on a coarser lattice, clipped to this tile
 if(sp<=8)for(const r of giantsIn(tx,tz,tx+size,tz+size)){if(r.R<Math.max(1.5,sp*0.5))continue;if(!r.shape)r.shape=rockShape(r);const ra=r.shape.ra||(r.shape.ra=Math.max(...r.shape.ax)),cs=Math.max(rockCS(r,ra),sp*0.9);
 rockMesh(r,cs,tx,tz,size,(ax,ay,az,bx,by,bz,qx,qy,qz,nx,ny,nz,mx,my,mz)=>{const ci=Math.min(N,Math.max(0,Math.round((mx+nx*cs*0.4-tx)/sp))),cj=Math.min(N,Math.max(0,Math.round((mz+nz*cs*0.4-tz)/sp)));
 if(my+ny*cs*0.4<MH[(cj+1)*A+ci+1]-0.4)return false;const [mat,ao,jv]=rockFace(r,nx,ny,mx,my,mz);
 const cx_=(by-ay)*(qz-az)-(bz-az)*(qy-ay),cy_=(bz-az)*(qx-ax)-(bx-ax)*(qz-az),cz_=(bx-ax)*(qy-ay)-(by-ay)*(qx-ax);if(cx_*nx+cy_*ny+cz_*nz<0){let t=bx;bx=qx;qx=t;t=by;by=qy;qy=t;t=bz;bz=qz;qz=t;}
-const n8x=Math.round(nx*127),n8y=Math.round(ny*127),n8z=Math.round(nz*127);if(o+72>SO.byteLength)growO();
-vtx(SOf,SOi,SOu,o,ax,ay,az,n8x,n8y,n8z,jv,255,0,ao,255,0,mat,mat,mat);vtx(SOf,SOi,SOu,o+24,bx,by,bz,n8x,n8y,n8z,jv,0,255,ao,255,0,mat,mat,mat);vtx(SOf,SOi,SOu,o+48,qx,qy,qz,n8x,n8y,n8z,jv,0,0,ao,255,0,mat,mat,mat);o+=72;
+const n8x=Math.round(nx*127),n8y=Math.round(ny*127),n8z=Math.round(nz*127);if(o+72>LO.byteLength)growLO();
+vtx(LOf,LOi,LOu,o,ax,ay,az,n8x,n8y,n8z,jv,255,0,ao,255,0,mat,mat,mat);vtx(LOf,LOi,LOu,o+24,bx,by,bz,n8x,n8y,n8z,jv,0,255,ao,255,0,mat,mat,mat);vtx(LOf,LOi,LOu,o+48,qx,qy,qz,n8x,n8y,n8z,jv,0,0,ao,255,0,mat,mat,mat);o+=72;
 const lo3=Math.min(ay,by,qy),hi3=Math.max(ay,by,qy);if(lo3<minY)minY=lo3;if(hi3>maxY)maxY=hi3;return true;});}
-const tl={x:tx,z:tz,size,sp,minH:Math.min(minY,SEA)-2,maxH:Math.max(maxY,SEA)+16,gO:makeMesh(),gW:null,gS:null,gT2:null,gP:null,used:frameNo,stale:false,k:'c'+sp+'|'+tx+'|'+tz};upload(tl.gO,SOu,o);
+const tl={x:tx,z:tz,size,sp,minH:Math.min(minY,SEA)-2,maxH:Math.max(maxY,SEA)+16,gO:makeMesh(),gW:null,gS:null,gT2:null,gP:null,used:frameNo,stale:false,k:'c'+sp+'|'+tx+'|'+tz};upload(tl.gO,LOu,o);yield;rp();
 // water over the cells whose generated floor dips below sea level
 let w=0;const W=(x,z,h)=>{if(w+24>ST.byteLength)growT();const K=climAt(x,z);vtx(STf,STi,STu,w,x,SEA,z,0,127,0,38+Math.round(clamp(K.sw*1.5-0.25,0,1)*200),Math.round(clamp(0.5+K.t*1.35,0,1)*255),164,clamp((SEA-h)/10,0,1)*255|0,255,2);w+=24;};
-for(let j=0;j<N;j++)for(let i=0;i<N;i++){const q=(j+1)*A+i+1,h00=MH[q],h10=MH[q+1],h01=MH[q+A],h11=MH[q+A+1];if(Math.min(h00,h10,h01,h11)>=SEA)continue;
-const x0=tx+i*sp,z0=tz+j*sp,x1=x0+sp,z1=z0+sp;W(x0,z0,h00);W(x0,z1,h01);W(x1,z1,h11);W(x0,z0,h00);W(x1,z1,h11);W(x1,z0,h10);}
+// a run of cells along a row whose corners all carry the same bytes (open sea, mostly) is one quad: it interpolates to
+// exactly what the cells would, with a fraction of the vertices
+const WK=(i,j)=>{const x=tx+i*sp,z=tz+j*sp,K=climAt(x,z);return ((38+Math.round(clamp(K.sw*1.5-0.25,0,1)*200))<<16)|(Math.round(clamp(0.5+K.t*1.35,0,1)*255)<<8)|(clamp((SEA-MH[(j+1)*A+i+1])/10,0,1)*255|0);};
+const wet=(i,j)=>{const q=(j+1)*A+i+1;return Math.min(MH[q],MH[q+1],MH[q+A],MH[q+A+1])<SEA;};
+for(let j=0;j<N;j++)for(let i=0;i<N;i++){if(!wet(i,j))continue;const q=(j+1)*A+i+1,k0=WK(i,j);let i1=i;
+if(WK(i,j+1)===k0&&WK(i+1,j)===k0&&WK(i+1,j+1)===k0)while(i1+1<N&&wet(i1+1,j)&&WK(i1+2,j)===k0&&WK(i1+2,j+1)===k0)i1++;
+const x0=tx+i*sp,z0=tz+j*sp,x1=tx+(i1+1)*sp,z1=z0+sp,r=(j+1)*A+i1+1;W(x0,z0,MH[q]);W(x0,z1,MH[q+A]);W(x1,z1,MH[r+A+1]);W(x0,z0,MH[q]);W(x1,z1,MH[r+A+1]);W(x1,z0,MH[r+1]);i=i1;}
 // rivers on the plateaus and the falls between their tiers, at this tile's spacing
 const TF_=[];let ttr=-1;
 for(let j=0;j<N;j++)for(let i=0;i<N;i++){const q=(j+1)*A+i+1,wl=MWL[q];if(wl<=SEA||MH[q]>=wl)continue;const x=tx+i*sp,z=tz+j*sp,hs=sp*0.5;
@@ -4041,7 +4063,7 @@ const R=(px,pz)=>{if(w+24>ST.byteLength)growT();vtx(STf,STi,STu,w,px,wl,pz,0,127
 R(x-hs,z-hs);R(x-hs,z+hs);R(x+hs,z+hs);R(x-hs,z-hs);R(x+hs,z+hs);R(x+hs,z-hs);
 for(const [di,dj] of DIR4){const r=q+di+dj*A,lv=MH[r]<MWL[r]?MWL[r]:MH[r];if(lv>wl-0.6)continue;TF_.push(x+di*hs,wl,z+dj*hs,di,dj,lv);}}
 if(TF_.length)w=drawFalls(w,TF_,sp*0.5,ttr,6);
-if(w){tl.gW=makeMesh();upload(tl.gW,STu,w);}
+if(w){tl.gW=makeMesh();upload(tl.gW,STu,w);}yield;rp();
 // trees stand on this tile's real surface (overhang noise and edits can move it away from the generator height)
 if(tier===0){let ns=0;
 for(const T of treesIn(tx,tz,tx+size,tz+size)){if(removed.has('t'+T.x+','+T.z))continue;const i=Math.min(N,Math.max(0,Math.round((T.x+0.5-tx)/sp))),j=Math.min(N,Math.max(0,Math.round((T.z+0.5-tz)/sp)));
@@ -4052,9 +4074,15 @@ if(S.grass&&vlTex){const nv=vineTileW(tx,tz,N,NC,A,sp,Math.max(1,tier),0);if(nv)
 {let ns=tier===0?0:treesFastW(tx,tz,size,sp,A,NC,tier);if(ns){tl.gT2=makeSplatMesh();gl.bindBuffer(gl.ARRAY_BUFFER,tl.gT2.vbo);gl.bufferData(gl.ARRAY_BUFFER,SPBu.subarray(0,ns*24),gl.STATIC_DRAW);tl.gT2.n=ns;}}
 if(S.grass&&FOLAVG&&lo<SEA){const ns=coralSplatsW(tx,tz,N,A,sp,sp<=2?1:sp<=4?2:3);if(ns){tl.gC=makeSplatMesh();gl.bindBuffer(gl.ARRAY_BUFFER,tl.gC.vbo);gl.bufferData(gl.ARRAY_BUFFER,SPBu.subarray(0,ns*24),gl.STATIC_DRAW);tl.gC.n=ns;}}
 if(sp<=4&&S.grass&&FOLAVG){const ns=bushCardsW(sp<=2?plantSpecksW(tx,tz,N,NC,A,sp):0,tx,tz,size);if(ns){tl.gP=makeSplatMesh();gl.bindBuffer(gl.ARRAY_BUFFER,tl.gP.vbo);gl.bufferData(gl.ARRAY_BUFFER,SPBu.subarray(0,ns*24),gl.STATIC_DRAW);tl.gP.n=ns;}}
-lodMs+=performance.now()-t0;lodTiles++;return tl;}
-function lodWork(t0,budget){for(const w of want){if(performance.now()-t0>budget)return;const t=tiles.get(w.k);if(t&&!t.stale)continue;
-const nt=buildMC(w.x,w.z,w.s,w.sp);if(t)freeTile(t);tiles.set(w.k,nt);}}
+lodTiles++;return tl;}
+// a whole tile at once (debug and tests); the frame loop builds tiles a slice at a time in lodWork
+function buildMC(tx,tz,size,sp){lodJob=null;const t0=performance.now(),g=buildMCg(tx,tz,size,sp);let r;while(!(r=g.next()).done);lodMs+=performance.now()-t0;return r.value;}
+// one tile is built at a time, a slice per step (a few rows of samples, a slab of cells, one batch of splats), so a tile
+// that takes 10-20 ms in all is spread over several frames instead of stalling one
+let lodJob=null;
+function lodWork(t0,budget){for(;;){const now=performance.now();if(now-t0>budget)return;
+if(!lodJob){let w=null;for(const q of want){const t=tiles.get(q.k);if(!t||t.stale){w=q;break;}}if(!w)return;lodJob={w,g:buildMCg(w.x,w.z,w.s,w.sp)};}
+const r=lodJob.g.next();lodMs+=performance.now()-now;if(r.done){const w=lodJob.w,t=tiles.get(w.k);lodJob=null;if(t)freeTile(t);tiles.set(w.k,r.value);}}}
 function freeTile(t){delMesh(t.gO);delMesh(t.gW);delMesh(t.gS);delMesh(t.gT2);delMesh(t.gVD);delMesh(t.gP);delMesh(t.gC);}
 function tileCovered(t){const n=t.size/16;if(n>8)return false;const c0x=Math.floor(t.x/16),c0z=Math.floor(t.z/16);for(let a=0;a<n;a++)for(let b=0;b<n;b++){const ix=c0x+a-maskOX,iz=c0z+b-maskOZ;if(ix<0||iz<0||ix>=MS||iz>=MS||!maskData[iz*MS+ix])return false;}return true;}
 function lodGroups(){const V=lodLevels(),R=V.R,G=[null];for(let L=1;L<=V.n;L++)G.push([]);
@@ -4134,7 +4162,7 @@ if(DRS.up){const u_=DRS.up;DRS.up=null;if(fps<(isTouch?42:48)){DRS.s=u_;DRS.ceil
 const lo=isTouch?42:48,hi=isTouch?55:58;
 if(fps<lo&&cpuF<0.75&&DRS.s>DRS.floor+0.001){DRS.last={fps,s:DRS.s};DRS.s=Math.max(DRS.floor,Math.round(DRS.s*(fps<28?0.84:0.91)*20)/20);}
 else if(fps>hi&&DRS.s<DRS.ceil-0.001){DRS.up=DRS.s;DRS.s=Math.min(DRS.ceil,Math.round(DRS.s*1.08*20)/20);}}
-const dprCap=()=>Math.min(window.devicePixelRatio||1,isTouch?1.5:1.75);
+const dprCap=()=>Math.min(window.devicePixelRatio||1,isTouch?1.5:GPU_LOW?1:1.25);
 function nativeBuf(){const c=dprCap();return [Math.max(1,Math.floor(innerWidth*c)),Math.max(1,Math.floor(innerHeight*c))];}
 function resize(){let w,h;const i=S.resI|0,pick=i>0?SCR[i]:null;if(pick){const n=nativeBuf(),fit=Math.min(1,n[0]/pick[0],n[1]/pick[1]);w=Math.max(1,Math.round(pick[0]*fit*DRS.s));h=Math.max(1,Math.round(pick[1]*fit*DRS.s));}
 else{const dpr=dprCap()*DRS.s;w=Math.max(1,Math.floor(innerWidth*dpr));h=Math.max(1,Math.floor(innerHeight*dpr));}if(canvas.width!==w||canvas.height!==h){canvas.width=w;canvas.height=h;}}
@@ -4169,8 +4197,10 @@ function setSplatU(vp,right,up,F,fogNear,fogFar,Lv=0){const u=PG.u;gl.useProgram
 gl.uniform3fv(u.uSunDir,L.light);gl.uniform3fv(u.uSunCol,L.sunCol);gl.uniform3fv(u.uSkyCol,L.sky);gl.uniform3fv(u.uGndCol,L.gnd);gl.uniform3fv(u.uFogCol,L.fog);gl.uniform2f(u.uFog,fogNear,fogFar);gl.uniform1f(u.uFogK,fogKv);gl.uniform3fv(u.uFogG,fogG);gl.uniform3fv(u.uFogS,L.sun);gl.uniform4fv(u.uFogP,fogP);gl.uniform1f(u.uUnder,headWater?1:0);}
 // ================= render targets: MSAA HDR scene -> copies for refraction/depth -> bloom chain -> composite =================
 const HDR=!!gl.getExtension('EXT_color_buffer_float');gl.getExtension('OES_texture_float_linear');
-const CFMT=HDR?gl.RGBA16F:gl.RGBA8;let MSAA=isTouch?0:Math.min(4,gl.getParameter(gl.MAX_SAMPLES)||0);
-const RT={w:0,h:0,b:[]};
+const CFMT=HDR?gl.RGBA16F:gl.RGBA8,MAXS=gl.getParameter(gl.MAX_SAMPLES)||0,AAN=['Off','2×','4×'];let MSAA=0;
+function aaSamples(){return Math.min([0,2,4][S.aaI|0],MAXS);}
+function applyAA(){MSAA=aaSamples();RT.w=-1;}
+const RT={w:0,h:0,b:[]};MSAA=aaSamples();
 function mkTex(w,h,fmt,filter){const t=gl.createTexture();gl.bindTexture(gl.TEXTURE_2D,t);gl.texStorage2D(gl.TEXTURE_2D,1,fmt,w,h);
 gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,filter);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,filter);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);return t;}
 function mkFB(col,dep){const fb=gl.createFramebuffer();gl.bindFramebuffer(gl.FRAMEBUFFER,fb);if(col)gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,col,0);if(dep)gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.DEPTH_ATTACHMENT,gl.TEXTURE_2D,dep,0);return fb;}
@@ -4571,6 +4601,8 @@ bindRange('sGam','oGam',()=>S.gam,v=>S.gam=v,v=>['Off','Low','Medium','High'][v]
 bindRange('sFOV','oFOV',()=>S.fov,v=>S.fov=v,v=>v+'°');
 bindRange('sSens','oSens',()=>S.sens,v=>S.sens=v,v=>v.toFixed(1)+'×');
 bindRange('sRes','oRes',()=>S.resI,v=>{S.resI=v|0;},v=>SCRN[v]).max=SCRN.length-1;
+bindRange('sAA','oAA',()=>S.aaI,v=>{S.aaI=v|0;applyAA();},v=>AAN[v]+([0,2,4][v]>MAXS?' (not supported here)':''));
+$('gpuNote').textContent=isTouch?'':GPU_LOW?'Lighter defaults for this laptop or integrated GPU'+(GPU_NAME?' ('+GPU_NAME.replace(/^ANGLE \(|\)$/g,'').slice(0,60)+')':''):'';
 function refreshFlora(){for(const c of chunks.values())if(c.meshed&&c.grass){linkFloraCards(c);c.folBuilt=false;}
 for(const F of fallen.values()){F.lf=buildLeaves(F,F.pc);dynUpload(F);}for(const t of tiles.values())t.stale=true;lodPlan(true);}
 function applyTexRes(){texINow=clamp(S.texI|0,0,2);tileMapCanvas=paintTiles();uploadAtlas(atlasCanvas);drawTileMap();for(const id of PLACE)ICON[id]=makeIcon(id);if($('hotbar').children.length)renderHotbar();for(const t of tiles.values())t.stale=true;lodPlan(true);}
@@ -4601,7 +4633,7 @@ function resetChunks(){for(const c of chunks.values())freeChunk(c);chunks.clear(
 function newWorld(seed){setSeed(seed);rebuildFlora();botany={};harvested.clear();LEDGER.clear();FELLED.clear();MARKS.length=0;worldT=0;showSurvey(false);mods.clear();removed.clear();placed.clear();clearFelled();tmpChunks.clear();ROCKCUT.clear();RDROP.clear();for(const O of RFALL.values())dynFree(O);RFALL.clear();RCHK.length=0;RSET.clear();LEGACYCUT.clear();GIANTC.clear();rockTileQ.clear();W_ACT.clear();resetChunks();for(const t of tiles.values())freeTile(t);tiles.clear();lodPlan(true);const s=findSpawn();P.x=s[0];P.z=s[1];P.y=60;P.vx=P.vy=P.vz=0;P.ready=false;P.needY=true;P.fly=false;dayT=0.3;soil=600;crystals=0;updateSoil();$('sSeed').value=seedStr;saveWorld();updatePlayBtn();toast('New world: '+seedStr);}
 function updatePlayBtn(){$('play').textContent=everPlayed?'Resume':'Play';}
 $('play').addEventListener('click',()=>play());
-function play(){audioInit();$('menu').classList.remove('show');playing=true;everPlayed=true;updatePlayBtn();
+function play(){audioInit();$('menu').classList.remove('show');playing=true;everPlayed=true;updatePlayBtn();if(gpuMoved){gpuMoved=false;saveSettings();toast('Lighter graphics for this laptop GPU · change them in World and graphics');}
 if(touchMode||isTouch){touchMode=true;$('touch').hidden=false;$('keysTouch').hidden=false;}else lockPointer();canvas.focus();}
 function pause(){if(!playing)return;playing=false;$('menu').classList.add('show');$('touch').hidden=true;for(const k in keys)keys[k]=false;hold.l=hold.r=false;setWarp(false);joyX=joyY=0;touchJump=touchDown=false;timeEl.value=dayT;$('oTime').textContent=clock(dayT);saveWorld();}
 function lockPointer(){if(touchMode)return;dragMode=false;try{const p=canvas.requestPointerLock({unadjustedMovement:true});if(p&&p.catch)p.catch(()=>{try{const p2=canvas.requestPointerLock();if(p2&&p2.catch)p2.catch(()=>{dragMode=true;toast('Drag to look, click to dig');});}catch(e){dragMode=true;}});}catch(e){try{canvas.requestPointerLock();}catch(e2){dragMode=true;}}}
