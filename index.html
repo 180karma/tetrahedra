@@ -377,6 +377,8 @@ const TRR=[0.4,0.3,0.42,0.38,0.42,0.3,0.46],LEAFSZ=[1.3,1.0,1.2,1.35,1.3,1.8];
 const CANOPY=[[-0.3,1.25],[-0.6,0.72],[0,1],[0.3,1.7],[0.1,1.1]];
 const LIGHTCOL=[null,[0.35,0.95,1.0,0.95],[1.0,0.72,0.4,1.5],[1.0,0.42,0.12,1.7]];
 const REACH=18,FOLD=isTouch?40:GPU_LOW?48:64,VLOD1=Math.round(FOLD*1.55),VLOD2=Math.round(FOLD*2.3),GRASSFADE=isTouch?[18,26]:[26,38],SOILMAX=2000,BRUSH=[1.4,2.3,3.4],BRUSHN=['small','medium','large'];
+// tree crowns between the full leaf clusters and the impostor cards: a voxel of the crown, drawn as square billboards of that same edge
+const TVOX=1.6,TVOX0=Math.round(FOLD*0.42),TVOX1=Math.round(FOLD*0.58);
 
 // ================= rng / hash / noise =================
 function xmur3(str){let h=1779033703^str.length;for(let i=0;i<str.length;i++){h=Math.imul(h^str.charCodeAt(i),3432918353);h=h<<13|h>>>19;}return function(){h=Math.imul(h^h>>>16,2246822507);h=Math.imul(h^h>>>13,3266489909);return (h^=h>>>16)>>>0;};}
@@ -1773,7 +1775,11 @@ fv(o,ax,ay,az,u0,vB,r,g,b,ao,sky,fl,swB,ph);fv(o+24,bx,by,bz,u1,vB,r,g,b,ao,sky,
 fv(o+72,ax,ay,az,u0,vB,r,g,b,ao,sky,fl,swB,ph);fv(o+96,tx2,ty2,tz2,u1,vT,r,g,b,ao,sky,fl,swT,ph);fv(o+120,lx,ly,lz,u0,vT,r,g,b,ao,sky,fl,swT,ph);return o+144;}
 function skyFor(c,wx,wz,cy){const lx=wx-c.cx*16,lz=wz-c.cz*16,tp=(lx>=0&&lx<16&&lz>=0&&lz<16)?c.top[(lz<<4)+lx]:colTopAt(wx,wz);return cy<tp?Math.max(24,(1-(tp-cy)*0.085)*255)|0:255;}
 function buildFoliage(c){const SECS=[];for(let s=0;s<NSEC;s++)SECS.push([]);
-for(const p of c.props)if(p.type==='tree'){const rl=removedLeaves.get(p.id);leafPoints(p.T,p.y,(x,y,z,inner,seed)=>{if(rl&&rl.has(seed))return;SECS[clamp(Math.floor(y/16),0,NSEC-1)].push(0,x,y,z,inner,seed,p);});}
+for(const p of c.props)if(p.type==='tree'){const rl=removedLeaves.get(p.id),cells=new Map();
+leafPoints(p.T,p.y,(x,y,z,inner,seed)=>{if(rl&&rl.has(seed))return;SECS[clamp(Math.floor(y/16),0,NSEC-1)].push(0,x,y,z,inner,seed,p);if(!leafKeep(p.T,inner,seed))return;
+const ix=Math.floor(x/TVOX),iy=Math.floor(y/TVOX),iz=Math.floor(z/TVOX),key=ix+','+iy+','+iz;let e=cells.get(key);
+if(!e)cells.set(key,e={n:0,inner:0,ix,iy,iz});e.inner+=inner;e.n++;});
+for(const e of cells.values()){const cx=(e.ix+0.5)*TVOX,cy=(e.iy+0.5)*TVOX,cz=(e.iz+0.5)*TVOX;SECS[clamp(Math.floor(cy/16),0,NSEC-1)].push(5,cx,cy,cz,e.inner/e.n,(e.ix*131+e.iy*17+e.iz)|0,p);}}
 const hv=harvested.get(ck(c.cx,c.cz)),seen=new Set(),PL=[],PK=[];
 if(S.grass&&c.grass)for(let i=0;i<c.grass.length;i+=4){const y=c.grass[i+1];SECS[clamp(Math.floor(y/16),0,NSEC-1)].push(1,c.grass[i],y,c.grass[i+2],c.grass[i+3],i,null);}
 if(S.grass&&c.wgrass)for(let i=0;i<c.wgrass.length;i+=3){const y=c.wgrass[i+1];SECS[clamp(Math.floor(y/16),0,NSEC-1)].push(2,c.wgrass[i],y,c.wgrass[i+2],0,i,null);}
@@ -1782,7 +1788,9 @@ if(S.grass&&c.vines)for(let j=0;j<c.vines.length;j+=7)SECS[clamp(Math.floor(c.vi
 let o=0,np=0;const fF=c.fFst,fC=c.fCnt;
 for(let s=0;s<NSEC;s++){fF[s]=o/24;const L=SECS[s];
 for(let i=0;i<L.length;i+=7){const kind=L[i],x=L[i+1],y=L[i+2],z=L[i+3];
-if(kind===0){const inner=L[i+4],seed=L[i+5],T=L[i+6].T;o=leafQuads(o,T,x,y,z,inner,seed,skyFor(c,Math.floor(x),Math.floor(z),y));continue;}
+if(kind===0){const inner=L[i+4],seed=L[i+5],T=L[i+6].T;o=leafQuads(o,T,x,y,z,inner,seed,skyFor(c,Math.floor(x),Math.floor(z),y),20);continue;}
+// a crown voxel: two crossed square billboards, each the voxel's own width and height, for the band between the leaves and the impostor
+if(kind===5){const inner=L[i+4],seed=L[i+5],T=L[i+6].T;o=voxQuads(o,T,x,y,z,inner,seed,skyFor(c,Math.floor(x),Math.floor(z),y));continue;}
 // a shrub: three crossed billboards (they fade with the leaves, not the grass), swaying gently at the top
 if(kind===3){const j=L[i+5],B=c.bush[j],key=8192+j;if((hv&&hv.has(key))||!floraKeep(B.key|0))continue;const Sp=SPECIES[B.sp],hg=Sp.h*B.s,wd=hg*Sp.wr,hb=hash3(Math.floor(x*7),5,Math.floor(z*7)),tr=Math.min(255,128*(0.85+hb*0.3))|0,sky=skyFor(c,Math.floor(x),Math.floor(z),y+hg*0.5),yaw=hb*Math.PI;
 for(let p=0,nq=floraQuads(3);p<nq;p++){const a=yaw+p*1.0472;o=quad(o,x,y-0.08,z,Math.cos(a),0,Math.sin(a),0,1,0,wd,hg,1,Sp.tile,(p+(B.f?1:0))&1,tr,tr,tr,255,sky,0,0,70,(j*37)&255);}
@@ -2692,7 +2700,7 @@ const mT=makeMesh(),mF=makeFolMesh(),Vm=new Float32Array(16),Pm=new Float32Array
 // neutral light (sky = ground = white, no sun, no fog): what lands in the atlas is albedo times leaf occlusion
 const setU=(u,fol)=>{gl.uniformMatrix4fv(u.uVP,false,VPb);gl.uniformMatrix4fv(u.uLVP,false,VPb);gl.uniform3fv(u.uCam,cam);gl.uniform3f(u.uSunDir,0,1,0);gl.uniform3f(u.uSunCol,0,0,0);gl.uniform3f(u.uSkyCol,1,1,1);gl.uniform3f(u.uGndCol,1,1,1);
 gl.uniform3f(u.uFogCol,0,0,0);gl.uniform2f(u.uFog,1e6,2e6);gl.uniform1f(u.uFogK,0);gl.uniform1i(u.uShadowOn,0);gl.uniform1f(u.uUnder,0);gl.uniform1i(u.uNL,0);gl.uniform1f(u.uTime,0);gl.uniform1f(u.uLift,0);
-if(fol){gl.uniform2f(u.uFadeLeaf,1e6,2e6);gl.uniform2f(u.uFadeGrass,1e6,2e6);gl.uniform2f(u.uFadeOut,1e6,2e6);}else{gl.uniform3f(u.uTint,1,1,1);gl.uniform1i(u.uObj,0);}};
+if(fol){gl.uniform2f(u.uFadeLeaf,1e6,2e6);gl.uniform2f(u.uFadeGrass,1e6,2e6);gl.uniform2f(u.uFadeOut,1e6,2e6);gl.uniform4f(u.uFadeVox,1e6,2e6,1e6,2e6);}else{gl.uniform3f(u.uTint,1,1,1);gl.uniform1i(u.uObj,0);}};
 gl.enable(gl.DEPTH_TEST);gl.depthFunc(gl.LEQUAL);gl.depthMask(true);gl.disable(gl.BLEND);gl.disable(gl.CULL_FACE);
 for(let k=0;k<n;k++){const Sp=TREESP[k],th=Sp.th0+(Sp.thv>>1),R=Sp.R0+Sp.Rv*0.5,T={x:0,z:0,y0:0,sp:Sp.arch,k,th,R,r:0.37,r2:0.61};Sp.impTh=th;Sp.impR=R;
 const F=newFallen({id:'imp',T,x:0.5,z:0.5,py:0,dir:0,pc:15}),tb=buildTrunk(F,15),lb=buildLeaves(F,15);
@@ -3189,7 +3197,7 @@ bool grass=(f&32)!=0;vUV=aUV;vC=aC.rgb*2.0;vAO=grass?aC.a*mix(0.58,1.0,sw):aC.a;
 const FFS=`#version 300 es
 precision highp float;precision highp sampler2DShadow;
 in vec2 vUV;in vec3 vC;in float vAO;in float vSky;in vec3 vW;in vec4 vL;flat in int vF;
-uniform sampler2D uAtlas;uniform vec3 uCam,uSunDir,uSunCol,uSkyCol,uGndCol,uFogCol;uniform vec2 uFog,uFadeLeaf,uFadeGrass,uFadeOut;uniform int uShadowOn;uniform sampler2DShadow uShadow;uniform float uTexel,uUnder,uTime;
+uniform sampler2D uAtlas;uniform vec3 uCam,uSunDir,uSunCol,uSkyCol,uGndCol,uFogCol;uniform vec2 uFog,uFadeLeaf,uFadeGrass,uFadeOut;uniform vec4 uFadeVox;uniform int uShadowOn;uniform sampler2DShadow uShadow;uniform float uTexel,uUnder,uTime;
 uniform vec4 uLights[12];uniform vec3 uLCol[12];uniform int uNL;
 out vec4 o;
 ${SHADOWFN}
@@ -3199,7 +3207,10 @@ ${BAYER}
 ${FOGFN}
 ${ATNFN}
 void main(){vec4 tx=texture(uAtlas,vUV);if(tx.a<0.5)discard;
-float hd=length(vW.xz-uCam.xz);bool grass=(vF&32)!=0;vec2 fd=grass?uFadeGrass:uFadeLeaf;float keep=(1.0-smoothstep(fd.x,fd.y,hd))*(1.0-smoothstep(uFadeOut.x,uFadeOut.y,hd));if(bayer8(gl_FragCoord.xy)>=keep)discard;
+float hd=length(vW.xz-uCam.xz),far=1.0-smoothstep(uFadeOut.x,uFadeOut.y,hd),b=bayer8(gl_FragCoord.xy);bool grass=(vF&32)!=0,vox=(vF&8)!=0,nearL=(vF&4)!=0;
+// voxel cards take the pixels the full leaves have given up, then hand those pixels to the impostor
+if(vox){float sIn=smoothstep(uFadeVox.x,uFadeVox.y,hd),sOut=smoothstep(uFadeVox.z,uFadeVox.w,hd);if(b<1.0-sIn||b>=(1.0-sOut)*far)discard;}
+else{vec2 fd=grass?uFadeGrass:nearL?uFadeVox.xy:uFadeLeaf;if(b>=(1.0-smoothstep(fd.x,fd.y,hd))*far)discard;}
 float sl=clamp(uSunDir.y*1.6,0.0,1.0);float shd=uShadowOn==1?shadowF(vL):1.0;float sk=vSky;
 vec3 amb=mix(uGndCol,uSkyCol,0.78);vec3 V=normalize(vW-uCam);float tr=pow(max(dot(V,uSunDir),0.0),5.0)*0.9;
 // normal and occlusion maps: the sun wraps round each sprite's bulge, and its crevices take less of the sky
@@ -3213,10 +3224,10 @@ layout(location=0) in vec3 aP;uniform mat4 uLVP;void main(){gl_Position=uLVP*vec
 const SFS=`#version 300 es
 precision mediump float;void main(){}`;
 const SFVS=`#version 300 es
-layout(location=0) in vec3 aP;layout(location=1) in vec2 aUV;layout(location=3) in vec4 aE;uniform mat4 uLVP;uniform float uTime;out vec2 vUV;
-void main(){vec3 p=aP;float sw=aE.z,ph=aE.w*6.2832;float w=sin(uTime*1.6+ph+p.x*0.21+p.z*0.17)*0.6+sin(uTime*2.7+ph*2.3)*0.3;p.x+=w*0.09*sw;p.z+=w*0.07*sw;vUV=aUV;gl_Position=uLVP*vec4(p,1.0);}`;
+layout(location=0) in vec3 aP;layout(location=1) in vec2 aUV;layout(location=3) in vec4 aE;uniform mat4 uLVP;uniform float uTime;out vec2 vUV;flat out int vF;
+void main(){vec3 p=aP;float sw=aE.z,ph=aE.w*6.2832;vF=int(aE.y*255.0+0.5);float w=sin(uTime*1.6+ph+p.x*0.21+p.z*0.17)*0.6+sin(uTime*2.7+ph*2.3)*0.3;p.x+=w*0.09*sw;p.z+=w*0.07*sw;vUV=aUV;gl_Position=uLVP*vec4(p,1.0);}`;
 const SFFS=`#version 300 es
-precision mediump float;in vec2 vUV;uniform sampler2D uAtlas;void main(){if(texture(uAtlas,vUV).a<0.5)discard;}`;
+precision mediump float;in vec2 vUV;flat in int vF;uniform sampler2D uAtlas;void main(){if((vF&8)!=0||texture(uAtlas,vUV).a<0.5)discard;}`;
 // soft splats (a flat-topped gaussian): far trees (lit like their impostors) and plants (lit like the billboards).
 // A splat never shrinks below ~1.5 px across: past that it keeps that size and fades by the area it lost, so a tree on the
 // horizon is still its own share of one pixel instead of flickering in and out
@@ -3989,14 +4000,19 @@ function pickBlock(){const h=target;if(!h||h.obj||!h.mat||!PLACE.includes(h.mat)
 const flying=[],DYN=[],FALLD=160;let holdHits=0;
 const leafKeep=(T,inner,k)=>!(inner<0.55&&hash4(T.x,T.z,k,5)<0.45);
 const leafRad=(T,k)=>TS(T).lsz*(0.82+hash4(T.x,T.z,k,3)*0.4)*0.42;
-// the 3 crossed quads of one leaf cluster (shared with the chunk foliage, so a fallen tree's leaves match exactly)
-function leafQuads(o,T,x,y,z,inner,seed,sky){const tile=TS(T).tile,H=n=>hash4(T.x,T.z,seed,n);
+// the 3 crossed quads of one leaf cluster (shared with the chunk foliage, so a fallen tree's leaves match exactly).
+// standing crowns pass flag 20 so they hand off to the voxel billboards; fallen crowns keep flag 16 and fade with the other cards
+function leafQuads(o,T,x,y,z,inner,seed,sky,fl){const tile=TS(T).tile,H=n=>hash4(T.x,T.z,seed,n);
 const h1=H(1),h2=H(2),h3=H(3),h4=H(4),h5=H(5);if(inner<0.55&&h5<0.45)return o;
 const sz=TS(T).lsz*(0.82+h3*0.4),yaw=h1*Math.PI,ph=(h5*255)|0,m=0.84+h4*0.32,tr=Math.min(255,128*m)|0,ao=(255*(0.52+0.48*inner))|0,nq=floraQuads(0);
 for(let p=0;p<3;p++){if(p>=nq)break;if(p===2&&h2>0.55)break;
 const a=yaw+p*1.5708+(p===2?h4*3:0),ux=Math.cos(a),uz=Math.sin(a),wxp=-uz,wzp=ux;let vx,vy,vz;
 if(p<2){const tl=((p?h4:h2)-0.5)*0.5;vx=wxp*Math.sin(tl);vy=Math.cos(tl);vz=wzp*Math.sin(tl);}else{const be=0.25+h3*0.4;vx=wxp*Math.cos(be);vy=Math.sin(be);vz=wzp*Math.cos(be);}
-o=quad(o,x,y,z,ux,0,uz,vx,vy,vz,sz,sz,0,tile,((h1*16)|0)&1^p&1,tr,tr,tr,ao,sky,16,120,170,ph);}return o;}
+o=quad(o,x,y,z,ux,0,uz,vx,vy,vz,sz,sz,0,tile,((h1*16)|0)&1^p&1,tr,tr,tr,ao,sky,fl==null?16:fl,120,170,ph);}return o;}
+// one crown voxel as two crossed squares, each exactly the voxel's width and height (flag 8: the mid tree lod)
+function voxQuads(o,T,x,y,z,inner,seed,sky){const tile=TS(T).tile,H=n=>hash4(T.x,T.z,seed,n);
+const yaw=H(1)*Math.PI,ph=(H(5)*255)|0,m=0.84+H(4)*0.28,tr=Math.min(255,128*m)|0,ao=(255*(0.52+0.48*inner))|0,flip=H(2)<0.5;
+for(let p=0;p<2;p++){const a=yaw+p*1.5708;o=quad(o,x,y,z,Math.cos(a),0,Math.sin(a),0,1,0,TVOX,TVOX,0,tile,flip^p,tr,tr,tr,ao,sky,8,40,70,ph);}return o;}
 // hit spheres for a standing tree's leaf clusters: x,y,z,radius,id
 function treeLeafList(p){if(p.lf)return p.lf;const a=[];leafPoints(p.T,p.y,(x,y,z,inner,k)=>{if(leafKeep(p.T,inner,k))a.push(x,y,z,leafRad(p.T,k),k);});return p.lf=a;}
 function rotAxis(kx,ky,kz,a){const c=Math.cos(a),s=Math.sin(a),t=1-c;return new Float32Array([t*kx*kx+c,t*kx*ky-s*kz,t*kx*kz+s*ky,t*kx*ky+s*kz,t*ky*ky+c,t*ky*kz-s*kx,t*kx*kz-s*ky,t*ky*kz+s*kx,t*kz*kz+c]);}
@@ -4660,11 +4676,11 @@ for(const e of secs){if(e.sq.occl||!e.band)continue;drawOpaque(e.c,e.s,e.x0,e.y0
 if(aF){gl.disable(gl.BLEND);gl.uniform1i(PTS.u.uAlphaFade,0);}
 // ---- billboard foliage (alpha-tested, two-sided)
 gl.disable(gl.CULL_FACE);gl.useProgram(PF.p);{const u=PF.u;gl.uniformMatrix4fv(u.uVP,false,VP);gl.uniformMatrix4fv(u.uLVP,false,LVP);gl.uniform1f(u.uTime,time);gl.uniform3fv(u.uCam,camPos);gl.uniform3fv(u.uSunDir,L.light);gl.uniform3fv(u.uSunCol,L.sunCol);
-gl.uniform3fv(u.uSkyCol,L.sky);gl.uniform3fv(u.uGndCol,L.gnd);gl.uniform3fv(u.uFogCol,L.fog);gl.uniform2f(u.uFog,fogNear,fogFar);gl.uniform1f(u.uFogK,fogKv);gl.uniform3fv(u.uFogG,fogG);gl.uniform3fv(u.uFogS,L.sun);gl.uniform4fv(u.uFogP,fogP);gl.uniform2f(u.uFadeLeaf,impForce?-2:FOLD-8,impForce?-1:FOLD);gl.uniform2f(u.uFadeGrass,GRASSFADE[0],GRASSFADE[1]);gl.uniform2f(u.uFadeOut,F0.o[0],F0.o[1]);
+gl.uniform3fv(u.uSkyCol,L.sky);gl.uniform3fv(u.uGndCol,L.gnd);gl.uniform3fv(u.uFogCol,L.fog);gl.uniform2f(u.uFog,fogNear,fogFar);gl.uniform1f(u.uFogK,fogKv);gl.uniform3fv(u.uFogG,fogG);gl.uniform3fv(u.uFogS,L.sun);gl.uniform4fv(u.uFogP,fogP);gl.uniform2f(u.uFadeLeaf,impForce?-2:FOLD-8,impForce?-1:FOLD);gl.uniform4f(u.uFadeVox,impForce?-2:TVOX0,impForce?-1:TVOX1,impForce?-2:FOLD-8,impForce?-1:FOLD);gl.uniform2f(u.uFadeGrass,GRASSFADE[0],GRASSFADE[1]);gl.uniform2f(u.uFadeOut,F0.o[0],F0.o[1]);
 gl.uniform1i(u.uShadowOn,shadowOn?1:0);gl.uniform1f(u.uTexel,1/SM);gl.uniform1f(u.uUnder,headWater?1:0);gl.uniform4fv(u.uLights,LU);gl.uniform3fv(u.uLCol,LCu);gl.uniform1i(u.uNL,nLights);gl.uniform1f(u.uLift,LIFTV[S.gam]);}
 let lastVao=null;for(const e of secs){if(DBG.noFol||e.sq.occl||!e.c.gF||!e.c.folBuilt)continue;const n=e.c.fCnt[e.s];if(!n||e.hd>(FOLD+2)**2)continue;if(lastVao!==e.c.gF.vao){lastVao=e.c.gF.vao;gl.bindVertexArray(lastVao);}gl.drawArrays(gl.TRIANGLES,e.c.fFst[e.s],n);}
 for(const O of DYN)if(O.gF&&O.gF.n&&boxVis(O.bb[0],O.bb[1],O.bb[2],O.bb[3],O.bb[4],O.bb[5])){gl.bindVertexArray(O.gF.vao);gl.drawArrays(gl.TRIANGLES,0,O.gF.n);}
-// ---- tree impostors past the billboard range (they fade in exactly where the billboards fade out)
+// ---- tree impostors past the voxel billboards (they fade in exactly where those cards fade out)
 // a chunk close by whose leaves are not built yet (flying in fast, or just edited) shows its impostors at full strength
 // meanwhile, so its trees never stand there as bare trunks
 {const cd=c=>Math.hypot(c.cx*16+8-P.x,c.cz*16+8-P.z),ok=c=>c.gS&&c.gS.n&&!c.allOccl,sv=visC.filter(c=>ok(c)&&c.folBuilt&&(impForce||cd(c)+12>FOLD-8)),sb=impForce?[]:visC.filter(c=>ok(c)&&!c.folBuilt);
