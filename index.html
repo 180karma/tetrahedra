@@ -3763,6 +3763,98 @@ const FXVS=`#version 300 es
 precision highp float;layout(location=0) in vec3 aP;layout(location=1) in vec4 aC;uniform mat4 uVP;out vec4 vC;void main(){vC=aC;gl_Position=uVP*vec4(aP,1.0);}`;
 const FXFS=`#version 300 es
 precision mediump float;in vec4 vC;out vec4 o;void main(){o=vec4(vC.rgb*1.65,vC.a);}`;
+// ---- dedicated PBR character & multi-tool shader (tangent-space normal map, AO, roughness/metallic, Cook-Torrance GGX, sky IBL, shadows, underwater caustics, HDR emissive)
+const CHARVS=`#version 300 es
+precision highp float;
+layout(location=0) in vec3 aP;layout(location=1) in vec4 aN;layout(location=2) in vec2 aUV;layout(location=3) in vec4 aC;layout(location=4) in vec4 aE;
+uniform mat4 uVP,uLVP;
+out vec3 vW,vN,vCol;out vec2 vUV,vMat;out float vAO,vSky,vEmi;out vec4 vL;
+void main(){vW=aP;vN=aN.xyz;vUV=aUV;vCol=aC.rgb;vAO=aC.a;vSky=aE.x;vEmi=aE.y;vMat=aE.zw;vL=uLVP*vec4(aP+aN.xyz*0.04,1.0);gl_Position=uVP*vec4(aP,1.0);}`;
+const CHARFS=`#version 300 es
+precision highp float;precision highp sampler2DShadow;
+in vec3 vW,vN,vCol;in vec2 vUV,vMat;in float vAO,vSky,vEmi;in vec4 vL;
+uniform vec3 uCam,uSunDir,uSunCol,uSkyCol,uGndCol,uFogCol,uZen,uHor,uGlow;uniform vec2 uFog;
+uniform int uShadowOn,uNL;uniform sampler2DShadow uShadow;uniform float uTexel,uTime,uUnder,uNight,uSunset,uNormK;
+uniform vec4 uLights[12];uniform vec3 uLCol[12];
+uniform sampler2D uCharAlb,uCharNorm,uCharORM;
+out vec4 o;
+${SHADOWFN}
+${LIGHTSFN}
+${LIFTFN}
+${FOGFN}
+float caustC(vec2 p,float t){vec2 i=p;float c=1.0;for(int n=0;n<4;n++){float tt=t*(1.0-(3.5/float(n+1)));i=p+vec2(cos(tt-i.x)+sin(tt+i.y),sin(tt-i.y)+cos(tt+i.x));
+float sx=sin(i.x+tt),sy=cos(i.y+tt);sx=abs(sx)<1e-4?1e-4:sx;sy=abs(sy)<1e-4?1e-4:sy;c+=1.0/max(length(vec2(p.x/(sx/0.005),p.y/(sy/0.005))),1e-4);}c/=4.0;c=1.17-pow(max(c,0.0),1.4);return clamp(pow(abs(c),8.0),0.0,1.5);}
+vec3 envRefl(vec3 R,float rgh,float sunVis){
+  float h=clamp(R.y,0.0,1.0),b=rgh*rgh;
+  vec3 skyTop=mix(uHor,uZen,pow(mix(h,0.45,b*0.7),0.55));
+  float sd=max(dot(R,uSunDir),0.0);
+  skyTop+=uGlow*pow(sd,5.0)*uSunset*(1.0-clamp(h*1.5,0.0,1.0))*(1.0-b*0.5);
+  vec3 gnd=uGndCol*1.15;
+  vec3 env=mix(gnd,skyTop,smoothstep(-0.18-b*0.35,0.12+b*0.35,R.y));
+  float sunSpec=pow(sd,mix(240.0,10.0,rgh))*mix(2.6,0.18,rgh)*sunVis*(1.0-uNight*0.75);
+  env+=uSunCol*sunSpec;
+  return env;
+}
+void main(){
+  vec3 N=normalize(vN);if(!gl_FrontFacing)N=-N;
+  vec3 V=normalize(uCam-vW);
+  float dist=length(vW-uCam);
+  vec4 tAlb=texture(uCharAlb,vUV);
+  vec3 tNrm=texture(uCharNorm,vUV).xyz*2.0-1.0;
+  vec4 orm=texture(uCharORM,vUV);
+  float tAO=orm.r;
+  float rough=clamp(orm.g+(vMat.x-0.5)*0.75,0.05,0.97);
+  float metal=clamp(orm.b+(vMat.y-0.5)*0.75,0.0,1.0);
+  float tEmi=orm.a;
+  // Perturb normal via screen-space cotangent frame
+  float nFade=1.0-smoothstep(18.0,60.0,dist);
+  vec3 tn=normalize(vec3(tNrm.xy*uNormK*nFade,max(tNrm.z,0.05)));
+  vec3 dp1=dFdx(vW),dp2=dFdy(vW);vec2 duv1=dFdx(vUV),duv2=dFdy(vUV);
+  vec3 dp2p=cross(dp2,N),dp1p=cross(N,dp1);
+  vec3 T=dp2p*duv1.x+dp1p*duv2.x,B=dp2p*duv1.y+dp1p*duv2.y;
+  float m2=max(dot(T,T),dot(B,B));
+  vec3 n=N;
+  if(m2>1e-10){float im=inversesqrt(m2);n=normalize(mat3(T*im,B*im,N)*tn);}
+  vec3 baseCol=tAlb.rgb*vCol;
+  float ao=clamp(vAO*mix(1.0,tAO,0.82),0.16,1.0);
+  float sk=vSky;
+  vec3 L=normalize(uSunDir),H=normalize(V+L);
+  float NdotL=max(dot(n,L),0.0),NdotV=max(dot(n,V),0.04),NdotH=max(dot(n,H),0.0),VdotH=max(dot(V,H),0.0);
+  float shd=(uShadowOn==1&&NdotL>0.0)?shadowF(vL):1.0;
+  float sunVis=shd*smoothstep(0.08,0.55,sk);
+  // Cook-Torrance GGX direct sun BRDF
+  vec3 F0=mix(vec3(0.04),baseCol,metal);
+  float a=rough*rough,a2=a*a;
+  float denom=NdotH*NdotH*(a2-1.0)+1.0;
+  float D=a2/(3.14159265*denom*denom+1e-5);
+  float rk=(rough+1.0);rk=(rk*rk)*0.125;
+  float G=(NdotV/(NdotV*(1.0-rk)+rk))*(NdotL/(NdotL*(1.0-rk)+rk));
+  vec3 F=F0+(1.0-F0)*pow(1.0-VdotH,5.0);
+  vec3 kD=(1.0-F)*(1.0-metal);
+  vec3 specD=min((D*G*F)/max(4.0*NdotV*NdotL,0.001),vec3(5.5));
+  vec3 direct=(kD*baseCol*1.06+specD*0.64)*uSunCol*NdotL*sunVis*mix(0.68,1.0,ao);
+  // Hemisphere diffuse + roughness-filtered sky-dome specular IBL
+  vec3 ambIrr=mix(uGndCol*1.12,uSkyCol*1.18,n.y*0.5+0.5);
+  float skyK=(0.28+0.72*sk)*sk+0.10*(1.0-sk);
+  vec3 diffIBL=(1.0-metal)*baseCol*ambIrr*ao*skyK+baseCol*(1.0-metal)*vec3(0.032,0.036,0.044)*ao;
+  float specAO=clamp(pow(NdotV+ao,exp2(-16.0*rough-1.0))-1.0+ao,0.0,1.0);
+  vec3 Fr=F0+(max(vec3(1.0-rough),F0)-F0)*pow(1.0-NdotV,5.0);
+  vec3 R=reflect(-V,n);
+  vec3 specIBL=envRefl(R,rough,sunVis)*Fr*specAO*(0.32+0.68*sk)*(vW.y<${SEA}.0?0.35:1.0);
+  vec3 col=direct+diffIBL+specIBL;
+  if(vW.y<${SEA}.0){col*=uwAtt(vW.y,0.85);float dp=${SEA}.0-vW.y;float cs=caustC(mod(vW.xz*0.55+n.xz*0.3,6.2832)-250.0,uTime*0.6);col+=baseCol*uSunCol*cs*shd*max(n.y,0.0)*exp(-dp*0.22)*smoothstep(0.0,0.4,dp)*1.4*smoothstep(0.08,0.55,sk);}
+  vec3 plc=pointLights(vW,n,0.08)*ao;
+  col+=(1.0-metal)*baseCol*plc+F0*plc*0.48;
+  col=liftDark(col,sk,plc);
+  // HDR Emissive (dynamic cores/cells/beacons + static baked HUD/LED micro-accents)
+  if(vEmi>0.02){
+    float emMask=(vUV.x>0.75&&vUV.y>0.75)?tEmi:1.0;
+    col+=baseCol*(vEmi*2.55)*emMask*(0.94+0.08*sin(uTime*3.2+vW.x*2.0+vW.z*2.0));
+  }else if(vEmi<0.002&&tEmi>0.02){
+    col+=tAlb.rgb*tEmi*1.85;
+  }
+  o=vec4(fogApply(col,vW),1.0);
+}`;
 const BVS=`#version 300 es
 layout(location=0) in vec3 aP;uniform mat4 uVP;uniform vec3 uMin,uSize;void main(){gl_Position=uVP*vec4(uMin+aP*uSize,1.0);}`;
 // ---- post-processing: dual-filter bloom, screen-space sun shafts, tone mapping and grade
@@ -4019,7 +4111,7 @@ c=tone(c);float l=dot(c,vec3(0.299,0.587,0.114));c=mix(vec3(l),c,1.08);c=mix(c,c
 // rock rather than black), fading out by the mid-tones so daylight scenes keep their contrast
 if(uUnder>0.5)c*=vec3(0.93,1.0,1.03);vec2 q=uv-0.5;c*=1.0-dot(q,q)*0.3;
 c+=(h21(gl_FragCoord.xy+fract(uTime)*91.0)-0.5)/255.0;o=vec4(c,1.0);}`;
-const PMI=prog(MIVS,MIFS),PDR=prog(DRVS,DRFS),PSP=prog(SPVS,SPFS),PT=prog(TVS,mkTFS(false)),PTS=prog(TVS,mkTFS(true)),PWAT=prog(WVS,WFS),PF=prog(FVS,FFS),PTL=prog(TLVS,TLFS),PTB=prog(TBVS,TBFS),PS=prog(SVS,SFS),PSF=prog(SFVS,SFFS),PG=prog(GVS,GFS),PCD=prog(CVS,CFS),PVB=prog(VBVS,VBFS),PVD=prog(VDVS,VDFS),PI=prog(IVS,IFS),PK=prog(KVS,KFS),PL=prog(LVS,LFS),PFX=prog(FXVS,FXFS),PB=prog(BVS,SFS);
+const PMI=prog(MIVS,MIFS),PDR=prog(DRVS,DRFS),PSP=prog(SPVS,SPFS),PT=prog(TVS,mkTFS(false)),PTS=prog(TVS,mkTFS(true)),PWAT=prog(WVS,WFS),PF=prog(FVS,FFS),PTL=prog(TLVS,TLFS),PTB=prog(TBVS,TBFS),PS=prog(SVS,SFS),PSF=prog(SFVS,SFFS),PG=prog(GVS,GFS),PCD=prog(CVS,CFS),PVB=prog(VBVS,VBFS),PVD=prog(VDVS,VDFS),PI=prog(IVS,IFS),PK=prog(KVS,KFS),PL=prog(LVS,LFS),PFX=prog(FXVS,FXFS),PCHAR=prog(CHARVS,CHARFS),PB=prog(BVS,SFS);
 const PST=prog(STVS,STFS),PSTU=progTF(STUVS,STUFS,['oA','oB','oC','oD','oE','oF','oG']),PDN=prog(QVS,DNFS),PUP=prog(QVS,UPFS),PSH=prog(QVS,SHFS),PCO=prog(QVS,COFS),PUW=prog(QVS,UWFS),PMP=prog(MPVS,MPFS);
 function makeMesh(){const vao=gl.createVertexArray(),vbo=gl.createBuffer();gl.bindVertexArray(vao);gl.bindBuffer(gl.ARRAY_BUFFER,vbo);
 gl.enableVertexAttribArray(0);gl.vertexAttribPointer(0,3,gl.FLOAT,false,24,0);
@@ -4061,7 +4153,14 @@ const boxVAO=gl.createVertexArray(),boxVBO=gl.createBuffer();{const v=[],F=[[0,0
 for(const f of F){const q=i=>f.slice(i*3,i*3+3);v.push(...q(0),...q(1),...q(2),...q(0),...q(2),...q(3));}
 gl.bindVertexArray(boxVAO);gl.bindBuffer(gl.ARRAY_BUFFER,boxVBO);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(v),gl.STATIC_DRAW);gl.enableVertexAttribArray(0);gl.vertexAttribPointer(0,3,gl.FLOAT,false,12,0);gl.bindVertexArray(null);}
 const partMesh=makeMesh();
-const charMesh=makeMesh(),fpGunMesh=makeMesh();
+function makeCharMesh(){const vao=gl.createVertexArray(),vbo=gl.createBuffer();gl.bindVertexArray(vao);gl.bindBuffer(gl.ARRAY_BUFFER,vbo);
+gl.enableVertexAttribArray(0);gl.vertexAttribPointer(0,3,gl.FLOAT,false,28,0);
+gl.enableVertexAttribArray(1);gl.vertexAttribPointer(1,4,gl.BYTE,true,28,12);
+gl.enableVertexAttribArray(2);gl.vertexAttribPointer(2,2,gl.UNSIGNED_SHORT,true,28,16);
+gl.enableVertexAttribArray(3);gl.vertexAttribPointer(3,4,gl.UNSIGNED_BYTE,true,28,20);
+gl.enableVertexAttribArray(4);gl.vertexAttribPointer(4,4,gl.UNSIGNED_BYTE,true,28,24);
+gl.bindVertexArray(null);return {vao,vbo,n:0};}
+const charMesh=makeCharMesh(),fpGunMesh=makeCharMesh();
 function makeFxMesh(){const vao=gl.createVertexArray(),vbo=gl.createBuffer();gl.bindVertexArray(vao);gl.bindBuffer(gl.ARRAY_BUFFER,vbo);gl.enableVertexAttribArray(0);gl.vertexAttribPointer(0,3,gl.FLOAT,false,16,0);gl.enableVertexAttribArray(1);gl.vertexAttribPointer(1,4,gl.UNSIGNED_BYTE,true,16,12);gl.bindVertexArray(null);return {vao,vbo,n:0};}
 const fxMesh=makeFxMesh();
 const MD=gl.getExtension('WEBGL_multi_draw');const MDF=new Int32Array(NSEC*NBK+8),MDC=new Int32Array(NSEC*NBK+8);
@@ -4077,7 +4176,7 @@ gl.activeTexture(gl.TEXTURE2);const maskTex=gl.createTexture();gl.bindTexture(gl
 gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.NEAREST);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.NEAREST);
 try{const raw=localStorage.getItem('tetrahedria.settings.v2');if(raw){const o=JSON.parse(raw);if(o&&o.texI!=null)texINow=clamp(o.texI|0,0,2);}}catch(e){}
 const atlasCanvas=paintAtlas();const _tp0=performance.now();let tileMapCanvas=paintTiles();const tilePaintMs=performance.now()-_tp0;
-for(const [P_,names] of [[PI,['uMask',2,'uImpTex',10]],[PT,['uShadow',1,'uMask',2,'uTex',4,'uDet',12]],[PTS,['uShadow',1,'uMask',2,'uTex',4,'uDet',12]],[PF,['uShadow',1,'uAtlas',3,'uAtN',13]],[PTL,['uShadow',1,'uAtlas',3,'uAtN',13]],[PTB,['uShadow',1,'uTex',4,'uDet',12]],[PSF,['uAtlas',3]],[PG,['uMask',2]],[PCD,['uMask',2,'uAtlas',3,'uAtN',13]],[PVB,['uAtlas',3,'uAtN',13,'uVL',14]],[PVD,['uMask',2,'uVL',14]],[PWAT,['uMask',2,'uScene',5,'uDepth',6,'uShadow',1]],[PCO,['uScene',5,'uShaft',8,'uBloom',9,'uDep',6]],[PMI,['uDep',6]],[PSP,['uDep',6]],[PUW,['uDepth',6,'uShadow',1]],[PSTU,['uDep',6,'uLevT',11,'uShadow',1]]]){gl.useProgram(P_.p);for(let i=0;i<names.length;i+=2)gl.uniform1i(P_.u[names[i]],names[i+1]);}
+for(const [P_,names] of [[PI,['uMask',2,'uImpTex',10]],[PT,['uShadow',1,'uMask',2,'uTex',4,'uDet',12]],[PTS,['uShadow',1,'uMask',2,'uTex',4,'uDet',12]],[PF,['uShadow',1,'uAtlas',3,'uAtN',13]],[PTL,['uShadow',1,'uAtlas',3,'uAtN',13]],[PTB,['uShadow',1,'uTex',4,'uDet',12]],[PSF,['uAtlas',3]],[PG,['uMask',2]],[PCD,['uMask',2,'uAtlas',3,'uAtN',13]],[PVB,['uAtlas',3,'uAtN',13,'uVL',14]],[PVD,['uMask',2,'uVL',14]],[PWAT,['uMask',2,'uScene',5,'uDepth',6,'uShadow',1]],[PCHAR,['uShadow',1,'uCharAlb',0,'uCharNorm',7,'uCharORM',15]],[PCO,['uScene',5,'uShaft',8,'uBloom',9,'uDep',6]],[PMI,['uDep',6]],[PSP,['uDep',6]],[PUW,['uDepth',6,'uShadow',1]],[PSTU,['uDep',6,'uLevT',11,'uShadow',1]]]){gl.useProgram(P_.p);for(let i=0;i<names.length;i+=2)gl.uniform1i(P_.u[names[i]],names[i+1]);}
 
 // ================= matrices =================
 const M4={
@@ -5076,10 +5175,11 @@ L.fog=headWater?mix3(mix3(uwA,uwC,uk),mix3(uwB,uwD,uk),day).map(v=>v*(0.45-0.22*
 
 // ================= third-person camera & collision =================
 const camPos=[0,0,0];let attractYaw=0;
-const camFwd=()=>{const yaw=P.yaw+(everPlayed?0:attractYaw),pitch=everPlayed?P.pitch:-0.26;return [-Math.sin(yaw)*Math.cos(pitch),Math.sin(pitch),-Math.cos(yaw)*Math.cos(pitch)];};
-const CAM3={dist:3.9,fovAdd:0,piv:[0,0,0],targetDist:3.9};
+const camFwd=()=>{if(CAM3.photo&&CAM3.photo.fwd)return CAM3.photo.fwd;const yaw=P.yaw+(everPlayed?0:attractYaw),pitch=everPlayed?P.pitch:-0.26;return [-Math.sin(yaw)*Math.cos(pitch),Math.sin(pitch),-Math.cos(yaw)*Math.cos(pitch)];};
+const CAM3={dist:3.9,fovAdd:0,piv:[0,0,0],targetDist:3.9,photo:null};
 
 function updateCamera(dt){
+  if(CAM3.photo&&CAM3.photo.pos){camPos[0]=CAM3.photo.pos[0];camPos[1]=CAM3.photo.pos[1];camPos[2]=CAM3.photo.pos[2];return;}
   const f=camFwd();
   const rl=Math.hypot(f[0],f[2])||1,rx=-f[2]/rl,rz=f[0]/rl;
   const spdH=Math.hypot(P.vx,P.vz);
@@ -5173,9 +5273,23 @@ function updateCamUI(){
   if(t){t.textContent=S.cam3p?'3P':'1P';t.classList.toggle('on',S.cam3p);}
 }
 
-// Reusable vertex buffers for low-poly character + gun (PT shader, 24 B/vtx) and energy FX (PFX shader, 16 B/vtx)
-let CB=new ArrayBuffer(24*9000),CBf=new Float32Array(CB),CBi=new Int8Array(CB),CBu=new Uint8Array(CB),cbo=0;
-function cbGrow(){const n=new ArrayBuffer(CB.byteLength*2);new Uint8Array(n).set(CBu);CB=n;CBf=new Float32Array(n);CBi=new Int8Array(n);CBu=new Uint8Array(n);}
+// Reusable vertex buffers for PBR character + gun (PCHAR shader, 28 B/vtx) and energy FX (PFX shader, 16 B/vtx)
+let CB=new ArrayBuffer(28*30000),CBf=new Float32Array(CB),CBi=new Int8Array(CB),CBu16=new Uint16Array(CB),CBu=new Uint8Array(CB),cbo=0;
+function cbGrow(){const n=new ArrayBuffer(CB.byteLength*2);new Uint8Array(n).set(CBu);CB=n;CBf=new Float32Array(n);CBi=new Int8Array(n);CBu16=new Uint16Array(n);CBu=new Uint8Array(n);}
+function cbVtx(x,y,z,nx,ny,nz,u,v,r,g,b,ao,sky,emi=0,rBias=128,mBias=128){
+  if(cbo+28>CB.byteLength)cbGrow();
+  const q=cbo>>2,u2=cbo>>1;
+  CBf[q]=x;CBf[q+1]=y;CBf[q+2]=z;
+  CBi[cbo+12]=clamp(Math.round(nx*127),-127,127);
+  CBi[cbo+13]=clamp(Math.round(ny*127),-127,127);
+  CBi[cbo+14]=clamp(Math.round(nz*127),-127,127);
+  CBi[cbo+15]=0;
+  CBu16[u2+8]=clamp(Math.round(u*65535),0,65535);
+  CBu16[u2+9]=clamp(Math.round(v*65535),0,65535);
+  CBu[cbo+20]=r|0;CBu[cbo+21]=g|0;CBu[cbo+22]=b|0;CBu[cbo+23]=ao|0;
+  CBu[cbo+24]=sky|0;CBu[cbo+25]=emi|0;CBu[cbo+26]=rBias|0;CBu[cbo+27]=mBias|0;
+  cbo+=28;
+}
 let FXB=new ArrayBuffer(16*9000),FXf=new Float32Array(FXB),FXu=new Uint8Array(FXB),fxo=0;
 function fxGrow(){const n=new ArrayBuffer(FXB.byteLength*2);new Uint8Array(n).set(FXu);FXB=n;FXf=new Float32Array(n);FXu=new Uint8Array(n);}
 
@@ -5199,68 +5313,240 @@ function childFrame(F,ox,oy,oz,rx=0,ry=0,rz=0){
   return {p:xformPt(F,ox,oy,oz),R:m3Mul(F.R,L)};
 }
 function wrapAng(a){while(a>Math.PI)a-=Math.PI*2;while(a<-Math.PI)a+=Math.PI*2;return a;}
-function cbTri(ax,ay,az,bx,by,bz,qx,qy,qz,rx,ry,rz,col,ao=240,emi=0,sky=255){
-  const ux=bx-ax,uy=by-ay,uz=bz-az,vx=qx-ax,vy=qy-ay,vz=qz-az;
-  let nx=uy*vz-uz*vy,ny=uz*vx-ux*vz,nz=ux*vy-uy*vx;
-  const l=Math.hypot(nx,ny,nz);if(l<1e-8)return;nx/=l;ny/=l;nz/=l;
-  if(nx*((ax+bx+qx)/3-rx)+ny*((ay+by+qy)/3-ry)+nz*((az+bz+qz)/3-rz)<0){
-    let t=bx;bx=qx;qx=t;t=by;by=qy;qy=t;t=bz;bz=qz;qz=t;nx=-nx;ny=-ny;nz=-nz;
-  }
-  if(cbo+72>CB.byteLength)cbGrow();
-  const n8x=clamp(Math.round(nx*127),-127,127),n8y=clamp(Math.round(ny*127),-127,127),n8z=clamp(Math.round(nz*127),-127,127);
-  const r=col[0]|0,g=col[1]|0,b=col[2]|0,fl=emi?1:0;
-  vtx(CBf,CBi,CBu,cbo,ax,ay,az,n8x,n8y,n8z,r,g,b,ao,sky,fl,0,0,0);
-  vtx(CBf,CBi,CBu,cbo+24,bx,by,bz,n8x,n8y,n8z,r,g,b,ao,sky,fl,0,0,0);
-  vtx(CBf,CBi,CBu,cbo+48,qx,qy,qz,n8x,n8y,n8z,r,g,b,ao,sky,fl,0,0,0);
-  cbo+=72;
+const WHT=[255,255,255];
+// Fast local-to-world PBR vertex emitter (zero intermediate allocations)
+function emitV(F,lx,ly,lz,lnx,lny,lnz,mat,u,v,col,ao,sky,emi=0,rB=128,mB=128){
+  const R=F.R,p=F.p;
+  const wx=p[0]+R[0]*lx+R[1]*ly+R[2]*lz;
+  const wy=p[1]+R[3]*lx+R[4]*ly+R[5]*lz;
+  const wz=p[2]+R[6]*lx+R[7]*ly+R[8]*lz;
+  let wnx=R[0]*lnx+R[1]*lny+R[2]*lnz;
+  let wny=R[3]*lnx+R[4]*lny+R[5]*lnz;
+  let wnz=R[6]*lnx+R[7]*lny+R[8]*lnz;
+  const nl=Math.hypot(wnx,wny,wnz)||1;wnx/=nl;wny/=nl;wnz/=nl;
+  const tu=(mat&3)*0.25+0.009+clamp(u,0,1)*0.232;
+  const tv=(mat>>2)*0.25+0.009+clamp(v,0,1)*0.232;
+  cbVtx(wx,wy,wz,wnx,wny,wnz,tu,tv,col[0],col[1],col[2],ao,sky,emi,rB,mB);
 }
-function cbQuad(a,b,c,d,ctr,col,ao,emi,sky){
-  cbTri(a[0],a[1],a[2],b[0],b[1],b[2],c[0],c[1],c[2],ctr[0],ctr[1],ctr[2],col,ao,emi,sky);
-  cbTri(a[0],a[1],a[2],c[0],c[1],c[2],d[0],d[1],d[2],ctr[0],ctr[1],ctr[2],col,ao,emi,sky);
-}
-// Tapered low-poly box/frustum centered at (cx,cy,cz) with bottom (bx,bz), top (tx,tz), height h
-function emitFrust(F,cx,cy,cz,bx,bz,tx,tz,h,col,ao=240,emi=0,sky=255){
-  const y0=cy-h*0.5,y1=cy+h*0.5,ctr=xformPt(F,cx,cy,cz);
-  const V=[
-    xformPt(F,cx-bx,y0,cz-bz),xformPt(F,cx+bx,y0,cz-bz),xformPt(F,cx+bx,y0,cz+bz),xformPt(F,cx-bx,y0,cz+bz),
-    xformPt(F,cx-tx,y1,cz-tz),xformPt(F,cx+tx,y1,cz-tz),xformPt(F,cx+tx,y1,cz+tz),xformPt(F,cx-tx,y1,cz+tz)
+// Chamfered/beveled 8-corner tapered armor plate along Y (catches crisp specular bevel highlights, clean planar/wrap UVs)
+function emitChamferBox(F,cx,cy,cz,bx,bz,tx,tz,h,bev,mat,col=WHT,aoBot=205,aoTop=250,sky=255,emi=0,rB=128,mB=128){
+  const b=Math.min(bev,Math.min(bx,bz,tx,tz)*0.44,h*0.36);
+  const y0=cy-h*0.5,y1=y0+b,y2=cy+h*0.5-b,y3=cy+h*0.5;
+  const rings=[
+    [y0,bx-b,bz-b,0,-1,aoBot,0.0],
+    [y1,bx,bz,0.65,-0.55,Math.round(aoBot*0.65+aoTop*0.35),0.14],
+    [y2,tx,tz,0.65,0.55,Math.round(aoBot*0.2+aoTop*0.8),0.86],
+    [y3,tx-b,tz-b,0,1,aoTop,1.0]
   ];
-  cbQuad(V[0],V[1],V[2],V[3],ctr,col,Math.max(150,ao-26),emi,sky);
-  cbQuad(V[4],V[5],V[6],V[7],ctr,col,ao,emi,sky);
-  cbQuad(V[0],V[1],V[5],V[4],ctr,col,ao,emi,sky);
-  cbQuad(V[1],V[2],V[6],V[5],ctr,col,Math.max(165,ao-14),emi,sky);
-  cbQuad(V[2],V[3],V[7],V[6],ctr,col,Math.max(165,ao-18),emi,sky);
-  cbQuad(V[3],V[0],V[4],V[7],ctr,col,Math.max(165,ao-14),emi,sky);
-}
-// Low-poly prism along Y ('y') or Z ('z') axis
-function emitPrism(F,cx,cy,cz,r0,r1,h,sides,axis,col,ao=240,emi=0,sky=255){
-  const ctr=xformPt(F,cx,cy,cz),p0=[],p1=[];
-  for(let k=0;k<sides;k++){
-    const a=k/sides*Math.PI*2+Math.PI/sides,ca=Math.cos(a),sa=Math.sin(a);
-    if(axis==='z'){
-      p0.push(xformPt(F,cx+ca*r0,cy+sa*r0,cz-h*0.5));
-      p1.push(xformPt(F,cx+ca*r1,cy+sa*r1,cz+h*0.5));
-    }else{
-      p0.push(xformPt(F,cx+ca*r0,cy-h*0.5,cz+sa*r0));
-      p1.push(xformPt(F,cx+ca*r1,cy+h*0.5,cz+sa*r1));
+  const cs=[[1,-1],[1,1],[-1,1],[-1,-1]];
+  // Build 8-point chamfered loop per ring: [x, z, nx, nz, u]
+  const loop=(rx,rz)=>{
+    const c=Math.min(b,rx*0.42,rz*0.42);
+    const pts=[
+      [rx-c,-rz, 0.38,-0.92,0.00],[rx,-rz+c, 0.92,-0.38,0.125],
+      [rx,rz-c, 0.92,0.38,0.25],[rx-c,rz, 0.38,0.92,0.375],
+      [-rx+c,rz, -0.38,0.92,0.50],[-rx,rz-c, -0.92,0.38,0.625],
+      [-rx,-rz+c, -0.92,-0.38,0.75],[-rx+c,-rz, -0.38,-0.92,0.875]
+    ];
+    return pts;
+  };
+  const RL=rings.map(r=>loop(r[1],r[2]));
+  for(let ri=0;ri<3;ri++){
+    const rA=rings[ri],rB_=rings[ri+1],lA=RL[ri],lB=RL[ri+1];
+    for(let k=0;k<8;k++){
+      const k2=(k+1)&7;
+      const a0=lA[k],a1=lA[k2],b0=lB[k],b1=lB[k2];
+      // Clean unstretched per-face UVs: odd edges (1,3,5,7) are full cardinal panels, even edges (0,2,4,6) are corner chamfers
+      const isFlat=(k&1)===1;
+      const u0=isFlat?0.06:0.93,u1=isFlat?0.94:0.99;
+      // Smooth normal blend between side wall and bevel
+      const nyA=ri===0?-0.62:(ri===1?0:0.62),nyB=ri===0?0:(ri===1?0:0.62);
+      const nsA=Math.sqrt(1-nyA*nyA),nsB=Math.sqrt(1-nyB*nyB);
+      emitV(F,cx+a0[0],rA[0],cz+a0[1],a0[2]*nsA,nyA,a0[3]*nsA,mat,u0,rA[6],col,rA[5],sky,emi,rB,mB);
+      emitV(F,cx+b0[0],rB_[0],cz+b0[1],b0[2]*nsB,nyB,b0[3]*nsB,mat,u0,rB_[6],col,rB_[5],sky,emi,rB,mB);
+      emitV(F,cx+b1[0],rB_[0],cz+b1[1],b1[2]*nsB,nyB,b1[3]*nsB,mat,u1,rB_[6],col,rB_[5],sky,emi,rB,mB);
+      emitV(F,cx+a0[0],rA[0],cz+a0[1],a0[2]*nsA,nyA,a0[3]*nsA,mat,u0,rA[6],col,rA[5],sky,emi,rB,mB);
+      emitV(F,cx+b1[0],rB_[0],cz+b1[1],b1[2]*nsB,nyB,b1[3]*nsB,mat,u1,rB_[6],col,rB_[5],sky,emi,rB,mB);
+      emitV(F,cx+a1[0],rA[0],cz+a1[1],a1[2]*nsA,nyA,a1[3]*nsA,mat,u1,rA[6],col,rA[5],sky,emi,rB,mB);
     }
   }
-  const c0=axis==='z'?xformPt(F,cx,cy,cz-h*0.5):xformPt(F,cx,cy-h*0.5,cz);
-  const c1=axis==='z'?xformPt(F,cx,cy,cz+h*0.5):xformPt(F,cx,cy+h*0.5,cz);
-  for(let k=0;k<sides;k++){
-    const k2=(k+1)%sides;
-    cbQuad(p0[k],p0[k2],p1[k2],p1[k],ctr,col,ao,emi,sky);
-    if(r0>1e-4)cbTri(c0[0],c0[1],c0[2],p0[k][0],p0[k][1],p0[k][2],p0[k2][0],p0[k2][1],p0[k2][2],ctr[0],ctr[1],ctr[2],col,Math.max(150,ao-18),emi,sky);
-    if(r1>1e-4)cbTri(c1[0],c1[1],c1[2],p1[k][0],p1[k][1],p1[k][2],p1[k2][0],p1[k2][1],p1[k2][2],ctr[0],ctr[1],ctr[2],col,ao,emi,sky);
+  // Top and bottom flat caps with planar UVs
+  const lBot=RL[0],lTop=RL[3],ibx=0.45/Math.max(bx,1e-4),ibz=0.45/Math.max(bz,1e-4),itx=0.45/Math.max(tx,1e-4),itz=0.45/Math.max(tz,1e-4);
+  for(let k=0;k<8;k++){
+    const k2=(k+1)&7,a=lBot[k],b2=lBot[k2],c=lTop[k],d=lTop[k2];
+    emitV(F,cx,y0,cz,0,-1,0,mat,0.5,0.5,col,aoBot,sky,emi,rB,mB);
+    emitV(F,cx+a[0],y0,cz+a[1],0,-1,0,mat,0.5+a[0]*ibx,0.5+a[1]*ibz,col,aoBot,sky,emi,rB,mB);
+    emitV(F,cx+b2[0],y0,cz+b2[1],0,-1,0,mat,0.5+b2[0]*ibx,0.5+b2[1]*ibz,col,aoBot,sky,emi,rB,mB);
+    emitV(F,cx,y3,cz,0,1,0,mat,0.5,0.5,col,aoTop,sky,emi,rB,mB);
+    emitV(F,cx+d[0],y3,cz+d[1],0,1,0,mat,0.5+d[0]*itx,0.5+d[1]*itz,col,aoTop,sky,emi,rB,mB);
+    emitV(F,cx+c[0],y3,cz+c[1],0,1,0,mat,0.5+c[0]*itx,0.5+c[1]*itz,col,aoTop,sky,emi,rB,mB);
   }
 }
-// Segmented accelerator ring around Z axis (for Warp / Grapple gun form)
-function emitGunRing(F,cz,rad,thick,depth,sides,rot,col,ao=245,emi=1,sky=255){
-  for(let k=0;k<sides;k++){
-    const a=rot+k/sides*Math.PI*2;
-    const RF=childFrame(F,Math.cos(a)*rad,Math.sin(a)*rad,cz,0,0,a);
-    emitFrust(RF,0,0,0,thick,depth,thick,depth,rad*Math.PI/sides*1.32,col,ao,emi,sky);
+// Smooth sculpted surface of revolution / partial arc shell along Y (a=0 faces -Z forward) or Z
+// prof: array of [pos, rx, rz, ao, offZorY(opt)]
+function emitArcLathe(F,cx,cy,cz,prof,segs,a0,a1,axis,mat,col=WHT,sky=255,emi=0,cap0=false,cap1=false,rB=128,mB=128){
+  const nr=prof.length;if(nr<2)return;
+  const full=Math.abs((a1-a0)-Math.PI*2)<1e-3;
+  // Precompute axial slope normals per ring
+  const slopes=[];
+  for(let i=0;i<nr;i++){
+    const p0=prof[Math.max(0,i-1)],p1=prof[Math.min(nr-1,i+1)];
+    const dt=p1[0]-p0[0],dr=((p1[1]+p1[2])-(p0[1]+p0[2]))*0.5;
+    const l=Math.hypot(dt,dr)||1;
+    slopes.push([dt/l,-dr/l]); // [radScale, axialComp]
   }
+  for(let i=0;i<nr-1;i++){
+    const A=prof[i],B=prof[i+1],sA=slopes[i],sB=slopes[i+1];
+    const v0=i/(nr-1),v1=(i+1)/(nr-1);
+    const offA=A[4]||0,offB=B[4]||0;
+    for(let k=0;k<segs;k++){
+      const u0=k/segs,u1=(k+1)/segs;
+      const th0=a0+(a1-a0)*u0,th1=a0+(a1-a0)*u1;
+      const s0=Math.sin(th0),c0=Math.cos(th0),s1=Math.sin(th1),c1=Math.cos(th1);
+      if(axis==='y'){
+        // a=0 -> -Z forward, a=+PI/2 -> +X right
+        const nxA0=s0*sA[0],nzA0=-c0*sA[0],nyA=sA[1];
+        const nxA1=s1*sA[0],nzA1=-c1*sA[0];
+        const nxB0=s0*sB[0],nzB0=-c0*sB[0],nyB=sB[1];
+        const nxB1=s1*sB[0],nzB1=-c1*sB[0];
+        const x00=cx+s0*A[1],y00=cy+A[0],z00=cz-c0*A[2]+offA;
+        const x10=cx+s1*A[1],y10=cy+A[0],z10=cz-c1*A[2]+offA;
+        const x01=cx+s0*B[1],y01=cy+B[0],z01=cz-c0*B[2]+offB;
+        const x11=cx+s1*B[1],y11=cy+B[0],z11=cz-c1*B[2]+offB;
+        emitV(F,x00,y00,z00,nxA0,nyA,nzA0,mat,u0,v0,col,A[3],sky,emi,rB,mB);
+        emitV(F,x01,y01,z01,nxB0,nyB,nzB0,mat,u0,v1,col,B[3],sky,emi,rB,mB);
+        emitV(F,x11,y11,z11,nxB1,nyB,nzB1,mat,u1,v1,col,B[3],sky,emi,rB,mB);
+        emitV(F,x00,y00,z00,nxA0,nyA,nzA0,mat,u0,v0,col,A[3],sky,emi,rB,mB);
+        emitV(F,x11,y11,z11,nxB1,nyB,nzB1,mat,u1,v1,col,B[3],sky,emi,rB,mB);
+        emitV(F,x10,y10,z10,nxA1,nyA,nzA1,mat,u1,v0,col,A[3],sky,emi,rB,mB);
+      }else{
+        // Along Z axis: rx in X, rz in Y
+        const nxA0=c0*sA[0],nyA0=s0*sA[0],nzA=sA[1];
+        const nxA1=c1*sA[0],nyA1=s1*sA[0];
+        const nxB0=c0*sB[0],nyB0=s0*sB[0],nzB=sB[1];
+        const nxB1=c1*sB[0],nyB1=s1*sB[0];
+        const x00=cx+c0*A[1],y00=cy+s0*A[2]+offA,z00=cz+A[0];
+        const x10=cx+c1*A[1],y10=cy+s1*A[2]+offA,z10=cz+A[0];
+        const x01=cx+c0*B[1],y01=cy+s0*B[2]+offB,z01=cz+B[0];
+        const x11=cx+c1*B[1],y11=cy+s1*B[2]+offB,z11=cz+B[0];
+        emitV(F,x00,y00,z00,nxA0,nyA0,nzA,mat,u0,v0,col,A[3],sky,emi,rB,mB);
+        emitV(F,x10,y10,z10,nxA1,nyA1,nzA,mat,u1,v0,col,A[3],sky,emi,rB,mB);
+        emitV(F,x11,y11,z11,nxB1,nyB1,nzB,mat,u1,v1,col,B[3],sky,emi,rB,mB);
+        emitV(F,x00,y00,z00,nxA0,nyA0,nzA,mat,u0,v0,col,A[3],sky,emi,rB,mB);
+        emitV(F,x11,y11,z11,nxB1,nyB1,nzB,mat,u1,v1,col,B[3],sky,emi,rB,mB);
+        emitV(F,x01,y01,z01,nxB0,nyB0,nzB,mat,u0,v1,col,B[3],sky,emi,rB,mB);
+      }
+    }
+  }
+  if(full&&cap0&&prof[0][1]>1e-4){
+    const A=prof[0],offA=A[4]||0;
+    for(let k=0;k<segs;k++){
+      const th0=a0+(a1-a0)*(k/segs),th1=a0+(a1-a0)*((k+1)/segs);
+      const s0=Math.sin(th0),c0=Math.cos(th0),s1=Math.sin(th1),c1=Math.cos(th1);
+      if(axis==='y'){
+        emitV(F,cx,cy+A[0],cz+offA,0,-1,0,mat,0.5,0.5,col,A[3],sky,emi,rB,mB);
+        emitV(F,cx+s0*A[1],cy+A[0],cz-c0*A[2]+offA,0,-1,0,mat,0.5+s0*0.45,0.5-c0*0.45,col,A[3],sky,emi,rB,mB);
+        emitV(F,cx+s1*A[1],cy+A[0],cz-c1*A[2]+offA,0,-1,0,mat,0.5+s1*0.45,0.5-c1*0.45,col,A[3],sky,emi,rB,mB);
+      }else{
+        emitV(F,cx,cy+offA,cz+A[0],0,0,-1,mat,0.5,0.5,col,A[3],sky,emi,rB,mB);
+        emitV(F,cx+c1*A[1],cy+s1*A[2]+offA,cz+A[0],0,0,-1,mat,0.5+c1*0.45,0.5+s1*0.45,col,A[3],sky,emi,rB,mB);
+        emitV(F,cx+c0*A[1],cy+s0*A[2]+offA,cz+A[0],0,0,-1,mat,0.5+c0*0.45,0.5+s0*0.45,col,A[3],sky,emi,rB,mB);
+      }
+    }
+  }
+  if(full&&cap1&&prof[nr-1][1]>1e-4){
+    const B=prof[nr-1],offB=B[4]||0;
+    for(let k=0;k<segs;k++){
+      const th0=a0+(a1-a0)*(k/segs),th1=a0+(a1-a0)*((k+1)/segs);
+      const s0=Math.sin(th0),c0=Math.cos(th0),s1=Math.sin(th1),c1=Math.cos(th1);
+      if(axis==='y'){
+        emitV(F,cx,cy+B[0],cz+offB,0,1,0,mat,0.5,0.5,col,B[3],sky,emi,rB,mB);
+        emitV(F,cx+s1*B[1],cy+B[0],cz-c1*B[2]+offB,0,1,0,mat,0.5+s1*0.45,0.5-c1*0.45,col,B[3],sky,emi,rB,mB);
+        emitV(F,cx+s0*B[1],cy+B[0],cz-c0*B[2]+offB,0,1,0,mat,0.5+s0*0.45,0.5-c0*0.45,col,B[3],sky,emi,rB,mB);
+      }else{
+        emitV(F,cx,cy+offB,cz+B[0],0,0,1,mat,0.5,0.5,col,B[3],sky,emi,rB,mB);
+        emitV(F,cx+c0*B[1],cy+s0*B[2]+offB,cz+B[0],0,0,1,mat,0.5+c0*0.45,0.5+s0*0.45,col,B[3],sky,emi,rB,mB);
+        emitV(F,cx+c1*B[1],cy+s1*B[2]+offB,cz+B[0],0,0,1,mat,0.5+c1*0.45,0.5+s1*0.45,col,B[3],sky,emi,rB,mB);
+      }
+    }
+  }
+}
+function emitLathe(F,cx,cy,cz,prof,segs,axis,mat,col=WHT,sky=255,emi=0,cap0=true,cap1=true,rB=128,mB=128){
+  emitArcLathe(F,cx,cy,cz,prof,segs,0,Math.PI*2,axis,mat,col,sky,emi,cap0,cap1,rB,mB);
+}
+// Smooth sculpted ellipsoid (joints, shoulder balls, headlamp, beacons, ear domes)
+function emitEllipsoid(F,cx,cy,cz,rx,ry,rz,segs,rings,mat,col=WHT,aoBot=195,aoTop=252,sky=255,emi=0,rB=128,mB=128){
+  for(let r=0;r<rings;r++){
+    const v0=r/rings,v1=(r+1)/rings;
+    const p0=-Math.PI*0.5+v0*Math.PI,p1=-Math.PI*0.5+v1*Math.PI;
+    const cp0=Math.cos(p0),sp0=Math.sin(p0),cp1=Math.cos(p1),sp1=Math.sin(p1);
+    const ao0=Math.round(aoBot+(aoTop-aoBot)*v0),ao1=Math.round(aoBot+(aoTop-aoBot)*v1);
+    for(let k=0;k<segs;k++){
+      const u0=k/segs,u1=(k+1)/segs;
+      const a0=u0*Math.PI*2,a1=u1*Math.PI*2;
+      const s0=Math.sin(a0),c0=Math.cos(a0),s1=Math.sin(a1),c1=Math.cos(a1);
+      const x00=cx+s0*cp0*rx,y00=cy+sp0*ry,z00=cz-c0*cp0*rz;
+      const x10=cx+s1*cp0*rx,y10=cy+sp0*ry,z10=cz-c1*cp0*rz;
+      const x01=cx+s0*cp1*rx,y01=cy+sp1*ry,z01=cz-c0*cp1*rz;
+      const x11=cx+s1*cp1*rx,y11=cy+sp1*ry,z11=cz-c1*cp1*rz;
+      if(r>0){
+        emitV(F,x00,y00,z00,s0*cp0,sp0,-c0*cp0,mat,u0,v0,col,ao0,sky,emi,rB,mB);
+        emitV(F,x01,y01,z01,s0*cp1,sp1,-c0*cp1,mat,u0,v1,col,ao1,sky,emi,rB,mB);
+        emitV(F,x10,y10,z10,s1*cp0,sp0,-c1*cp0,mat,u1,v0,col,ao0,sky,emi,rB,mB);
+      }
+      if(r<rings-1){
+        emitV(F,x10,y10,z10,s1*cp0,sp0,-c1*cp0,mat,u1,v0,col,ao0,sky,emi,rB,mB);
+        emitV(F,x01,y01,z01,s0*cp1,sp1,-c0*cp1,mat,u0,v1,col,ao1,sky,emi,rB,mB);
+        emitV(F,x11,y11,z11,s1*cp1,sp1,-c1*cp1,mat,u1,v1,col,ao1,sky,emi,rB,mB);
+      }
+    }
+  }
+}
+// Swept 3D curved conduit tube or flattened harness strap along polyline pts=[[x,y,z],...] with cross-section (rx,ry)
+function emitTube(F,pts,rx,ry,segs,mat,col=WHT,ao=228,sky=255,emi=0,rB=128,mB=128){
+  const n=pts.length;if(n<2)return;
+  const rings=[];
+  let px=0,py=1,pz=0;
+  for(let i=0;i<n;i++){
+    const pA=pts[Math.max(0,i-1)],pB=pts[Math.min(n-1,i+1)];
+    let tx=pB[0]-pA[0],ty=pB[1]-pA[1],tz=pB[2]-pA[2];
+    const tl=Math.hypot(tx,ty,tz)||1;tx/=tl;ty/=tl;tz/=tl;
+    if(i===0&&Math.abs(ty)>0.92){px=1;py=0;pz=0;}
+    // Parallel-transport perpendicular basis (U, V)
+    const d=px*tx+py*ty+pz*tz;
+    let ux=px-tx*d,uy=py-ty*d,uz=pz-tz*d;
+    const ul=Math.hypot(ux,uy,uz)||1;ux/=ul;uy/=ul;uz/=ul;
+    const vx=ty*uz-tz*uy,vy=tz*ux-tx*uz,vz=tx*uy-ty*ux;
+    px=ux;py=uy;pz=uz;
+    rings.push([pts[i],ux,uy,uz,vx,vy,vz,i/(n-1)]);
+  }
+  for(let i=0;i<n-1;i++){
+    const A=rings[i],B=rings[i+1];
+    for(let k=0;k<segs;k++){
+      const u0=k/segs,u1=(k+1)/segs,a0=u0*Math.PI*2,a1=u1*Math.PI*2;
+      const c0=Math.cos(a0),s0=Math.sin(a0),c1=Math.cos(a1),s1=Math.sin(a1);
+      const pt=(R,c,s)=>[
+        R[0][0]+(R[1]*c*rx+R[4]*s*ry), R[0][1]+(R[2]*c*rx+R[5]*s*ry), R[0][2]+(R[3]*c*rx+R[6]*s*ry),
+        R[1]*c/Math.max(rx,1e-4)+R[4]*s/Math.max(ry,1e-4), R[2]*c/Math.max(rx,1e-4)+R[5]*s/Math.max(ry,1e-4), R[3]*c/Math.max(rx,1e-4)+R[6]*s/Math.max(ry,1e-4)
+      ];
+      const p00=pt(A,c0,s0),p10=pt(A,c1,s1),p01=pt(B,c0,s0),p11=pt(B,c1,s1);
+      emitV(F,p00[0],p00[1],p00[2],p00[3],p00[4],p00[5],mat,u0,A[7],col,ao,sky,emi,rB,mB);
+      emitV(F,p10[0],p10[1],p10[2],p10[3],p10[4],p10[5],mat,u1,A[7],col,ao,sky,emi,rB,mB);
+      emitV(F,p11[0],p11[1],p11[2],p11[3],p11[4],p11[5],mat,u1,B[7],col,ao,sky,emi,rB,mB);
+      emitV(F,p00[0],p00[1],p00[2],p00[3],p00[4],p00[5],mat,u0,A[7],col,ao,sky,emi,rB,mB);
+      emitV(F,p11[0],p11[1],p11[2],p11[3],p11[4],p11[5],mat,u1,B[7],col,ao,sky,emi,rB,mB);
+      emitV(F,p01[0],p01[1],p01[2],p01[3],p01[4],p01[5],mat,u0,B[7],col,ao,sky,emi,rB,mB);
+    }
+  }
+}
+// Smooth beveled torus/ring around Z axis for precision PBR emitters & Warp accelerator rings
+function emitPbrRing(F,cz,rad,rx,rz,segs,rot,mat,col=WHT,ao=240,sky=255,emi=0){
+  const pts=[];
+  for(let k=0;k<=segs;k++){
+    const a=rot+k/segs*Math.PI*2;
+    pts.push([Math.cos(a)*rad,Math.sin(a)*rad,cz]);
+  }
+  emitTube(F,pts,rx,rz,6,mat,col,ao,sky,emi);
 }
 
 function gunCoreColor(){
@@ -5272,83 +5558,178 @@ function gunCoreColor(){
   if(surveyMode&&w[1]>0.5){r=r*0.4+135;g=g*0.6+50;b=b*0.4+150;}
   return [clamp(r|0,0,255),clamp(g|0,0,255),clamp(b|0,0,255)];
 }
-// Builds the transforming 4-form multi-tool gun inside frame GF (origin = handle grip, forward = -Z)
+// Builds the high-detail PBR transforming 4-form multi-tool gun inside frame GF (origin = handle grip, forward = -Z)
 function emitMultiTool(GF,time,sky,scale=1){
   const wDig=GUN.w[0],wHarv=GUN.w[1],wBuild=GUN.w[2],wWarp=GUN.w[3];
-  const core=gunCoreColor();
-  const dark=[42,50,54],body=[220,228,224],slate=[74,86,92],mag=[235,96,255];
+  const core=gunCoreColor(),M=CMAT,mag=[235,96,255];
   const sc=v=>v*scale;
   const activeGlow=(GUN.beam.active||GRAPPLE.active||warpHold)?1:0;
-  // Pistol grip & trigger guard
-  const gripF=childFrame(GF,0,-sc(0.06),sc(0.05),0.28,0,0);
-  emitFrust(gripF,0,-sc(0.04),0,sc(0.032),sc(0.042),sc(0.036),sc(0.048),sc(0.16),dark,220,0,sky);
-  // Main chassis receiver
-  emitFrust(GF,0,sc(0.04),sc(-0.08),sc(0.056),sc(0.20),sc(0.048),sc(0.18),sc(0.115),body,245,0,sky);
-  emitFrust(GF,0,sc(0.095),sc(-0.04),sc(0.038),sc(0.14),sc(0.032),sc(0.12),sc(0.038),slate,230,0,sky);
-  // Glowing central energy core chamber (morphs pulse & color across all 4 modes!)
-  const coreR=sc(0.034+0.008*Math.sin(time*5.5)+(activeGlow?0.007:0));
-  emitPrism(GF,0,sc(0.048),sc(-0.18),coreR,coreR*0.92,sc(0.16),6,'z',core,255,1,sky);
-  // Upper/lower sliding rails that extend/retract dynamically per mode
-  const railZ=sc(-0.22-wDig*0.14-wWarp*0.16-wBuild*0.08-wHarv*0.04);
-  const railSep=sc(0.056+wBuild*0.045+wHarv*0.025+wDig*0.014);
-  emitFrust(GF,0,sc(0.048)+railSep,railZ,sc(0.028),sc(0.14),sc(0.022),sc(0.12),sc(0.028),dark,230,0,sky);
-  emitFrust(GF,0,sc(0.048)-railSep,railZ,sc(0.028),sc(0.14),sc(0.022),sc(0.12),sc(0.028),dark,225,0,sky);
 
-  // FORM 1: DIG / EXCAVATE — heavy twin-prong plasma drill/bore jaws + amber vents
+  // ---- Ergonomic Knurled Pistol Grip, Pommel Cap & Contoured Trigger Guard ----
+  const gripF=childFrame(GF,0,-sc(0.056),sc(0.052),0.28,0,0);
+  emitChamferBox(gripF,0,-sc(0.044),0,sc(0.030),sc(0.040),sc(0.036),sc(0.048),sc(0.155),sc(0.009),M.GRIP,WHT,175,232,sky);
+  // Brushed titanium pommel cap + grip backstrap
+  emitChamferBox(gripF,0,-sc(0.125),0,sc(0.034),sc(0.046),sc(0.032),sc(0.044),sc(0.024),sc(0.005),M.METAL,WHT,195,248,sky);
+  emitChamferBox(gripF,0,-sc(0.042),sc(0.042),sc(0.024),sc(0.012),sc(0.026),sc(0.012),sc(0.135),sc(0.005),M.CARBON,WHT,185,235,sky);
+  // Curved trigger guard & metallic trigger blade
+  emitTube(GF,[
+    [0,-sc(0.068),sc(0.020)],[0,-sc(0.088),-sc(0.018)],[0,-sc(0.082),-sc(0.072)],[0,-sc(0.040),-sc(0.085)],[0,-sc(0.010),-sc(0.078)]
+  ],sc(0.009),sc(0.007),6,M.CARBON,WHT,190,sky);
+  emitChamferBox(GF,0,-sc(0.048),-sc(0.025),sc(0.007),sc(0.010),sc(0.007),sc(0.014),sc(0.042),sc(0.002),M.METAL,WHT,210,252,sky);
+
+  // ---- Two-Tone Sculpted Main Receiver (Carbon-Fiber Lower + CNC Ceramic Upper Shroud) ----
+  // Lower carbon-fiber twill chassis
+  emitChamferBox(GF,0,sc(0.018),sc(-0.075),sc(0.046),sc(0.195),sc(0.056),sc(0.205),sc(0.068),sc(0.012),M.CARBON,WHT,185,236,sky);
+  // Upper CNC-milled ceramic shroud with beveled crown
+  emitChamferBox(GF,0,sc(0.066),sc(-0.088),sc(0.058),sc(0.210),sc(0.046),sc(0.190),sc(0.076),sc(0.015),M.GUN_W,WHT,210,254,sky);
+  // Side explorer-lime trim armor cheek plates + cooling slots
+  for(const side of [-1,1]){
+    emitChamferBox(GF,side*sc(0.054),sc(0.056),sc(-0.065),sc(0.012),sc(0.135),sc(0.010),sc(0.120),sc(0.042),sc(0.005),M.TRIM,WHT,205,250,sky);
+    // Curved braided power conduits feeding from rear manifold into central plasma chamber
+    emitTube(GF,[
+      [side*sc(0.048),sc(0.036),sc(0.065)],[side*sc(0.064),sc(0.032),sc(-0.015)],
+      [side*sc(0.064),sc(0.042),sc(-0.115)],[side*sc(0.044),sc(0.048),sc(-0.175)]
+    ],sc(0.011),sc(0.011),7,M.CONDUIT,WHT,205,sky);
+  }
+  // Rear titanium battery housing cap & glowing status strip
+  emitChamferBox(GF,0,sc(0.052),sc(0.118),sc(0.044),sc(0.022),sc(0.038),sc(0.018),sc(0.082),sc(0.008),M.METAL,WHT,200,248,sky);
+  emitChamferBox(GF,0,sc(0.068),sc(0.134),sc(0.026),sc(0.008),sc(0.026),sc(0.008),sc(0.018),sc(0.002),M.CORE,core,255,255,sky,210);
+
+  // ---- Top Picatinny Tactical Rail & Holographic Reflex Sight Hood ----
+  emitChamferBox(GF,0,sc(0.112),sc(-0.065),sc(0.024),sc(0.155),sc(0.026),sc(0.150),sc(0.020),sc(0.004),M.METAL,WHT,205,252,sky);
+  // Reflex sight bridge & side posts + glowing reticle emitter
+  for(const side of [-1,1]){
+    emitChamferBox(GF,side*sc(0.026),sc(0.138),sc(-0.045),sc(0.007),sc(0.038),sc(0.006),sc(0.034),sc(0.038),sc(0.002),M.CARBON,WHT,200,244,sky);
+  }
+  emitChamferBox(GF,0,sc(0.158),sc(-0.045),sc(0.032),sc(0.034),sc(0.026),sc(0.030),sc(0.010),sc(0.003),M.METAL,WHT,215,255,sky);
+  emitEllipsoid(GF,0,sc(0.138),sc(-0.045),sc(0.007),sc(0.007),sc(0.004),8,4,M.CORE,core,255,255,sky,235);
+
+  // ---- Central Hex-Caged Plasma Energy Chamber & Containment Collars ----
+  const coreR=sc(0.036+0.007*Math.sin(time*5.5)+(activeGlow?0.007:0));
+  emitLathe(GF,0,sc(0.048),sc(-0.185),[
+    [-sc(0.082),coreR*0.90,coreR*0.90,240],[-sc(0.055),coreR,coreR,255],
+    [sc(0.055),coreR,coreR,255],[sc(0.082),coreR*0.92,coreR*0.92,240]
+  ],14,'z',M.CORE,core,sky,235);
+  // Front & rear titanium containment collars
+  for(const cz of [-0.115,-0.258]){
+    emitLathe(GF,0,sc(0.048),sc(cz),[
+      [-sc(0.018),sc(0.046),sc(0.046),195],[-sc(0.012),sc(0.054),sc(0.054),245],
+      [sc(0.012),sc(0.054),sc(0.054),248],[sc(0.018),sc(0.046),sc(0.046),200]
+    ],14,'z',M.METAL,WHT,sky);
+  }
+  // Upper & lower telescoping carbon/titanium stabilizer rails
+  const railZ=sc(-0.23-wDig*0.14-wWarp*0.16-wBuild*0.08-wHarv*0.04);
+  const railSep=sc(0.058+wBuild*0.045+wHarv*0.025+wDig*0.015);
+  emitChamferBox(GF,0,sc(0.048)+railSep,railZ,sc(0.028),sc(0.145),sc(0.022),sc(0.125),sc(0.026),sc(0.006),M.CARBON,WHT,205,248,sky);
+  emitChamferBox(GF,0,sc(0.048)-railSep,railZ,sc(0.028),sc(0.145),sc(0.022),sc(0.125),sc(0.026),sc(0.006),M.CARBON,WHT,195,240,sky);
+  emitChamferBox(GF,0,sc(0.048)+railSep+sc(0.014),railZ-sc(0.01),sc(0.012),sc(0.115),sc(0.010),sc(0.105),sc(0.010),sc(0.003),M.METAL,WHT,220,255,sky);
+
+  // ---- FORM 1: DIG / EXCAVATE — Chamfered Twin Bore Jaws, Titanium Cooling Fins & Multi-Fluted Plasma Drill ----
   if(wDig>0.03){
     const ex=wDig,spin=GUN.spin*(activeGlow?4.5:0.7);
-    const prongZ=sc(-0.24-ex*0.28),spread=sc(0.068+0.022*(1-ex));
+    const prongZ=sc(-0.25-ex*0.27),spread=sc(0.072+0.022*(1-ex));
     for(const side of [-1,1]){
-      const pf=childFrame(GF,side*spread,sc(0.045),prongZ,0,side*0.16*ex,0);
-      emitFrust(pf,0,0,sc(-0.10*ex),sc(0.030*ex),sc(0.19*ex),sc(0.020*ex),sc(0.16*ex),sc(0.074*ex),body,245,0,sky);
-      // Glowing plasma bore edge
-      emitFrust(pf,-side*sc(0.018*ex),0,sc(-0.16*ex),sc(0.013*ex),sc(0.14*ex),sc(0.010*ex),sc(0.12*ex),sc(0.036*ex),[255,172,48],255,1,sky);
+      const pf=childFrame(GF,side*spread,sc(0.048),prongZ,0,side*0.15*ex,0);
+      // Heavy chamfered ceramic outer bore jaw + carbon inner frame
+      emitChamferBox(pf,0,0,sc(-0.10*ex),sc(0.032*ex),sc(0.20*ex),sc(0.022*ex),sc(0.17*ex),sc(0.078*ex),sc(0.010*ex),M.GUN_W,WHT,200,252,sky);
+      emitChamferBox(pf,-side*sc(0.012*ex),0,sc(-0.08*ex),sc(0.018*ex),sc(0.16*ex),sc(0.016*ex),sc(0.15*ex),sc(0.056*ex),sc(0.005*ex),M.CARBON,WHT,190,238,sky);
+      // 3 machined titanium heat-sink cooling fins per jaw
+      for(let f=0;f<3;f++){
+        emitChamferBox(pf,side*sc(0.030*ex),0,sc((-0.03-f*0.068)*ex),sc(0.014*ex),sc(0.012*ex),sc(0.010*ex),sc(0.010*ex),sc(0.068*ex),sc(0.003*ex),M.METAL,WHT,210,252,sky);
+      }
+      // Inner glowing amber plasma cutter rail
+      emitChamferBox(pf,-side*sc(0.022*ex),0,sc(-0.16*ex),sc(0.011*ex),sc(0.145*ex),sc(0.009*ex),sc(0.125*ex),sc(0.032*ex),sc(0.003*ex),M.CORE,[255,172,48],255,255,sky,235);
     }
-    // Central rotating plasma drill bit
-    const bitF=childFrame(GF,0,sc(0.045),sc(-0.30-ex*0.25),0,0,spin);
-    emitPrism(bitF,0,0,0,sc(0.005),sc(0.046*ex),sc(0.24*ex),5,'z',[255,196,64],255,1,sky);
+    // Conical heat-blued drill chuck + spinning stepped plasma drill bit + 4 helical metallic flutes
+    emitLathe(GF,0,sc(0.048),sc(-0.27-ex*0.05),[
+      [-sc(0.04*ex),sc(0.038*ex),sc(0.038*ex),205],[sc(0.02*ex),sc(0.050*ex),sc(0.050*ex),240]
+    ],12,'z',M.THRUST,WHT,sky);
+    const bitF=childFrame(GF,0,sc(0.048),sc(-0.31-ex*0.24),0,0,spin);
+    emitLathe(bitF,0,0,0,[
+      [-sc(0.13*ex),sc(0.004),sc(0.004),255],[-sc(0.07*ex),sc(0.026*ex),sc(0.026*ex),255],
+      [sc(0.02*ex),sc(0.040*ex),sc(0.040*ex),250],[sc(0.11*ex),sc(0.046*ex),sc(0.046*ex),235]
+    ],10,'z',M.CORE,[255,198,64],sky,235);
+    for(let k=0;k<3;k++){
+      const fa=k*(Math.PI*2/3);
+      const flF=childFrame(bitF,Math.cos(fa)*sc(0.028*ex),Math.sin(fa)*sc(0.028*ex),sc(0.01*ex),0,0,fa);
+      emitChamferBox(flF,sc(0.010*ex),0,0,sc(0.012*ex),sc(0.095*ex),sc(0.008*ex),sc(0.075*ex),sc(0.010*ex),sc(0.002*ex),M.METAL,WHT,210,252,sky);
+    }
   }
 
-  // FORM 2: HARVEST / BIO-SCANNER — 4 unfolding rotating resonator petals + emerald lens
+  // ---- FORM 2: HARVEST / BIO-SCANNER — 4 Sculpted Unfolding Acoustic Petals, Gimbal & Emerald Lens ----
   if(wHarv>0.03){
     const ex=wHarv,petalOpen=0.52+ex*0.66,rot=time*1.45+GUN.spin*0.5;
+    // Rotating titanium gimbal hub
+    emitLathe(GF,0,sc(0.048),sc(-0.28-ex*0.14),[
+      [-sc(0.022*ex),sc(0.056*ex),sc(0.056*ex),205],[0,sc(0.064*ex),sc(0.064*ex),248],[sc(0.022*ex),sc(0.052*ex),sc(0.052*ex),215]
+    ],14,'z',M.METAL,WHT,sky);
     const dishF=childFrame(GF,0,sc(0.048),sc(-0.28-ex*0.18),0,0,rot);
     for(let k=0;k<4;k++){
       const a=k*Math.PI*0.5;
       const pf=childFrame(dishF,Math.cos(a)*sc(0.056*ex),Math.sin(a)*sc(0.056*ex),0,0,0,a);
       const tiltF=childFrame(pf,sc(0.040*ex),0,sc(-0.07*ex),0,-petalOpen*0.58,0);
-      emitFrust(tiltF,sc(0.058*ex),0,0,sc(0.066*ex),sc(0.018*ex),sc(0.040*ex),sc(0.012*ex),sc(0.072*ex),body,242,0,sky);
-      emitFrust(tiltF,sc(0.068*ex),0,sc(-0.015*ex),sc(0.044*ex),sc(0.010*ex),sc(0.030*ex),sc(0.008*ex),sc(0.032*ex),[68,252,172],255,1,sky);
+      emitChamferBox(tiltF,sc(0.058*ex),0,0,sc(0.068*ex),sc(0.018*ex),sc(0.042*ex),sc(0.012*ex),sc(0.076*ex),sc(0.008*ex),M.GUN_W,WHT,205,252,sky);
+      emitChamferBox(tiltF,sc(0.054*ex),0,sc(0.012*ex),sc(0.048*ex),sc(0.008*ex),sc(0.032*ex),sc(0.006*ex),sc(0.048*ex),sc(0.004*ex),M.TRIM,WHT,210,250,sky);
+      emitChamferBox(tiltF,sc(0.068*ex),0,sc(-0.014*ex),sc(0.044*ex),sc(0.009*ex),sc(0.030*ex),sc(0.007*ex),sc(0.028*ex),sc(0.003*ex),M.CORE,[68,252,172],255,255,sky,230);
     }
-    // Extended emerald bio-resonator lens + collector ring
-    emitPrism(GF,0,sc(0.048),sc(-0.35-ex*0.17),sc(0.036*ex),sc(0.020*ex),sc(0.13*ex),6,'z',[86,255,186],255,1,sky);
-    emitGunRing(GF,sc(-0.30-ex*0.12),sc(0.072*ex),sc(0.009*ex),sc(0.012*ex),6,-rot*0.8,[72,248,196],255,1,sky);
+    // Stepped emerald bio-resonator focusing lens + titanium retaining bezel + counter-rotating collector ring
+    emitLathe(GF,0,sc(0.048),sc(-0.34-ex*0.16),[
+      [-sc(0.072*ex),sc(0.016*ex),sc(0.016*ex),255],[-sc(0.038*ex),sc(0.036*ex),sc(0.036*ex),255],
+      [sc(0.035*ex),sc(0.034*ex),sc(0.034*ex),245],[sc(0.068*ex),sc(0.022*ex),sc(0.022*ex),230]
+    ],14,'z',M.CORE,[86,255,186],sky,235);
+    const ringF=childFrame(GF,0,sc(0.048),0);
+    emitPbrRing(ringF,sc(-0.30-ex*0.12),sc(0.074*ex),sc(0.008*ex),sc(0.010*ex),14,-rot*0.8,M.METAL,WHT,235,sky,0);
+    emitPbrRing(ringF,sc(-0.30-ex*0.12),sc(0.066*ex),sc(0.005*ex),sc(0.006*ex),12,-rot*0.8,M.CORE,[72,248,196],255,sky,220);
   }
 
-  // FORM 3: BUILD / MATTER-SHAPER — expanded holo-projector diamond frame + orbiting holo-cube
+  // ---- FORM 3: BUILD / MATTER-SHAPER — 4 Chamfered Holo-Projector Arms, Field Ring & Orbiting Matter Cube ----
   if(wBuild>0.03){
-    const ex=wBuild,span=sc(0.105*ex),frameZ=sc(-0.30-ex*0.18);
+    const ex=wBuild,span=sc(0.106*ex),frameZ=sc(-0.30-ex*0.18);
+    const ringF=childFrame(GF,0,sc(0.048),0);
+    emitPbrRing(ringF,sc(-0.27-ex*0.12),sc(0.088*ex),sc(0.009*ex),sc(0.012*ex),14,time*0.6,M.METAL,WHT,235,sky,0);
     for(let k=0;k<4;k++){
       const a=k*Math.PI*0.5+Math.PI*0.25;
       const armF=childFrame(GF,Math.cos(a)*span,sc(0.048)+Math.sin(a)*span,frameZ,0,0,a);
-      emitFrust(armF,0,0,0,sc(0.020*ex),sc(0.14*ex),sc(0.016*ex),sc(0.12*ex),sc(0.038*ex),slate,235,0,sky);
-      emitFrust(armF,0,0,sc(-0.088*ex),sc(0.015*ex),sc(0.026*ex),sc(0.012*ex),sc(0.026*ex),sc(0.034*ex),[122,182,255],255,1,sky);
+      emitChamferBox(armF,0,0,0,sc(0.022*ex),sc(0.145*ex),sc(0.018*ex),sc(0.125*ex),sc(0.040*ex),sc(0.006*ex),M.CARBON,WHT,195,244,sky);
+      emitChamferBox(armF,sc(0.014*ex),0,sc(-0.01*ex),sc(0.010*ex),sc(0.11*ex),sc(0.008*ex),sc(0.09*ex),sc(0.024*ex),sc(0.003*ex),M.GUN_W,WHT,215,252,sky);
+      emitChamferBox(armF,0,0,sc(-0.082*ex),sc(0.016*ex),sc(0.022*ex),sc(0.014*ex),sc(0.020*ex),sc(0.032*ex),sc(0.004*ex),M.METAL,WHT,215,255,sky);
+      emitChamferBox(armF,0,0,sc(-0.102*ex),sc(0.012*ex),sc(0.016*ex),sc(0.010*ex),sc(0.014*ex),sc(0.024*ex),sc(0.003*ex),M.CORE,[122,182,255],255,255,sky,235);
     }
-    // Hovering rotating azure-violet matter cube at emitter focus
+    // Hovering rotating beveled azure-violet matter cube + metallic gimbal ring
     const cubeF=childFrame(GF,0,sc(0.048),sc(-0.44-ex*0.16),time*1.8,time*2.3,0);
     const cs=sc(0.042*ex);
-    emitFrust(cubeF,0,0,0,cs,cs,cs,cs,cs*2,[146,162,255],255,1,sky);
+    emitChamferBox(cubeF,0,0,0,cs,cs,cs,cs,cs*2,cs*0.22,M.CORE,[146,168,255],255,255,sky,235);
+    emitPbrRing(cubeF,0,cs*1.48,sc(0.005*ex),sc(0.005*ex),12,time*2.4,M.METAL,WHT,240,sky,0);
   }
 
-  // FORM 4: WARP / GRAPPLE — 3 counter-spinning ring-accelerators + cyan/magenta spear tip
+  // ---- FORM 4: WARP / GRAPPLE RAIL — Finned Railgun Lance, 3 Beveled Counter-Spinning Rings & Grapple Spear ----
   if(wWarp>0.03){
     const ex=wWarp,fastSpin=time*(GRAPPLE.active||warpHold?8.5:2.8);
-    emitPrism(GF,0,sc(0.048),sc(-0.36-ex*0.24),sc(0.015*ex),sc(0.028*ex),sc(0.40*ex),6,'z',dark,235,0,sky);
-    emitGunRing(GF,sc(-0.28-ex*0.08),sc(0.105*ex),sc(0.013*ex),sc(0.018*ex),6,fastSpin,[82,240,255],255,1,sky);
-    emitGunRing(GF,sc(-0.38-ex*0.16),sc(0.084*ex),sc(0.012*ex),sc(0.016*ex),6,-fastSpin*1.35,mag,255,1,sky);
-    emitGunRing(GF,sc(-0.48-ex*0.24),sc(0.060*ex),sc(0.011*ex),sc(0.014*ex),6,fastSpin*1.7,[118,248,255],255,1,sky);
-    // Glowing grapple plasma tip
-    emitPrism(GF,0,sc(0.048),sc(-0.56-ex*0.26),sc(0.005),sc(0.026*ex),sc(0.14*ex),6,'z',[120,248,255],255,1,sky);
+    // Rifled central railgun lance + heat-blued barrel shroud
+    emitLathe(GF,0,sc(0.048),sc(-0.36-ex*0.24),[
+      [-sc(0.21*ex),sc(0.016*ex),sc(0.016*ex),220],[-sc(0.06*ex),sc(0.024*ex),sc(0.024*ex),235],
+      [sc(0.08*ex),sc(0.030*ex),sc(0.030*ex),240],[sc(0.20*ex),sc(0.034*ex),sc(0.034*ex),220]
+    ],12,'z',M.THRUST,WHT,sky);
+    // Twin swept ceramic/trim capacitor stabilizer fins
+    for(const side of [-1,1]){
+      emitChamferBox(GF,side*sc(0.062*ex),sc(0.048),sc(-0.34-ex*0.12),sc(0.036*ex),sc(0.14*ex),sc(0.022*ex),sc(0.10*ex),sc(0.014*ex),sc(0.004*ex),M.GUN_W,WHT,210,252,sky);
+    }
+    // 3 precision counter-spinning beveled accelerator rings (metallic outer hoop + glowing plasma inner ring)
+    const ringF=childFrame(GF,0,sc(0.048),0);
+    const rings=[
+      [sc(-0.28-ex*0.08),sc(0.105*ex),fastSpin,[82,240,255]],
+      [sc(-0.38-ex*0.16),sc(0.084*ex),-fastSpin*1.35,mag],
+      [sc(-0.48-ex*0.24),sc(0.062*ex),fastSpin*1.7,[118,248,255]]
+    ];
+    for(const [rz,rr,rot,rcol] of rings){
+      emitPbrRing(ringF,rz,rr,sc(0.009*ex),sc(0.013*ex),12,rot,M.METAL,WHT,235,sky,0);
+      emitPbrRing(ringF,rz,rr-sc(0.010*ex),sc(0.006*ex),sc(0.007*ex),12,rot,M.CORE,rcol,255,sky,235);
+    }
+    // Sculpted grapple spearhead (titanium collar + glowing plasma lance tip)
+    emitLathe(GF,0,sc(0.048),sc(-0.56-ex*0.26),[
+      [-sc(0.08*ex),sc(0.003),sc(0.003),255],[-sc(0.02*ex),sc(0.022*ex),sc(0.022*ex),255],
+      [sc(0.04*ex),sc(0.028*ex),sc(0.028*ex),240],[sc(0.07*ex),sc(0.018*ex),sc(0.018*ex),220]
+    ],10,'z',M.CORE,[120,248,255],sky,240);
   }
 
   const muzLen=sc(-0.34-wDig*0.26-wHarv*0.18-wBuild*0.22-wWarp*0.36);
@@ -5407,7 +5788,7 @@ function buildCharacterMeshes(time){
   const pitch=everPlayed?P.pitch:-0.15;
   const aimYawDelta=clamp(wrapAng(P.yaw-CHAR.bodyYaw),-0.95,0.95);
 
-  // ---- 3rd-person full low-poly explorer character ----
+  // ---- 3rd-person sculpted high-poly PBR explorer character ----
   if(S.cam3p){
     cbo=0;
     const wRun=clamp(CHAR.speedS/5.0,0,1)*(1-CHAR.airS)*(1-CHAR.swimS)*(1-CHAR.slideS);
@@ -5421,15 +5802,37 @@ function buildCharacterMeshes(time){
     const leanPitch=-0.10*wRun-0.18*wSprint-0.18*CHAR.crouchS+0.42*CHAR.slideS-0.14*CHAR.jetS+swimPitch;
     const hipY=0.86+walkBob+breathe-CHAR.crouchS*0.24-CHAR.slideS*0.36+(CHAR.swimS*0.18);
 
-    const suit=[230,237,228],trim=[158,216,96],slate=[54,66,64],dark=[36,44,46],visor=[248,188,72],cyan=[112,238,228];
+    const cyan=[106,244,234],gCore=gunCoreColor(),M=CMAT;
     const root={p:[P.x,P.y,P.z],R:m3Y(CHAR.bodyYaw)};
     const pelvis=childFrame(root,0,hipY,0,CHAR.slideS*0.25+swimPitch*0.65,0,Math.sin(CHAR.walkPhase)*0.04*wRun);
 
-    // Pelvis / belt
-    emitFrust(pelvis,0,0,0,0.175,0.125,0.19,0.135,0.14,dark,225,0,sky);
-    emitFrust(pelvis,0,0.01,-0.13,0.045,0.025,0.045,0.025,0.055,cyan,255,1,sky);
+    // ---- Pelvis, Utility Belt, Buckle, Pouches & Angled Hip Armor ----
+    emitLathe(pelvis,0,0,0,[[-0.085,0.145,0.105,170],[-0.045,0.182,0.128,210],[0.035,0.188,0.132,225],[0.075,0.172,0.122,195]],16,'y',M.FABRIC,WHT,sky);
+    // Sculpted codpiece / groin armor plate
+    emitChamferBox(pelvis,0,-0.025,-0.105,0.068,0.032,0.086,0.038,0.115,0.014,M.ARMOR,WHT,185,235,sky);
+    // Utility belt ring
+    emitLathe(pelvis,0,0.03,0,[[-0.042,0.194,0.138,185],[-0.034,0.204,0.146,232],[0.034,0.204,0.146,240],[0.042,0.192,0.136,195]],18,'y',M.HARNESS,WHT,sky);
+    // Brushed titanium front utility buckle + glowing cyan status strip
+    emitChamferBox(pelvis,0,0.03,-0.148,0.056,0.024,0.056,0.024,0.072,0.008,M.METAL,WHT,210,252,sky);
+    emitChamferBox(pelvis,0,0.03,-0.166,0.032,0.010,0.032,0.010,0.024,0.003,M.CORE,cyan,255,255,sky,210);
+    // Side utility pouches (2 per hip) + rear medical canister
+    for(const side of [-1,1]){
+      const pf1=childFrame(pelvis,side*0.188,0.012,-0.048,0,side*0.26,0);
+      emitChamferBox(pf1,0,0,0,0.032,0.046,0.034,0.048,0.092,0.008,M.HARNESS,WHT,180,238,sky);
+      emitChamferBox(pf1,side*0.014,0.026,0,0.024,0.048,0.024,0.048,0.034,0.006,M.HARNESS,[236,240,232],195,244,sky);
+      emitChamferBox(pf1,side*0.034,0.005,0,0.008,0.016,0.008,0.016,0.024,0.003,M.METAL,WHT,225,255,sky);
+      const pf2=childFrame(pelvis,side*0.176,0.008,0.068,0,-side*0.32,0);
+      emitChamferBox(pf2,0,0,0,0.030,0.042,0.032,0.044,0.084,0.007,M.HARNESS,WHT,175,235,sky);
+      // Angled armored hip / tasset plate hanging cleanly below belt
+      const tasset=childFrame(pelvis,side*0.195,-0.068,0.0,0,0,-side*0.16);
+      emitChamferBox(tasset,0,0,0,0.024,0.088,0.020,0.076,0.128,0.009,M.ARMOR,WHT,185,245,sky);
+      emitChamferBox(tasset,side*0.012,-0.008,-0.01,0.014,0.064,0.012,0.056,0.076,0.005,M.TRIM,WHT,210,248,sky);
+    }
+    // Rear belt horizontal power canister
+    const rearCan=childFrame(pelvis,0,0.022,0.152,0,Math.PI*0.5,0);
+    emitLathe(rearCan,0,0,0,[[-0.084,0.024,0.024,185],[-0.074,0.032,0.032,235],[0.074,0.032,0.032,235],[0.084,0.024,0.024,185]],12,'z',M.METAL,WHT,sky);
 
-    // Legs (articulated hip -> thigh -> knee -> shin -> chunky boot)
+    // ---- Articulated Legs (Hip Socket -> Sculpted Thigh -> Knee Guard -> Shin Greave -> Treaded Boot) ----
     for(const side of [-1,1]){
       const isL=side<0;
       let hipRx=isL?stride:-stride;
@@ -5456,67 +5859,172 @@ function buildCharacterMeshes(time){
         hipRx=isL?0.95:-0.45;
         kneeRx=isL?0.18:1.25;
       }
-      const hipF=childFrame(pelvis,side*0.125,-0.04,0,hipRx,0,side*0.03);
-      emitFrust(hipF,0,-0.20,0,0.075,0.082,0.088,0.092,0.38,slate,232,0,sky);
+      const hipF=childFrame(pelvis,side*0.124,-0.04,0,hipRx,0,side*0.03);
+      // Hip joint bellows sphere
+      emitEllipsoid(hipF,0,-0.02,0,0.084,0.082,0.088,10,6,M.RIB,WHT,165,220,sky);
+      // Contoured ballistic thigh
+      emitLathe(hipF,0,0,0,[[-0.38,0.072,0.076,185],[-0.27,0.084,0.090,225],[-0.15,0.096,0.102,240],[-0.04,0.092,0.096,205]],12,'y',M.FABRIC,WHT,sky);
+      // Curved outer thigh armor plate & tactical strap
+      emitArcLathe(hipF,0,-0.19,0,[[-0.115,0.096,0.102,205],[-0.07,0.106,0.110,245],[0.07,0.108,0.112,248],[0.115,0.098,0.104,210]],8,side<0?-2.35:0.42,side<0?-0.42:2.35,'y',M.ARMOR,WHT,sky);
+      emitLathe(hipF,0,-0.22,0,[[-0.022,0.095,0.101,185],[0.022,0.096,0.102,215]],12,'y',M.HARNESS,WHT,sky,0,false,false);
+
       const kneeF=childFrame(hipF,0,-0.39,0,-kneeRx,0,0);
-      emitFrust(kneeF,0,-0.02,-0.065,0.056,0.032,0.056,0.032,0.095,trim,245,0,sky);
-      emitFrust(kneeF,0,-0.19,0,0.068,0.072,0.078,0.082,0.34,suit,240,0,sky);
-      // Chunky explorer boot
-      emitFrust(kneeF,0,-0.38,-0.04,0.078,0.125,0.070,0.092,0.12,dark,220,0,sky);
-      emitFrust(kneeF,0,-0.43,-0.05,0.082,0.132,0.078,0.128,0.035,trim,235,0,sky);
+      // Articulated knee hinge joint + sculpted multi-layered knee pad
+      emitEllipsoid(kneeF,0,0,0,0.074,0.072,0.078,10,6,M.METAL,WHT,175,232,sky);
+      emitChamferBox(kneeF,0,0.005,-0.068,0.054,0.030,0.062,0.034,0.106,0.014,M.TRIM,WHT,200,252,sky);
+      emitChamferBox(kneeF,0,0.006,-0.092,0.032,0.014,0.036,0.016,0.058,0.006,M.METAL,WHT,215,255,sky);
+
+      // Sculpted calf & shin greave
+      emitLathe(kneeF,0,0,0,[[-0.35,0.056,0.062,185],[-0.25,0.070,0.076,225],[-0.13,0.082,0.088,242],[-0.04,0.072,0.076,210]],12,'y',M.FABRIC,WHT,sky);
+      // Contoured front shin armor greave
+      emitArcLathe(kneeF,0,-0.19,0,[[-0.14,0.072,0.078,200],[-0.09,0.086,0.092,244],[0.06,0.092,0.098,250],[0.12,0.082,0.088,215]],8,-1.18,1.18,'y',M.ARMOR,WHT,sky);
+      // Ankle ribbed collar + titanium side ankle guards
+      emitLathe(kneeF,0,-0.33,0,[[-0.03,0.062,0.068,180],[0.03,0.066,0.072,215]],10,'y',M.RIB,WHT,sky,0,false,false);
+      for(const as of [-1,1])emitEllipsoid(kneeF,as*0.066,-0.355,0.005,0.022,0.032,0.032,6,4,M.METAL,WHT,195,248,sky);
+
+      // Detailed explorer boot (contoured armored upper, reinforced toe cap, heel stabilizer, chunky lugged sole)
+      emitChamferBox(kneeF,0,-0.39,-0.028,0.076,0.122,0.068,0.094,0.096,0.016,M.BOOT,WHT,185,235,sky);
+      emitEllipsoid(kneeF,0,-0.40,-0.115,0.068,0.044,0.058,10,5,M.BOOT,[230,235,238],190,242,sky);
+      emitChamferBox(kneeF,0,-0.395,0.082,0.060,0.028,0.054,0.022,0.078,0.008,M.METAL,WHT,185,244,sky);
+      // Chunky treaded sole + lime accent rand
+      emitChamferBox(kneeF,0,-0.442,-0.042,0.084,0.144,0.080,0.136,0.036,0.007,M.BOOT,WHT,155,215,sky);
+      emitChamferBox(kneeF,0,-0.422,-0.042,0.082,0.136,0.078,0.128,0.018,0.004,M.TRIM,WHT,205,245,sky);
     }
 
-    // Upper torso (tracks aim yaw/pitch subtly + breathing)
+    // ---- Upper Torso: Ballistic Core, Sculpted Chest Cuirass, Segmented Abdomen & Harness ----
     const torsoYaw=aimYawDelta*0.45-Math.sin(CHAR.walkPhase)*0.07*wRun;
     const torsoPitch=leanPitch+pitch*0.24*CHAR.aimS;
     const torso=childFrame(pelvis,0,0.08,0,torsoPitch,torsoYaw,0);
-    // Core chest armor
-    emitFrust(torso,0,0.23,0,0.175,0.125,0.235,0.155,0.44,suit,246,0,sky);
-    // Chest plate accent & collar
-    emitFrust(torso,0,0.30,-0.14,0.145,0.036,0.165,0.032,0.20,trim,245,0,sky);
-    emitFrust(torso,0,0.31,-0.17,0.044,0.018,0.044,0.018,0.052,gunCoreColor(),255,1,sky);
-    emitPrism(torso,0,0.47,0,0.125,0.105,0.07,8,'y',dark,225,0,sky);
 
-    // Thruster Backpack (with twin thruster pods & live 4-cell glowing energy gauge!)
-    const pack=childFrame(torso,0,0.25,0.21,0.06,0,0);
-    emitFrust(pack,0,0,0,0.155,0.09,0.175,0.095,0.38,dark,225,0,sky);
-    emitFrust(pack,0,0.03,0.06,0.12,0.045,0.135,0.042,0.28,suit,242,0,sky);
-    // 4 glowing energy cells on the back of the pack (live jetpack charge!)
+    // Ballistic under-suit core torso
+    emitLathe(torso,0,0,0,[[0.0,0.168,0.118,178],[0.14,0.178,0.126,205],[0.29,0.222,0.148,228],[0.42,0.214,0.138,225],[0.46,0.140,0.112,185]],16,'y',M.FABRIC,WHT,sky);
+
+    // 3 segmented overlapping abdominal armor plates
+    for(let ab=0;ab<3;ab++){
+      const ay=0.055+ab*0.056,aw=0.145+ab*0.016,az=-0.126-ab*0.006;
+      emitChamferBox(torso,0,ay,az,aw,0.024,aw+0.012,0.028,0.048,0.008,M.ARMOR,WHT,175+ab*12,240,sky);
+    }
+    // Sculpted layered chest cuirass (front pectoral armor + sternum bridge + dorsal carapace)
+    emitChamferBox(torso,0,0.305,-0.125,0.196,0.054,0.226,0.044,0.235,0.024,M.ARMOR,WHT,200,252,sky);
+    for(const side of [-1,1]){
+      const pec=childFrame(torso,side*0.105,0.325,-0.156,0.08,side*0.18,-side*0.08);
+      emitChamferBox(pec,0,0,0,0.088,0.028,0.098,0.022,0.155,0.014,M.ARMOR,WHT,210,255,sky);
+      // Clavicle accent trim plate
+      const clav=childFrame(torso,side*0.125,0.415,-0.095,0.35,side*0.15,-side*0.20);
+      emitChamferBox(clav,0,0,0,0.086,0.052,0.072,0.044,0.042,0.009,M.TRIM,WHT,215,252,sky);
+    }
+    // Olive-lime chest sternum badge & recessed glowing core emblem
+    emitChamferBox(torso,0,0.315,-0.165,0.086,0.026,0.104,0.024,0.135,0.010,M.TRIM,WHT,205,250,sky);
+    emitChamferBox(torso,0,0.320,-0.184,0.050,0.014,0.050,0.014,0.062,0.006,M.METAL,WHT,200,248,sky);
+    emitChamferBox(torso,0,0.320,-0.194,0.036,0.010,0.036,0.010,0.044,0.003,M.CORE,gCore,255,255,sky,220);
+    // Dorsal upper back armor carapace
+    emitChamferBox(torso,0,0.31,0.118,0.190,0.044,0.215,0.048,0.24,0.022,M.ARMOR,WHT,190,245,sky);
+
+    // Curved over-shoulder & chest tactical webbing harness straps + titanium D-ring clasps
+    for(const side of [-1,1]){
+      const sx=side*0.125;
+      emitTube(torso,[
+        [sx*0.85,0.04,-0.138],[sx*0.92,0.18,-0.165],[sx*1.05,0.34,-0.172],
+        [sx*1.12,0.455,-0.095],[sx*1.12,0.465,0.035],[sx*1.02,0.36,0.158],[sx*0.88,0.16,0.165]
+      ],0.024,0.009,8,M.HARNESS,WHT,205,sky);
+      emitChamferBox(torso,sx*0.98,0.22,-0.174,0.028,0.012,0.028,0.012,0.034,0.004,M.METAL,WHT,215,255,sky);
+    }
+
+    // ---- Ribbed Flexible Neck Seal & Titanium Collar Ring ----
+    emitLathe(torso,0,0.448,0,[[-0.012,0.148,0.138,185],[0.008,0.156,0.146,245],[0.032,0.142,0.134,240],[0.044,0.122,0.116,205]],16,'y',M.METAL,WHT,sky);
+    emitLathe(torso,0,0.498,0,[[-0.036,0.098,0.098,175],[-0.018,0.106,0.106,225],[0.0,0.094,0.094,180],[0.018,0.104,0.104,225],[0.036,0.092,0.092,185]],14,'y',M.RIB,WHT,sky);
+
+    // ---- Sculpted Thruster Backpack (Radiator Housing, Recessed Energy Cells, Twin Finned Nozzles & Conduits) ----
+    const pack=childFrame(torso,0,0.26,0.205,0.06,0,0);
+    // Main gunmetal radiator chassis
+    emitChamferBox(pack,0,0,0,0.162,0.084,0.178,0.090,0.39,0.022,M.PACK,WHT,180,242,sky);
+    // Sculpted ceramic upper cowl & side fairing wings
+    emitChamferBox(pack,0,0.155,0.028,0.168,0.072,0.136,0.054,0.115,0.020,M.ARMOR,WHT,205,252,sky);
+    emitChamferBox(pack,0,-0.02,0.068,0.128,0.036,0.142,0.034,0.29,0.016,M.ARMOR,WHT,195,248,sky);
+    // Recessed titanium energy-bay bezel
+    emitChamferBox(pack,0,0.005,0.098,0.088,0.016,0.088,0.016,0.265,0.006,M.METAL,WHT,175,240,sky);
+    // 4 recessed glowing hexagonal-caged power core cells (live jetpack charge!)
     const eFrac=clamp(JET.energy/jetMax(),0,1);
     for(let c=0;c<4;c++){
       const lit=eFrac>(c+0.12)/4;
-      const cellCol=lit?(eFrac<0.25?[255,112,56]:JET.seaGlide?[84,244,255]:[122,246,204]):[38,52,50];
-      emitFrust(pack,0,-0.085+c*0.062,0.105,0.065,0.014,0.065,0.014,0.036,cellCol,255,lit?1:0,sky);
+      const cellCol=lit?(eFrac<0.25?[255,112,56]:JET.seaGlide?[84,244,255]:[122,248,204]):[58,72,72];
+      emitChamferBox(pack,0,-0.088+c*0.062,0.108,0.066,0.012,0.066,0.012,0.036,0.004,M.CORE,cellCol,lit?255:170,lit?255:210,sky,lit?220:1);
     }
-    // Twin thruster pods + recessed glowing nozzles
+    // Twin sculpted thruster pods + parabolic exhaust bells + external cooling fins + curved braided conduits
     for(const side of [-1,1]){
-      const pod=childFrame(pack,side*0.165,-0.04,0.02,0.14,0,side*0.08);
-      emitPrism(pod,0,0.04,0,0.056,0.046,0.24,6,'y',slate,235,0,sky);
-      emitPrism(pod,0,-0.10,0,0.068,0.046,0.09,6,'y',dark,225,0,sky);
-      const nozCol=JET.seaGlide?[84,246,255]:JET.active?[255,186,62]:[72,135,148];
-      emitPrism(pod,0,-0.145,0,0.044,0.036,0.025,6,'y',nozCol,255,JET.active||JET.thrust>0.05?1:0,sky);
-      const nw=xformPt(pod,0,-0.17,0);
+      const pod=childFrame(pack,side*0.176,-0.03,0.015,0.14,0,side*0.085);
+      // Upper intake shroud (olive-lime trim + ceramic cap)
+      emitLathe(pod,0,0.155,0,[[-0.035,0.064,0.064,205],[0.01,0.062,0.062,244],[0.048,0.044,0.044,248],[0.062,0.024,0.024,252]],14,'y',M.TRIM,WHT,sky);
+      // Central machined thruster housing & heat-blued parabolic exhaust bell (open bottom revealing recessed core!)
+      emitLathe(pod,0,0,0,[
+        [-0.172,0.072,0.072,185],[-0.145,0.066,0.066,220],[-0.110,0.052,0.052,195],
+        [-0.072,0.044,0.044,175],[-0.035,0.060,0.060,225],[0.055,0.064,0.064,242],[0.125,0.058,0.058,238]
+      ],16,'y',M.THRUST,WHT,sky,0,false,true);
+      // Recessed glowing thruster core inside nozzle bell
+      const nozCol=JET.seaGlide?[84,246,255]:JET.active?[255,186,62]:[86,162,174];
+      const nozEmi=(JET.active||JET.thrust>0.05)?240:65;
+      emitLathe(pod,0,-0.145,0,[[-0.012,0.048,0.048,255],[0.025,0.036,0.036,240]],12,'y',M.CORE,nozCol,sky,nozEmi,true,true);
+      // 4 radial titanium cooling fin vanes around each thruster pod
+      for(let f=0;f<4;f++){
+        const fa=f*Math.PI*0.5+Math.PI*0.25;
+        const finF=childFrame(pod,Math.cos(fa)*0.062,-0.01,Math.sin(fa)*0.062,0,-fa,0);
+        emitChamferBox(finF,0.012,0,0,0.016,0.008,0.012,0.007,0.165,0.003,M.METAL,WHT,195,248,sky);
+      }
+      // Curved braided power conduit connecting pack manifold to thruster pod
+      emitTube(pack,[
+        [side*0.085,0.14,0.05],[side*0.145,0.165,0.065],[side*0.195,0.135,0.05],
+        [side*0.205,0.065,0.028],[side*0.185,-0.01,0.02]
+      ],0.018,0.018,8,M.CONDUIT,WHT,210,sky);
+      const nw=xformPt(pod,0,-0.185,0);
       if(side<0)CHAR.nozzleL=nw;else CHAR.nozzleR=nw;
       if(side>0)CHAR.nozzleDir=m3Vec(pod.R,0,-1,0);
     }
 
-    // Helmet / Head (tracks camera aim pitch & yaw cleanly!)
+    // ---- Sculpted Helmet / Head (Curved Dome, Recessed Panoramic Visor, Chin Guard, Ear Pods, Headlamp & Antenna) ----
     const headPitch=clamp(pitch*0.72-torsoPitch*0.65,-0.75,0.75);
     const headYaw=clamp(aimYawDelta*0.55,-0.75,0.75);
-    const head=childFrame(torso,0,0.52,0,headPitch,headYaw,0);
-    // Low-poly octagonal explorer helmet
-    emitPrism(head,0,0.12,0,0.155,0.168,0.14,8,'y',suit,248,0,sky);
-    emitPrism(head,0,0.23,0,0.168,0.105,0.10,8,'y',suit,250,0,sky);
-    emitFrust(head,0,0.04,-0.04,0.115,0.11,0.135,0.12,0.09,dark,225,0,sky);
-    // Reflective gold-amber curved visor facing forward (-Z)
-    emitFrust(head,0,0.125,-0.145,0.128,0.048,0.116,0.038,0.125,visor,255,1,sky);
-    // Side ear pods & comms antenna with glowing cyan beacon
-    emitFrust(head,-0.165,0.12,0.01,0.028,0.055,0.026,0.05,0.095,trim,240,0,sky);
-    emitFrust(head,0.165,0.12,0.01,0.028,0.055,0.026,0.05,0.095,trim,240,0,sky);
-    emitPrism(head,0.165,0.26,0.04,0.010,0.006,0.18,4,'y',dark,230,0,sky);
-    emitPrism(head,0.165,0.36,0.04,0.022,0.022,0.032,6,'y',cyan,255,1,sky);
+    const head=childFrame(torso,0,0.525,0,headPitch,headYaw,0);
+    // Main curved anatomical cranial helmet shell
+    emitLathe(head,0,0,0,[
+      [0.015,0.108,0.118,165,0.012],[0.055,0.142,0.156,195,0.008],[0.105,0.164,0.178,228,0.004],
+      [0.162,0.172,0.184,248,0.002],[0.215,0.162,0.172,252,0.006],[0.258,0.132,0.140,254,0.012],
+      [0.288,0.082,0.088,255,0.016],[0.302,0.018,0.020,255,0.018]
+    ],20,'y',M.HELM,WHT,sky);
+    // Sculpted jaw / chin respirator guard wrapping lower front
+    emitArcLathe(head,0,0.055,0,[
+      [-0.036,0.118,0.132,175,-0.025],[-0.012,0.146,0.168,220,-0.022],
+      [0.028,0.156,0.178,242,-0.014],[0.044,0.144,0.162,210,-0.010]
+    ],14,-1.28,1.28,'y',M.ARMOR,WHT,sky);
+    // Chin respirator intake grill (metal)
+    emitChamferBox(head,0,0.046,-0.184,0.052,0.020,0.046,0.018,0.048,0.006,M.METAL,WHT,185,244,sky);
+    // Recessed titanium visor rim frame bezel
+    emitArcLathe(head,0,0.142,0,[
+      [-0.068,0.158,0.174,170,-0.008],[-0.054,0.168,0.188,238,-0.010],
+      [0.054,0.168,0.186,245,-0.008],[0.068,0.156,0.172,185,-0.004]
+    ],16,-1.18,1.18,'y',M.METAL,WHT,sky);
+    // Curved panoramic dichroic gold-amber reflective helmet visor! (Glossy PBR glass, static HUD strips via ORM.a)
+    emitArcLathe(head,0,0.142,0,[
+      [-0.054,0.158,0.180,210,-0.009],[-0.028,0.169,0.193,245,-0.012],
+      [0.0,0.172,0.197,255,-0.013],[0.028,0.168,0.192,252,-0.011],[0.054,0.156,0.178,225,-0.007]
+    ],18,-1.08,1.08,'y',M.VISOR,WHT,sky,0);
+    // Sculpted brow visor hood / overhang + olive-lime ridge crest
+    emitArcLathe(head,0,0.205,0,[[-0.014,0.168,0.190,195,-0.014],[0.006,0.174,0.198,248,-0.016],[0.024,0.162,0.182,245,-0.006]],14,-0.98,0.98,'y',M.TRIM,WHT,sky);
+    emitChamferBox(head,0,0.285,0.015,0.032,0.118,0.024,0.095,0.032,0.008,M.TRIM,WHT,215,254,sky);
+    // Tactical ear pods (left & right) + left headlamp + right comms antenna with glowing cyan beacon
+    for(const side of [-1,1]){
+      const ear=childFrame(head,side*0.168,0.132,0.012,0,side*Math.PI*0.5,0);
+      emitLathe(ear,0,0,0,[[-0.012,0.056,0.056,175],[0.010,0.060,0.060,235],[0.028,0.050,0.050,248],[0.036,0.036,0.036,240]],12,'z',M.TRIM,WHT,sky);
+      emitLathe(ear,0,0,0.036,[[-0.004,0.030,0.030,220],[0.010,0.026,0.026,252]],10,'z',M.METAL,WHT,sky);
+    }
+    // Left temple tactical headlamp housing + glowing warm-white lens
+    const lampF=childFrame(head,-0.175,0.172,-0.055,0,0,0);
+    emitLathe(lampF,0,0,0,[[-0.042,0.020,0.020,210],[0.0,0.024,0.024,242],[0.038,0.022,0.022,225]],10,'z',M.METAL,WHT,sky);
+    emitEllipsoid(lampF,0,0,-0.044,0.017,0.017,0.008,8,5,M.CORE,[242,250,255],255,255,sky,210);
+    // Right comms antenna mast + glowing cyan beacon tip
+    emitLathe(head,0.175,0.255,0.035,[[-0.095,0.014,0.014,200],[-0.070,0.010,0.010,235],[0.095,0.006,0.006,245]],8,'y',M.METAL,WHT,sky);
+    emitEllipsoid(head,0.175,0.362,0.035,0.019,0.024,0.019,10,6,M.CORE,cyan,255,255,sky,235);
 
-    // Left Arm (swings on walk/sprint, balances on jump/jetpack, stabilizes while aiming/swimming)
+    // ---- Left Arm (Shoulder Ball, Layered Pauldron + Beacon, Contoured Bicep, Elbow Guard, Gauntlet, Glove) ----
     let lArmX=-stride*0.95-0.12*CHAR.aimS+0.45*CHAR.airS+0.55*CHAR.jetS;
     let lArmZ=-0.12-0.25*CHAR.airS-0.32*CHAR.jetS-0.35*CHAR.slideS;
     let lElbow=0.28+0.35*wRun+0.45*CHAR.aimS;
@@ -5526,24 +6034,45 @@ function buildCharacterMeshes(time){
       lArmZ=lArmZ*(1-CHAR.swimS)+(-0.35-Math.cos(CHAR.swimPhase)*0.22)*CHAR.swimS;
       lElbow=lElbow*(1-CHAR.swimS)+0.4*CHAR.swimS;
     }
-    const lSh=childFrame(torso,-0.275,0.37,0,lArmX,0,lArmZ);
-    emitFrust(lSh,-0.01,0.02,0,0.072,0.082,0.062,0.072,0.11,trim,246,0,sky);
-    emitFrust(lSh,0,-0.15,0,0.055,0.060,0.064,0.068,0.26,slate,235,0,sky);
-    const lEl=childFrame(lSh,0,-0.28,0,lElbow,0,0.06);
-    emitFrust(lEl,0,-0.13,0,0.052,0.055,0.058,0.062,0.25,suit,242,0,sky);
-    emitFrust(lEl,0,-0.27,0,0.048,0.055,0.050,0.055,0.085,dark,225,0,sky);
+    const emitArm=(shF,elF,side,withBeacon)=>{
+      // Shoulder ribbed joint sphere
+      emitEllipsoid(shF,0,0,0,0.072,0.072,0.074,10,6,M.RIB,WHT,165,220,sky);
+      // 2-tier layered sculpted shoulder pauldron
+      const pa=childFrame(shF,side*0.022,0.028,0,0,0,-side*0.22);
+      emitArcLathe(pa,0,0,0,[[-0.068,0.088,0.096,195],[-0.020,0.098,0.106,242],[0.038,0.092,0.098,250],[0.068,0.066,0.072,248]],10,side<0?-2.55:0.25,side<0?-0.25:2.55,'y',M.ARMOR,WHT,sky);
+      emitArcLathe(pa,side*0.008,0.015,0,[[-0.038,0.095,0.102,210],[0.018,0.094,0.098,252],[0.052,0.072,0.078,252]],8,side<0?-2.35:0.45,side<0?-0.45:2.35,'y',M.TRIM,WHT,sky);
+      if(withBeacon){
+        emitChamferBox(pa,-0.078,0.028,-0.036,0.014,0.022,0.014,0.022,0.030,0.003,M.METAL,WHT,210,252,sky);
+        emitChamferBox(pa,-0.088,0.028,-0.036,0.008,0.014,0.008,0.014,0.018,0.002,M.CORE,cyan,255,255,sky,220);
+      }
+      // Contoured ballistic upper arm + bicep strap
+      emitLathe(shF,0,0,0,[[-0.27,0.052,0.056,185],[-0.17,0.064,0.068,230],[-0.07,0.066,0.070,222]],12,'y',M.FABRIC,WHT,sky);
+      emitLathe(shF,0,-0.16,0,[[-0.016,0.068,0.072,190],[0.016,0.068,0.072,225]],10,'y',M.HARNESS,WHT,sky,0,false,false);
+      // Articulated titanium elbow joint + chamfered elbow guard
+      emitEllipsoid(elF,0,0,0,0.056,0.056,0.058,10,5,M.METAL,WHT,180,236,sky);
+      emitChamferBox(elF,0,-0.006,0.052,0.040,0.022,0.044,0.024,0.074,0.009,M.TRIM,WHT,200,250,sky);
+      // Tapered armored forearm gauntlet + bracer cuff
+      emitLathe(elF,0,0,0,[[-0.24,0.046,0.050,192],[-0.15,0.062,0.066,238],[-0.05,0.060,0.064,220]],12,'y',M.ARMOR,WHT,sky);
+      emitLathe(elF,0,-0.225,0,[[-0.018,0.052,0.056,205],[0.018,0.056,0.060,245]],12,'y',M.METAL,WHT,sky);
+      // Contoured armored tactical glove (palm, knuckle guard, articulated finger block & thumb)
+      emitChamferBox(elF,0,-0.272,0,0.046,0.052,0.044,0.048,0.068,0.010,M.GRIP,WHT,185,230,sky);
+      emitChamferBox(elF,side*0.022,-0.268,0,0.024,0.048,0.024,0.044,0.042,0.006,M.METAL,WHT,210,252,sky);
+      emitChamferBox(elF,-side*0.006,-0.312,-0.008,0.036,0.040,0.042,0.046,0.038,0.007,M.HARNESS,WHT,180,225,sky);
+      emitChamferBox(elF,-side*0.042,-0.280,-0.028,0.016,0.020,0.018,0.022,0.044,0.005,M.GRIP,WHT,190,235,sky);
+    };
 
-    // Right Arm + Transforming Multi-Tool Gun (held prominently on right flank, tracks aim pitch/yaw + recoil!)
+    const lSh=childFrame(torso,-0.275,0.37,0,lArmX,0,lArmZ);
+    const lEl=childFrame(lSh,0,-0.28,0,lElbow,0,0.06);
+    emitArm(lSh,lEl,-1,true);
+
+    // ---- Right Arm + Transforming Multi-Tool Gun ----
     const aimRaise=0.68+0.64*CHAR.aimS+0.10*wRun;
     const rArmX=aimRaise+pitch*0.72-torsoPitch*0.6+GUN.recoil*0.18-Math.sin(CHAR.walkPhase)*0.10*wRun*(1-CHAR.aimS*0.7);
     const rArmY=clamp(aimYawDelta*0.5,-0.6,0.6);
     const rArmZ=0.22-0.06*CHAR.aimS;
-    const rSh=childFrame(torso,0.30,0.37,-0.02,rArmX,rArmY,rArmZ);
-    emitFrust(rSh,0.01,0.02,0,0.072,0.082,0.062,0.072,0.11,trim,246,0,sky);
-    emitFrust(rSh,0,-0.14,0,0.056,0.060,0.065,0.068,0.25,slate,235,0,sky);
+    const rSh=childFrame(torso,0.295,0.37,-0.02,rArmX,rArmY,rArmZ);
     const rEl=childFrame(rSh,0,-0.27,0,0.36+0.24*CHAR.aimS-GUN.recoil*0.15,0,-0.10);
-    emitFrust(rEl,0,-0.12,0,0.052,0.056,0.058,0.062,0.24,suit,242,0,sky);
-    emitFrust(rEl,0,-0.25,0,0.050,0.056,0.052,0.056,0.085,dark,225,0,sky);
+    emitArm(rSh,rEl,1,false);
 
     // Mount hero-scale transforming multi-tool in right hand, clearly readable over right shoulder!
     const handPos=xformPt(rEl,0.06,-0.27,-0.08);
@@ -5565,10 +6094,10 @@ function buildCharacterMeshes(time){
     const recOff=m3Vec(gunR,0,0,GUN.recoil*0.075);
     const gunFrame={p:[handPos[0]+recOff[0],handPos[1]+recOff[1],handPos[2]+recOff[2]],R:gunR};
     GUN.muzzle=emitMultiTool(gunFrame,time,sky,1.38);
-    CHAR.triCount=cbo/72;
+    CHAR.triCount=cbo/84;
     gl.bindBuffer(gl.ARRAY_BUFFER,charMesh.vbo);
     gl.bufferData(gl.ARRAY_BUFFER,CBu.subarray(0,cbo),gl.DYNAMIC_DRAW);
-    charMesh.n=cbo/24;
+    charMesh.n=cbo/28;
     fpGunMesh.n=0;
   }else{
     // ---- 1st-person held transforming gun viewmodel ----
@@ -5578,13 +6107,13 @@ function buildCharacterMeshes(time){
     const bob=Math.sin(CHAR.walkPhase)*0.012*clamp(CHAR.speedS/5,0,1)*(P.ground?1:0);
     const sway=Math.cos(CHAR.walkPhase*0.5)*0.010*clamp(CHAR.speedS/5,0,1)*(P.ground?1:0);
     const camR=m3Mul(m3Y(P.yaw),m3X(P.pitch));
-    const locOff=m3Vec(camR,0.24+sway,-0.20+bob-GUN.recoil*0.018,-0.46+GUN.recoil*0.055);
-    const fpFrame={p:[camPos[0]+locOff[0],camPos[1]+locOff[1],camPos[2]+locOff[2]],R:m3Mul(camR,m3Mul(m3Y(-0.07),m3X(GUN.recoil*0.12)))};
-    GUN.muzzle=emitMultiTool(fpFrame,time,sky,0.62);
-    CHAR.triCount=cbo/72;
+    const locOff=m3Vec(camR,0.22+sway,-0.175+bob-GUN.recoil*0.018,-0.43+GUN.recoil*0.055);
+    const fpFrame={p:[camPos[0]+locOff[0],camPos[1]+locOff[1],camPos[2]+locOff[2]],R:m3Mul(camR,m3Mul(m3Y(-0.10),m3X(GUN.recoil*0.12)))};
+    GUN.muzzle=emitMultiTool(fpFrame,time,sky,0.66);
+    CHAR.triCount=cbo/84;
     gl.bindBuffer(gl.ARRAY_BUFFER,fpGunMesh.vbo);
     gl.bufferData(gl.ARRAY_BUFFER,CBu.subarray(0,cbo),gl.DYNAMIC_DRAW);
-    fpGunMesh.n=cbo/24;
+    fpGunMesh.n=cbo/28;
   }
 }
 
@@ -5783,6 +6312,422 @@ const TINT=[[1,1,1],[1.45,0.62,0.62],[0.62,0.8,1.6],[1.4,1.25,0.45],[0.6,1.4,0.6
 const blurNF=[0.05,1000],blurD=[40,180];let blurK=0;
 function updateHaze(fogM,fogFar){for(let i=0;i<3;i++)fogG[i]=L.glow[i]*L.sunset;const sx=L.sun[0],sy=L.sun[1],dawn=smooth(-0.1,0.04,sy)*(1-smooth(0.12,0.42,sy))*(sx>0?1:0.4);
 fogP[0]=fogM?fogM*(0.3+1.5*dawn+0.45*L.night)*(0.0005+2.6/fogFar):0;fogP[1]=(0.35+0.65*Math.min(fogM,1.2)/1.2)*(1-L.night*0.5);fogP[2]=fogM;fogP[3]=uwW+2*Math.round(uwDeep*16)+64*S.rd;}const DBG={};const LIFTV=[0,0.15,0.225,0.3];   // shadow brightness levels (Off, Low, Medium, High)
+const CMAT={ARMOR:0,TRIM:1,VISOR:2,HELM:3,FABRIC:4,RIB:5,HARNESS:6,BOOT:7,METAL:8,THRUST:9,PACK:10,CONDUIT:11,GUN_W:12,CARBON:13,GRIP:14,CORE:15};
+const CMAT_NAMES=['Ceramic Armor','Explorer Trim','Dichroic Visor','Helmet Shell','Hex Ballistic','Ribbed Seal','Webbing Harness','Boot & Tread','Brushed Titanium','Thruster Bell','Pack Radiator','Braided Conduit','Weapon Shroud','Carbon Twill','Knurled Grip','Energy Core'];
+const charTex={alb:null,norm:null,orm:null,sz:0,albData:null,normData:null,ormData:null,genMs:0};
+function buildCharTextures(){
+  const t0=performance.now();
+  const sz=1024>>clamp(texINow|0,0,2),T=sz>>2,N=sz*sz;
+  const alb=new Uint8Array(N*4),nrm=new Uint8Array(N*4),orm=new Uint8Array(N*4);
+  const th=new Float32Array(T*T),tao=new Float32Array(T*T),tr=new Float32Array(T*T),tm=new Float32Array(T*T),te=new Float32Array(T*T);
+  const trgb=new Uint8Array(T*T*3);
+  const h2=(x,y)=>{let n=Math.imul(x|0,374761393)+Math.imul(y|0,668265263);n=(n^(n>>>13))*1274126177;return ((n^(n>>>16))>>>0)/4294967296;};
+  const vn=(x,y)=>{const ix=Math.floor(x),iy=Math.floor(y),fx=x-ix,fy=y-iy,ux=fx*fx*(3-2*fx),uy=fy*fy*(3-2*fy);
+    const a=h2(ix,iy),b=h2(ix+1,iy),c=h2(ix,iy+1),d=h2(ix+1,iy+1);return a+(b-a)*ux+(c-a)*uy+(a-b-c+d)*ux*uy;};
+  const fbm=(x,y)=>vn(x,y)*0.55+vn(x*2.03+17,y*2.03+31)*0.3+vn(x*4.11+53,y*4.11+11)*0.15;
+  const sstep=(a,b,x)=>{const t=clamp((x-a)/(b-a),0,1);return t*t*(3-2*t);};
+  const bolt=(u,v,bx,by,rad)=>{const d=Math.hypot(u-bx,v-by);if(d>rad*1.7)return 0;if(d<rad*0.55)return -0.5;if(d<rad)return 0.7;return -0.35*(1-sstep(rad,rad*1.65,d));};
+  const invT=1/T;
+  const B_ARMOR=[[0.11,0.11],[0.89,0.11],[0.11,0.44],[0.89,0.44],[0.11,0.86],[0.89,0.86]];
+  const B_TRIM=[[0.12,0.12],[0.88,0.12],[0.12,0.88],[0.88,0.88]];
+  const B_BOOT=[0.16,0.5,0.84];
+  const B_MET=[[0.14,0.16],[0.86,0.16],[0.14,0.84],[0.86,0.84]];
+  const B_COND=[0.16,0.50,0.84];
+  const B_GUN=[[0.10,0.10],[0.90,0.10],[0.10,0.90],[0.90,0.90]];
+
+  for(let ti=0;ti<16;ti++){
+    const col=ti&3,row=ti>>2,ox=col*T,oy=row*T;
+    let nStr=2.8;
+    for(let y=0;y<T;y++){
+      const v=(y+0.5)*invT;
+      for(let x=0;x<T;x++){
+        const u=(x+0.5)*invT,idx=y*T+x,p3=idx*3;
+        let R=210,G=216,B=212,h=0.5,ao=1.0,rg=0.42,mt=0.06,em=0.0;
+        const n1=fbm(u*14+ti*7.3,v*14+ti*3.1),n2=vn(u*44+ti*5,v*44+ti*9),br=vn(u*6+ti*2,v*56+ti*3);
+
+        if(ti===0){ // ARMOR: Painted ceramic panels, seams, rivets, brushed grain, metallic edge wear
+          nStr=3.2;
+          const panelShift=(v<0.34?4:v>0.72?-5:0)+(u>0.5&&v>0.34?3:0);
+          R=228+panelShift+(n1-0.5)*14+(br-0.5)*7;G=236+panelShift+(n1-0.5)*14+(br-0.5)*7;B=226+panelShift+(n1-0.5)*12+(br-0.5)*6;
+          h=0.62+(n1-0.5)*0.04+(br-0.5)*0.025;rg=0.36+(n1-0.5)*0.10;mt=0.06;
+          // Recessed panel seams (horizontal + stepped split + outer plate bevel)
+          const sH1=Math.abs(v-0.34),sH2=Math.abs(v-0.72),sV=v>0.34&&v<0.72?Math.abs(u-0.50):1;
+          const edge=Math.min(u,1-u,v,1-v);
+          const seam=Math.min(sH1,sH2,sV);
+          if(seam<0.022){const k=1-seam/0.022;h-=0.42*k*k;ao*=1-0.62*k;rg=Math.max(rg,0.72);R*=1-0.35*k;G*=1-0.35*k;B*=1-0.32*k;}
+          else if(seam<0.042&&n2>0.58){const w=(1-(seam-0.022)/0.02)*(n2-0.58)*2.2;R=R*(1-w)+186*w;G=G*(1-w)+194*w;B=B*(1-w)+198*w;mt=Math.max(mt,0.78*w);rg=Math.min(rg,0.24);}
+          if(edge<0.045){const k=1-edge/0.045;h-=0.22*k;ao*=1-0.34*k;}
+          // Explorer accent trim stripe near top
+          if(v>0.12&&v<0.18&&u>0.08&&u<0.92){R=146;G=204;B=86;h+=0.03;rg=0.34;}
+          if(v>0.18&&v<0.205&&u>0.08&&u<0.92){R=46;G=56;B=58;h-=0.04;ao*=0.82;}
+          // 6 countersunk hex bolts
+          for(let k=0;k<6;k++){
+            const b=bolt(u,v,B_ARMOR[k][0],B_ARMOR[k][1],0.026);
+            if(b!==0){h+=b*0.26;if(b>0){R=166;G=176;B=182;mt=0.88;rg=0.25;}else{ao*=0.46;R*=0.55;G*=0.55;B*=0.55;}}
+          }
+        }else if(ti===1){ // TRIM: Explorer olive-lime composite plates, chevron stripes, recessed cooling louvers, rivets
+          nStr=3.4;
+          R=148+(n1-0.5)*16+(br-0.5)*8;G=208+(n1-0.5)*16+(br-0.5)*8;B=86+(n1-0.5)*12;
+          h=0.64+(n1-0.5)*0.04;rg=0.34+(n1-0.5)*0.10;mt=0.10;
+          const edge=Math.min(u,1-u,v,1-v);
+          if(edge<0.07){const k=1-edge/0.07;R=R*(1-k)+54*k;G=G*(1-k)+68*k;B=B*(1-k)+58*k;h-=0.18*k;ao*=1-0.38*k;rg=0.52;}
+          // Diagonal chevron stripes along bottom band
+          if(v>0.74&&v<0.90&&u>0.08&&u<0.92){
+            const ch=(((u*7+v*4)%1)+1)%1;
+            if(ch<0.45){R=42;G=52;B=50;h-=0.05;rg=0.56;}
+          }
+          // 5 recessed horizontal louvers in center
+          if(u>0.20&&u<0.80&&v>0.24&&v<0.66){
+            const lv=((v-0.24)/0.084)%1;
+            if(lv>0.25&&lv<0.75){const s=(lv-0.25)/0.5;h-=0.48*(1-s*0.5);ao*=0.32+0.35*s;R=34;G=44;B=42;rg=0.76;mt=0.35;}
+          }
+          for(let k=0;k<4;k++){
+            const b=bolt(u,v,B_TRIM[k][0],B_TRIM[k][1],0.028);
+            if(b!==0){h+=b*0.26;if(b>0){R=176;G=184;B=188;mt=0.88;rg=0.22;}else ao*=0.44;}
+          }
+        }else if(ti===2){ // VISOR: Glossy metallic gold-amber dichroic glass + recessed rubber gasket + subtle HUD lines
+          nStr=3.0;
+          const edge=Math.min(u,1-u,v,1-v);
+          if(edge<0.085){
+            // Dark recessed bezel & rubber gasket
+            const k=edge/0.085;
+            R=30+14*k;G=36+16*k;B=40+16*k;
+            h=k<0.55?0.78:0.25;ao=0.35+0.4*k;rg=0.58;mt=k<0.45?0.72:0.08;
+          }else{
+            // Glossy dichroic gold-amber dome glass with faint polarized hex micro-mesh
+            const hx=Math.sin(u*84)*Math.sin((u*42+v*73)*1.0)*Math.sin((u*42-v*73)*1.0);
+            const grad=1-v*0.32;
+            R=248*grad+hx*6;G=186*grad+hx*5;B=56*grad+24*(1-grad)+hx*4;
+            h=0.48+hx*0.025;
+            ao=sstep(0.085,0.18,edge)*0.68+0.32; // deep perimeter contact occlusion inside visor recess!
+            rg=0.07+Math.abs(hx)*0.035;
+            mt=0.88;
+            // Subtle cyan-gold HUD reticle brackets & side diagnostic micro-bars
+            const hudL=u>0.13&&u<0.19&&v>0.26&&v<0.74&&(((v*28)%1)<0.35);
+            const hudR=u>0.81&&u<0.87&&v>0.26&&v<0.74&&(((v*28)%1)<0.35);
+            const hudTop=v>0.15&&v<0.175&&u>0.30&&u<0.70&&Math.abs(u-0.5)>0.06;
+            if(hudL||hudR||hudTop){R=126;G=246;B=232;em=0.72;rg=0.12;}
+          }
+        }else if(ti===3){ // HELM: Sculpted white ceramic helmet shell, racing crest stripe, brow vents, optical sensor
+          nStr=3.4;
+          R=232+(n1-0.5)*12+(br-0.5)*6;G=239+(n1-0.5)*12+(br-0.5)*6;B=230+(n1-0.5)*10;
+          h=0.64+(n1-0.5)*0.035;rg=0.30+(n1-0.5)*0.08;mt=0.08;
+          // Central explorer crest stripe (lime + dark flank pinstripes)
+          const dc=Math.abs(u-0.5);
+          if(dc<0.075){R=152;G=212;B=88;h+=0.06;rg=0.30;}
+          else if(dc<0.098){R=40;G=48;B=50;h-=0.08;ao*=0.72;rg=0.45;}
+          // Curved cranial panel seams
+          const curve=Math.abs(v-(0.52+Math.cos((u-0.5)*3.14)*0.16));
+          if(curve<0.018){const k=1-curve/0.018;h-=0.35*k;ao*=1-0.58*k;R*=1-0.3*k;G*=1-0.3*k;B*=1-0.28*k;}
+          // Twin recessed brow intake vents
+          if(v>0.18&&v<0.34&&dc>0.15&&dc<0.38){
+            const sl=(((v-0.18)/0.04)%1);
+            if(sl>0.28&&sl<0.78){h-=0.52;ao*=0.28;R=34;G=40;B=44;mt=0.65;rg=0.68;}
+          }
+          // Tiny brow optical sensor pip
+          if(Math.hypot(u-0.5,v-0.26)<0.028){R=118;G=244;B=238;em=0.88;rg=0.12;}
+        }else if(ti===4){ // FABRIC: Matte ballistic woven hex/ripstop under-suit fabric + stitched seams
+          nStr=3.8;
+          // 3-axis hex/honeycomb + ripstop weave
+          const sc=26,ux=u*sc,vy=v*sc;
+          const w1=Math.cos(ux*6.2832),w2=Math.cos((ux*0.5+vy*0.866)*6.2832),w3=Math.cos((ux*0.5-vy*0.866)*6.2832);
+          const hex=(w1+w2+w3)*0.333;
+          const rip=(Math.abs(((u*10)%1)-0.5)<0.07||Math.abs(((v*10)%1)-0.5)<0.07)?0.18:0;
+          const weave=hex*0.26+rip;
+          R=50+weave*26+(n1-0.5)*10;G=64+weave*30+(n1-0.5)*10;B=65+weave*28+(n1-0.5)*10;
+          h=0.50+weave*0.42+(n2-0.5)*0.06;
+          ao=0.72+clamp(hex*0.25+0.22,0,0.28);
+          rg=0.84-rip*0.25+(n2-0.5)*0.08;mt=0.03;
+          // Reinforced double-stitched seam down center & across middle
+          const dS=Math.min(Math.abs(u-0.5),Math.abs(v-0.5));
+          if(dS<0.015){h-=0.26;ao*=0.48;R*=0.65;G*=0.65;B*=0.65;}
+          else if(dS>0.025&&dS<0.044){
+            const dash=(((Math.abs(u-0.5)<Math.abs(v-0.5)?v:u)*34)%1)<0.55;
+            if(dash){h+=0.22;R=112;G=128;B=122;rg=0.72;}
+          }
+        }else if(ti===5){ // RIB: Deep corrugated neoprene/rubber accordion neck & joint seal
+          nStr=4.4;
+          const ph=v*11*Math.PI*2;
+          const rib=Math.pow(0.5+0.5*Math.sin(ph),0.75);
+          R=30+rib*28+(n2-0.5)*8;G=36+rib*32+(n2-0.5)*8;B=39+rib*32+(n2-0.5)*8;
+          h=0.10+rib*0.85;
+          ao=0.30+rib*0.70;
+          rg=0.78-rib*0.22+(n1-0.5)*0.06;mt=0.05;
+          // Vertical molded rubber seam ribs
+          if(Math.abs(u-0.25)<0.018||Math.abs(u-0.75)<0.018){h+=0.14;R+=10;G+=10;B+=10;}
+        }else if(ti===6){ // HARNESS: Composite leather/nylon webbing straps, heavy stitching, titanium clasp
+          nStr=3.6;
+          const diag=Math.sin((u*22+v*22)*6.2832)*0.5+Math.sin((u*22-v*22)*6.2832)*0.5;
+          R=46+(n1-0.5)*14+diag*8;G=52+(n1-0.5)*14+diag*8;B=45+(n1-0.5)*12+diag*6;
+          h=0.52+diag*0.14+(n1-0.5)*0.06;ao=0.84+diag*0.12;rg=0.74+(n2-0.5)*0.10;mt=0.04;
+          // Raised edge webbing welt + contrast tactical stitching
+          if(u<0.08||u>0.92){h+=0.18;R=34;G=38;B=36;ao*=0.82;}
+          if((Math.abs(u-0.14)<0.018||Math.abs(u-0.86)<0.018)&&(((v*28)%1)<0.55)){h+=0.26;R=156;G=178;B=106;rg=0.68;}
+          // Horizontal pouch flap seam
+          if(Math.abs(v-0.44)<0.025){const k=1-Math.abs(v-0.44)/0.025;h-=0.38*k;ao*=1-0.62*k;}
+          // Central brushed titanium clasp buckle
+          if(u>0.26&&u<0.74&&v>0.56&&v<0.78){
+            const inSlot=u>0.38&&u<0.62&&v>0.62&&v<0.72;
+            if(!inSlot){R=158+(br-0.5)*22;G=168+(br-0.5)*22;B=174+(br-0.5)*20;h=0.82;mt=0.90;rg=0.24;ao=0.95;}
+            else{h=0.22;ao=0.32;R=28;G=32;B=34;}
+          }
+        }else if(ti===7){ // BOOT: Armored slate boot & deep chevron lugged rubber tread
+          nStr=4.2;
+          if(v>0.48){
+            // Heavy chevron rubber tread lugs
+            const cv=v*10+Math.abs(u-0.5)*4.5;
+            const lug=(((cv%1)+1)%1)<0.55&&Math.abs(u-0.5)>0.06&&u>0.06&&u<0.94;
+            if(lug){R=36+(n1-0.5)*12;G=40+(n1-0.5)*12;B=42+(n1-0.5)*10;h=0.84+(n2-0.5)*0.06;ao=0.94;rg=0.76;mt=0.05;}
+            else{R=26+(n1-0.5)*10+n1*12;G=28+(n1-0.5)*8+n1*8;B=26+(n1-0.5)*6;h=0.14;ao=0.32;rg=0.92;mt=0.02;}
+          }else{
+            // Upper reinforced armored toe/ankle plate with lime accent stripe
+            R=40+(n1-0.5)*14+(br-0.5)*8;G=46+(n1-0.5)*14;B=50+(n1-0.5)*14;
+            h=0.62+(n1-0.5)*0.05;rg=0.44;mt=0.32;
+            if(v>0.34&&v<0.42){R=142;G=198;B=82;h+=0.08;rg=0.36;mt=0.12;}
+            if(Math.abs(v-0.46)<0.022){h-=0.35;ao*=0.42;}
+            for(let k=0;k<3;k++){const b=bolt(u,v,B_BOOT[k],0.18,0.03);if(b!==0){h+=b*0.26;if(b>0){R=154;G=162;B=168;mt=0.86;rg=0.26;}else ao*=0.45;}}
+          }
+        }else if(ti===8){ // METAL: Brushed bare titanium alloy, anisotropic streaks, chamfers, allen bolts
+          nStr=3.0;
+          const streak=vn(u*5+11,v*96+7)*0.65+vn(u*14+3,v*160+19)*0.35;
+          R=154+streak*32+(n1-0.5)*10;G=166+streak*32+(n1-0.5)*10;B=174+streak*30+(n1-0.5)*10;
+          h=0.60+streak*0.09;rg=0.22+streak*0.14;mt=0.92;
+          const edge=Math.min(u,1-u,v,1-v);
+          if(edge<0.055){const k=1-edge/0.055;h-=0.28*k;ao*=1-0.45*k;}
+          if(Math.abs(v-0.5)<0.02){const k=1-Math.abs(v-0.5)/0.02;h-=0.42*k;ao*=1-0.62*k;rg=0.58;}
+          for(let k=0;k<4;k++){
+            const b=bolt(u,v,B_MET[k][0],B_MET[k][1],0.036);
+            if(b!==0){h+=b*0.32;if(b<0)ao*=0.36;}
+          }
+        }else if(ti===9){ // THRUST: Heat-blued titanium exhaust bell & deep machined radial cooling fins
+          nStr=4.2;
+          const heat=sstep(0.35,0.95,v);
+          const fin=((u*14)%1);
+          const inFin=fin>0.26&&fin<0.74;
+          if(inFin){
+            // Raised machined cooling fin with iridescent heat-blue/bronze transition
+            R=72+heat*58+(br-0.5)*14;G=78+heat*18+(br-0.5)*12;B=86+heat*14-heat*heat*28+(br-0.5)*12;
+            h=0.82;ao=0.94;rg=0.28+heat*0.08;mt=0.88;
+          }else{
+            // Sooty recessed fin channel
+            R=28+heat*14;G=32+heat*8;B=36+heat*10;
+            h=0.16;ao=0.30;rg=0.76;mt=0.30;
+          }
+          // Horizontal clamping collar bands + rivets
+          if((v>0.18&&v<0.30)||(v>0.70&&v<0.80)){
+            R=118+(br-0.5)*18;G=126+(br-0.5)*18;B=134+(br-0.5)*18;h=0.90;ao=0.96;rg=0.26;mt=0.92;
+          }
+        }else if(ti===10){ // PACK: Backpack chassis housing, angled radiator louvers, hazard stripes, status LED
+          nStr=3.6;
+          R=46+(n1-0.5)*14+(br-0.5)*8;G=56+(n1-0.5)*14;B=60+(n1-0.5)*14;
+          h=0.60+(n1-0.5)*0.04;rg=0.42;mt=0.62;
+          // Raised ceramic perimeter frame
+          const edge=Math.min(u,1-u,v,1-v);
+          if(edge<0.09){R=212;G=220;B=214;h=0.80;rg=0.36;mt=0.12;if(edge>0.072){h=0.36;ao=0.42;}}
+          // 8 angled radiator louvers in center
+          if(u>0.16&&u<0.84&&v>0.18&&v<0.68){
+            const lv=((v-0.18)/0.0625)%1;
+            h=0.18+lv*0.64;ao=0.28+lv*0.68;
+            if(lv<0.35){R=22;G=28;B=32;rg=0.82;mt=0.28;}
+          }
+          // Caution hazard micro-stripe near bottom
+          if(v>0.74&&v<0.84&&u>0.14&&u<0.86){
+            const hz=(((u*10+v*6)%1)+1)%1;
+            if(hz<0.48){R=222;G=178;B=44;rg=0.42;mt=0.10;}else{R=26;G=30;B=32;rg=0.62;mt=0.15;}
+          }
+          // Glowing cyan status LED bar
+          if(v>0.11&&v<0.145&&u>0.24&&u<0.76){R=92;G=244;B=232;em=0.85;rg=0.14;}
+        }else if(ti===11){ // CONDUIT: Braided stainless steel mesh cable + titanium compression clamps
+          nStr=4.0;
+          const b1=Math.sin((u*18+v*18)*6.2832),b2=Math.sin((u*18-v*18)*6.2832);
+          const braid=Math.max(b1,b2)*0.5+0.5;
+          R=46+braid*66;G=54+braid*70;B=58+braid*72;
+          h=0.25+braid*0.50;ao=0.42+braid*0.56;rg=0.46-braid*0.18;mt=0.68;
+          // 3 titanium clamp rings along length
+          for(let k=0;k<3;k++){
+            const d=Math.abs(v-B_COND[k]);
+            if(d<0.055){R=166+(br-0.5)*18;G=174+(br-0.5)*18;B=180+(br-0.5)*18;h=0.92;mt=0.92;rg=0.22;ao=0.96;}
+            else if(d<0.072){R=86;G=236;B=226;em=0.52;h=0.42;ao=0.65;}
+          }
+        }else if(ti===12){ // GUN_W: Weapon ceramic shroud, CNC-milled cooling slots, serrations, flush screws
+          nStr=3.6;
+          R=222+(n1-0.5)*12+(br-0.5)*8;G=230+(n1-0.5)*12+(br-0.5)*8;B=226+(n1-0.5)*10;
+          h=0.66+(n1-0.5)*0.03;rg=0.32+(n1-0.5)*0.08;mt=0.12;
+          // Crisp parting seam & CNC bevel
+          if(Math.abs(v-0.52)<0.018){const k=1-Math.abs(v-0.52)/0.018;h-=0.42*k;ao*=1-0.62*k;R*=1-0.38*k;G*=1-0.38*k;B*=1-0.36*k;}
+          // 6 CNC-milled barrel cooling slots
+          if(v>0.18&&v<0.40&&u>0.12&&u<0.88){
+            const sl=((u-0.12)/0.126)%1;
+            if(sl>0.24&&sl<0.76){h=0.16;ao=0.26;R=34;G=40;B=44;mt=0.72;rg=0.52;}
+          }
+          // Angled slide grip serrations on lower half
+          if(v>0.60&&v<0.86&&u>0.18&&u<0.82){
+            const sr=(((u*14+v*3)%1)+1)%1;
+            if(sr<0.42){h-=0.24;ao*=0.58;R*=0.78;G*=0.78;B*=0.80;}
+          }
+          for(let k=0;k<4;k++){
+            const b=bolt(u,v,B_GUN[k][0],B_GUN[k][1],0.028);if(b!==0){h+=b*0.26;if(b>0){R=168;G=178;B=184;mt=0.88;rg=0.24;}else ao*=0.44;}
+          }
+          // Subtle cyan calibration tick marks
+          if(v>0.46&&v<0.49&&u>0.20&&u<0.80&&(((u*24)%1)<0.22)){R=112;G=236;B=228;em=0.45;}
+        }else if(ti===13){ // CARBON: 2x2 diagonal carbon-fiber twill weave + anodized gunmetal rail frame
+          nStr=3.8;
+          const edge=Math.min(u,1-u,v,1-v);
+          if(edge<0.075){
+            R=62+(br-0.5)*16;G=72+(br-0.5)*16;B=78+(br-0.5)*16;h=0.76;mt=0.82;rg=0.28;ao=edge<0.06?0.94:0.42;
+          }else{
+            // Authentic 2x2 diagonal twill weave
+            const cx=Math.floor(u*28),cy=Math.floor(v*28);
+            const fx=(u*28)-cx,fy=(v*28)-cy;
+            const warp=(((cx+cy)&3)<2);
+            const pillow=warp?Math.sin(fx*Math.PI)*(0.7+0.3*Math.sin(fy*Math.PI)):Math.sin(fy*Math.PI)*(0.7+0.3*Math.sin(fx*Math.PI));
+            const base=warp?44:28;
+            R=base+pillow*32;G=base+6+pillow*36;B=base+12+pillow*40;
+            h=0.30+pillow*0.46;ao=0.58+pillow*0.42;
+            rg=warp?0.24:0.42;mt=0.36;
+          }
+        }else if(ti===14){ // GRIP: High-relief diamond-checkered knurled tactical rubber grip
+          nStr=4.6;
+          const edge=Math.min(u,1-u,v,1-v);
+          if(edge<0.08){R=40;G=46;B=50;h=0.68;rg=0.62;mt=0.14;ao=edge<0.065?0.9:0.44;}
+          else{
+            const fx=(u*18)%1,fy=(v*18)%1;
+            const pyr=clamp(1-(Math.abs(fx-0.5)+Math.abs(fy-0.5))*1.85,0,1);
+            R=28+pyr*28+(n2-0.5)*6;G=34+pyr*32+(n2-0.5)*6;B=38+pyr*34+(n2-0.5)*6;
+            h=0.10+pyr*0.84;ao=0.40+pyr*0.60;rg=0.84-pyr*0.14;mt=0.04;
+          }
+        }else{ // CORE (15): Neutral bright crystalline energy lattice + dark metallic hex containment cage (tintable!)
+          nStr=3.6;
+          // Hexagonal containment grid
+          const sx=u*6,sy=v*6*1.1547;
+          const ix=Math.floor(sx),iy=Math.floor(sy);
+          const fx=sx-ix-0.5,fy=sy-iy-0.5;
+          const dHex=Math.max(Math.abs(fx),Math.abs(fx)*0.5+Math.abs(fy)*0.866);
+          const inBar=dHex>0.41||Math.min(u,1-u,v,1-v)<0.05;
+          if(inBar){
+            R=42+(br-0.5)*14;G=50+(br-0.5)*14;B=56+(br-0.5)*14;
+            h=0.86;ao=0.72;rg=0.30;mt=0.88;em=0.0;
+          }else{
+            const glow=1-sstep(0.30,0.41,dHex);
+            R=244;G=250;B=255;
+            h=0.34+glow*0.18+(n2-0.5)*0.04;
+            ao=0.44+glow*0.56;rg=0.12;mt=0.12;em=0.35+glow*0.65;
+          }
+        }
+        trgb[p3]=clamp(Math.round(R),0,255);trgb[p3+1]=clamp(Math.round(G),0,255);trgb[p3+2]=clamp(Math.round(B),0,255);
+        th[idx]=clamp(h,0,1);tao[idx]=clamp(ao,0.08,1);tr[idx]=clamp(rg,0.05,0.98);tm[idx]=clamp(mt,0,1);te[idx]=clamp(em,0,1);
+      }
+    }
+    // Derive tangent-space RGB normal map & cavity micro-AO from per-tile heightfield (clamped per tile, zero bleed)
+    const ns=nStr*(T/256);
+    for(let y=0;y<T;y++){
+      const ym=y>0?y-1:0,yp=y<T-1?y+1:T-1;
+      for(let x=0;x<T;x++){
+        const xm=x>0?x-1:0,xp=x<T-1?x+1:T-1;
+        const h00=th[ym*T+xm],h10=th[ym*T+x],h20=th[ym*T+xp];
+        const h01=th[y*T+xm],h11=th[y*T+x],h21=th[y*T+xp];
+        const h02=th[yp*T+xm],h12=th[yp*T+x],h22=th[yp*T+xp];
+        const gx=(h20+2*h21+h22)-(h00+2*h01+h02);
+        const gy=(h02+2*h12+h22)-(h00+2*h10+h20);
+        let nx=-gx*ns,ny=-gy*ns,nz=1.0;
+        const nl=1/Math.hypot(nx,ny,nz);nx*=nl;ny*=nl;nz*=nl;
+        const avg=(h00+h10+h20+h01+h21+h02+h12+h22)*0.125;
+        const cav=clamp(1-Math.max(0,avg-h11)*2.4,0.62,1.0);
+        const idx=y*T+x,p3=idx*3,dst=((oy+y)*sz+(ox+x))*4;
+        alb[dst]=trgb[p3];alb[dst+1]=trgb[p3+1];alb[dst+2]=trgb[p3+2];alb[dst+3]=255;
+        nrm[dst]=clamp(Math.round((nx*0.5+0.5)*255),0,255);
+        nrm[dst+1]=clamp(Math.round((ny*0.5+0.5)*255),0,255);
+        nrm[dst+2]=clamp(Math.round((nz*0.5+0.5)*255),0,255);
+        nrm[dst+3]=255;
+        orm[dst]=clamp(Math.round(tao[idx]*cav*255),0,255);
+        orm[dst+1]=clamp(Math.round(tr[idx]*255),0,255);
+        orm[dst+2]=clamp(Math.round(tm[idx]*255),0,255);
+        orm[dst+3]=clamp(Math.round(te[idx]*255),0,255);
+      }
+    }
+  }
+
+  const an=gl.getExtension('EXT_texture_filter_anisotropic');
+  const maxAn=an?Math.min(8,gl.getParameter(an.MAX_TEXTURE_MAX_ANISOTROPY_EXT)):0;
+  const mipMax=Math.max(1,Math.round(Math.log2(T))-4);
+  const uploadMap=(oldTex,unit,data)=>{
+    if(oldTex)gl.deleteTexture(oldTex);
+    const t=gl.createTexture();gl.activeTexture(unit);gl.bindTexture(gl.TEXTURE_2D,t);
+    gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,sz,sz,0,gl.RGBA,gl.UNSIGNED_BYTE,data);
+    gl.generateMipmap(gl.TEXTURE_2D);
+    gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAX_LEVEL,mipMax);
+    gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR_MIPMAP_LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);
+    if(an)gl.texParameterf(gl.TEXTURE_2D,an.TEXTURE_MAX_ANISOTROPY_EXT,maxAn);
+    return t;
+  };
+  const at=gl.getParameter(gl.ACTIVE_TEXTURE);
+  charTex.alb=uploadMap(charTex.alb,gl.TEXTURE0,alb);
+  charTex.norm=uploadMap(charTex.norm,gl.TEXTURE7,nrm);
+  charTex.orm=uploadMap(charTex.orm,gl.TEXTURE15,orm);
+  gl.activeTexture(at);
+  charTex.sz=sz;charTex.albData=alb;charTex.normData=nrm;charTex.ormData=orm;
+  charTex.genMs=performance.now()-t0;
+  return charTex;
+}
+function renderCharMapsPreview(){
+  const sz=charTex.sz||512,ps=512,pad=24,hdr=40,foot=24;
+  const W=ps*2+pad*3,H=ps*2+pad*3+hdr*2+foot;
+  const cv=document.createElement('canvas');cv.width=W;cv.height=H;
+  const ctx=cv.getContext('2d');
+  ctx.fillStyle='#0d1316';ctx.fillRect(0,0,W,H);
+  const put=(src,gx,gy,title,mode)=>{
+    const tmp=document.createElement('canvas');tmp.width=sz;tmp.height=sz;
+    const tc=tmp.getContext('2d'),im=tc.createImageData(sz,sz),d=im.data;
+    if(mode==='alb'||mode==='norm'){d.set(src);}
+    else if(mode==='ao'){for(let i=0;i<src.length;i+=4){const v=src[i];d[i]=v;d[i+1]=v;d[i+2]=v;d[i+3]=255;}}
+    else{for(let i=0;i<src.length;i+=4){d[i]=src[i+3];d[i+1]=src[i+1];d[i+2]=src[i+2];d[i+3]=255;}}
+    tc.putImageData(im,0,0);
+    const x=pad+gx*(ps+pad),y=pad+hdr+gy*(ps+pad+hdr);
+    ctx.fillStyle='#e8f3ee';ctx.font='600 17px system-ui,-apple-system,sans-serif';ctx.fillText(title,x,y-11);
+    ctx.drawImage(tmp,x,y,ps,ps);
+    ctx.strokeStyle='rgba(255,255,255,0.22)';ctx.lineWidth=1.5;ctx.strokeRect(x-0.5,y-0.5,ps+1,ps+1);
+    ctx.strokeStyle='rgba(255,255,255,0.14)';ctx.lineWidth=1;
+    for(let k=1;k<4;k++){
+      ctx.beginPath();ctx.moveTo(x+k*ps/4,y);ctx.lineTo(x+k*ps/4,y+ps);ctx.stroke();
+      ctx.beginPath();ctx.moveTo(x,y+k*ps/4);ctx.lineTo(x+ps,y+k*ps/4);ctx.stroke();
+    }
+    if(mode==='alb'){
+      ctx.font='600 10.5px system-ui,-apple-system,sans-serif';
+      for(let ti=0;ti<16;ti++){
+        const tx=x+(ti&3)*(ps/4)+5,ty=y+(ti>>2)*(ps/4)+14;
+        ctx.fillStyle='rgba(8,14,16,0.72)';ctx.fillRect(tx-3,ty-10,Math.min(ps/4-4,ctx.measureText(CMAT_NAMES[ti]).width+6),13);
+        ctx.fillStyle='#eef7f4';ctx.fillText(CMAT_NAMES[ti],tx,ty);
+      }
+    }
+  };
+  put(charTex.albData,0,0,`Albedo Map (${sz}×${sz} · 16 PBR Materials)`,'alb');
+  put(charTex.normData,1,0,`Normal Map (Tangent-Space RGB · Heightfield Sobel)`,'norm');
+  put(charTex.ormData,0,1,`Ambient Occlusion (AO) Map (Seams · Crevices · Cavity)`,'ao');
+  put(charTex.ormData,1,1,`Roughness (G) · Metallic (B) · Emissive Mask (R)`,'rm');
+  ctx.fillStyle='#94aba5';ctx.font='500 13px system-ui,-apple-system,sans-serif';
+  ctx.fillText(`Tetrahedra Procedural Character PBR Atlas · ${sz}×${sz} px (${['Full','Half','Quarter'][texINow|0]}) · generated in ${charTex.genMs.toFixed(1)} ms`,pad,H-10);
+  return cv;
+}
+buildCharTextures();
+function setCharU(vp,shadowOn,fogNear,fogFar,time){
+  const u=PCHAR.u;gl.useProgram(PCHAR.p);
+  gl.uniformMatrix4fv(u.uVP,false,vp);gl.uniformMatrix4fv(u.uLVP,false,LVP);
+  gl.uniform3fv(u.uCam,camPos);gl.uniform3fv(u.uSunDir,L.light);gl.uniform3fv(u.uSunCol,L.sunCol);
+  gl.uniform3fv(u.uSkyCol,L.sky);gl.uniform3fv(u.uGndCol,L.gnd);gl.uniform3fv(u.uFogCol,L.fog);
+  gl.uniform3fv(u.uZen,L.zen);gl.uniform3fv(u.uHor,L.hor);gl.uniform3fv(u.uGlow,L.glow);
+  gl.uniform2f(u.uFog,fogNear,fogFar);gl.uniform1f(u.uFogK,fogKv);gl.uniform3fv(u.uFogG,fogG);gl.uniform3fv(u.uFogS,L.sun);gl.uniform4fv(u.uFogP,fogP);
+  gl.uniform1i(u.uShadowOn,shadowOn?1:0);gl.uniform1f(u.uTexel,1/SM);gl.uniform1f(u.uTime,time);gl.uniform1f(u.uUnder,headWater?1:0);
+  gl.uniform1f(u.uNight,L.night);gl.uniform1f(u.uSunset,L.sunset);gl.uniform1f(u.uNormK,1.15);
+  gl.uniform4fv(u.uLights,LU);gl.uniform3fv(u.uLCol,LCu);gl.uniform1i(u.uNL,nLights);gl.uniform1f(u.uLift,LIFTV[S.gam]);
+  const at=gl.getParameter(gl.ACTIVE_TEXTURE);
+  gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,charTex.alb);
+  gl.activeTexture(gl.TEXTURE7);gl.bindTexture(gl.TEXTURE_2D,charTex.norm);
+  gl.activeTexture(gl.TEXTURE15);gl.bindTexture(gl.TEXTURE_2D,charTex.orm);
+  gl.activeTexture(at);
+}
 function setTerrainU(u,vp,lod,shadowOn,fogNear,fogFar,time){gl.uniformMatrix4fv(u.uVP,false,vp);gl.uniformMatrix4fv(u.uLVP,false,LVP);gl.uniform3fv(u.uCam,camPos);gl.uniform3fv(u.uSunDir,L.light);gl.uniform3fv(u.uSunCol,L.sunCol);
 gl.uniform3fv(u.uSkyCol,L.sky);gl.uniform3fv(u.uGndCol,L.gnd);gl.uniform3fv(u.uFogCol,L.fog);gl.uniform2f(u.uFog,fogNear,fogFar);gl.uniform1f(u.uFogK,fogKv);gl.uniform3fv(u.uFogG,fogG);gl.uniform3fv(u.uFogS,L.sun);gl.uniform4fv(u.uFogP,fogP);gl.uniform1i(u.uShadowOn,shadowOn?1:0);
 gl.uniform1f(u.uTexel,1/SM);gl.uniform1f(u.uTime,time);gl.uniform1f(u.uUnder,headWater?1:0);gl.uniform4fv(u.uLights,LU);gl.uniform3fv(u.uLCol,LCu);gl.uniform1i(u.uNL,lod?0:nLights);gl.uniform1f(u.uLift,LIFTV[S.gam]);gl.uniform2f(u.uMaskO,maskOX,maskOZ);gl.uniform3fv(u.uTint,TINT[0]);if(u.uAlphaFade)gl.uniform1i(u.uAlphaFade,0);}
@@ -5953,8 +6898,8 @@ if(partMesh.n){gl.disable(gl.CULL_FACE);gl.bindVertexArray(partMesh.vao);gl.draw
 // felled trees and flying pieces, textured in their own frame
 if(DYN.length){const u=PT.u;gl.uniform1i(u.uObj,1);for(const O of DYN){const b=O.bb;if(!O.gO.n||((b[0]+b[3])/2-P.x)**2+((b[2]+b[5])/2-P.z)**2>maxD2||!boxVis(b[0],b[1],b[2],b[3],b[4],b[5]))continue;
 gl.uniformMatrix3fv(u.uOR,false,O.Rc);gl.uniform4f(u.uOT,O.tp[0],O.tp[1],O.tp[2],O.s);gl.uniform3f(u.uOO,O.oo[0],O.oo[1],O.oo[2]);gl.bindVertexArray(O.gO.vao);gl.drawArrays(gl.TRIANGLES,0,O.gO.n);}gl.uniform1i(u.uObj,0);}
-// 3rd-person low-poly explorer character & transforming multi-tool (full world lighting, shadows, underwater tint & emissive bloom)
-if(charMesh.n){gl.disable(gl.CULL_FACE);gl.bindVertexArray(charMesh.vao);gl.drawArrays(gl.TRIANGLES,0,charMesh.n);gl.enable(gl.CULL_FACE);}
+// 3rd-person PBR explorer character & transforming multi-tool (tangent-space normal map, AO, roughness/metallic, shadows, underwater caustics & HDR emissive)
+if(charMesh.n){gl.disable(gl.CULL_FACE);setCharU(VP,shadowOn,fogNear,fogFar,time);gl.bindVertexArray(charMesh.vao);gl.drawArrays(gl.TRIANGLES,0,charMesh.n);gl.enable(gl.CULL_FACE);}
 gl.useProgram(PTS.p);setTerrainU(PTS.u,VP,false,shadowOn,fogNear,fogFar,time);
 if(!impForce&&!tlodForce){let trSet=false;for(const c of visC){if(!c.gTr||!c.gTr.n||!c.folBuilt||c.allOccl)continue;const dc=cd(c);if(dc+14>=trOut[0]&&dc-14<=trOut[1]){if(!trSet){setFadeU(PTS.u,{i:OFFI,o:trOut,m:0});trSet=true;}gl.bindVertexArray(c.gTr.vao);gl.drawArrays(gl.TRIANGLES,0,c.gTr.n);}}}
 setFadeU(PTS.u,F0);
@@ -6031,7 +6976,7 @@ gl.uniform3f(u.uCol,(L.sunCol[0]*0.35+L.sky[0]*0.5)*dk+0.02,(L.sunCol[1]*0.45+L.
 // ---- translucent energy FX: multi-tool beams, grapple tether, thruster plumes, 3D pulse scan dome & pings
 if(fxMesh.n){gl.useProgram(PFX.p);gl.uniformMatrix4fv(PFX.u.uVP,false,VP);gl.enable(gl.DEPTH_TEST);gl.depthMask(false);gl.disable(gl.CULL_FACE);gl.enable(gl.BLEND);gl.blendFunc(gl.SRC_ALPHA,gl.ONE);gl.bindVertexArray(fxMesh.vao);gl.drawArrays(gl.TRIANGLES,0,fxMesh.n);gl.depthMask(true);}
 // ---- 1st-person held transforming gun viewmodel (compressed depth range prevents terrain clipping)
-if(!S.cam3p&&playing&&fpGunMesh.n){gl.disable(gl.BLEND);gl.enable(gl.DEPTH_TEST);gl.depthMask(true);gl.disable(gl.CULL_FACE);gl.depthRange(0,0.08);gl.useProgram(PT.p);setTerrainU(PT.u,VP,false,shadowOn,fogNear,fogFar,time);gl.bindVertexArray(fpGunMesh.vao);gl.drawArrays(gl.TRIANGLES,0,fpGunMesh.n);gl.depthRange(0,1);gl.enable(gl.BLEND);gl.depthMask(false);}
+if(!S.cam3p&&playing&&fpGunMesh.n){gl.disable(gl.BLEND);gl.enable(gl.DEPTH_TEST);gl.depthMask(true);gl.disable(gl.CULL_FACE);gl.depthRange(0,0.08);setCharU(VP,shadowOn,fogNear,fogFar,time);gl.bindVertexArray(fpGunMesh.vao);gl.drawArrays(gl.TRIANGLES,0,fpGunMesh.n);gl.depthRange(0,1);gl.enable(gl.BLEND);gl.depthMask(false);}
 // ---- brush preview: rings lying on the surface's tangent plane (faint where hidden, solid where visible)
 gl.blendFuncSeparate(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA,gl.ZERO,gl.ONE);
 if(target&&playing){const h=target,item=S.hot[sel]>=100;let n=0;gl.useProgram(PL.p);gl.uniformMatrix4fv(PL.u.uVP,false,VP);gl.bindVertexArray(lineVAO);gl.bindBuffer(gl.ARRAY_BUFFER,lineVBO);
@@ -6264,7 +7209,7 @@ bindRange('sAA','oAA',()=>S.aaI,v=>{S.aaI=v|0;applyAA();},v=>AAN[v]+([0,2,4][v]>
 $('gpuNote').textContent=isTouch?'':GPU_LOW?'Lighter defaults for this laptop or integrated GPU'+(GPU_NAME?' ('+GPU_NAME.replace(/^ANGLE \(|\)$/g,'').slice(0,60)+')':''):'';
 function refreshFlora(){for(const c of chunks.values())if(c.meshed&&c.grass){linkFloraCards(c);c.folBuilt=false;c.tlBuilt=false;}
 for(const F of fallen.values()){F.lf=buildLeaves(F,F.pc);dynUpload(F);}for(const t of tiles.values())t.stale=true;lodPlan(true);}
-function applyTexRes(){texINow=clamp(S.texI|0,0,2);tileMapCanvas=paintTiles();uploadAtlas(atlasCanvas);drawTileMap();for(const id of PLACE)ICON[id]=makeIcon(id);if($('hotbar').children.length)renderHotbar();for(const t of tiles.values())t.stale=true;lodPlan(true);}
+function applyTexRes(){texINow=clamp(S.texI|0,0,2);tileMapCanvas=paintTiles();uploadAtlas(atlasCanvas);buildCharTextures();drawTileMap();for(const id of PLACE)ICON[id]=makeIcon(id);if($('hotbar').children.length)renderHotbar();for(const t of tiles.values())t.stale=true;lodPlan(true);}
 const floraEl=bindRange('sFlora','oFlora',()=>S.floraI,v=>{S.floraI=v|0;},v=>FLORAN[v]);floraEl.max=FLORAN.length-1;floraEl.addEventListener('change',()=>refreshFlora());
 const texEl=bindRange('sTex','oTex',()=>S.texI,v=>{S.texI=v|0;},v=>texName(v));texEl.max=2;texEl.addEventListener('change',()=>applyTexRes());
 const timeEl=bindRange('sTime','oTime',()=>dayT,v=>{dayT=v;saveDirty=true;},v=>clock(v));
@@ -6982,7 +7927,7 @@ $('info').textContent=`X ${P.x.toFixed(1)}  Y ${(P.y-YOFF).toFixed(1)}  Z ${P.z.
 if(!playing){const pct=Math.round(stats.meshedIn/Math.max(1,stats.totalIn)*100);$('progbar').style.width=pct+'%';$('status').textContent=pct<100?`Shaping terrain · ${pct}%`:'World ready';}}
 saveT+=dt;if(saveT>5&&playing&&saveDirty){saveT=0;saveWorld();}else if(saveT>15&&playing){saveT=0;saveWorld();}}
 requestAnimationFrame(frame);
-window.TETRA={coralsIn,buildWater,creekCols,creekRocks,creekAt,CKI,creekPrep,CREEKC,creekWAt,deepGen,YOFF,applyBrush,rockGravityStep,DRS,drsTick,RDROP,RFALL,RSET,RCHK,rockSupported,rocksAround,trueDen,groundBelow,rockShape,get chunks(){return chunks;},climAt,wlAt,ghAt,surfAt,W_ACT,runWaterAt,wStep,newWorld,findSpawn,unstick,giantsIn,rocksIn,ROCKCUT,rockSolid,getChunk,rockF,rockCage,get Lt(){return L;},get atlas(){return atlasCanvas;},starDump(){if(!STB)return null;const f=new Float32Array(STN*28);gl.bindBuffer(gl.ARRAY_BUFFER,STB.b[stFlip]);gl.getBufferSubData(gl.ARRAY_BUFFER,0,f);gl.bindBuffer(gl.ARRAY_BUFFER,null);return Array.from(f);},treesIn,treeTier,wlAt,flowAt,get fallL(){return fallL;},DT,get SPECIES(){return SPECIES;},climAt,get BIO_NAMES(){return BIO_NAMES;},biomeAtXZ:(x,z)=>BIO_NAMES[biomeAt(x,z,terrainAt(x,z))],get parts(){return parts;},get fqN(){return fqN;},floodStep,floodLevel,waterAt,waterTop,currentAt,maskPick,get MASKV(){return MASKV;},DBG,set impForce(v){impForce=v;},set tlodForce(v){tlodForce=v;},TLOD0,TLOD1,TIMP0,TIMP1,get impMs(){return impMs;},get IMPU(){return IMPU;},bakeImpostors,updateTarget,surfaceY,saveWorld,get TREESP(){return TREESP;},get GUILDS(){return GUILDS;},doSurvey,toggleSurvey,get surveyMode(){return surveyMode;},nodesNear,soilAt,habAt,balanceOf,canRegrow,LEDGER,FELLED,MARKS,get worldT(){return worldT;},set worldT(v){worldT=v;},regrowTick,harvestLeaf,harvestPlant,treeAt,plantAt,waterPlantAt,guildAt,patchOf,rebuildFlora,get SPECIES(){return SPECIES;},get botany(){return botany;},harvested,toggleHarvest,openBook,closeBook,get harvestMode(){return harvestMode;},speciesPic,fallen,flying,removedLeaves,treeLeafList,fellTree,snapPiece,propsNear,lodFlush:()=>{lodPlan(true);lodWork(performance.now(),1e9);},get want(){return want;},lodLevels,get lodMs(){return lodMs;},get lodTiles(){return lodTiles;},buildMC,readHDR:(x,y,w,h)=>{gl.bindFramebuffer(gl.FRAMEBUFFER,RT.cFB);const b=new Float32Array(w*h*4);gl.readPixels(x,y,w,h,gl.RGBA,gl.FLOAT,b);gl.bindFramebuffer(gl.FRAMEBUFFER,null);return Array.from(b);},HDR,tilePaintMs,step:stepPlayer,P,S,chunks,tiles,densAt,raycast,applyBrush,useTool,teleportAim,get warpHold(){return warpHold;},terrainAt,biomeAt,genChunk,meshChunk,buildFoliage,buildTreeLOD,treesIn,stats,play,pause,get target(){return target;},setDay:v=>{dayT=v;},keys,toggleFly,mods,removed,placed,atlasCanvas,lodPlan,setDbg:v=>setDbg(v),get soil(){return soil;},MC_TRI,refreshFlora,applyTexRes,openMap,closeMap,setWaypoint,clearWaypoint,teleportToWaypoint,teleportToXZ,get waypoint(){return waypoint;},get mapOpen(){return mapOpen;},get mapScale(){return mapScale;},set mapScale(v){mapScale=clamp(+v||4,0.5,64);},get mapCX(){return mapCX;},set mapCX(v){mapCX=+v||0;},get mapCZ(){return mapCZ;},set mapCZ(v){mapCZ=+v||0;},mapStats:()=>({tiles:mapTiles.size,gen:mapCacheGen,bpp:mapPickBpp(mapScale),mmPending,mapPending}),gfx(){let leaf=0,card=0,vine=0,tr=0,tl=0,tb=0;for(const c of chunks.values()){if(c.gF)leaf+=c.gF.n;if(c.gPS)card+=c.gPS.n;if(c.gPC)card+=c.gPC.n;if(c.gV)vine+=c.gV.n;if(c.gTr)tr+=c.gTr.n;if(c.gTL)tl+=c.gTL.n;if(c.gTB)tb+=c.gTB.n;}return {leaf,card,vine,tr,tl,tb,tilePx,atlasPx,floraI:S.floraI|0,texI:S.texI|0};},get cam3p(){return S.cam3p;},toggleCamera,camPos,CAM3,CHAR,GUN,GUN_MODES,get gunMode(){return GUN_MODES[GUN.mode];},setGunMode,cycleGunMode,JET,CROUCH,DASH,GRAPPLE,SCAN,PROG,odLevel,addXP,fireGrapple,releaseGrapple,triggerScan,triggerDash,startSlide,exportProg,importProg,toolReach,jetMax,grappleRange,scanRadius};
+window.TETRA={coralsIn,buildWater,creekCols,creekRocks,creekAt,CKI,creekPrep,CREEKC,creekWAt,deepGen,YOFF,applyBrush,rockGravityStep,DRS,drsTick,RDROP,RFALL,RSET,RCHK,rockSupported,rocksAround,trueDen,groundBelow,rockShape,get chunks(){return chunks;},climAt,wlAt,ghAt,surfAt,W_ACT,runWaterAt,wStep,newWorld,findSpawn,unstick,giantsIn,rocksIn,ROCKCUT,rockSolid,getChunk,rockF,rockCage,get Lt(){return L;},get atlas(){return atlasCanvas;},starDump(){if(!STB)return null;const f=new Float32Array(STN*28);gl.bindBuffer(gl.ARRAY_BUFFER,STB.b[stFlip]);gl.getBufferSubData(gl.ARRAY_BUFFER,0,f);gl.bindBuffer(gl.ARRAY_BUFFER,null);return Array.from(f);},treesIn,treeTier,wlAt,flowAt,get fallL(){return fallL;},DT,get SPECIES(){return SPECIES;},climAt,get BIO_NAMES(){return BIO_NAMES;},biomeAtXZ:(x,z)=>BIO_NAMES[biomeAt(x,z,terrainAt(x,z))],get parts(){return parts;},get fqN(){return fqN;},floodStep,floodLevel,waterAt,waterTop,currentAt,maskPick,get MASKV(){return MASKV;},DBG,set impForce(v){impForce=v;},set tlodForce(v){tlodForce=v;},TLOD0,TLOD1,TIMP0,TIMP1,get impMs(){return impMs;},get IMPU(){return IMPU;},bakeImpostors,updateTarget,surfaceY,saveWorld,get TREESP(){return TREESP;},get GUILDS(){return GUILDS;},doSurvey,toggleSurvey,get surveyMode(){return surveyMode;},nodesNear,soilAt,habAt,balanceOf,canRegrow,LEDGER,FELLED,MARKS,get worldT(){return worldT;},set worldT(v){worldT=v;},regrowTick,harvestLeaf,harvestPlant,treeAt,plantAt,waterPlantAt,guildAt,patchOf,rebuildFlora,get SPECIES(){return SPECIES;},get botany(){return botany;},harvested,toggleHarvest,openBook,closeBook,get harvestMode(){return harvestMode;},speciesPic,fallen,flying,removedLeaves,treeLeafList,fellTree,snapPiece,propsNear,lodFlush:()=>{lodPlan(true);lodWork(performance.now(),1e9);},get want(){return want;},lodLevels,get lodMs(){return lodMs;},get lodTiles(){return lodTiles;},buildMC,readHDR:(x,y,w,h)=>{gl.bindFramebuffer(gl.FRAMEBUFFER,RT.cFB);const b=new Float32Array(w*h*4);gl.readPixels(x,y,w,h,gl.RGBA,gl.FLOAT,b);gl.bindFramebuffer(gl.FRAMEBUFFER,null);return Array.from(b);},HDR,tilePaintMs,step:stepPlayer,P,S,chunks,tiles,densAt,raycast,applyBrush,useTool,teleportAim,get warpHold(){return warpHold;},terrainAt,biomeAt,genChunk,meshChunk,buildFoliage,buildTreeLOD,treesIn,stats,play,pause,get target(){return target;},setDay:v=>{dayT=v;},keys,toggleFly,mods,removed,placed,atlasCanvas,lodPlan,setDbg:v=>setDbg(v),get soil(){return soil;},MC_TRI,refreshFlora,applyTexRes,openMap,closeMap,setWaypoint,clearWaypoint,teleportToWaypoint,teleportToXZ,get waypoint(){return waypoint;},get mapOpen(){return mapOpen;},get mapScale(){return mapScale;},set mapScale(v){mapScale=clamp(+v||4,0.5,64);},get mapCX(){return mapCX;},set mapCX(v){mapCX=+v||0;},get mapCZ(){return mapCZ;},set mapCZ(v){mapCZ=+v||0;},mapStats:()=>({tiles:mapTiles.size,gen:mapCacheGen,bpp:mapPickBpp(mapScale),mmPending,mapPending}),gfx(){let leaf=0,card=0,vine=0,tr=0,tl=0,tb=0;for(const c of chunks.values()){if(c.gF)leaf+=c.gF.n;if(c.gPS)card+=c.gPS.n;if(c.gPC)card+=c.gPC.n;if(c.gV)vine+=c.gV.n;if(c.gTr)tr+=c.gTr.n;if(c.gTL)tl+=c.gTL.n;if(c.gTB)tb+=c.gTB.n;}return {leaf,card,vine,tr,tl,tb,tilePx,atlasPx,floraI:S.floraI|0,texI:S.texI|0};},get cam3p(){return S.cam3p;},toggleCamera,camPos,CAM3,CHAR,GUN,GUN_MODES,get gunMode(){return GUN_MODES[GUN.mode];},setGunMode,cycleGunMode,JET,CROUCH,DASH,GRAPPLE,SCAN,PROG,odLevel,addXP,fireGrapple,releaseGrapple,triggerScan,triggerDash,startSlide,exportProg,importProg,toolReach,jetMax,grappleRange,scanRadius,charTex,buildCharTextures,renderCharMapsPreview,CMAT,CMAT_NAMES};
 }
 }
 </script>
