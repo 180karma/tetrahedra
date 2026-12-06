@@ -4323,7 +4323,75 @@ void main(){
   vec3 lit=base*clamp(uSkyCol*0.65+uSunCol*(0.78+spec)*(1.0-uNight*0.55)+vec3(0.32*(1.0-uNight*0.7)),vec3(0.20),vec3(1.35));
   o=vec4(fogApply(lit,vW)*alpha,alpha);
 }`;
-const PMI=prog(MIVS,MIFS),PDR=prog(DRVS,DRFS),PSP=prog(SPVS,SPFS),PSPL=prog(SPLVS,SPLFS),PT=prog(TVS,mkTFS(false)),PTS=prog(TVS,mkTFS(true)),PWAT=prog(WVS,WFS),PF=prog(FVS,FFS),PTL=prog(TLVS,TLFS),PTB=prog(TBVS,TBFS),PS=prog(SVS,SFS),PSF=prog(SFVS,SFFS),PG=prog(GVS,GFS),PCD=prog(CVS,CFS),PVB=prog(VBVS,VBFS),PVD=prog(VDVS,VDFS),PI=prog(IVS,IFS),PK=prog(KVS,KFS),PL=prog(LVS,LFS),PFX=prog(FXVS,FXFS),PCHAR=prog(CHARVS,CHARFS),PB=prog(BVS,SFS);
+// ---- 2D animated foot-splash crown billboard shader (camera-facing vertical quad reacting to feet in water)
+const FSPLVS=`#version 300 es
+precision highp float;
+layout(location=0) in vec4 iP;layout(location=1) in vec4 iA;
+uniform mat4 uVP;uniform vec3 uCam;
+out vec2 vUV;out vec3 vW;flat out float vT,vS,vAl;
+void main(){
+  vec2 q=vec2(float(gl_VertexID&1)*2.0-1.0,float((gl_VertexID>>1)&1));
+  vec2 toCam=uCam.xz-iP.xz;float cl=length(toCam);
+  vec2 f=cl>1e-4?toCam/cl:vec2(0.0,1.0);
+  vec3 right=vec3(-f.y,0.0,f.x);
+  float t=iA.x;
+  // Width fans outward as crown opens; height bursts up fast then falls cleanly back toward surface
+  float wScale=0.42+0.96*pow(t,0.52);
+  float hScale=sin(clamp(t*1.08,0.0,1.0)*3.14159)*0.94+0.18*(1.0-t);
+  vec3 p=iP.xyz+right*(q.x*iP.w*wScale)+vec3(0.0,q.y*iA.y*max(0.22,hScale),0.0);
+  vUV=vec2(q.x,q.y);vW=p;vT=t;vS=iA.z;vAl=iA.w;
+  gl_Position=uVP*vec4(p,1.0);
+}`;
+const FSPLFS=`#version 300 es
+precision highp float;
+in vec2 vUV;in vec3 vW;flat in float vT,vS,vAl;
+uniform vec3 uCam,uSunDir,uSunCol,uSkyCol,uGndCol,uFogCol;uniform vec2 uFog;uniform float uUnder,uNight;
+out vec4 o;
+${FOGFN}
+${H21}
+float snz(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*(3.0-2.0*f);return mix(mix(h21(i),h21(i+vec2(1,0)),f.x),mix(h21(i+vec2(0,1)),h21(i+vec2(1,1)),f.x),f.y);}
+void main(){
+  float x=vUV.x,y=vUV.y,t=vT;
+  // Curved fan silhouette (narrow at foot impact, flaring outward into arched splash petals)
+  float flare=mix(0.32,1.0,pow(clamp(y,0.0,1.0),0.58));
+  float ax=abs(x)/max(flare,0.06);
+  if(ax>1.04)discard;
+  // Curved cup bottom so the quad NEVER shows a flat horizontal bottom edge on the water
+  float yCup=0.05+0.26*ax*ax;
+  float baseFade=smoothstep(yCup-0.02,yCup+0.14,y);
+  // Radial splash fingers / tongues arching outward from impact point
+  float ang=atan(x,y+0.16);
+  float rib1=0.5+0.5*sin(ang*7.5+vS*6.283);
+  float rib2=0.5+0.5*sin(ang*13.0-vS*4.1+t*2.4);
+  float nFlow=snz(vec2(ang*5.2+vS,y*3.4-t*4.6));
+  float nDrop=snz(vec2(ang*12.5-vS*2.1,y*9.0-t*7.2));
+  // Outer crown prongs arch tall and split into liquid tongues as age advances
+  float crownH=clamp((0.40+0.34*pow(rib1,1.35)+0.16*rib2+0.24*nFlow)*(1.0-0.46*ax*ax),0.0,0.98);
+  // Crisp liquid edge instead of blurry puff
+  float sheet=smoothstep(crownH+0.022,crownH-0.036,y);
+  // Hollow out the center bowl as the splash ring expands, carving clean liquid arches & holes
+  float holeN=snz(vec2(x*5.2+vS,y*4.8-t*5.4));
+  float bowlCut=smoothstep(0.08,0.62,t)*smoothstep(0.76,0.20,ax)*smoothstep(yCup+0.04,0.40,y);
+  float breakup=smoothstep(0.32,0.88,t)*smoothstep(0.38,0.66,holeN)*0.78;
+  float liquid=clamp(sheet*(1.0-bowlCut*0.84)*(1.0-breakup),0.0,1.0);
+  // Crisp white liquid rim along the top crest of every splash prong + detached upper spray droplets
+  float rim=smoothstep(crownH-0.17,crownH-0.015,y)*sheet*(1.0-breakup*0.40);
+  float beadBand=smoothstep(crownH-0.12,crownH+0.02,y)*smoothstep(crownH+0.25,crownH+0.04,y);
+  float beads=smoothstep(0.54,0.72,nDrop)*beadBand*(0.65+0.35*smoothstep(0.15,0.55,t));
+  // Quick punchy attack, clean dissolving tail
+  float env=smoothstep(0.0,0.07,t)*(1.0-smoothstep(0.54,1.0,t));
+  float edgeX=smoothstep(1.02,0.74,ax);
+  float alpha=clamp((liquid*0.64+rim*0.56+beads*0.92)*baseFade*edgeX*env*vAl*(1.0-smoothstep(24.0,58.0,length(vW-uCam))),0.0,0.95);
+  if(alpha<0.012)discard;
+  vec3 V=normalize(uCam-vW);
+  float fw=pow(max(dot(-V,uSunDir),0.0),3.5);
+  // Translucent aqua-sky liquid body with crisp sunlit foam-white crest & spray beads
+  float foam=clamp(rim*1.15+beads*1.1+smoothstep(0.52,0.95,y)*0.35,0.0,1.0);
+  vec3 baseCol=mix(vec3(0.64,0.88,0.98),vec3(0.99,1.0,1.0),foam);
+  vec3 lit=baseCol*clamp(uSkyCol*0.58+uSunCol*(0.82+0.48*fw)*(1.0-uNight*0.55)+vec3(0.32*(1.0-uNight*0.72)),vec3(0.22),vec3(1.38));
+  o=vec4(fogApply(lit,vW)*alpha,alpha);
+}`;
+const PMI=prog(MIVS,MIFS),PDR=prog(DRVS,DRFS),PSP=prog(SPVS,SPFS),PSPL=prog(SPLVS,SPLFS),PFSPL=prog(FSPLVS,FSPLFS),PT=prog(TVS,mkTFS(false)),PTS=prog(TVS,mkTFS(true)),PWAT=prog(WVS,WFS),PF=prog(FVS,FFS),PTL=prog(TLVS,TLFS),PTB=prog(TBVS,TBFS),PS=prog(SVS,SFS),PSF=prog(SFVS,SFFS),PG=prog(GVS,GFS),PCD=prog(CVS,CFS),PVB=prog(VBVS,VBFS),PVD=prog(VDVS,VDFS),PI=prog(IVS,IFS),PK=prog(KVS,KFS),PL=prog(LVS,LFS),PFX=prog(FXVS,FXFS),PCHAR=prog(CHARVS,CHARFS),PB=prog(BVS,SFS);
 const PST=prog(STVS,STFS),PSTU=progTF(STUVS,STUFS,['oA','oB','oC','oD','oE','oF','oG']),PDN=prog(QVS,DNFS),PUP=prog(QVS,UPFS),PSH=prog(QVS,SHFS),PCO=prog(QVS,COFS),PUW=prog(QVS,UWFS),PMP=prog(MPVS,MPFS);
 function makeMesh(){const vao=gl.createVertexArray(),vbo=gl.createBuffer();gl.bindVertexArray(vao);gl.bindBuffer(gl.ARRAY_BUFFER,vbo);
 gl.enableVertexAttribArray(0);gl.vertexAttribPointer(0,3,gl.FLOAT,false,24,0);
@@ -5463,7 +5531,15 @@ else{
     }
     const spBase=P.water?(sprint&&!down?4.4:3.4):CROUCH.slideT>0?9.2:CROUCH.on?2.5:sprint?(5.92+odLevel()*0.28):4.8;
     const acc=P.water?2.6:CROUCH.slideT>0?2.2:onSteep?3.4:P.ground?16:5.4,k=1-Math.exp(-acc*dt),cu=P.water?currentAt(P.x,P.z):[0,0],cs=P.water?(P.sub==null?1:P.sub):0;
+    const waterJsl=P.water&&joyLocked&&!DASH.t;
     if(DASH.t>0){const dk=1-Math.exp(-14*dt);P.vx+=(DASH.vx-P.vx)*dk;P.vz+=(DASH.vz-P.vz)*dk;}
+    else if(waterJsl){
+      // In water with Joystick Lock: swim smoothly toward the exact 3D camera aim direction
+      const f=camFwd(),wk=1-Math.exp(-4.2*dt);
+      P.vx+=(f[0]*spBase+cu[0]*cs-P.vx)*wk;
+      P.vy+=(f[1]*spBase-P.vy)*wk;
+      P.vz+=(f[2]*spBase+cu[1]*cs-P.vz)*wk;
+    }
     else if(CROUCH.slideT>0){const sk=1-Math.exp(-2.4*dt);P.vx+=(mx*3.2-P.vx)*sk;P.vz+=(mz*3.2-P.vz)*sk;if(P.ground&&Math.random()<dt*16)burst(P.x,P.y+0.12,P.z,[175,165,148],1,false);}
     else{P.vx+=(mx*spBase+cu[0]*cs-P.vx)*k;P.vz+=(mz*spBase+cu[1]*cs-P.vz)*k;}
     if(onSteep&&P.steepN){
@@ -5476,7 +5552,11 @@ else{
     }
     if(P.water){
       const top=waterTop(P.x,P.z,P.y+1.1),sub=top>0?clamp((top-P.y)/1.7,0,1):1,Bu=sub<0.80?27*sub/0.80:27+3.0*clamp((sub-0.80)/0.18,0,1);P.sub=sub;
-      P.vy+=(Bu-27)*dt;if(up)P.vy+=19*dt;if(down)P.vy-=16*dt;P.vy*=Math.exp(-(0.8+2.4*sub)*dt);if(P.vy<-5)P.vy=-5;if(P.vy>5)P.vy=5;
+      if(!waterJsl){
+        P.vy+=(Bu-27)*dt;if(up)P.vy+=19*dt;if(down)P.vy-=16*dt;P.vy*=Math.exp(-(0.8+2.4*sub)*dt);if(P.vy<-5)P.vy=-5;if(P.vy>5)P.vy=5;
+      }else if(sub<0.78&&P.vy>0){
+        P.vy=Math.min(P.vy,Math.max(0,(top-P.y-1.26)*4));
+      }
       if(wallLow&&wl>0.3&&sub<0.95&&(up||S.autojump)&&P.vy<6)P.vy=6.4;
       regenJet(dt,jetRegen()*0.72);
     }else{
@@ -5816,13 +5896,22 @@ const t1=sphHit(ox,oy,oz,dx,dy,dz,a[0],a[1],a[2],r),t2=sphHit(ox,oy,oz,dx,dy,dz,
 function sphHit(ox,oy,oz,dx,dy,dz,cx,cy,cz,r){const px=ox-cx,py=oy-cy,pz=oz-cz,b=px*dx+py*dy+pz*dz,c=px*px+py*py+pz*pz-r*r;if(c<0)return 0;const h=b*b-c;if(h<0)return -1;const t=-b-Math.sqrt(h);return t>=0?t:-1;}
 
 // ================= particles (3D solid debris/bubbles + 2D water splash droplets) =================
-const parts=[],splashParts=[],MAX_SPL=1200;
-const SPL_BUF=new Float32Array(MAX_SPL*7);
+const parts=[],splashParts=[],footSplashes=[],MAX_SPL=1200,MAX_FSPL=48;
+const SPL_BUF=new Float32Array(MAX_SPL*7),FSPL_BUF=new Float32Array(MAX_FSPL*8);
 const splMesh={vao:gl.createVertexArray(),vbo:gl.createBuffer(),n:0};
 gl.bindVertexArray(splMesh.vao);gl.bindBuffer(gl.ARRAY_BUFFER,splMesh.vbo);
 gl.enableVertexAttribArray(0);gl.vertexAttribPointer(0,3,gl.FLOAT,false,28,0);
 gl.enableVertexAttribArray(1);gl.vertexAttribPointer(1,4,gl.FLOAT,false,28,12);
 gl.bindVertexArray(null);
+const fsplMesh={vao:gl.createVertexArray(),vbo:gl.createBuffer(),n:0};
+gl.bindVertexArray(fsplMesh.vao);gl.bindBuffer(gl.ARRAY_BUFFER,fsplMesh.vbo);
+gl.enableVertexAttribArray(0);gl.vertexAttribPointer(0,4,gl.FLOAT,false,32,0);gl.vertexAttribDivisor(0,1);
+gl.enableVertexAttribArray(1);gl.vertexAttribPointer(1,4,gl.FLOAT,false,32,16);gl.vertexAttribDivisor(1,1);
+gl.bindVertexArray(null);
+function addFootSplash(x,y,z,w=0.48,h=0.52,dur=0.46,alpha=0.82){
+  if(footSplashes.length>=MAX_FSPL)footSplashes.shift();
+  footSplashes.push({x,y:y-0.02,z,w,h,age:0,dur,seed:Math.random()*97,a:alpha});
+}
 function addSplashDrop(x,y,z,vx,vy,vz,life,s,alpha=0.78){
   if(splashParts.length>=MAX_SPL)splashParts.shift();
   splashParts.push({x,y,z,vx,vy,vz,life,maxLife:life,s,a:alpha,t:Math.random()*0.65+0.35});
@@ -5879,6 +5968,19 @@ for(let i=splashParts.length-1;i>=0;i--){
 }
 splMesh.n=sn;
 if(sn>0){gl.bindBuffer(gl.ARRAY_BUFFER,splMesh.vbo);gl.bufferData(gl.ARRAY_BUFFER,SPL_BUF.subarray(0,sn*7),gl.DYNAMIC_DRAW);}
+// Update & upload 2D animated foot-splash crown billboards
+let fn=0;
+for(let i=footSplashes.length-1;i>=0;i--){
+  const s=footSplashes[i];s.age+=dt;
+  if(s.age>=s.dur){footSplashes.splice(i,1);continue;}
+  if(fn>=MAX_FSPL)continue;
+  const b=fn*8;
+  FSPL_BUF[b]=s.x;FSPL_BUF[b+1]=s.y;FSPL_BUF[b+2]=s.z;FSPL_BUF[b+3]=s.w;
+  FSPL_BUF[b+4]=clamp(s.age/s.dur,0,1);FSPL_BUF[b+5]=s.h;FSPL_BUF[b+6]=s.seed;FSPL_BUF[b+7]=s.a;
+  fn++;
+}
+fsplMesh.n=fn;
+if(fn>0){gl.bindBuffer(gl.ARRAY_BUFFER,fsplMesh.vbo);gl.bufferData(gl.ARRAY_BUFFER,FSPL_BUF.subarray(0,fn*8),gl.DYNAMIC_DRAW);}
 }
 
 // ================= sound =================
@@ -8186,7 +8288,7 @@ gl.bindVertexArray(null);gl.enable(gl.DEPTH_TEST);gl.disable(gl.BLEND);gl.depthM
 // Interactive water surface wakes, ripples & splashes ring buffer (uploaded to WVS/WFS)
 const N_WAKE=16,WAKE_BUF=new Float32Array(N_WAKE*4);
 for(let i=0;i<N_WAKE;i++)WAKE_BUF[i*4+2]=-99;
-const WATER_FX={idx:0,stepT:0,dirX:0,dirZ:-1,spdS:0,activeS:0,surfY:SEA,footSide:1,wasTouch:false,stamps:0};
+const WATER_FX={idx:0,stepT:0,dirX:0,dirZ:-1,spdS:0,activeS:0,surfY:SEA,footSide:1,wasTouch:false,wasGround:false,stamps:0,lastWalkStep:-999,lastKickIdx:-999};
 function stampWaterWake(x,z,time,strength){
   const o=WATER_FX.idx*4;
   WAKE_BUF[o]=x;WAKE_BUF[o+1]=z;WAKE_BUF[o+2]=time;WAKE_BUF[o+3]=clamp(strength,0.1,1.8);
@@ -8206,9 +8308,45 @@ function stepWaterFx(dt,time){
       WATER_FX.dirX+=(tx-WATER_FX.dirX)*dk;WATER_FX.dirZ+=(tz-WATER_FX.dirZ)*dk;
       const dl=Math.hypot(WATER_FX.dirX,WATER_FX.dirZ)||1;WATER_FX.dirX/=dl;WATER_FX.dirZ/=dl;
     }
-    if(!WATER_FX.wasTouch&&P.vy<-1.8){
+    const bFx=-Math.sin(CHAR.bodyYaw),bFz=-Math.cos(CHAR.bodyYaw),bRx=Math.cos(CHAR.bodyYaw),bRz=-Math.sin(CHAR.bodyYaw);
+    if(!WATER_FX.wasTouch&&P.vy<-1.6){
+      const pow=clamp(-P.vy/9,0.5,1.5);
       stampWaterWake(P.x,P.z,time,clamp(-P.vy*0.22,0.95,1.75));
       splash(P.x,wSurf,P.z,Math.min(24,Math.round(5-P.vy*2)));
+      addFootSplash(P.x-bRx*0.14,wSurf,P.z-bRz*0.14,0.52*pow,0.62*pow,0.52,0.88);
+      addFootSplash(P.x+bRx*0.14,wSurf,P.z+bRz*0.14,0.52*pow,0.62*pow,0.52,0.88);
+    }
+    // Jump takeoff foot-splash crown when springing up out of shallow water
+    if(WATER_FX.wasGround&&!P.ground&&!P.water&&P.vy>2.4&&wDepth>0.03&&wDepth<1.35){
+      addFootSplash(P.x-bRx*0.14,wSurf,P.z-bRz*0.14,0.44,0.56,0.46,0.88);
+      addFootSplash(P.x+bRx*0.14,wSurf,P.z+bRz*0.14,0.44,0.56,0.46,0.88);
+      stampWaterWake(P.x,P.z,time,1.1);
+    }
+    // Gait-synchronized 2D billboard foot-splashes when walking/running with feet in shallow water
+    if(!P.water&&P.ground&&wDepth>0.02&&wDepth<1.35&&spdH>0.28){
+      const wStepIdx=Math.floor((CHAR.walkPhase+0.25)/Math.PI);
+      if(wStepIdx!==WATER_FX.lastWalkStep){
+        WATER_FX.lastWalkStep=wStepIdx;
+        const side=(wStepIdx&1)?0.15:-0.15;
+        const fx=P.x+bRx*side+bFx*0.16,fz=P.z+bRz*side+bFz*0.16;
+        const spk=clamp(0.62+spdH*0.12,0.62,1.38);
+        addFootSplash(fx,wSurf,fz,0.40*spk,0.50*spk,0.40+0.12*spk,0.88);
+        stampWaterWake(fx,fz,time,clamp(0.55+spdH*0.14,0.55,1.3));
+        splash(fx,wSurf,fz,Math.min(10,Math.round(2+spdH*1.1)),true);
+      }
+    }
+    // Kick-synchronized 2D billboard splashes behind kicking feet when swimming/treading near surface
+    if(P.water&&!headWater&&wDepth<1.65){
+      const kickPhase=CHAR.treadS>0.5?CHAR.treadPhase:CHAR.swimPhase;
+      const kickIdx=Math.floor(kickPhase/Math.PI);
+      if(kickIdx!==WATER_FX.lastKickIdx){
+        WATER_FX.lastKickIdx=kickIdx;
+        const side=(kickIdx&1)?0.16:-0.16;
+        const back=CHAR.treadS>0.5?0.06:0.34;
+        const kx=P.x+bRx*side-bFx*back,kz=P.z+bRz*side-bFz*back;
+        const spk=clamp(0.45+spdH*0.10+(JET.seaGlide?0.25:0),0.45,1.2);
+        addFootSplash(kx,wSurf,kz,0.34*spk,0.38*spk,0.42,0.74);
+      }
     }
     WATER_FX.stepT+=dt;
     if(spdH>0.35){
@@ -8232,6 +8370,7 @@ function stepWaterFx(dt,time){
     WATER_FX.stepT=0;
   }
   WATER_FX.wasTouch=touching;
+  WATER_FX.wasGround=P.ground;
   WATER_FX.activeS+=((touching?1:0)-WATER_FX.activeS)*(1-Math.exp(-dt*(touching?10:2.2)));
   WATER_FX.spdS+=(clamp(spdH/5.5,0,1.35)-WATER_FX.spdS)*(1-Math.exp(-dt*8));
 }
@@ -8398,6 +8537,16 @@ for(const c of vs){gl.bindVertexArray(c.gV.vao2);gl.drawArraysInstanced(gl.TRIAN
 gl.enable(gl.BLEND);gl.depthMask(false);
 if(headWater&&S.post!==0){gl.useProgram(PMP.p);gl.blendFunc(gl.SRC_ALPHA,gl.ONE);const u=PMP.u,dk=Math.exp(-Math.max(0,SEA-camPos[1])*0.04);gl.uniformMatrix4fv(u.uVP,false,VP);gl.uniform3fv(u.uCam,camPos);gl.uniform1f(u.uTime,time);gl.uniform1f(u.uPx,H/(2*Math.tan(fov/2)));gl.uniform3fv(u.uLs,LSW);gl.uniform1f(u.uGlow,uwDeep*smooth(SEA-20,SEA-55,camPos[1]));
 gl.uniform3f(u.uCol,(L.sunCol[0]*0.35+L.sky[0]*0.5)*dk+0.02,(L.sunCol[1]*0.45+L.sky[1]*0.6)*dk+0.04,(L.sunCol[2]*0.45+L.sky[2]*0.7)*dk+0.05);gl.bindVertexArray(emptyVAO);gl.drawArrays(gl.POINTS,0,isTouch?1400:2800);}
+// ---- 2D animated foot-splash crown billboards (premultiplied alpha, anchored on water surface around feet)
+if(fsplMesh.n){
+  gl.enable(gl.DEPTH_TEST);gl.depthMask(false);gl.disable(gl.CULL_FACE);gl.enable(gl.BLEND);gl.blendFunc(gl.ONE,gl.ONE_MINUS_SRC_ALPHA);
+  const u=PFSPL.u;gl.useProgram(PFSPL.p);
+  gl.uniformMatrix4fv(u.uVP,false,VP);gl.uniform3fv(u.uCam,camPos);
+  gl.uniform3fv(u.uSunDir,L.light);gl.uniform3fv(u.uSunCol,L.sunCol);gl.uniform3fv(u.uSkyCol,L.sky);gl.uniform3fv(u.uGndCol,L.gnd);
+  gl.uniform3fv(u.uFogCol,L.fog);gl.uniform2f(u.uFog,fogNear,fogFar);gl.uniform1f(u.uFogK,fogKv);gl.uniform3fv(u.uFogG,fogG);gl.uniform3fv(u.uFogS,L.sun);gl.uniform4fv(u.uFogP,fogP);
+  gl.uniform1f(u.uUnder,headWater?1:0);gl.uniform1f(u.uNight,L.night);
+  gl.bindVertexArray(fsplMesh.vao);gl.drawArraysInstanced(gl.TRIANGLE_STRIP,0,4,fsplMesh.n);
+}
 // ---- 2D water splash droplet point-sprites (premultiplied alpha, over the water surface)
 if(splMesh.n){
   gl.enable(gl.DEPTH_TEST);gl.depthMask(false);gl.enable(gl.BLEND);gl.blendFunc(gl.ONE,gl.ONE_MINUS_SRC_ALPHA);
@@ -8815,8 +8964,8 @@ $('bWipe').addEventListener('click',()=>{const now=performance.now();if(now-conf
 if(/[?&]reset\b/.test(location.search))wipeAll();
 $('bReset').addEventListener('click',()=>{const now=performance.now();if(now-confirmReset>3000){confirmReset=now;$('bReset').textContent='Click again to undo every edit';setTimeout(()=>{$('bReset').textContent='Undo all my edits';},3000);return;}
 confirmReset=0;$('bReset').textContent='Undo all my edits';mods.clear();removed.clear();placed.clear();clearFelled();harvested.clear();LEDGER.clear();FELLED.clear();MARKS.length=0;tmpChunks.clear();ROCKCUT.clear();RDROP.clear();for(const O of RFALL.values())dynFree(O);RFALL.clear();RCHK.length=0;RSET.clear();LEGACYCUT.clear();GIANTC.clear();rockTileQ.clear();W_ACT.clear();for(const t of tiles.values())t.stale=true;resetChunks();saveWorld();toast('World restored to how it was generated');});
-function resetChunks(){for(const c of chunks.values())freeChunk(c);chunks.clear();for(const B of FQ)B.length=0;fqN=0;fqLow=SEA;cacheK=-1;target=null;parts.length=0;splashParts.length=0;splMesh.n=0;}
-function newWorld(seed){setSeed(seed);rebuildFlora();botany={};harvested.clear();LEDGER.clear();FELLED.clear();MARKS.length=0;worldT=0;showSurvey(false);mods.clear();removed.clear();placed.clear();clearFelled();tmpChunks.clear();ROCKCUT.clear();RDROP.clear();for(const O of RFALL.values())dynFree(O);RFALL.clear();RCHK.length=0;RSET.clear();LEGACYCUT.clear();GIANTC.clear();rockTileQ.clear();W_ACT.clear();resetChunks();for(const t of tiles.values())freeTile(t);tiles.clear();lodPlan(true);const s=findSpawn();P.x=s[0];P.z=s[1];P.y=60;P.vx=P.vy=P.vz=0;P.ready=false;P.needY=true;P.fly=false;dayT=0.3;soil=600;crystals=0;waypoint=null;importProg(null);JET.energy=jetMax();JET.cooldown=false;GRAPPLE.active=false;CLIMB.active=false;CLIMB.mantleT=0;CLIMB.mantleProg=0;CLIMB.topOutT=0;CLIMB.jumpArmed=false;CLIMB.wallPushT=0;CLIMB.cd=0;resetFallState();stopRagdoll(false);GUN.useT=0;GUN.lastAction='';CHAR.gunDrawS=0;CHAR.alpha=1;CHAR.climbRecover=0;SCAN.active=false;SCAN.pings.length=0;for(let i=0;i<N_WAKE;i++){WAKE_BUF[i*4+2]=-99;WAKE_BUF[i*4+3]=0;}WATER_FX.activeS=0;WATER_FX.wasTouch=false;updateJetUI();mapCacheReset();updateMapWpUI();updateSoil();$('sSeed').value=seedStr;saveWorld();updatePlayBtn();toast('New world: '+seedStr);}
+function resetChunks(){for(const c of chunks.values())freeChunk(c);chunks.clear();for(const B of FQ)B.length=0;fqN=0;fqLow=SEA;cacheK=-1;target=null;parts.length=0;splashParts.length=0;splMesh.n=0;footSplashes.length=0;fsplMesh.n=0;}
+function newWorld(seed){setSeed(seed);rebuildFlora();botany={};harvested.clear();LEDGER.clear();FELLED.clear();MARKS.length=0;worldT=0;showSurvey(false);mods.clear();removed.clear();placed.clear();clearFelled();tmpChunks.clear();ROCKCUT.clear();RDROP.clear();for(const O of RFALL.values())dynFree(O);RFALL.clear();RCHK.length=0;RSET.clear();LEGACYCUT.clear();GIANTC.clear();rockTileQ.clear();W_ACT.clear();resetChunks();for(const t of tiles.values())freeTile(t);tiles.clear();lodPlan(true);const s=findSpawn();P.x=s[0];P.z=s[1];P.y=60;P.vx=P.vy=P.vz=0;P.ready=false;P.needY=true;P.fly=false;dayT=0.3;soil=600;crystals=0;waypoint=null;importProg(null);JET.energy=jetMax();JET.cooldown=false;GRAPPLE.active=false;CLIMB.active=false;CLIMB.mantleT=0;CLIMB.mantleProg=0;CLIMB.topOutT=0;CLIMB.jumpArmed=false;CLIMB.wallPushT=0;CLIMB.cd=0;resetFallState();stopRagdoll(false);GUN.useT=0;GUN.lastAction='';CHAR.gunDrawS=0;CHAR.alpha=1;CHAR.climbRecover=0;SCAN.active=false;SCAN.pings.length=0;for(let i=0;i<N_WAKE;i++){WAKE_BUF[i*4+2]=-99;WAKE_BUF[i*4+3]=0;}WATER_FX.activeS=0;WATER_FX.wasTouch=false;WATER_FX.wasGround=false;WATER_FX.lastWalkStep=-999;WATER_FX.lastKickIdx=-999;updateJetUI();mapCacheReset();updateMapWpUI();updateSoil();$('sSeed').value=seedStr;saveWorld();updatePlayBtn();toast('New world: '+seedStr);}
 function updatePlayBtn(){$('play').textContent=everPlayed?'Resume':'Play';}
 $('play').addEventListener('click',()=>play());
 function play(){audioInit();$('menu').classList.remove('show');playing=true;everPlayed=true;updatePlayBtn();if(gpuMoved){gpuMoved=false;saveSettings();toast('Lighter graphics for this laptop GPU · change them in World and graphics');}
@@ -9438,8 +9587,8 @@ function joyMove(e){
   if(rawL>R){kx=dx*(R/rawL);ky=dy*(R/rawL);}
   joyX=kx/R;joyY=-ky/R;
   knob.style.transform=`translate(${kx}px,${ky}px)`;
-  // Over-dragging beyond 1.48x rim radius in any direction arms and locks joystick movement
-  if(rawL>=R*1.48){
+  // Over-dragging beyond 2.5x joystick radius in any direction arms and locks joystick movement
+  if(rawL>=R*2.5){
     if(!joyLocked&&!joyLockTimer){
       joy.classList.add('lock-arm');
       if(joyTag)joyTag.textContent='HOLD';
@@ -9454,7 +9603,7 @@ function joyMove(e){
         }
       },220);
     }
-  }else if(rawL<R*1.32){
+  }else if(rawL<R*2.25){
     clearJoyLockTimer();
     if(joyLocked){joyLocked=false;joy.classList.remove('locked');}
     if(joyTag)joyTag.textContent='MOVE';
@@ -9885,7 +10034,7 @@ $('info').textContent=`X ${P.x.toFixed(1)}  Y ${(P.y-YOFF).toFixed(1)}  Z ${P.z.
 if(!playing){const pct=Math.round(stats.meshedIn/Math.max(1,stats.totalIn)*100);$('progbar').style.width=pct+'%';$('status').textContent=pct<100?`Shaping terrain · ${pct}%`:'World ready';}}
 saveT+=dt;if(saveT>5&&playing&&saveDirty){saveT=0;saveWorld();}else if(saveT>15&&playing){saveT=0;saveWorld();}}
 requestAnimationFrame(frame);
-window.TETRA={coralsIn,buildWater,creekCols,creekRocks,creekAt,CKI,creekPrep,CREEKC,creekWAt,deepGen,YOFF,applyBrush,rockGravityStep,DRS,drsTick,RDROP,RFALL,RSET,RCHK,rockSupported,rocksAround,trueDen,groundBelow,rockShape,get chunks(){return chunks;},climAt,wlAt,ghAt,surfAt,W_ACT,runWaterAt,wStep,newWorld,findSpawn,unstick,giantsIn,rocksIn,ROCKCUT,rockSolid,getChunk,rockF,rockColInfo,rockColF,rockCage,get Lt(){return L;},get atlas(){return atlasCanvas;},starDump(){if(!STB)return null;const f=new Float32Array(STN*28);gl.bindBuffer(gl.ARRAY_BUFFER,STB.b[stFlip]);gl.getBufferSubData(gl.ARRAY_BUFFER,0,f);gl.bindBuffer(gl.ARRAY_BUFFER,null);return Array.from(f);},treesIn,treeTier,wlAt,flowAt,get fallL(){return fallL;},DT,get SPECIES(){return SPECIES;},climAt,get BIO_NAMES(){return BIO_NAMES;},biomeAtXZ:(x,z)=>BIO_NAMES[biomeAt(x,z,terrainAt(x,z))],get parts(){return parts;},get splashParts(){return splashParts;},get splN(){return splMesh.n;},splash,get fqN(){return fqN;},floodStep,floodLevel,waterAt,waterTop,currentAt,maskPick,get MASKV(){return MASKV;},DBG,set impForce(v){impForce=v;},set tlodForce(v){tlodForce=v;},TLOD0,TLOD1,TIMP0,TIMP1,get impMs(){return impMs;},get IMPU(){return IMPU;},bakeImpostors,updateTarget,surfaceY,saveWorld,get TREESP(){return TREESP;},get GUILDS(){return GUILDS;},doSurvey,toggleSurvey,get surveyMode(){return surveyMode;},nodesNear,soilAt,habAt,balanceOf,canRegrow,LEDGER,FELLED,MARKS,get worldT(){return worldT;},set worldT(v){worldT=v;},regrowTick,harvestLeaf,harvestPlant,harvestRadius,scanFloraRadius,WATER_FX,WAKE_BUF,stampWaterWake,stepWaterFx,get joyLocked(){return joyLocked;},unlockJoy,treeAt,plantAt,waterPlantAt,guildAt,patchOf,rebuildFlora,get SPECIES(){return SPECIES;},get botany(){return botany;},harvested,toggleHarvest,openBook,closeBook,get harvestMode(){return harvestMode;},speciesPic,fallen,flying,removedLeaves,treeLeafList,fellTree,snapPiece,propsNear,lodFlush:()=>{lodPlan(true);lodWork(performance.now(),1e9);},get want(){return want;},lodLevels,get lodMs(){return lodMs;},get lodTiles(){return lodTiles;},buildMC,readHDR:(x,y,w,h)=>{gl.bindFramebuffer(gl.FRAMEBUFFER,RT.cFB);const b=new Float32Array(w*h*4);gl.readPixels(x,y,w,h,gl.RGBA,gl.FLOAT,b);gl.bindFramebuffer(gl.FRAMEBUFFER,null);return Array.from(b);},HDR,tilePaintMs,step:stepPlayer,P,S,chunks,tiles,densAt,raycast,applyBrush,useTool,teleportAim,get warpHold(){return warpHold;},terrainAt,biomeAt,genChunk,meshChunk,buildFoliage,buildTreeLOD,treesIn,stats,play,pause,get target(){return target;},get dayT(){return dayT;},setDay:v=>{dayT=v;},get camY(){return camY;},updateCamera,grappleCast,keys,toggleFly,mods,removed,placed,atlasCanvas,lodPlan,setDbg:v=>setDbg(v),get soil(){return soil;},MC_TRI,refreshFlora,applyTexRes,openMap,closeMap,setWaypoint,clearWaypoint,teleportToWaypoint,teleportToXZ,get waypoint(){return waypoint;},get mapOpen(){return mapOpen;},get mapScale(){return mapScale;},set mapScale(v){mapScale=clamp(+v||4,0.5,64);},get mapCX(){return mapCX;},set mapCX(v){mapCX=+v||0;},get mapCZ(){return mapCZ;},set mapCZ(v){mapCZ=+v||0;},mapStats:()=>({tiles:mapTiles.size,gen:mapCacheGen,bpp:mapPickBpp(mapScale),mmPending,mapPending}),gfx(){let leaf=0,card=0,vine=0,tr=0,tl=0,tb=0;for(const c of chunks.values()){if(c.gF)leaf+=c.gF.n;if(c.gPS)card+=c.gPS.n;if(c.gPC)card+=c.gPC.n;if(c.gV)vine+=c.gV.n;if(c.gTr)tr+=c.gTr.n;if(c.gTL)tl+=c.gTL.n;if(c.gTB)tb+=c.gTB.n;}return {leaf,card,vine,tr,tl,tb,tilePx,atlasPx,floraI:S.floraI|0,texI:S.texI|0};},get cam3p(){return S.cam3p;},toggleCamera,camPos,CAM3,CHAR,GUN,GUN_MODES,get gunMode(){return GUN_MODES[GUN.mode];},setGunMode,cycleGunMode,JET,CROUCH,DASH,GRAPPLE,CLIMB,FALL,RAGDOLL,startRagdoll,stopRagdoll,WALK_NY,probeCliffSurface,findMantleSpot,tryStartClimb,stopClimb,evalGaitLeg,SCAN,PROG,odLevel,addXP,fireGrapple,releaseGrapple,triggerScan,triggerDash,startSlide,exportProg,importProg,toolReach,jetMax,grappleRange,scanRadius,charTex,buildCharTextures,renderCharMapsPreview,CMAT,CMAT_NAMES,priWheel,secWheel,syncTouchWheels,get touchMode(){return touchMode;},set touchMode(v){touchMode=!!v;document.body.classList.toggle('touch-ui',touchMode);if(playing)$('touch').hidden=!touchMode;},get joy(){return {x:joyX,y:joyY};},setJoy(x,y){joyX=x;joyY=y;},setTouchInputs(o){if(!o)return;if('jump' in o)touchJump=!!o.jump;if('down' in o)touchDown=!!o.down;if('crouch' in o)touchCrouch=!!o.crouch;if('jumpQ' in o)jumpQ=!!o.jumpQ;}};
+window.TETRA={coralsIn,buildWater,creekCols,creekRocks,creekAt,CKI,creekPrep,CREEKC,creekWAt,deepGen,YOFF,applyBrush,rockGravityStep,DRS,drsTick,RDROP,RFALL,RSET,RCHK,rockSupported,rocksAround,trueDen,groundBelow,rockShape,get chunks(){return chunks;},climAt,wlAt,ghAt,surfAt,W_ACT,runWaterAt,wStep,newWorld,findSpawn,unstick,giantsIn,rocksIn,ROCKCUT,rockSolid,getChunk,rockF,rockColInfo,rockColF,rockCage,get Lt(){return L;},get atlas(){return atlasCanvas;},starDump(){if(!STB)return null;const f=new Float32Array(STN*28);gl.bindBuffer(gl.ARRAY_BUFFER,STB.b[stFlip]);gl.getBufferSubData(gl.ARRAY_BUFFER,0,f);gl.bindBuffer(gl.ARRAY_BUFFER,null);return Array.from(f);},treesIn,treeTier,wlAt,flowAt,get fallL(){return fallL;},DT,get SPECIES(){return SPECIES;},climAt,get BIO_NAMES(){return BIO_NAMES;},biomeAtXZ:(x,z)=>BIO_NAMES[biomeAt(x,z,terrainAt(x,z))],get parts(){return parts;},get splashParts(){return splashParts;},get splN(){return splMesh.n;},get footSplashes(){return footSplashes;},get fsplN(){return fsplMesh.n;},addFootSplash,splash,get fqN(){return fqN;},floodStep,floodLevel,waterAt,waterTop,currentAt,maskPick,get MASKV(){return MASKV;},DBG,set impForce(v){impForce=v;},set tlodForce(v){tlodForce=v;},TLOD0,TLOD1,TIMP0,TIMP1,get impMs(){return impMs;},get IMPU(){return IMPU;},bakeImpostors,updateTarget,surfaceY,saveWorld,get TREESP(){return TREESP;},get GUILDS(){return GUILDS;},doSurvey,toggleSurvey,get surveyMode(){return surveyMode;},nodesNear,soilAt,habAt,balanceOf,canRegrow,LEDGER,FELLED,MARKS,get worldT(){return worldT;},set worldT(v){worldT=v;},regrowTick,harvestLeaf,harvestPlant,harvestRadius,scanFloraRadius,WATER_FX,WAKE_BUF,stampWaterWake,stepWaterFx,get joyLocked(){return joyLocked;},unlockJoy,treeAt,plantAt,waterPlantAt,guildAt,patchOf,rebuildFlora,get SPECIES(){return SPECIES;},get botany(){return botany;},harvested,toggleHarvest,openBook,closeBook,get harvestMode(){return harvestMode;},speciesPic,fallen,flying,removedLeaves,treeLeafList,fellTree,snapPiece,propsNear,lodFlush:()=>{lodPlan(true);lodWork(performance.now(),1e9);},get want(){return want;},lodLevels,get lodMs(){return lodMs;},get lodTiles(){return lodTiles;},buildMC,readHDR:(x,y,w,h)=>{gl.bindFramebuffer(gl.FRAMEBUFFER,RT.cFB);const b=new Float32Array(w*h*4);gl.readPixels(x,y,w,h,gl.RGBA,gl.FLOAT,b);gl.bindFramebuffer(gl.FRAMEBUFFER,null);return Array.from(b);},HDR,tilePaintMs,step:stepPlayer,P,S,chunks,tiles,densAt,raycast,applyBrush,useTool,teleportAim,get warpHold(){return warpHold;},terrainAt,biomeAt,genChunk,meshChunk,buildFoliage,buildTreeLOD,treesIn,stats,play,pause,get target(){return target;},get dayT(){return dayT;},setDay:v=>{dayT=v;},get camY(){return camY;},updateCamera,grappleCast,keys,toggleFly,mods,removed,placed,atlasCanvas,lodPlan,setDbg:v=>setDbg(v),get soil(){return soil;},MC_TRI,refreshFlora,applyTexRes,openMap,closeMap,setWaypoint,clearWaypoint,teleportToWaypoint,teleportToXZ,get waypoint(){return waypoint;},get mapOpen(){return mapOpen;},get mapScale(){return mapScale;},set mapScale(v){mapScale=clamp(+v||4,0.5,64);},get mapCX(){return mapCX;},set mapCX(v){mapCX=+v||0;},get mapCZ(){return mapCZ;},set mapCZ(v){mapCZ=+v||0;},mapStats:()=>({tiles:mapTiles.size,gen:mapCacheGen,bpp:mapPickBpp(mapScale),mmPending,mapPending}),gfx(){let leaf=0,card=0,vine=0,tr=0,tl=0,tb=0;for(const c of chunks.values()){if(c.gF)leaf+=c.gF.n;if(c.gPS)card+=c.gPS.n;if(c.gPC)card+=c.gPC.n;if(c.gV)vine+=c.gV.n;if(c.gTr)tr+=c.gTr.n;if(c.gTL)tl+=c.gTL.n;if(c.gTB)tb+=c.gTB.n;}return {leaf,card,vine,tr,tl,tb,tilePx,atlasPx,floraI:S.floraI|0,texI:S.texI|0};},get cam3p(){return S.cam3p;},toggleCamera,camPos,CAM3,CHAR,GUN,GUN_MODES,get gunMode(){return GUN_MODES[GUN.mode];},setGunMode,cycleGunMode,JET,CROUCH,DASH,GRAPPLE,CLIMB,FALL,RAGDOLL,startRagdoll,stopRagdoll,WALK_NY,probeCliffSurface,findMantleSpot,tryStartClimb,stopClimb,evalGaitLeg,SCAN,PROG,odLevel,addXP,fireGrapple,releaseGrapple,triggerScan,triggerDash,startSlide,exportProg,importProg,toolReach,jetMax,grappleRange,scanRadius,charTex,buildCharTextures,renderCharMapsPreview,CMAT,CMAT_NAMES,priWheel,secWheel,syncTouchWheels,get touchMode(){return touchMode;},set touchMode(v){touchMode=!!v;document.body.classList.toggle('touch-ui',touchMode);if(playing)$('touch').hidden=!touchMode;},get joy(){return {x:joyX,y:joyY};},setJoy(x,y){joyX=x;joyY=y;},setTouchInputs(o){if(!o)return;if('jump' in o)touchJump=!!o.jump;if('down' in o)touchDown=!!o.down;if('crouch' in o)touchCrouch=!!o.crouch;if('jumpQ' in o)jumpQ=!!o.jumpQ;}};
 }
 }
 </script>
