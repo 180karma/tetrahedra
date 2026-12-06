@@ -4021,9 +4021,9 @@ precision mediump float;in vec4 vC;out vec4 o;void main(){o=vec4(vC.rgb*1.65,vC.
 const CHARVS=`#version 300 es
 precision highp float;
 layout(location=0) in vec3 aP;layout(location=1) in vec4 aN;layout(location=2) in vec2 aUV;layout(location=3) in vec4 aC;layout(location=4) in vec4 aE;
-uniform mat4 uVP,uLVP;
+uniform mat4 uVP,uLVP;uniform vec3 uOrg;
 out vec3 vW,vN,vCol;out vec2 vUV,vMat;out float vAO,vSky,vEmi;out vec4 vL;
-void main(){vW=aP;vN=aN.xyz;vUV=aUV;vCol=aC.rgb;vAO=aC.a;vSky=aE.x;vEmi=aE.y;vMat=aE.zw;vL=uLVP*vec4(aP+aN.xyz*0.04,1.0);gl_Position=uVP*vec4(aP,1.0);}`;
+void main(){vec3 wp=aP+uOrg;vW=wp;vN=aN.xyz;vUV=aUV;vCol=aC.rgb;vAO=aC.a;vSky=aE.x;vEmi=aE.y;vMat=aE.zw;vL=uLVP*vec4(wp+aN.xyz*0.04,1.0);gl_Position=uVP*vec4(aP,1.0);}`;
 const CHARFS=`#version 300 es
 precision highp float;precision highp sampler2DShadow;
 in vec3 vW,vN,vCol;in vec2 vUV,vMat;in float vAO,vSky,vEmi;in vec4 vL;
@@ -4527,7 +4527,7 @@ gl.enableVertexAttribArray(1);gl.vertexAttribPointer(1,4,gl.BYTE,true,28,12);
 gl.enableVertexAttribArray(2);gl.vertexAttribPointer(2,2,gl.UNSIGNED_SHORT,true,28,16);
 gl.enableVertexAttribArray(3);gl.vertexAttribPointer(3,4,gl.UNSIGNED_BYTE,true,28,20);
 gl.enableVertexAttribArray(4);gl.vertexAttribPointer(4,4,gl.UNSIGNED_BYTE,true,28,24);
-gl.bindVertexArray(null);return {vao,vbo,n:0};}
+gl.bindVertexArray(null);return {vao,vbo,n:0,org:[0,0,0]};}
 const charMesh=makeCharMesh(),fpGunMesh=makeCharMesh(),structMesh=makeCharMesh(),enemyMesh=makeCharMesh();
 function makeFxMesh(){const vao=gl.createVertexArray(),vbo=gl.createBuffer();gl.bindVertexArray(vao);gl.bindBuffer(gl.ARRAY_BUFFER,vbo);gl.enableVertexAttribArray(0);gl.vertexAttribPointer(0,3,gl.FLOAT,false,16,0);gl.enableVertexAttribArray(1);gl.vertexAttribPointer(1,4,gl.UNSIGNED_BYTE,true,16,12);gl.bindVertexArray(null);return {vao,vbo,n:0};}
 const fxMesh=makeFxMesh();
@@ -4553,6 +4553,7 @@ ortho(o,l,r,b,t,n,f){o.fill(0);o[0]=2/(r-l);o[5]=2/(t-b);o[10]=-2/(f-n);o[12]=-(
 look(o,ex,ey,ez,cx,cy,cz,ux,uy,uz){let zx=ex-cx,zy=ey-cy,zz=ez-cz,l=Math.hypot(zx,zy,zz);zx/=l;zy/=l;zz/=l;let xx=uy*zz-uz*zy,xy=uz*zx-ux*zz,xz=ux*zy-uy*zx;l=Math.hypot(xx,xy,xz);xx/=l;xy/=l;xz/=l;const yx=zy*xz-zz*xy,yy=zz*xx-zx*xz,yz=zx*xy-zy*xx;
 o[0]=xx;o[1]=yx;o[2]=zx;o[3]=0;o[4]=xy;o[5]=yy;o[6]=zy;o[7]=0;o[8]=xz;o[9]=yz;o[10]=zz;o[11]=0;o[12]=-(xx*ex+xy*ey+xz*ez);o[13]=-(yx*ex+yy*ey+yz*ez);o[14]=-(zx*ex+zy*ey+zz*ez);o[15]=1;return o;},
 mul(o,a,b){for(let c=0;c<4;c++)for(let r=0;r<4;r++)o[c*4+r]=a[r]*b[c*4]+a[4+r]*b[c*4+1]+a[8+r]*b[c*4+2]+a[12+r]*b[c*4+3];return o;},
+at(o,m,p){o.set(m);for(let r=0;r<4;r++)o[12+r]=m[r]*p[0]+m[4+r]*p[1]+m[8+r]*p[2]+m[12+r];return o;},
 inv(o,m){const a00=m[0],a01=m[1],a02=m[2],a03=m[3],a10=m[4],a11=m[5],a12=m[6],a13=m[7],a20=m[8],a21=m[9],a22=m[10],a23=m[11],a30=m[12],a31=m[13],a32=m[14],a33=m[15];
 const b00=a00*a11-a01*a10,b01=a00*a12-a02*a10,b02=a00*a13-a03*a10,b03=a01*a12-a02*a11,b04=a01*a13-a03*a11,b05=a02*a13-a03*a12,b06=a20*a31-a21*a30,b07=a20*a32-a22*a30,b08=a20*a33-a23*a30,b09=a21*a32-a22*a31,b10=a21*a33-a23*a31,b11=a22*a33-a23*a32;
 let det=b00*b11-b01*b10+b02*b09+b03*b08-b04*b07+b05*b06;if(!det)return o;det=1/det;
@@ -6634,11 +6635,14 @@ function updateCamUI(){
 
 // Reusable vertex buffers for PBR character + gun (PCHAR shader, 28 B/vtx) and energy FX (PFX shader, 16 B/vtx)
 let CB=new ArrayBuffer(28*30000),CBf=new Float32Array(CB),CBi=new Int8Array(CB),CBu16=new Uint16Array(CB),CBu=new Uint8Array(CB),cbo=0;
+// Vertices are stored relative to CBORG: absolute world coordinates in float32 lose sub-millimetre precision
+// a few km from the origin, which makes the millimetre-layered armour shells z-fight
+const CBORG=[0,0,0];
 function cbGrow(){const n=new ArrayBuffer(CB.byteLength*2);new Uint8Array(n).set(CBu);CB=n;CBf=new Float32Array(n);CBi=new Int8Array(n);CBu16=new Uint16Array(n);CBu=new Uint8Array(n);}
 function cbVtx(x,y,z,nx,ny,nz,u,v,r,g,b,ao,sky,emi=0,rBias=128,mBias=128){
   if(cbo+28>CB.byteLength)cbGrow();
   const q=cbo>>2,u2=cbo>>1;
-  CBf[q]=x;CBf[q+1]=y;CBf[q+2]=z;
+  CBf[q]=x-CBORG[0];CBf[q+1]=y-CBORG[1];CBf[q+2]=z-CBORG[2];
   CBi[cbo+12]=clamp(Math.round(nx*127),-127,127);
   CBi[cbo+13]=clamp(Math.round(ny*127),-127,127);
   CBi[cbo+14]=clamp(Math.round(nz*127),-127,127);
@@ -6929,7 +6933,7 @@ function emitMultiTool(GF,time,sky,scale=1){
   emitChamferBox(gripF,0,-sc(0.044),0,sc(0.030),sc(0.040),sc(0.036),sc(0.048),sc(0.155),sc(0.009),M.GRIP,WHT,175,232,sky);
   // Brushed titanium pommel cap + grip backstrap
   emitChamferBox(gripF,0,-sc(0.125),0,sc(0.034),sc(0.046),sc(0.032),sc(0.044),sc(0.024),sc(0.005),M.METAL,WHT,195,248,sky);
-  emitChamferBox(gripF,0,-sc(0.042),sc(0.042),sc(0.024),sc(0.012),sc(0.026),sc(0.012),sc(0.135),sc(0.005),M.CARBON,WHT,185,235,sky);
+  emitChamferBox(gripF,0,-sc(0.047),sc(0.042),sc(0.024),sc(0.012),sc(0.026),sc(0.012),sc(0.125),sc(0.005),M.CARBON,WHT,185,235,sky);
   // Curved trigger guard & metallic trigger blade
   emitTube(GF,[
     [0,-sc(0.068),sc(0.020)],[0,-sc(0.088),-sc(0.018)],[0,-sc(0.082),-sc(0.072)],[0,-sc(0.040),-sc(0.085)],[0,-sc(0.010),-sc(0.078)]
@@ -6947,7 +6951,7 @@ function emitMultiTool(GF,time,sky,scale=1){
     // Curved braided power conduits feeding from rear manifold into central plasma chamber
     emitTube(GF,[
       [side*sc(0.048),sc(0.036),sc(0.065)],[side*sc(0.064),sc(0.032),sc(-0.015)],
-      [side*sc(0.064),sc(0.042),sc(-0.115)],[side*sc(0.044),sc(0.048),sc(-0.175)]
+      [side*sc(0.064),sc(0.036),sc(-0.115)],[side*sc(0.044),sc(0.042),sc(-0.175)]
     ],sc(0.011),sc(0.011),7,M.CONDUIT,WHT,205,sky);
   }
   // Rear titanium battery housing cap & glowing status strip
@@ -6958,9 +6962,9 @@ function emitMultiTool(GF,time,sky,scale=1){
   emitChamferBox(GF,0,sc(0.112),sc(-0.065),sc(0.024),sc(0.155),sc(0.026),sc(0.150),sc(0.020),sc(0.004),M.METAL,WHT,205,252,sky);
   // Reflex sight bridge & side posts + glowing reticle emitter
   for(const side of [-1,1]){
-    emitChamferBox(GF,side*sc(0.026),sc(0.138),sc(-0.045),sc(0.007),sc(0.038),sc(0.006),sc(0.034),sc(0.038),sc(0.002),M.CARBON,WHT,200,244,sky);
+    emitChamferBox(GF,side*sc(0.024),sc(0.138),sc(-0.045),sc(0.007),sc(0.034),sc(0.006),sc(0.030),sc(0.038),sc(0.002),M.CARBON,WHT,200,244,sky);
   }
-  emitChamferBox(GF,0,sc(0.158),sc(-0.045),sc(0.032),sc(0.034),sc(0.026),sc(0.030),sc(0.010),sc(0.003),M.METAL,WHT,215,255,sky);
+  emitChamferBox(GF,0,sc(0.158),sc(-0.045),sc(0.036),sc(0.036),sc(0.030),sc(0.030),sc(0.010),sc(0.003),M.METAL,WHT,215,255,sky);
   emitEllipsoid(GF,0,sc(0.138),sc(-0.045),sc(0.007),sc(0.007),sc(0.004),8,4,M.CORE,core,255,255,sky,235);
 
   // ---- Central Hex-Caged Plasma Energy Chamber & Containment Collars ----
@@ -6970,10 +6974,10 @@ function emitMultiTool(GF,time,sky,scale=1){
     [sc(0.055),coreR,coreR,255],[sc(0.082),coreR*0.92,coreR*0.92,240]
   ],14,'z',M.CORE,core,sky,235);
   // Front & rear titanium containment collars
-  for(const cz of [-0.115,-0.258]){
+  for(const cz of [-0.115,-0.246]){
     emitLathe(GF,0,sc(0.048),sc(cz),[
-      [-sc(0.018),sc(0.046),sc(0.046),195],[-sc(0.012),sc(0.054),sc(0.054),245],
-      [sc(0.012),sc(0.054),sc(0.054),248],[sc(0.018),sc(0.046),sc(0.046),200]
+      [-sc(0.018),sc(0.046),sc(0.046),195],[-sc(0.012),sc(0.052),sc(0.052),245],
+      [sc(0.012),sc(0.052),sc(0.052),248],[sc(0.018),sc(0.046),sc(0.046),200]
     ],14,'z',M.METAL,WHT,sky);
   }
   // Upper & lower telescoping carbon/titanium stabilizer rails
@@ -6988,16 +6992,16 @@ function emitMultiTool(GF,time,sky,scale=1){
     const ex=wDig,spin=GUN.spin*(activeGlow?4.5:0.7);
     const prongZ=sc(-0.25-ex*0.27),spread=sc(0.072+0.022*(1-ex));
     for(const side of [-1,1]){
-      const pf=childFrame(GF,side*spread,sc(0.048),prongZ,0,side*0.15*ex,0);
+      const pf=childFrame(GF,side*spread,sc(0.048),prongZ,0,side*0.13*ex,0);
       // Heavy chamfered ceramic outer bore jaw + carbon inner frame
       emitChamferBox(pf,0,0,sc(-0.10*ex),sc(0.032*ex),sc(0.20*ex),sc(0.022*ex),sc(0.17*ex),sc(0.078*ex),sc(0.010*ex),M.GUN_W,WHT,200,252,sky);
-      emitChamferBox(pf,-side*sc(0.012*ex),0,sc(-0.08*ex),sc(0.018*ex),sc(0.16*ex),sc(0.016*ex),sc(0.15*ex),sc(0.056*ex),sc(0.005*ex),M.CARBON,WHT,190,238,sky);
+      emitChamferBox(pf,-side*sc(0.016*ex),0,sc(-0.08*ex),sc(0.020*ex),sc(0.145*ex),sc(0.020*ex),sc(0.135*ex),sc(0.056*ex),sc(0.005*ex),M.CARBON,WHT,190,238,sky);
       // 3 machined titanium heat-sink cooling fins per jaw
       for(let f=0;f<3;f++){
         emitChamferBox(pf,side*sc(0.030*ex),0,sc((-0.03-f*0.068)*ex),sc(0.014*ex),sc(0.012*ex),sc(0.010*ex),sc(0.010*ex),sc(0.068*ex),sc(0.003*ex),M.METAL,WHT,210,252,sky);
       }
       // Inner glowing amber plasma cutter rail
-      emitChamferBox(pf,-side*sc(0.022*ex),0,sc(-0.16*ex),sc(0.011*ex),sc(0.145*ex),sc(0.009*ex),sc(0.125*ex),sc(0.032*ex),sc(0.003*ex),M.CORE,[255,172,48],255,255,sky,235);
+      emitChamferBox(pf,-side*sc(0.030*ex),0,sc(-0.13*ex),sc(0.011*ex),sc(0.10*ex),sc(0.009*ex),sc(0.085*ex),sc(0.032*ex),sc(0.003*ex),M.CORE,[255,172,48],255,255,sky,235);
     }
     // Conical heat-blued drill chuck + spinning stepped plasma drill bit + 4 helical metallic flutes
     emitLathe(GF,0,sc(0.048),sc(-0.27-ex*0.05),[
@@ -7102,7 +7106,7 @@ function emitMultiTool(GF,time,sky,scale=1){
       [-sc(0.035),sc(0.022),sc(0.022),220],[sc(0.02),sc(0.018),sc(0.018),255]
     ],12,'z',M.METAL,WHT,sky);
     emitLathe(GF,0,sc(0.052),sc(-0.30)-lenL,[
-      [-sc(0.014),sc(0.011),sc(0.011),255],[sc(0.012),sc(0.015),sc(0.015),255]
+      [-sc(0.019),sc(0.011),sc(0.011),255],[sc(0.012),sc(0.015),sc(0.015),255]
     ],10,'z',M.CORE,[255,112,138],sky,255);
   }
 
@@ -7269,7 +7273,7 @@ function buildCharacterMeshes(time){
 
   // ---- 3rd-person sculpted high-poly PBR explorer character ----
   if(S.cam3p){
-    cbo=0;
+    cbo=0;CBORG[0]=P.x;CBORG[1]=P.y;CBORG[2]=P.z;
     const groundedW=(1-CHAR.airS)*(1-CHAR.swimS)*(1-CHAR.treadS)*(1-CHAR.slideS)*(1-CHAR.climbS)*(1-CHAR.mantleS)*(1-CHAR.slopeS)*(1-CHAR.ragdollS);
     const wRun=clamp(CHAR.speedS/4.5,0,1)*groundedW;
     const wSprint=clamp((CHAR.speedS-4.7)/1.3,0,1)*groundedW;
@@ -7334,7 +7338,7 @@ function buildCharacterMeshes(time){
     for(const side of [-1,1]){
       const pf1=childFrame(pelvis,side*0.188,0.012,-0.048,0,side*0.26,0);
       emitChamferBox(pf1,0,0,0,0.032,0.046,0.034,0.048,0.092,0.008,M.HARNESS,WHT,180,238,sky);
-      emitChamferBox(pf1,side*0.014,0.026,0,0.024,0.048,0.024,0.048,0.034,0.006,M.HARNESS,[236,240,232],195,244,sky);
+      emitChamferBox(pf1,side*0.014,0.0315,0,0.024,0.052,0.024,0.052,0.039,0.006,M.HARNESS,[236,240,232],195,244,sky);
       emitChamferBox(pf1,side*0.034,0.005,0,0.008,0.016,0.008,0.016,0.024,0.003,M.METAL,WHT,225,255,sky);
       const pf2=childFrame(pelvis,side*0.176,0.008,0.068,0,-side*0.32,0);
       emitChamferBox(pf2,0,0,0,0.030,0.042,0.032,0.044,0.084,0.007,M.HARNESS,WHT,175,235,sky);
@@ -7484,7 +7488,7 @@ function buildCharacterMeshes(time){
       // Contoured front shin armor greave
       emitArcLathe(kneeF,0,-0.19,0,[[-0.14,0.072,0.078,200],[-0.09,0.086,0.092,244],[0.06,0.092,0.098,250],[0.12,0.082,0.088,215]],8,-1.18,1.18,'y',M.ARMOR,WHT,sky);
       // Ankle ribbed collar + titanium side ankle guards
-      emitLathe(kneeF,0,-0.33,0,[[-0.03,0.062,0.068,180],[0.03,0.066,0.072,215]],10,'y',M.RIB,WHT,sky,0,false,false);
+      emitLathe(kneeF,0,-0.33,0,[[-0.03,0.062,0.068,180],[0.03,0.066,0.072,215]],12,'y',M.RIB,WHT,sky,0,false,false);
       for(const as of [-1,1])emitEllipsoid(kneeF,as*0.066,-0.355,0.005,0.022,0.032,0.032,6,4,M.METAL,WHT,195,248,sky);
 
       // Articulated ankle joint driving realistic heel-strike dorsiflexion & toe-off plantarflexion!
@@ -7519,7 +7523,7 @@ function buildCharacterMeshes(time){
       emitChamferBox(pec,0,0,0,0.088,0.028,0.098,0.022,0.155,0.014,M.ARMOR,WHT,210,255,sky);
       // Clavicle accent trim plate
       const clav=childFrame(torso,side*0.125,0.415,-0.095,0.35,side*0.15,-side*0.20);
-      emitChamferBox(clav,0,0,0,0.086,0.052,0.072,0.044,0.042,0.009,M.TRIM,WHT,215,252,sky);
+      emitChamferBox(clav,0,0,0,0.074,0.044,0.062,0.038,0.042,0.009,M.TRIM,WHT,215,252,sky);
     }
     // Olive-lime chest sternum badge & recessed glowing core emblem
     emitChamferBox(torso,0,0.315,-0.165,0.086,0.026,0.104,0.024,0.135,0.010,M.TRIM,WHT,205,250,sky);
@@ -7535,12 +7539,12 @@ function buildCharacterMeshes(time){
         [sx*0.70,0.00,-0.175],[sx*0.95,0.16,-0.205],[sx*1.25,0.34,-0.205],
         [sx*1.55,0.50,-0.02],[sx*1.20,0.485,0.210],[sx*0.96,0.32,0.208],[sx*0.82,0.08,0.204]
       ],0.022,0.008,8,M.HARNESS,WHT,205,sky);
-      emitChamferBox(torso,sx*1.08,0.26,-0.214,0.022,0.010,0.022,0.010,0.028,0.004,M.METAL,WHT,215,255,sky);
+      emitChamferBox(torso,sx*1.08,0.26,-0.214,0.027,0.010,0.027,0.010,0.028,0.004,M.METAL,WHT,215,255,sky);
     }
 
     // Collar lifted clear of the shoulder suit; short ribbed seal in the gap under the helmet
     emitLathe(torso,0,0.476,0,[[-0.012,0.148,0.138,185],[0.008,0.156,0.146,245],[0.032,0.142,0.134,240],[0.044,0.122,0.116,205]],16,'y',M.METAL,WHT,sky);
-    emitLathe(torso,0,0.530,0,[[-0.004,0.100,0.100,190],[0.002,0.104,0.104,230],[0.006,0.096,0.096,205]],14,'y',M.RIB,WHT,sky);
+    emitLathe(torso,0,0.527,0,[[-0.004,0.100,0.100,190],[0.002,0.104,0.104,230],[0.006,0.096,0.096,205]],14,'y',M.RIB,WHT,sky);
 
     // ---- Sculpted Thruster Backpack (shells stacked with a few millimetres of air between faces) ----
     const pack=childFrame(torso,0,0.26,0.236,0.06,0,0);
@@ -7621,7 +7625,7 @@ function buildCharacterMeshes(time){
     ],18,-1.08,1.08,'y',M.VISOR,WHT,sky,0);
     // Sculpted brow visor hood / overhang + olive-lime ridge crest
     emitArcLathe(head,0,0.205,0,[[-0.014,0.168,0.190,195,-0.014],[0.006,0.174,0.198,248,-0.016],[0.024,0.162,0.182,245,-0.006]],14,-0.98,0.98,'y',M.TRIM,WHT,sky);
-    emitChamferBox(head,0,0.285,0.015,0.032,0.118,0.024,0.095,0.032,0.008,M.TRIM,WHT,215,254,sky);
+    emitChamferBox(head,0,0.289,0.015,0.032,0.118,0.024,0.095,0.032,0.008,M.TRIM,WHT,215,254,sky);
     // Tactical ear pods (left & right) + left headlamp + right comms antenna with glowing cyan beacon
     for(const side of [-1,1]){
       const ear=childFrame(head,side*0.168,0.132,0.012,0,side*Math.PI*0.5,0);
@@ -7709,14 +7713,14 @@ function buildCharacterMeshes(time){
       // 2-tier layered sculpted shoulder pauldron
       const pa=childFrame(shF,side*0.022,0.028,0,0,0,-side*0.22);
       emitArcLathe(pa,0,0,0,[[-0.068,0.088,0.096,195],[-0.020,0.098,0.106,242],[0.038,0.092,0.098,250],[0.068,0.066,0.072,248]],10,side<0?-2.55:0.25,side<0?-0.25:2.55,'y',M.ARMOR,WHT,sky);
-      emitArcLathe(pa,side*0.008,0.015,0,[[-0.038,0.095,0.102,210],[0.018,0.094,0.098,252],[0.052,0.072,0.078,252]],8,side<0?-2.35:0.45,side<0?-0.45:2.35,'y',M.TRIM,WHT,sky);
+      emitArcLathe(pa,side*0.008,0.015,0,[[-0.038,0.097,0.110,210],[0.018,0.094,0.103,252],[0.052,0.072,0.078,252]],8,side<0?-2.35:0.45,side<0?-0.45:2.35,'y',M.TRIM,WHT,sky);
       if(withBeacon){
         emitChamferBox(pa,-0.078,0.028,-0.036,0.014,0.022,0.014,0.022,0.030,0.003,M.METAL,WHT,210,252,sky);
         emitChamferBox(pa,-0.088,0.028,-0.036,0.008,0.014,0.008,0.014,0.018,0.002,M.CORE,cyan,255,255,sky,220);
       }
       // Contoured ballistic upper arm + bicep strap
-      emitLathe(shF,0,0,0,[[-0.27,0.052,0.056,185],[-0.17,0.064,0.068,230],[-0.07,0.066,0.070,222]],12,'y',M.FABRIC,WHT,sky);
-      emitLathe(shF,0,-0.16,0,[[-0.016,0.068,0.072,190],[0.016,0.068,0.072,225]],10,'y',M.HARNESS,WHT,sky,0,false,false);
+      emitLathe(shF,0,0,0,[[-0.27,0.048,0.050,185],[-0.17,0.064,0.068,230],[-0.07,0.066,0.070,222]],12,'y',M.FABRIC,WHT,sky);
+      emitLathe(shF,0,-0.16,0,[[-0.016,0.068,0.072,190],[0.016,0.068,0.072,225]],12,'y',M.HARNESS,WHT,sky,0,false,false);
       // Articulated titanium elbow joint + chamfered elbow guard
       emitEllipsoid(elF,0,0,0,0.056,0.056,0.058,10,5,M.METAL,WHT,180,236,sky);
       emitChamferBox(elF,0,-0.006,0.052,0.040,0.022,0.044,0.024,0.074,0.009,M.TRIM,WHT,200,250,sky);
@@ -7725,9 +7729,9 @@ function buildCharacterMeshes(time){
       emitLathe(elF,0,-0.225,0,[[-0.018,0.052,0.056,205],[0.018,0.056,0.060,245]],12,'y',M.METAL,WHT,sky);
       // Contoured armored tactical glove (palm, knuckle guard, articulated finger block & thumb)
       emitChamferBox(elF,0,-0.272,0,0.046,0.052,0.044,0.048,0.068,0.010,M.GRIP,WHT,185,230,sky);
-      emitChamferBox(elF,side*0.022,-0.268,0,0.024,0.048,0.024,0.044,0.042,0.006,M.METAL,WHT,210,252,sky);
+      emitChamferBox(elF,side*0.026,-0.268,0,0.024,0.036,0.024,0.032,0.042,0.006,M.METAL,WHT,210,252,sky);
       emitChamferBox(elF,-side*0.006,-0.312,-0.008,0.036,0.040,0.042,0.046,0.038,0.007,M.HARNESS,WHT,180,225,sky);
-      emitChamferBox(elF,-side*0.042,-0.280,-0.028,0.016,0.020,0.018,0.022,0.044,0.005,M.GRIP,WHT,190,235,sky);
+      emitChamferBox(elF,-side*0.042,-0.280,-0.036,0.016,0.020,0.018,0.022,0.044,0.005,M.GRIP,WHT,190,235,sky);
     };
 
     const lSh=childFrame(torso,-0.275,0.37,0,lArmX,lArmY,lArmZ);
@@ -7842,12 +7846,12 @@ function buildCharacterMeshes(time){
     CHAR.triCount=cbo/84;
     gl.bindBuffer(gl.ARRAY_BUFFER,charMesh.vbo);
     gl.bufferData(gl.ARRAY_BUFFER,CBu.subarray(0,cbo),gl.DYNAMIC_DRAW);
-    charMesh.n=cbo/28;
+    charMesh.n=cbo/28;charMesh.org[0]=CBORG[0];charMesh.org[1]=CBORG[1];charMesh.org[2]=CBORG[2];
     fpGunMesh.n=0;
   }else{
     // ---- 1st-person held transforming gun viewmodel (stows smoothly when not in use) ----
     charMesh.n=0;
-    cbo=0;
+    cbo=0;CBORG[0]=camPos[0];CBORG[1]=camPos[1];CBORG[2]=camPos[2];
     const gd=CHAR.gunDrawS;
     if(gd>0.02){
       const bob=Math.sin(CHAR.walkPhase)*0.012*clamp(CHAR.speedS/5,0,1)*(P.ground?1:0);
@@ -7860,7 +7864,7 @@ function buildCharacterMeshes(time){
       CHAR.triCount=cbo/84;
       gl.bindBuffer(gl.ARRAY_BUFFER,fpGunMesh.vbo);
       gl.bufferData(gl.ARRAY_BUFFER,CBu.subarray(0,cbo),gl.DYNAMIC_DRAW);
-      fpGunMesh.n=cbo/28;
+      fpGunMesh.n=cbo/28;fpGunMesh.org[0]=CBORG[0];fpGunMesh.org[1]=CBORG[1];fpGunMesh.org[2]=CBORG[2];
     }else{
       const f=camFwd();
       GUN.muzzle=[camPos[0]+f[0]*0.4,camPos[1]+f[1]*0.4-0.15,camPos[2]+f[2]*0.4];
@@ -7868,6 +7872,7 @@ function buildCharacterMeshes(time){
       fpGunMesh.n=0;
     }
   }
+  CBORG[0]=CBORG[1]=CBORG[2]=0;
 }
 
 // ---- Batched Translucent Energy FX (Multi-Tool Beams, Grapple Tether, Thruster Plumes, 3D Pulse Scan Wave & Pings) ----
@@ -9392,9 +9397,17 @@ function renderCharMapsPreview(){
   return cv;
 }
 buildCharTextures();
-function setCharU(vp,shadowOn,fogNear,fogFar,time,alpha=1){
+const RVM=new Float32Array(16),RVP=new Float32Array(16),RLVP=new Float32Array(16),ORG0=[0,0,0];
+// View-projection for vertices stored relative to org. The camera-to-org offset is formed in doubles
+// so the view translation stays small, instead of baking org into the float32 VP.
+function relVP(org){
+  const e0=camPos[0]-org[0],e1=camPos[1]-org[1],e2=camPos[2]-org[2];RVM.set(VM);
+  for(let r=0;r<3;r++)RVM[12+r]=-(VM[r]*e0+VM[4+r]*e1+VM[8+r]*e2);
+  return M4.mul(RVP,PM,RVM);
+}
+function setCharU(vp,shadowOn,fogNear,fogFar,time,alpha=1,org=ORG0){
   const u=PCHAR.u;gl.useProgram(PCHAR.p);
-  gl.uniformMatrix4fv(u.uVP,false,vp);gl.uniformMatrix4fv(u.uLVP,false,LVP);
+  gl.uniformMatrix4fv(u.uVP,false,org===ORG0?vp:relVP(org));gl.uniformMatrix4fv(u.uLVP,false,LVP);gl.uniform3fv(u.uOrg,org);
   gl.uniform3fv(u.uCam,camPos);gl.uniform3fv(u.uSunDir,L.light);gl.uniform3fv(u.uSunCol,L.sunCol);
   gl.uniform3fv(u.uSkyCol,L.sky);gl.uniform3fv(u.uGndCol,L.gnd);gl.uniform3fv(u.uFogCol,L.fog);
   gl.uniform3fv(u.uZen,L.zen);gl.uniform3fv(u.uHor,L.hor);gl.uniform3fv(u.uGlow,L.glow);
@@ -9616,7 +9629,7 @@ gl.bindFramebuffer(gl.FRAMEBUFFER,shadowFB);gl.viewport(0,0,SM,SM);gl.depthMask(
 gl.enable(gl.POLYGON_OFFSET_FILL);gl.polygonOffset(1.6,3.0);gl.useProgram(PS.p);gl.uniformMatrix4fv(PS.u.uLVP,false,LVP);
 const lim=SHR+24,near=[];for(const c of chunks.values()){if(!c.meshed)continue;const mx=c.cx*16+8-cx,mz=c.cz*16+8-cz;if(Math.abs(mx)>lim||Math.abs(mz)>lim)continue;near.push(c);for(let s=0;s<NSEC;s++)drawOpaque(c,s,0,0,0,0,0,0,ld[0],ld[1],ld[2],true);if(c.gTr&&c.gTr.n){gl.bindVertexArray(c.gTr.vao);gl.drawArrays(gl.TRIANGLES,0,c.gTr.n);}}
 for(const O of DYN)if(O.gO.n&&Math.abs(O.bb[0]-cx)<lim&&Math.abs(O.bb[2]-cz)<lim){gl.bindVertexArray(O.gO.vao);gl.drawArrays(gl.TRIANGLES,0,O.gO.n);}
-if(charMesh.n){gl.bindVertexArray(charMesh.vao);gl.drawArrays(gl.TRIANGLES,0,charMesh.n);}
+if(charMesh.n){gl.uniformMatrix4fv(PS.u.uLVP,false,M4.at(RLVP,LVP,charMesh.org));gl.bindVertexArray(charMesh.vao);gl.drawArrays(gl.TRIANGLES,0,charMesh.n);gl.uniformMatrix4fv(PS.u.uLVP,false,LVP);}
 if(structMesh.n){gl.bindVertexArray(structMesh.vao);gl.drawArrays(gl.TRIANGLES,0,structMesh.n);}
 if(enemyMesh.n){gl.bindVertexArray(enemyMesh.vao);gl.drawArrays(gl.TRIANGLES,0,enemyMesh.n);}
 gl.useProgram(PSF.p);gl.uniformMatrix4fv(PSF.u.uLVP,false,LVP);gl.uniform1f(PSF.u.uTime,time);for(const c of near)if(c.gF&&c.gF.n){gl.bindVertexArray(c.gF.vao);gl.drawArrays(gl.TRIANGLES,0,c.gF.n);}
@@ -9682,7 +9695,7 @@ if(structMesh.n||enemyMesh.n){
   gl.enable(gl.CULL_FACE);
 }
 // 3rd-person PBR explorer character & transforming multi-tool (opaque when camera is clear; deferred to smooth depth-prepass blend when camera pulls close)
-if(charMesh.n&&CHAR.alpha>=0.99){gl.disable(gl.CULL_FACE);setCharU(VP,shadowOn,fogNear,fogFar,time,1.0);gl.bindVertexArray(charMesh.vao);gl.drawArrays(gl.TRIANGLES,0,charMesh.n);gl.enable(gl.CULL_FACE);}
+if(charMesh.n&&CHAR.alpha>=0.99){gl.disable(gl.CULL_FACE);setCharU(VP,shadowOn,fogNear,fogFar,time,1.0,charMesh.org);gl.bindVertexArray(charMesh.vao);gl.drawArrays(gl.TRIANGLES,0,charMesh.n);gl.enable(gl.CULL_FACE);}
 gl.useProgram(PTS.p);setTerrainU(PTS.u,VP,false,shadowOn,fogNear,fogFar,time);
 if(!impForce&&!tlodForce){let trSet=false;if(PTS.u.uTreeMask)gl.uniform1i(PTS.u.uTreeMask,1);for(const c of visC){if(!c.gTr||!c.gTr.n||!c.folBuilt||c.allOccl)continue;const dc=cd(c);if(dc+14>=trOut[0]&&dc-14<=trOut[1]){if(!trSet){setFadeU(PTS.u,{i:OFFI,o:trOut,m:0});trSet=true;}gl.bindVertexArray(c.gTr.vao);gl.drawArrays(gl.TRIANGLES,0,c.gTr.n);}}if(PTS.u.uTreeMask)gl.uniform1i(PTS.u.uTreeMask,0);}
 setFadeU(PTS.u,F0);
@@ -9780,7 +9793,7 @@ if(splMesh.n){
 // ---- smooth close-camera character transparency (depth pre-pass + EQUAL alpha blend prevents internal X-ray overlap)
 if(charMesh.n&&CHAR.alpha<0.99){
   gl.enable(gl.DEPTH_TEST);gl.disable(gl.CULL_FACE);
-  setCharU(VP,shadowOn,fogNear,fogFar,time,CHAR.alpha);
+  setCharU(VP,shadowOn,fogNear,fogFar,time,CHAR.alpha,charMesh.org);
   gl.bindVertexArray(charMesh.vao);
   gl.disable(gl.BLEND);gl.colorMask(false,false,false,false);gl.depthMask(true);gl.depthFunc(gl.LEQUAL);
   gl.drawArrays(gl.TRIANGLES,0,charMesh.n);
@@ -9792,7 +9805,7 @@ if(charMesh.n&&CHAR.alpha<0.99){
 // ---- translucent energy FX: multi-tool beams, grapple tether, thruster plumes, 3D pulse scan dome & pings
 if(fxMesh.n){gl.useProgram(PFX.p);gl.uniformMatrix4fv(PFX.u.uVP,false,VP);gl.enable(gl.DEPTH_TEST);gl.depthMask(false);gl.disable(gl.CULL_FACE);gl.enable(gl.BLEND);gl.blendFunc(gl.SRC_ALPHA,gl.ONE);gl.bindVertexArray(fxMesh.vao);gl.drawArrays(gl.TRIANGLES,0,fxMesh.n);gl.depthMask(true);}
 // ---- 1st-person held transforming gun viewmodel (compressed depth range prevents terrain clipping)
-if(!S.cam3p&&playing&&fpGunMesh.n){gl.disable(gl.BLEND);gl.enable(gl.DEPTH_TEST);gl.depthMask(true);gl.disable(gl.CULL_FACE);gl.depthRange(0,0.08);setCharU(VP,shadowOn,fogNear,fogFar,time,1.0);gl.bindVertexArray(fpGunMesh.vao);gl.drawArrays(gl.TRIANGLES,0,fpGunMesh.n);gl.depthRange(0,1);gl.enable(gl.BLEND);gl.depthMask(false);}
+if(!S.cam3p&&playing&&fpGunMesh.n){gl.disable(gl.BLEND);gl.enable(gl.DEPTH_TEST);gl.depthMask(true);gl.disable(gl.CULL_FACE);gl.depthRange(0,0.08);setCharU(VP,shadowOn,fogNear,fogFar,time,1.0,fpGunMesh.org);gl.bindVertexArray(fpGunMesh.vao);gl.drawArrays(gl.TRIANGLES,0,fpGunMesh.n);gl.depthRange(0,1);gl.enable(gl.BLEND);gl.depthMask(false);}
 // ---- brush preview: show terrain reticle for terrain-altering, harvest, and scanner guns (full radius R for harvest & scan)
 gl.blendFuncSeparate(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA,gl.ZERO,gl.ONE);
 const isScanRet=GUN.lastAction==='scan';
