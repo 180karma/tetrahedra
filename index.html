@@ -1230,19 +1230,54 @@ for(let k=0;k<3;k++){const e=S_.E[k],v=(dx*e[0]+dy*e[1]+dz*e[2])/(S_.ax[k]+0.25)
 // culled with the chunk it lies in. The lattice is finer for small rocks and coarser for the giants.
 let RKG=new Float32Array(1<<16);
 // a rock's field: positive inside, its skin at zero (an ellipsoid in its frame, roughened by two octaves of 3-D noise,
-// and on big rocks faint bedding planes across the up axis); collision uses it too, so you stand on what you see
-function rockF(S_,seed,px,py,pz){const c=S_.c,E=S_.E,A=S_.ax,ra=S_.ra||(S_.ra=Math.max(A[0],A[1],A[2])),f1=1.15/ra,f2=2.9/ra,sd=seed*97,dx=px-c[0],dy=py-c[1],dz=pz-c[2];let q=0;
+// and on big rocks faint bedding planes across the up axis); collision collapses inward as it is dug and turns off at 65% dug
+function rockFRaw(S_,seed,px,py,pz){const c=S_.c,E=S_.E,A=S_.ax,ra=S_.ra||(S_.ra=Math.max(A[0],A[1],A[2])),f1=1.15/ra,f2=2.9/ra,sd=seed*97,dx=px-c[0],dy=py-c[1],dz=pz-c[2];let q=0;
 for(let a=0;a<3;a++){const e=E[a],v=(dx*e[0]+dy*e[1]+dz*e[2])/A[a];q+=v*v;}
-let f=q>2.1?1.4-Math.sqrt(q)   // well outside: the noise can't reach, so skip it
-:1-Math.sqrt(q)+noise3(px*f1+sd,py*f1*1.3,pz*f1-sd)*0.26+noise3(px*f2-sd,py*f2,pz*f2+sd)*0.1+(S_.big?Math.sin((dx*E[2][0]+dy*E[2][1]+dz*E[2][2])*4.2/A[2]+sd)*0.035:0);
+return q>2.1?1.4-Math.sqrt(q)
+:1-Math.sqrt(q)+noise3(px*f1+sd,py*f1*1.3,pz*f1-sd)*0.26+noise3(px*f2-sd,py*f2,pz*f2+sd)*0.1+(S_.big?Math.sin((dx*E[2][0]+dy*E[2][1]+dz*E[2][2])*4.2/A[2]+sd)*0.035:0);}
+function rockF(S_,seed,px,py,pz){const ra=S_.ra||(S_.ra=Math.max(S_.ax[0],S_.ax[1],S_.ax[2]));
+let f=rockFRaw(S_,seed,px,py,pz);
 // dug hollows: the field is the lesser of the rock and each cut sphere's outside (only worked out where it can win)
 const K=S_.cuts;if(K)for(let i=0;i<K.length;i+=4){const ex=px-K[i],ey=py-K[i+1],ez=pz-K[i+2],lim=K[i+3]+f*ra;if(lim<=0)continue;const d2=ex*ex+ey*ey+ez*ez;if(d2<lim*lim)f=(Math.sqrt(d2)-K[i+3])/ra;}
 return f;}
+// Cached dug fraction & tight collapsed collision bounds: collapses as rock is dug, turns collision off at >= 65% dug
+function rockColInfo(r){const S_=r.shape,K=S_.cuts,nC=K?K.length:0,drop=(RDROP.get(r.id)||0).toFixed(2),key=nC+'|'+drop;
+if(S_.colInfo&&S_.colInfo.key===key)return S_.colInfo;
+const c=S_.c,E=S_.E,A=S_.ax,ra=S_.ra||(S_.ra=Math.max(A[0],A[1],A[2]));
+if(!nC)return S_.colInfo={key,dugFrac:0,colOff:false,shrink:0,minX:c[0]-ra*1.4,minY:c[1]-ra*1.4,minZ:c[2]-ra*1.4,maxX:c[0]+ra*1.4,maxY:c[1]+ra*1.4,maxZ:c[2]+ra*1.4,cx:c[0],cy:c[1],cz:c[2]};
+const G=9;let tot=0,rem=0,minX=1e9,minY=1e9,minZ=1e9,maxX=-1e9,maxY=-1e9,maxZ=-1e9,sx=0,sy=0,sz=0;
+for(let iz=0;iz<G;iz++){const w=-1.22+2.44*iz/(G-1);
+for(let iy=0;iy<G;iy++){const v=-1.22+2.44*iy/(G-1);
+for(let ix=0;ix<G;ix++){const u=-1.22+2.44*ix/(G-1);
+const px=c[0]+E[0][0]*A[0]*u+E[1][0]*A[1]*v+E[2][0]*A[2]*w;
+const py=c[1]+E[0][1]*A[0]*u+E[1][1]*A[1]*v+E[2][1]*A[2]*w;
+const pz=c[2]+E[0][2]*A[0]*u+E[1][2]*A[1]*v+E[2][2]*A[2]*w;
+const raw=rockFRaw(S_,r.seed,px,py,pz);if(raw<=0)continue;
+tot++;
+let f=raw;for(let i=0;i<nC;i+=4){const ex=px-K[i],ey=py-K[i+1],ez=pz-K[i+2],lim=K[i+3]+f*ra;if(lim<=0)continue;const d2=ex*ex+ey*ey+ez*ez;if(d2<lim*lim)f=(Math.sqrt(d2)-K[i+3])/ra;}
+if(f>0){rem++;sx+=px;sy+=py;sz+=pz;if(px<minX)minX=px;if(py<minY)minY=py;if(pz<minZ)minZ=pz;if(px>maxX)maxX=px;if(py>maxY)maxY=py;if(pz>maxZ)maxZ=pz;}}}}
+const dugFrac=tot>0?clamp(1-rem/tot,0,1):1;
+const colOff=dugFrac>=0.65||rem===0;
+const shrink=colOff?1:clamp(dugFrac/0.65,0,1);
+const pad=ra*0.28*(1-shrink*0.55);
+return S_.colInfo=colOff?{key,dugFrac,colOff:true,shrink:1,minX:c[0],minY:c[1],minZ:c[2],maxX:c[0],maxY:c[1],maxZ:c[2],cx:c[0],cy:c[1],cz:c[2]}
+:{key,dugFrac,colOff:false,shrink,minX:minX-pad,minY:minY-pad,minZ:minZ-pad,maxX:maxX+pad,maxY:maxY+pad,maxZ:maxZ+pad,cx:sx/rem,cy:sy/rem,cz:sz/rem};}
+// Collapsing collision field: shrinks inward toward remaining core + widens cut-sphere clearance so dug hollows never trap the player
+function rockColF(r,px,py,pz){const info=rockColInfo(r);if(info.colOff)return -2;
+const S_=r.shape,K=S_.cuts;if(!K||!K.length)return rockF(S_,r.seed,px,py,pz);
+if(px<info.minX-0.6||px>info.maxX+0.6||py<info.minY-0.6||py>info.maxY+0.6||pz<info.minZ-0.6||pz>info.maxZ+0.6)return -2;
+const ra=S_.ra||(S_.ra=Math.max(...S_.ax)),sh=info.shrink;
+const invS=1/(1-sh*0.34);
+const sx=info.cx+(px-info.cx)*invS,sy=info.cy+(py-info.cy)*invS,sz=info.cz+(pz-info.cz)*invS;
+let f=rockFRaw(S_,r.seed,sx,sy,sz)-(sh*0.14+sh*sh*0.24);
+const cutPad=(0.12+sh*0.24)*Math.min(1,ra/1.2);
+for(let i=0;i<K.length;i+=4){const ex=px-K[i],ey=py-K[i+1],ez=pz-K[i+2],cr=K[i+3]+cutPad,lim=cr+f*ra;if(lim<=0)continue;const d2=ex*ex+ey*ey+ez*ez;if(d2<lim*lim)f=(Math.sqrt(d2)-cr)/ra;}
+return f;}
 const rockCS=(r,ra)=>ra<3.5?clamp(ra/3.9,0.15,0.9):clamp(ra/8.5,0.9,3.2);
-function rockMesh(r,cs,ox,oz,w,emit){const S_=r.shape,c=S_.c,A=S_.ax,ra=S_.ra||(S_.ra=Math.max(A[0],A[1],A[2])),ext=ra*1.3,n=Math.ceil(2*ext/cs),X0=c[0]-ext,Y0=c[1]-ext,Z0=c[2]-ext;
+function rockMesh(r,cs,ox,oz,w,emit,fieldFn){const S_=r.shape,c=S_.c,A=S_.ax,ra=S_.ra||(S_.ra=Math.max(A[0],A[1],A[2])),ext=ra*1.3,n=Math.ceil(2*ext/cs),X0=c[0]-ext,Y0=c[1]-ext,Z0=c[2]-ext;
 const i0=Math.max(0,Math.ceil((ox-X0)/cs-1e-9)),i1=Math.min(n-1,Math.ceil((ox+w-X0)/cs-1e-9)-1),j0=Math.max(0,Math.ceil((oz-Z0)/cs-1e-9)),j1=Math.min(n-1,Math.ceil((oz+w-Z0)/cs-1e-9)-1);if(i1<i0||j1<j0)return -1e9;
 const NI=i1-i0+2,NJ=j1-j0+2,NK=n+1,P2=NI*NJ;if(NI*NJ*NK>RKG.length)RKG=new Float32Array(NI*NJ*NK*1.5|0);
-for(let k=0;k<NK;k++)for(let j=0;j<NJ;j++)for(let i=0;i<NI;i++)RKG[k*P2+j*NI+i]=rockF(S_,r.seed,X0+(i0+i)*cs,Y0+k*cs,Z0+(j0+j)*cs);
+for(let k=0;k<NK;k++)for(let j=0;j<NJ;j++)for(let i=0;i<NI;i++){const px=X0+(i0+i)*cs,py=Y0+k*cs,pz=Z0+(j0+j)*cs;RKG[k*P2+j*NI+i]=fieldFn?fieldFn(r,px,py,pz):rockF(S_,r.seed,px,py,pz);}
 const EXr=new Float32Array(12),EYr=new Float32Array(12),EZr=new Float32Array(12),OFF=[0,1,P2,P2+1,NI,NI+1,P2+NI,P2+NI+1];let top=-1e9;
 for(let k=0;k<n;k++)for(let j=0;j<NJ-1;j++)for(let i=0;i<NI-1;i++){const b=k*P2+j*NI+i;let m=0;for(let q=0;q<8;q++)if(RKG[b+OFF[q]]>0)m|=1<<q;if(m===0||m===255)continue;const T=MC_TRI[m];
 for(let e=0;e<12;e++){const a=MCA[e],q=MCB[e],da=RKG[b+OFF[a]],dw=RKG[b+OFF[q]];if((da>0)===(dw>0))continue;const t=da/(da-dw);
@@ -1264,9 +1299,10 @@ return [S_.top&&ny>0.62&&(S_.top===M_SNOW||noise3(mx*0.9,my*0.9,mz*0.9)>-0.15)?S
 function emitRockPart(r,putO,ox,oz){const S_=r.shape,ra=S_.ra||(S_.ra=Math.max(...S_.ax)),cs=rockCS(r,ra),c=S_.c;
 const top=rockMesh(r,cs,ox,oz,16,(ax,ay,az,bx,by,bz,qx,qy,qz,nx,ny,nz,mx,my,mz)=>{const lx=mx-ox,lz=mz-oz;if(lx>0&&lx<16&&lz>0&&lz<16&&padSample(lx+nx*0.3,my+ny*0.3,lz+nz*0.3)>0)return false;
 const [mat,ao,jv]=rockFace(r,nx,ny,mx,my,mz);putO(ax,ay,az,bx,by,bz,qx,qy,qz,mx-nx,my-ny,mz-nz,jv,0,0,ao,0,mat);return true;});return top>-1e8?[cs,top]:null;}
-// which rock round it (if any) a point is inside: rocks of every size are solid to the aim, so the dig tool bites into them
-function rockSolid(x,y,z,skip){const c=getChunk(Math.floor(x)>>4,Math.floor(z)>>4);if(!c||!c.rk)return null;for(const r of c.rk){if(r.id===skip||(RFALL.size&&RFALL.has(r.id)))continue;const S_=r.shape,ra=S_.ra||Math.max(...S_.ax);
-if(Math.abs(x-S_.c[0])>ra*1.4||Math.abs(y-S_.c[1])>ra*1.4||Math.abs(z-S_.c[2])>ra*1.4)continue;if(rockF(S_,r.seed,x,y,z)>0)return r;}return null;}
+// which rock round it (if any) a point is inside: visual aim uses rockF; collision/climb/camera pass forCol=true to use collapsed collision box (off at >= 65% dug)
+function rockSolid(x,y,z,skip,forCol=false){const c=getChunk(Math.floor(x)>>4,Math.floor(z)>>4);if(!c||!c.rk)return null;for(const r of c.rk){if(r.id===skip||(RFALL.size&&RFALL.has(r.id)))continue;const S_=r.shape,ra=S_.ra||Math.max(...S_.ax);
+if(forCol){const info=rockColInfo(r);if(info.colOff||x<info.minX||x>info.maxX||y<info.minY||y>info.maxY||z<info.minZ||z>info.maxZ)continue;if(rockColF(r,x,y,z)>0)return r;}
+else{if(Math.abs(x-S_.c[0])>ra*1.4||Math.abs(y-S_.c[1])>ra*1.4||Math.abs(z-S_.c[2])>ra*1.4)continue;if(rockF(S_,r.seed,x,y,z)>0)return r;}}return null;}
 // a rock's outward normal at a point (against its field's slope)
 function rockNormal(r,x,y,z){const S_=r.shape,e=0.06,F=(a,b,c)=>rockF(S_,r.seed,a,b,c),gx=F(x-e,y,z)-F(x+e,y,z),gy=F(x,y-e,z)-F(x,y+e,z),gz=F(x,y,z-e)-F(x,y,z+e),l=Math.hypot(gx,gy,gz)||1;return [gx/l,gy/l,gz/l];}
 // ---------- shrubs: a sparse jittered grid, thickest where the noise gathers them into thickets, never in trees or rocks ----------
@@ -4378,7 +4414,7 @@ else{P.x+=nx*dep;P.y+=ny*dep;P.z+=nz*dep;const vn=P.vx*nx+P.vy*ny+P.vz*nz;if(vn<
 if(ny>0.22&&ny<=WALK_NY){steepSlope=true;steepN[0]=nx;steepN[1]=ny;steepN[2]=nz;}
 if(ny>=-0.18&&ny<=0.62&&(s>=1||ny<=0.52)){cliffHit=true;cliffN[0]=nx;cliffN[1]=ny;cliffN[2]=nz;}
 if(ny>-0.3){if(s===2)wallHigh=true;else wallLow=true;}}}
-if(S.rockHit){const c=getChunk(Math.floor(P.x)>>4,Math.floor(P.z)>>4);if(c&&c.rk)for(const p of c.rk){if(RFALL.size&&RFALL.has(p.id))continue;const S_=p.shape,ra=S_.ra||(S_.ra=Math.max(...S_.ax));if(Math.abs(S_.c[0]-P.x)>ra*1.4+1.5||Math.abs(S_.c[2]-P.z)>ra*1.4+1.5||P.y>S_.c[1]+ra*1.4+1||P.y+2<S_.c[1]-ra*1.4)continue;const F=(x,y,z)=>rockF(S_,p.seed,x,y,z);
+if(S.rockHit){const c=getChunk(Math.floor(P.x)>>4,Math.floor(P.z)>>4);if(c&&c.rk)for(const p of c.rk){if(RFALL.size&&RFALL.has(p.id))continue;const info=rockColInfo(p);if(info.colOff)continue;if(P.x<info.minX-0.9||P.x>info.maxX+0.9||P.z<info.minZ-0.9||P.z>info.maxZ+0.9||P.y>info.maxY+0.9||P.y+2<info.minY-0.9)continue;const F=(x,y,z)=>rockColF(p,x,y,z);
 for(let s=0;s<3;s++){const px=P.x,py=P.y+SPH[s],pz=P.z,f=F(px,py,pz);if(f<-0.9)continue;const e=0.07,gx=(F(px+e,py,pz)-F(px-e,py,pz))/(2*e),gy=(F(px,py+e,pz)-F(px,py-e,pz))/(2*e),gz=(F(px,py,pz+e)-F(px,py,pz-e))/(2*e),gl2=Math.hypot(gx,gy,gz);if(gl2<1e-5)continue;
 const sd=-f/gl2;if(sd>=PR)continue;const nx=-gx/gl2,ny=-gy/gl2,nz=-gz/gl2,dep=Math.min(0.7,PR-sd),hl=Math.hypot(nx,nz);any=true;
 if(ny>WALK_NY){P.y+=Math.min(dep/ny,0.7);if(P.vy<0)P.vy=0;P.ground=true;groundN[0]=nx;groundN[1]=ny;groundN[2]=nz;}
@@ -4416,6 +4452,18 @@ const CLIMB={
   mantleFrom:[0,0,0],mantleTo:[0,0,0],lastInX:0,lastInZ:-1,
   stepAcc:0,hintShown:false,entryReason:''
 };
+const FALL={airTime:0,steepSlideT:0,uncontrolled:false,reason:''};
+const RAGDOLL={
+  active:false,phase:'tumble',t:0,restT:0,getupProg:0,
+  pitch:0,roll:0,yawSpin:0,vPitch:0,vRoll:0,vYaw:0,
+  faceUp:false,impactE:0,prevVx:0,prevVy:0,prevVz:0,
+  gNx:0,gNy:1,gNz:0,
+  lArmX:1.2,lArmZ:-0.7,lElb:0.5,vlArmX:0,vlArmZ:0,vlElb:0,
+  rArmX:1.2,rArmZ:0.7,rElb:0.5,vrArmX:0,vrArmZ:0,vrElb:0,
+  lHip:0.4,lKnee:0.6,lHipZ:-0.15,vlHip:0,vlKnee:0,
+  rHip:0.3,rKnee:0.5,rHipZ:0.15,vrHip:0,vrKnee:0,
+  headP:0,headY:0,vHeadP:0,vHeadY:0
+};
 const SCAN={active:false,ox:0,oy:0,oz:0,r:0,maxR:52,age:0,dur:2.1,cd:0,pings:[],lastSummary:''};
 const DEEP_STRUCT_NAMES=['Spire Garden','Sea Arch','Drowned Temple','Hydrothermal Vents','Basalt Columns','Sea Stacks','Boulder Cluster','Rock Ribs','Rock Bridge','Thermal Vent Field'];
 let scanHudT=0;
@@ -4429,7 +4477,7 @@ function updateJetUI(){
 }
 // Probe solid terrain or rock along ray (ox,oy,oz) + t*(dx,dy,dz) for cliff climbing & ledge mantling
 function probeCliffSurface(ox,oy,oz,dx,dy,dz,maxD=1.15){
-  const SOL=(x,y,z)=>densAt(x,y,z)>0||!!rockSolid(x,y,z);
+  const SOL=(x,y,z)=>densAt(x,y,z)>0||!!rockSolid(x,y,z,null,true);
   let hitT=-1;
   for(let t=0.06;t<=maxD;t+=0.08){
     if(SOL(ox+dx*t,oy+dy*t,oz+dz*t)){
@@ -4462,7 +4510,7 @@ function surfaceNormalAt(x,y,z){
 }
 // Robust rim/lip scanner for smooth cliff-top mantling across steep, curved, jagged, or 1-voxel-stepped edges
 function findMantleSpot(inX,inZ,refX,refY,refZ){
-  const SOL=(x,y,z)=>densAt(x,y,z)>0||!!rockSolid(x,y,z);
+  const SOL=(x,y,z)=>densAt(x,y,z)>0||!!rockSolid(x,y,z,null,true);
   const rx=-inZ,rz=inX;
   const fwds=[0.68,0.98,1.30,0.48,1.58];
   const lats=[0,0.26,-0.26];
@@ -4728,6 +4776,176 @@ function stepClimb(dt,kf,ks,sprint,jumpPressed,dropPressed){
     }
   }
 }
+function probeGroundDist(x,y,z,maxD=16){
+  const SOL=(a,b,c)=>densAt(a,b,c)>0||!!rockSolid(a,b,c,null,true);
+  for(let d=0.4;d<=maxD;d+=0.6)if(SOL(x,y-d,z))return d;
+  return maxD+1;
+}
+function resetFallState(){FALL.airTime=0;FALL.steepSlideT=0;FALL.uncontrolled=false;FALL.reason='';}
+function stopRagdoll(recover=true){
+  if(!RAGDOLL.active)return;
+  RAGDOLL.active=false;RAGDOLL.phase='tumble';RAGDOLL.t=0;RAGDOLL.restT=0;RAGDOLL.getupProg=0;
+  if(recover)CHAR.climbRecover=Math.max(CHAR.climbRecover,0.42);
+}
+function startRagdoll(impactVy){
+  if(P.fly||P.water||GRAPPLE.active)return;
+  const n=P.ground?P.groundN:P.steepSlope?P.steepN:[0,1,0];
+  const E=clamp((-impactVy)/15,0.45,1.65);
+  const fx=-Math.sin(CHAR.bodyYaw),fz=-Math.cos(CHAR.bodyYaw),rx=Math.cos(CHAR.bodyYaw),rz=-Math.sin(CHAR.bodyYaw);
+  const fwdV=P.vx*fx+P.vz*fz,sideV=P.vx*rx+P.vz*rz;
+  const faceUp=fwdV<-1.4;
+  const slopeFwd=clamp(-(n[0]*fx+n[2]*fz),-0.85,0.85);
+  const basePitch=(faceUp?1.46:-1.46)-Math.asin(slopeFwd)*(faceUp?-1:1);
+  RAGDOLL.active=true;RAGDOLL.phase='tumble';RAGDOLL.t=0;RAGDOLL.restT=0;RAGDOLL.getupProg=0;
+  RAGDOLL.faceUp=faceUp;RAGDOLL.impactE=E;
+  RAGDOLL.gNx=n[0];RAGDOLL.gNy=n[1];RAGDOLL.gNz=n[2];
+  // Body-first ground slam: torso immediately strikes prone/supine aligned with the slope
+  RAGDOLL.pitch=basePitch;
+  RAGDOLL.roll=clamp(sideV*0.09,-0.6,0.6);
+  RAGDOLL.yawSpin=0;
+  RAGDOLL.vPitch=(faceUp?-1:1)*E*2.4+fwdV*0.18;
+  RAGDOLL.vRoll=sideV*0.85+(Math.abs(sideV)<0.5?(Math.sin(P.x+P.z)>=0?1:-1)*E*2.1:0);
+  RAGDOLL.vYaw=clamp(sideV*0.35,-2.5,2.5);
+  // Inertial limb splat from body-first impact
+  RAGDOLL.lArmX=1.35;RAGDOLL.lArmZ=-0.95;RAGDOLL.lElb=0.55;
+  RAGDOLL.vlArmX=E*3.2;RAGDOLL.vlArmZ=-E*2.6;RAGDOLL.vlElb=E*1.8;
+  RAGDOLL.rArmX=1.45;RAGDOLL.rArmZ=0.92;RAGDOLL.rElb=0.62;
+  RAGDOLL.vrArmX=E*2.8;RAGDOLL.vrArmZ=E*2.5;RAGDOLL.vrElb=E*2.1;
+  RAGDOLL.lHip=0.42;RAGDOLL.lKnee=0.72;RAGDOLL.lHipZ=-0.22;RAGDOLL.vlHip=-E*2.4;RAGDOLL.vlKnee=E*2.8;
+  RAGDOLL.rHip=0.25;RAGDOLL.rKnee=0.58;RAGDOLL.rHipZ=0.20;RAGDOLL.vrHip=-E*2.0;RAGDOLL.vrKnee=E*2.4;
+  RAGDOLL.headP=faceUp?-0.35:0.35;RAGDOLL.headY=clamp(sideV*0.12,-0.45,0.45);
+  RAGDOLL.vHeadP=(faceUp?-1:1)*E*2.5;RAGDOLL.vHeadY=sideV*0.3;
+  // Physical impact bounce + downhill transfer
+  if(impactVy<-6.0)P.vy=clamp(-impactVy*0.22,0.9,4.4);
+  if(n[1]<WALK_NY){const sl=14*(1-n[1]*n[1]);P.vx+=n[0]*sl;P.vz+=n[2]*sl;}
+  RAGDOLL.prevVx=P.vx;RAGDOLL.prevVy=P.vy;RAGDOLL.prevVz=P.vz;
+  resetFallState();
+  GUN.useT=0;hold.l=hold.r=false;JET.active=false;JET.seaGlide=false;CLIMB.jumpArmed=false;
+  const mBelow=matNear(P.x,P.y-0.3,P.z);
+  sfx('step',mBelow);
+  burst(P.x,P.y+0.25,P.z,[178,168,152],Math.min(18,Math.round(8+E*6)),false);
+}
+function stepRagdoll(dt,jumpHeld,wx,wz){
+  RAGDOLL.t+=dt;
+  if(P.fly||P.water||GRAPPLE.active){stopRagdoll(false);return;}
+  if(RAGDOLL.t>0.55&&jumpHeld&&!JET.cooldown&&JET.energy>12){
+    stopRagdoll(true);
+    P.vy=Math.max(P.vy,5.8);P.ground=false;JET.airTime=0.22;
+    return;
+  }
+  const fx=-Math.sin(CHAR.bodyYaw),fz=-Math.cos(CHAR.bodyYaw),rx=Math.cos(CHAR.bodyYaw),rz=-Math.sin(CHAR.bodyYaw);
+  if(RAGDOLL.phase==='getup'){
+    RAGDOLL.getupProg=Math.min(1,RAGDOLL.getupProg+dt/0.68);
+    P.vx*=Math.exp(-dt*10);P.vz*=Math.exp(-dt*10);P.vy-=27*dt;if(P.vy<-20)P.vy=-20;
+    P.x+=P.vx*dt;P.y+=P.vy*dt;P.z+=P.vz*dt;collide();
+    if(RAGDOLL.getupProg>=1){stopRagdoll(true);return;}
+    return;
+  }
+  // Active smart ragdoll physics ('tumble' & 'settle')
+  const preVy=P.vy;
+  P.vy-=27*dt;if(P.vy<-50)P.vy=-50;
+  const onSlope=P.steepSlope||(P.ground&&P.groundN[1]<WALK_NY+0.05);
+  const nSrc=P.ground?P.groundN:P.steepSlope?P.steepN:null;
+  if(nSrc){
+    const nk=1-Math.exp(-dt*12);
+    RAGDOLL.gNx+=(nSrc[0]-RAGDOLL.gNx)*nk;RAGDOLL.gNy+=(nSrc[1]-RAGDOLL.gNy)*nk;RAGDOLL.gNz+=(nSrc[2]-RAGDOLL.gNz)*nk;
+    const nl=Math.hypot(RAGDOLL.gNx,RAGDOLL.gNy,RAGDOLL.gNz)||1;
+    RAGDOLL.gNx/=nl;RAGDOLL.gNy/=nl;RAGDOLL.gNz/=nl;
+  }
+  if(onSlope&&RAGDOLL.gNy<WALK_NY+0.04){
+    const slideG=23*(1-RAGDOLL.gNy*RAGDOLL.gNy);
+    P.vx+=RAGDOLL.gNx*RAGDOLL.gNy*slideG*dt;
+    P.vz+=RAGDOLL.gNz*RAGDOLL.gNy*slideG*dt;
+    P.vx*=Math.exp(-dt*0.85);P.vz*=Math.exp(-dt*0.85);
+  }else if(P.ground){
+    P.vx*=Math.exp(-dt*4.2);P.vz*=Math.exp(-dt*4.2);
+  }else{
+    P.vx*=Math.exp(-dt*0.35);P.vz*=Math.exp(-dt*0.35);
+  }
+  const dist=Math.hypot(P.vx,P.vy,P.vz)*dt,nSub=Math.min(12,Math.max(1,Math.ceil(dist/0.16))),h=dt/nSub;
+  let g=false,anySteep=false;
+  for(let i=0;i<nSub;i++){
+    P.x+=P.vx*h;P.y+=P.vy*h;P.z+=P.vz*h;collide();
+    if(P.ground)g=true;
+    if(steepSlope)anySteep=true;
+  }
+  P.ground=g;P.steepSlope=anySteep&&!g;
+  // Secondary impact bounce when slamming into ground/slope during tumble
+  if((P.ground||P.steepSlope)&&preVy<-5.2){
+    const bVy=clamp(-preVy*0.24,0.8,3.6);
+    P.vy=bVy;
+    RAGDOLL.vPitch+=(RAGDOLL.faceUp?-1:1)*bVy*0.65;
+    RAGDOLL.vRoll+=(P.vx*rx+P.vz*rz)*0.35;
+    burst(P.x,P.y+0.18,P.z,[172,162,146],6,false);
+    sfx('step',matNear(P.x,P.y-0.3,P.z));
+  }
+  const spdH=Math.hypot(P.vx,P.vz),spd=Math.hypot(P.vx,P.vy,P.vz);
+  if((P.ground||P.steepSlope)&&spdH>2.4&&Math.random()<dt*16)burst(P.x,P.y+0.14,P.z,[168,158,142],1,false);
+  // Couple body tumble angular velocity to slope rolling + smart terrain-conforming settle
+  const fwdV=P.vx*fx+P.vz*fz,sideV=P.vx*rx+P.vz*rz;
+  const slopeFwd=clamp(-(RAGDOLL.gNx*fx+RAGDOLL.gNz*fz),-0.85,0.85);
+  const slopeSide=clamp(RAGDOLL.gNx*rx+RAGDOLL.gNz*rz,-0.85,0.85);
+  const tgtPitch=(RAGDOLL.faceUp?1.48:-1.48)-Math.asin(slopeFwd)*(RAGDOLL.faceUp?-1:1);
+  const tgtRoll=Math.asin(slopeSide)*(RAGDOLL.faceUp?-0.6:0.6);
+  if((P.ground||P.steepSlope)&&spdH>2.0){
+    // Active rolling down hill or skidding fast
+    RAGDOLL.vRoll+=(sideV*1.6+slopeSide*4.5-RAGDOLL.vRoll)*(1-Math.exp(-dt*6));
+    RAGDOLL.vPitch+=((tgtPitch-RAGDOLL.pitch)*14-RAGDOLL.vPitch*4.5)*dt;
+    RAGDOLL.vYaw+=(sideV*0.25-RAGDOLL.vYaw)*(1-Math.exp(-dt*4));
+  }else{
+    // Smart ground-conforming settle: body lies cleanly flat on surface (never standing on head!)
+    const rollErr=wrapAng(tgtRoll-RAGDOLL.roll);
+    RAGDOLL.vPitch+=((tgtPitch-RAGDOLL.pitch)*28-RAGDOLL.vPitch*9.5)*dt;
+    RAGDOLL.vRoll+=(rollErr*26-RAGDOLL.vRoll*9.0)*dt;
+    RAGDOLL.vYaw*=Math.exp(-dt*8);
+  }
+  RAGDOLL.pitch+=RAGDOLL.vPitch*dt;
+  RAGDOLL.roll=wrapAng(RAGDOLL.roll+RAGDOLL.vRoll*dt);
+  RAGDOLL.yawSpin=wrapAng(RAGDOLL.yawSpin+RAGDOLL.vYaw*dt);
+  // Keep faceUp flag in sync if barrel roll flipped body over
+  if(Math.abs(RAGDOLL.roll)>Math.PI*0.65){
+    RAGDOLL.faceUp=!RAGDOLL.faceUp;
+    RAGDOLL.roll=wrapAng(RAGDOLL.roll+Math.PI);
+  }
+  // Articulated limb spring-damper solver with inertial whip + anatomical joint limits + ground splay
+  const idt=1/Math.max(dt,0.005);
+  const ax=clamp((P.vx-RAGDOLL.prevVx)*idt,-35,35),ay=clamp((P.vy-RAGDOLL.prevVy)*idt,-35,35),az=clamp((P.vz-RAGDOLL.prevVz)*idt,-35,35);
+  RAGDOLL.prevVx=P.vx;RAGDOLL.prevVy=P.vy;RAGDOLL.prevVz=P.vz;
+  const aFwd=ax*fx+az*fz,aSide=ax*rx+az*rz;
+  const limStep=(val,vel,tgt,kS,kD,imp,mn,mx)=>{
+    vel+=((tgt-val)*kS-vel*kD+imp)*dt;
+    val+=vel*dt;
+    if(val<mn){val=mn;if(vel<0)vel=-vel*0.25;}
+    else if(val>mx){val=mx;if(vel>0)vel=-vel*0.25;}
+    return [val,vel];
+  };
+  const restSplay=P.ground?1:0;
+  [RAGDOLL.lArmX,RAGDOLL.vlArmX]=limStep(RAGDOLL.lArmX,RAGDOLL.vlArmX,restSplay?0.62:1.55,14,5.2,-aFwd*0.32+ay*0.24-RAGDOLL.vPitch*1.2,-0.85,2.65);
+  [RAGDOLL.lArmZ,RAGDOLL.vlArmZ]=limStep(RAGDOLL.lArmZ,RAGDOLL.vlArmZ,restSplay?-0.88:-0.72,13,5.0,-aSide*0.28-RAGDOLL.vRoll*0.9,-1.45,-0.12);
+  [RAGDOLL.lElb,RAGDOLL.vlElb]=limStep(RAGDOLL.lElb,RAGDOLL.vlElb,restSplay?0.58:0.45,16,5.8,Math.abs(ay)*0.18,0.10,2.15);
+  [RAGDOLL.rArmX,RAGDOLL.vrArmX]=limStep(RAGDOLL.rArmX,RAGDOLL.vrArmX,restSplay?0.92:1.45,14,5.2,-aFwd*0.30+ay*0.22-RAGDOLL.vPitch*1.1,-0.85,2.65);
+  [RAGDOLL.rArmZ,RAGDOLL.vrArmZ]=limStep(RAGDOLL.rArmZ,RAGDOLL.vrArmZ,restSplay?0.84:0.70,13,5.0,-aSide*0.28+RAGDOLL.vRoll*0.9,0.12,1.45);
+  [RAGDOLL.rElb,RAGDOLL.vrElb]=limStep(RAGDOLL.rElb,RAGDOLL.vrElb,restSplay?0.74:0.50,16,5.8,Math.abs(ay)*0.16,0.10,2.15);
+  [RAGDOLL.lHip,RAGDOLL.vlHip]=limStep(RAGDOLL.lHip,RAGDOLL.vlHip,restSplay?0.22:0.45,15,5.5,aFwd*0.22-ay*0.18+RAGDOLL.vPitch*0.9,-0.65,1.55);
+  [RAGDOLL.lKnee,RAGDOLL.vlKnee]=limStep(RAGDOLL.lKnee,RAGDOLL.vlKnee,restSplay?0.36:0.65,16,5.8,Math.abs(ay)*0.20,0.08,2.20);
+  [RAGDOLL.rHip,RAGDOLL.vrHip]=limStep(RAGDOLL.rHip,RAGDOLL.vrHip,restSplay?-0.08:0.30,15,5.5,aFwd*0.20-ay*0.16+RAGDOLL.vPitch*0.8,-0.65,1.55);
+  [RAGDOLL.rKnee,RAGDOLL.vrKnee]=limStep(RAGDOLL.rKnee,RAGDOLL.vrKnee,restSplay?0.56:0.55,16,5.8,Math.abs(ay)*0.18,0.08,2.20);
+  [RAGDOLL.headP,RAGDOLL.vHeadP]=limStep(RAGDOLL.headP,RAGDOLL.vHeadP,RAGDOLL.faceUp?-0.18:0.22,18,6.0,-ay*0.15-RAGDOLL.vPitch*0.6,-0.65,0.65);
+  [RAGDOLL.headY,RAGDOLL.vHeadY]=limStep(RAGDOLL.headY,RAGDOLL.vHeadY,RAGDOLL.faceUp?0.28:-0.35,14,5.5,-aSide*0.18+RAGDOLL.vRoll*0.5,-0.75,0.75);
+  // Settle -> get-up transition once body comes to rest on walkable ground
+  const settled=P.ground&&!P.steepSlope&&spd<1.05&&(RAGDOLL.t>0.65);
+  if(settled||RAGDOLL.t>4.2&&P.ground){
+    RAGDOLL.phase='settle';
+    RAGDOLL.restT+=dt;
+    const wantMove=Math.hypot(wx,wz)>0.35||jumpHeld;
+    if(RAGDOLL.restT>=0.52||(wantMove&&RAGDOLL.restT>=0.24)){
+      RAGDOLL.phase='getup';RAGDOLL.getupProg=0;
+      if(RAGDOLL.faceUp){RAGDOLL.faceUp=false;RAGDOLL.roll=wrapAng(RAGDOLL.roll+Math.PI);}
+    }
+  }else{
+    RAGDOLL.phase='tumble';RAGDOLL.restT=0;
+  }
+}
 function showScanHud(msg){
   const el=$('scanHud');if(!el)return;
   el.textContent=msg;el.classList.add('on');
@@ -4916,20 +5134,21 @@ if(ghAt(Math.floor(x),Math.floor(z))>=SEA)return [0,0];const a=noise2((x+OFX)*0.
 // would a body standing at (x,y,z) be cut into by the ground or a rock? (each of its three spheres, lifted a little so a
 // sloping floor underfoot doesn't count, and only real overlap; brushing a surface is fine)
 function bodyBlocked(x,y,z){for(let s=0;s<3;s++){const py=y+SPH[s]+0.2,d=densAt(x,py,z);if(d>-2.2){const g=gradAt(x,py,z),gl=Math.hypot(g[0],g[1],g[2]);if(gl>1e-5&&-d/(gl/0.6)<PR*0.7)return true;}}
-const c=S.rockHit&&getChunk(Math.floor(x)>>4,Math.floor(z)>>4);if(c&&c.rk)for(const r of c.rk){if(RFALL.size&&RFALL.has(r.id))continue;const S_=r.shape,ra=S_.ra||(S_.ra=Math.max(...S_.ax));if(Math.abs(S_.c[0]-x)>ra*1.4+1.5||Math.abs(S_.c[2]-z)>ra*1.4+1.5||y>S_.c[1]+ra*1.4+1||y+2<S_.c[1]-ra*1.4)continue;
-for(let s=0;s<3;s++){const py=y+SPH[s]+0.2,f=rockF(S_,r.seed,x,py,z);if(f<-0.6)continue;const e=0.07,F=(a,b,q)=>rockF(S_,r.seed,a,b,q),gl=Math.hypot(F(x+e,py,z)-F(x-e,py,z),F(x,py+e,z)-F(x,py-e,z),F(x,py,z+e)-F(x,py,z-e))/(2*e);if(gl>1e-5&&-f/gl<PR*0.7)return true;}}return false;}
+const c=S.rockHit&&getChunk(Math.floor(x)>>4,Math.floor(z)>>4);if(c&&c.rk)for(const r of c.rk){if(RFALL.size&&RFALL.has(r.id))continue;const info=rockColInfo(r);if(info.colOff)continue;if(x<info.minX-0.9||x>info.maxX+0.9||z<info.minZ-0.9||z>info.maxZ+0.9||y>info.maxY+0.9||y+2<info.minY-0.9)continue;
+for(let s=0;s<3;s++){const py=y+SPH[s]+0.2,f=rockColF(r,x,py,z);if(f<-0.6)continue;const e=0.07,F=(a,b,q)=>rockColF(r,a,b,q),gl=Math.hypot(F(x+e,py,z)-F(x-e,py,z),F(x,py+e,z)-F(x,py-e,z),F(x,py,z+e)-F(x,py,z-e))/(2*e);if(gl>1e-5&&-f/gl<PR*0.7)return true;}}return false;}
 // trapped = every way out sideways is blocked; then move to the closest free spot (up and out, in rings)
 function unstick(){let boxed=0;for(let k=0;k<8;k++){const a=k*0.785;if(bodyBlocked(P.x+Math.cos(a)*0.55,P.y,P.z+Math.sin(a)*0.55))boxed++;}if(boxed<7)return;
 for(let r=0.6;r<=4;r+=0.6)for(let dy=0;dy<=3.2;dy+=0.8)for(let k=0;k<12;k++){const a=k*0.5236+r,x=P.x+Math.cos(a)*r,z=P.z+Math.sin(a)*r,y=P.y+dy;if(!bodyBlocked(x,y,z)){P.x=x;P.y=y;P.z=z;P.vx=P.vy=P.vz=0;return;}}
 P.y+=3;P.vy=0;}
 let camYLag=0,prevCamTy=null;
 function updateCamY(dt,smoothRate=17){
-  const ty=P.y+EYE-CROUCH.amount*0.36;
+  const ragEye=RAGDOLL.active?(RAGDOLL.phase==='getup'?(0.72+(EYE-0.72)*smooth(0.12,1.0,RAGDOLL.getupProg)):0.72):(EYE-CROUCH.amount*0.36);
+  const ty=P.y+ragEye;
   if(P.fly||prevCamTy===null||Math.abs(ty-prevCamTy)>6.0){camYLag=0;prevCamTy=ty;camY=ty;return;}
   const dTy=ty-prevCamTy;
   prevCamTy=ty;
-  if(P.ground||CLIMB.active||CLIMB.mantleT>0){
-    camYLag=clamp(camYLag-dTy,-0.65,0.65)*Math.exp(-dt*smoothRate);
+  if(P.ground||CLIMB.active||CLIMB.mantleT>0||RAGDOLL.active){
+    camYLag=clamp(camYLag-dTy,-0.65,0.65)*Math.exp(-dt*(RAGDOLL.active?12:smoothRate));
   }else{
     camYLag*=Math.exp(-dt*20);
   }
@@ -4951,13 +5170,21 @@ const neckThresh=P.wasW?1.18:1.28;
 const inShallow=waterAt(P.x,P.y+0.25,P.z)||waterAt(P.x,P.y+0.75,P.z);
 P.water=waterAt(P.x,P.y+neckThresh,P.z)||(inShallow&&wDepth>=neckThresh);
 P.waterDepth=P.water||inShallow?wDepth:0;
-if(P.fly){JET.active=false;JET.seaGlide=false;JET.airTime=0;if(GRAPPLE.active)releaseGrapple(false);if(CLIMB.active||CLIMB.mantleT>0)stopClimb(false);CLIMB.jumpArmed=false;CLIMB.wallPushT=0;
+if(P.fly){JET.active=false;JET.seaGlide=false;JET.airTime=0;if(GRAPPLE.active)releaseGrapple(false);if(CLIMB.active||CLIMB.mantleT>0)stopClimb(false);if(RAGDOLL.active)stopRagdoll(false);CLIMB.jumpArmed=false;CLIMB.wallPushT=0;resetFallState();
 regenJet(dt,jetRegen());
 const sp=Math.hypot(joyX,joyY)>0.95?22:13,k=1-Math.exp(-9*dt);
 P.vx+=(wx*sp-P.vx)*k;P.vz+=(wz*sp-P.vz)*k;P.vy+=(((up?1:0)-(down?1:0))*sp*0.75-P.vy)*k;}
+else if(RAGDOLL.active){
+  JET.active=false;JET.seaGlide=false;JET.airTime=0;
+  stepRagdoll(dt,up||jumpQ,wx,wz);
+  jumpQ=false;wallLow=wallHigh=false;
+  regenJet(dt,P.ground?jetRegen():jetRegen()*0.32);
+  updateCamY(dt,12);
+  stepAbilities(dt);checkBiomeDiscovery();return;
+}
 else if(GRAPPLE.active){
   if(CLIMB.active||CLIMB.mantleT>0)stopClimb(false);
-  CLIMB.jumpArmed=false;CLIMB.wallPushT=0;
+  CLIMB.jumpArmed=false;CLIMB.wallPushT=0;resetFallState();
   JET.active=false;JET.seaGlide=false;
   GRAPPLE.t+=dt;
   const gx=GRAPPLE.x-P.x,gy=(GRAPPLE.y+0.6)-(P.y+1.0),gz=GRAPPLE.z-P.z,gd=Math.hypot(gx,gy,gz);
@@ -4986,7 +5213,7 @@ else if(GRAPPLE.active){
   }
 }
 else if(CLIMB.active||CLIMB.mantleT>0){
-  JET.active=false;JET.seaGlide=false;JET.airTime=0;
+  JET.active=false;JET.seaGlide=false;JET.airTime=0;resetFallState();
   stepClimb(dt,kf,ks,sprint,jumpQ,dropHeld);
   jumpQ=false;wallLow=wallHigh=false;P.steepSlope=false;P.cliffHit=false;
   if(!CLIMB.active&&CLIMB.mantleT<=0){
@@ -4998,19 +5225,34 @@ else if(CLIMB.active||CLIMB.mantleT>0){
   stepAbilities(dt);checkBiomeDiscovery();return;
 }
 else{
-  if(P.ground||P.water){JET.airTime=0;CLIMB.jumpArmed=false;CLIMB.jumpAirT=0;CLIMB.airClearT=0;CLIMB.fallDist=0;}
+  if(P.ground||P.water){JET.airTime=0;CLIMB.jumpArmed=false;CLIMB.jumpAirT=0;CLIMB.airClearT=0;CLIMB.fallDist=0;if(P.water)resetFallState();else if(!FALL.uncontrolled){FALL.airTime=0;FALL.steepSlideT=0;}}
   else{
     JET.airTime+=dt;
     if(CLIMB.jumpArmed){
       CLIMB.jumpAirT+=dt;
       if(CLIMB.jumpAirT>1.6)CLIMB.jumpArmed=false;
     }
-    const feetClear=!P.steepSlope&&densAt(P.x,P.y-0.38,P.z)<=0&&!rockSolid(P.x,P.y-0.38,P.z);
+    const feetClear=!P.steepSlope&&densAt(P.x,P.y-0.38,P.z)<=0&&!rockSolid(P.x,P.y-0.38,P.z,null,true);
     if(feetClear){
       CLIMB.airClearT+=dt;
       if(P.vy<-0.5)CLIMB.fallDist+=(-P.vy)*dt;
     }else{
       CLIMB.airClearT=0;CLIMB.fallDist=0;
+    }
+    // Track uncontrolled fall: falling > 2 seconds OR falling/tumbling down a mountain/cliff
+    if(!JET.active&&!GRAPPLE.active){
+      if(P.vy<-0.5)FALL.airTime+=dt;
+      else if(P.vy>1.5){FALL.airTime=0;FALL.uncontrolled=false;}
+      if(P.steepSlope&&P.vy<-2.0)FALL.steepSlideT+=dt;
+      else if(!P.steepSlope)FALL.steepSlideT=Math.max(0,FALL.steepSlideT-dt*0.6);
+      if(!FALL.uncontrolled){
+        if(FALL.airTime>2.0){FALL.uncontrolled=true;FALL.reason='air';}
+        else if(FALL.steepSlideT>0.42&&P.vy<-2.6){FALL.uncontrolled=true;FALL.reason='cliff';}
+        else if(P.vy<-5.5&&CLIMB.fallDist>2.2){
+          const dropD=probeGroundDist(P.x,P.y,P.z,14);
+          if(dropD>7.5){FALL.uncontrolled=true;FALL.reason='cliff';}
+        }
+      }
     }
   }
   // Track sustained running into a climbable wall/cliff (> 2.0s starts climbing)
@@ -5040,7 +5282,7 @@ else{
   }
   // Climbing triggers when running into a wall > 2s, jumping onto a cliff face, or falling onto a climbable wall
   const canJumpClimb=CLIMB.jumpArmed&&tryStartClimb(wx,wz,'jump');
-  const canFallClimb=!canJumpClimb&&!P.ground&&!P.water&&!dropHeld&&CLIMB.cd<=0&&(P.cliffHit||wl>0.15||Math.hypot(P.vx,P.vz)>0.65)&&tryStartClimb(wx,wz,'fall');
+  const canFallClimb=!canJumpClimb&&!P.ground&&!P.water&&!dropHeld&&CLIMB.cd<=0&&(!FALL.uncontrolled||wl>0.35)&&(P.cliffHit||wl>0.15||Math.hypot(P.vx,P.vz)>0.65)&&tryStartClimb(wx,wz,'fall');
   const canWallClimb=!canJumpClimb&&!canFallClimb&&CLIMB.wallPushT>2.0&&tryStartClimb(wx,wz,'wall');
   if(canJumpClimb||canFallClimb||canWallClimb){
     jumpQ=false;wallLow=wallHigh=false;
@@ -5052,6 +5294,7 @@ else{
   const jetDelay=(CLIMB.jumpArmed&&P.cliffHit)?0.32:0.18;
   const isAirJet=!P.water&&!P.ground&&up&&JET.airTime>jetDelay&&!JET.cooldown&&JET.energy>1;
   JET.active=isSeaGlide||isAirJet;JET.seaGlide=isSeaGlide;
+  if(JET.active)resetFallState();
   if(isSeaGlide){
     JET.energy=Math.max(0,JET.energy-22*dt);
     if(JET.energy<=0.5){JET.energy=0;JET.cooldown=true;JET.active=false;JET.seaGlide=false;toast('Jetpack recharging…');}
@@ -5131,6 +5374,7 @@ else{
 }
 if(!P.fly){if(P.water&&!P.wasW&&P.vy<-3.5){const t=waterTop(P.x,P.z,P.y+1);splash(P.x,t>0?t:P.y,P.z,Math.min(34,-P.vy*3.5));}else if(!P.water&&P.wasW&&P.vy>4){splash(P.x,P.y+0.3,P.z,8);}}P.wasW=P.water;
 jumpQ=false;wallLow=wallHigh=false;const pushing=!P.fly&&!P.water&&wl>0.3;
+const preImpactVy=P.vy;
 const dist=Math.hypot(P.vx,P.vy,P.vz)*dt,n=Math.min(12,Math.max(1,Math.ceil(dist/0.16))),h=dt/n;
 let g=false,anySteep=false,anyCliff=false;
 const bestGN=[0,1,0],bestSN=[0,1,0],bestCN=[0,0,-1];
@@ -5143,13 +5387,17 @@ for(let i=0;i<n;i++){
 }
 P.ground=g;P.steepSlope=anySteep&&!g&&CLIMB.topOutT<=0;P.cliffHit=anyCliff;
 P.groundN=bestGN;P.steepN=bestSN;P.cliffN=bestCN;
+// Uncontrolled fall ground / mountain-slope slam -> body-first smart ragdoll impact!
+if(!P.water&&!P.fly&&!GRAPPLE.active&&!JET.active&&FALL.uncontrolled&&(P.ground||(P.steepSlope&&preImpactVy<-4.5))){
+  startRagdoll(Math.min(preImpactVy,-6.5));
+}
 // Immediate post-collision climb grab: grapple-to-wall, jump-onto-cliff, or fall-onto-wall
-if(!P.water&&!P.fly&&anyCliff&&CLIMB.cd<=0){
+if(!RAGDOLL.active&&!P.water&&!P.fly&&anyCliff&&CLIMB.cd<=0){
   if(GRAPPLE.active&&GRAPPLE.t>0.05&&(GRAPPLE.kind==='terrain'||GRAPPLE.kind==='rock')){
     tryStartClimb(-bestCN[0],-bestCN[2],'grapple');
   }else if(!P.ground&&!GRAPPLE.active&&!JET.active){
     if(CLIMB.jumpArmed)tryStartClimb(wx,wz,'jump');
-    else if(!dropHeld)tryStartClimb(wx,wz,'fall');
+    else if(!dropHeld&&(!FALL.uncontrolled||wl>0.35))tryStartClimb(wx,wz,'fall');
   }
 }
 if(!pushing||!P.anc||Math.hypot(P.x-P.anc[0],P.z-P.anc[1])>0.6)P.anc=[P.x,P.z,0];else if((P.anc[2]+=dt)>0.9){P.anc[2]=0;unstick();}
@@ -5190,7 +5438,7 @@ function markDirty(cx,cz){const c=chunks.get(ck(cx,cz));if(c&&c.meshed)c.dirty=t
 // A rock's cuts are one shared list, handed to every copy of its shape (chunks build their own copies of the small ones),
 // so its field, mesh, collision and the aim all see the hollow. Far tiles holding giants are refreshed once you pause.
 const rockTileQ=new Set();let rockCutT=0,rockTick=0;
-function shareCuts(id,K){for(const c of chunks.values())if(c.rockNear)for(const r of c.rockNear)if(r.id===id)r.shape.cuts=K;for(const L of GIANTC.values())for(const r of L)if(r.id===id&&r.shape)r.shape.cuts=K;}
+function shareCuts(id,K){for(const c of chunks.values())if(c.rockNear)for(const r of c.rockNear)if(r.id===id){r.shape.cuts=K;r.shape.colInfo=null;}for(const L of GIANTC.values())for(const r of L)if(r.id===id&&r.shape){r.shape.cuts=K;r.shape.colInfo=null;}}
 function cutRocks(cx,cy,cz,R){let vol=0;const seen=new Set();
 for(let gz=Math.floor(cz-R)>>4;gz<=Math.floor(cz+R)>>4;gz++)for(let gx=Math.floor(cx-R)>>4;gx<=Math.floor(cx+R)>>4;gx++){const c=getChunk(gx,gz);if(!c||!c.rk)continue;
 for(const r of c.rk){if(seen.has(r.id)||RFALL.has(r.id))continue;seen.add(r.id);const S_=r.shape,ra=S_.ra||(S_.ra=Math.max(...S_.ax)),e=ra*1.45+R;
@@ -5201,7 +5449,9 @@ if(!n)continue;vol+=n*st*st*st;
 let K=ROCKCUT.get(r.id);const fresh=!K;if(fresh){K=[];ROCKCUT.set(r.id,K);}
 // keep the list short: drop earlier cuts this one swallows
 for(let i=K.length-4;i>=0;i-=4)if(Math.hypot(K[i]-cx,K[i+1]-cy,K[i+2]-cz)+K[i+3]<=R+0.02)K.splice(i,4);
-K.push(+cx.toFixed(2),+cy.toFixed(2),+cz.toFixed(2),+R.toFixed(2));if(fresh||S_.cuts!==K)shareCuts(r.id,K);
+K.push(+cx.toFixed(2),+cy.toFixed(2),+cz.toFixed(2),+R.toFixed(2));shareCuts(r.id,K);S_.colInfo=null;
+const colInfo=rockColInfo(r);
+if(colInfo.colOff&&!S_.colOffBurst){S_.colOffBurst=true;burst(colInfo.cx,colInfo.cy,colInfo.cz,[164,158,148],8,false);}
 // remesh every chunk the rock's lattice cells round the bite start in, and queue the far tiles if it is a giant's
 const m=rockCS(r,ra)+1;for(let qz=Math.floor(cz-R-m)>>4;qz<=Math.floor(cz+R+m)>>4;qz++)for(let qx=Math.floor(cx-R-m)>>4;qx<=Math.floor(cx+R+m)>>4;qx++)markDirty(qx,qz);
 if(r.id[0]==='g')for(const sp of [1,2,4,8]){const TS=TN*sp;for(const [px,pz] of [[cx-R,cz-R],[cx+R,cz-R],[cx-R,cz+R],[cx+R,cz+R]])rockTileQ.add('c'+sp+'|'+Math.floor(px/TS)*TS+'|'+Math.floor(pz/TS)*TS);}}}
@@ -5762,7 +6012,7 @@ function updateCamera(dt){
   const upOff=!everPlayed?0.64:(0.26-CROUCH.amount*0.12+(JET.seaGlide?0.14:0));
   const dx=-f[0]*distBase+rx*sideOff,dy=-f[1]*distBase+upOff,dz=-f[2]*distBase+rz*sideOff;
   const L=Math.hypot(dx,dy,dz)||1,ux=dx/L,uy=dy/L,uz=dz/L;
-  const SOL=(x,y,z)=>densAt(x,y,z)>-0.18||!!rockSolid(x,y,z);
+  const SOL=(x,y,z)=>densAt(x,y,z)>-0.18||!!rockSolid(x,y,z,null,true);
   let hitT=L;
   const padR=0.22;
   const u2x=uy*rz-uz*0,u2y=uz*rx-ux*rz,u2z=ux*0-uy*rx,u2l=Math.hypot(u2x,u2y,u2z)||1;
@@ -5806,7 +6056,7 @@ const GUN={
   setBeam(m,x,y,z,dur){this.beam.active=true;this.beam.mode=m;this.beam.x=x;this.beam.y=y;this.beam.z=z;this.beam.t=dur;this.beam.maxT=dur;this.actionT=Math.max(this.actionT,dur+0.15);this.useT=Math.max(this.useT,1.8);}
 };
 const CHAR={
-  bodyYaw:0.6,walkPhase:0,swimPhase:0,treadPhase:0,fallPhase:0,speedS:0,airS:0,fallS:0,grappleS:0,swimS:0,treadS:0,crouchS:0,slideS:0,jetS:0,aimS:0,gunDrawS:0,
+  bodyYaw:0.6,walkPhase:0,swimPhase:0,treadPhase:0,fallPhase:0,speedS:0,airS:0,ctrlFallS:0,fallS:0,ragdollS:0,grappleS:0,swimS:0,treadS:0,crouchS:0,slideS:0,jetS:0,aimS:0,gunDrawS:0,
   climbS:0,mantleS:0,climbRecover:0,slopeS:0,turnRoll:0,landSquash:0,slopePitch:0,alpha:1,wasGround:true,prevVy:0,lastStepIdx:0,
   nozzleL:[0,0,0],nozzleR:[0,0,0],nozzleDir:[0,-1,0],animState:'idle',triCount:0
 };
@@ -6322,30 +6572,36 @@ function stepCharacterAnim(dt,time){
   const spdH=Math.hypot(P.vx,P.vz);
   const k=1-Math.exp(-dt*11);
   CHAR.speedS+=(spdH-CHAR.speedS)*k;
-  const climbing=CLIMB.active&&CLIMB.mantleT<=0;
-  const mantling=CLIMB.mantleT>0;
-  const onSteepSlope=!!P.steepSlope&&!P.ground&&!P.water&&!P.fly&&!climbing&&!mantling&&P.vy>-6.5;
-  const inAir=!P.ground&&!P.water&&!P.fly&&!climbing&&!mantling&&!onSteepSlope;
-  const treading=P.water&&!headWater&&!JET.seaGlide&&!GRAPPLE.active&&spdH<1.8;
-  const swimming=P.water&&!treading&&!GRAPPLE.active;
-  const fallTarget=inAir&&!GRAPPLE.active&&!JET.active?clamp((-P.vy-1.5)/7.5,0,1):0;
+  const ragdolling=RAGDOLL.active;
+  const climbing=CLIMB.active&&CLIMB.mantleT<=0&&!ragdolling;
+  const mantling=CLIMB.mantleT>0&&!ragdolling;
+  const onSteepSlope=!!P.steepSlope&&!P.ground&&!P.water&&!P.fly&&!climbing&&!mantling&&!ragdolling&&P.vy>-6.5&&!FALL.uncontrolled;
+  const inAir=!P.ground&&!P.water&&!P.fly&&!climbing&&!mantling&&!onSteepSlope&&!ragdolling;
+  const treading=P.water&&!headWater&&!JET.seaGlide&&!GRAPPLE.active&&!ragdolling&&spdH<1.8;
+  const swimming=P.water&&!treading&&!GRAPPLE.active&&!ragdolling;
+  const uncontrolledFall=!ragdolling&&!climbing&&!mantling&&!P.water&&!P.fly&&!GRAPPLE.active&&!JET.active&&FALL.uncontrolled;
+  const controlFall=inAir&&!GRAPPLE.active&&!JET.active&&!uncontrolledFall&&P.vy<-0.9;
+  const ctrlTarget=controlFall?clamp((-P.vy-0.7)/4.2,0,1):0;
+  const unctrlTarget=uncontrolledFall?1:0;
   CHAR.airS+=((inAir?1:0)-CHAR.airS)*k;
-  CHAR.fallS+=(fallTarget-CHAR.fallS)*(1-Math.exp(-dt*9));
+  CHAR.ctrlFallS+=(ctrlTarget-CHAR.ctrlFallS)*(1-Math.exp(-dt*11));
+  CHAR.fallS+=(unctrlTarget-CHAR.fallS)*(1-Math.exp(-dt*10));
+  CHAR.ragdollS+=((ragdolling?1:0)-CHAR.ragdollS)*(1-Math.exp(-dt*(ragdolling?20:10)));
   CHAR.grappleS+=((GRAPPLE.active?1:0)-CHAR.grappleS)*(1-Math.exp(-dt*14));
   CHAR.swimS+=((swimming?1:0)-CHAR.swimS)*k;
   CHAR.treadS+=((treading?1:0)-CHAR.treadS)*(1-Math.exp(-dt*9));
-  CHAR.crouchS+=((CROUCH.on&&CROUCH.slideT<=0&&!climbing&&!mantling?1:0)-CHAR.crouchS)*k;
-  CHAR.slideS+=((CROUCH.slideT>0&&!climbing?1:0)-CHAR.slideS)*k;
-  CHAR.jetS+=(((JET.active||P.fly)&&!climbing?1:0)-CHAR.jetS)*k;
+  CHAR.crouchS+=((CROUCH.on&&CROUCH.slideT<=0&&!climbing&&!mantling&&!ragdolling?1:0)-CHAR.crouchS)*k;
+  CHAR.slideS+=((CROUCH.slideT>0&&!climbing&&!ragdolling?1:0)-CHAR.slideS)*k;
+  CHAR.jetS+=(((JET.active||P.fly)&&!climbing&&!ragdolling?1:0)-CHAR.jetS)*k;
   CHAR.climbS+=((climbing?1:0)-CHAR.climbS)*(1-Math.exp(-dt*14));
   CHAR.mantleS+=((mantling?1:0)-CHAR.mantleS)*(1-Math.exp(-dt*(mantling?16:8)));
   if(!mantling&&CHAR.mantleS<0.02)CLIMB.mantleProg=0;
   CHAR.climbRecover*=Math.exp(-dt*5.5);
   CHAR.slopeS+=((onSteepSlope?1:0)-CHAR.slopeS)*(1-Math.exp(-dt*12));
-  const gunInUse=playing&&!climbing&&!mantling&&(hold.l||hold.r||warpHold||GRAPPLE.active||GUN.beam.active||GUN.actionT>0);
+  const gunInUse=playing&&!climbing&&!mantling&&!ragdolling&&(hold.l||hold.r||warpHold||GRAPPLE.active||GUN.beam.active||GUN.actionT>0);
   if(gunInUse)GUN.useT=Math.max(GUN.useT,1.8);
   else GUN.useT=Math.max(0,GUN.useT-dt);
-  const gunEquipped=playing&&!climbing&&!mantling&&(gunInUse||GUN.useT>0);
+  const gunEquipped=playing&&!climbing&&!mantling&&!ragdolling&&(gunInUse||GUN.useT>0);
   CHAR.gunDrawS+=((gunEquipped?1:0)-CHAR.gunDrawS)*(1-Math.exp(-dt*12));
   const aiming=gunEquipped;
   CHAR.aimS+=((aiming?1:0)-CHAR.aimS)*(1-Math.exp(-dt*10));
@@ -6396,9 +6652,11 @@ function stepCharacterAnim(dt,time){
     CHAR.walkPhase+=dt*(4.5+spdH*1.4);
   }
 
-  // Body yaw aligns cleanly into cliff while climbing, or smoothly with movement/aim/jetpack
+  // Body yaw aligns cleanly into cliff while climbing, holds during ragdoll, or tracks movement/aim
   let targetYaw=P.yaw;
-  if(climbing||mantling){
+  if(ragdolling){
+    targetYaw=CHAR.bodyYaw;
+  }else if(climbing||mantling){
     targetYaw=Math.atan2(CLIMB.nx,CLIMB.nz);
   }else if(!everPlayed){
     targetYaw=P.yaw;
@@ -6415,10 +6673,10 @@ function stepCharacterAnim(dt,time){
   CHAR.bodyYaw=wrapAng(CHAR.bodyYaw+yd*(1-Math.exp(-dt*yawRate)));
 
   // Natural turn banking when curving at running/sprinting speed
-  const bankTarget=(P.ground&&spdH>2.2&&!climbing&&!aiming)?clamp(yd*0.32*clamp(spdH/6,0,1),-0.20,0.20):0;
+  const bankTarget=(P.ground&&spdH>2.2&&!climbing&&!aiming&&!ragdolling)?clamp(yd*0.32*clamp(spdH/6,0,1),-0.20,0.20):0;
   CHAR.turnRoll+=(bankTarget-CHAR.turnRoll)*(1-Math.exp(-dt*9));
 
-  CHAR.animState=mantling?'mantle':climbing?'climb':GRAPPLE.active?'grapple':JET.seaGlide?'sea-glide':JET.active?'jetpack':P.fly?'fly':treading?'tread':P.water?'swim':CROUCH.slideT>0?'slide':onSteepSlope?'slide-slope':CROUCH.on?'crouch':inAir?(P.vy>0.5?'jump':'fall'):spdH>5.2?'sprint':spdH>0.4?'walk':'idle';
+  CHAR.animState=ragdolling?(RAGDOLL.phase==='getup'?'getup':'ragdoll'):mantling?'mantle':climbing?'climb':GRAPPLE.active?'grapple':JET.seaGlide?'sea-glide':JET.active?'jetpack':P.fly?'fly':treading?'tread':P.water?'swim':CROUCH.slideT>0?'slide':uncontrolledFall?'uncontrolled-fall':onSteepSlope?'slide-slope':CROUCH.on?'crouch':controlFall?'control-fall':inAir?(P.vy>0.5?'jump':'control-fall'):spdH>5.2?'sprint':spdH>0.4?'walk':'idle';
 }
 
 // Periodic biomechanical gait curve (6-keyframe smoothstep spline for hip, knee & ankle angles)
@@ -6458,7 +6716,7 @@ function buildCharacterMeshes(time){
   // ---- 3rd-person sculpted high-poly PBR explorer character ----
   if(S.cam3p){
     cbo=0;
-    const groundedW=(1-CHAR.airS)*(1-CHAR.swimS)*(1-CHAR.treadS)*(1-CHAR.slideS)*(1-CHAR.climbS)*(1-CHAR.mantleS)*(1-CHAR.slopeS);
+    const groundedW=(1-CHAR.airS)*(1-CHAR.swimS)*(1-CHAR.treadS)*(1-CHAR.slideS)*(1-CHAR.climbS)*(1-CHAR.mantleS)*(1-CHAR.slopeS)*(1-CHAR.ragdollS);
     const wRun=clamp(CHAR.speedS/4.5,0,1)*groundedW;
     const wSprint=clamp((CHAR.speedS-4.7)/1.3,0,1)*groundedW;
     const wWalkOnly=wRun*(1-wSprint);
@@ -6466,16 +6724,25 @@ function buildCharacterMeshes(time){
     const breathe=Math.sin(time*2.2)*0.012;
     const idleShift=Math.sin(time*0.95)*0.014*(1-wRun)*groundedW;
 
-    // Realistic pelvis motion: gait bob, lateral shift, water-treading buoyancy bob, grappling zip lean & 3-phase mantle rise
+    // Ragdoll / get-up blend parameters
+    const ragW=CHAR.ragdollS;
+    const ragGetup=RAGDOLL.phase==='getup'?RAGDOLL.getupProg:0;
+    const guPush=smooth(0.0,0.42,ragGetup),guStand=smooth(0.45,1.0,ragGetup);
+    const ragHipY=RAGDOLL.phase==='getup'?(0.27+0.26*guPush+0.33*guStand):0.27;
+    const ragPitch=RAGDOLL.phase==='getup'?(RAGDOLL.pitch*(1-guPush)+(-0.62)*guPush*(1-guStand)+(-0.10)*guStand):RAGDOLL.pitch;
+    const ragRoll=RAGDOLL.phase==='getup'?RAGDOLL.roll*(1-guPush):RAGDOLL.roll;
+    const ragYaw=RAGDOLL.phase==='getup'?RAGDOLL.yawSpin*(1-guPush):RAGDOLL.yawSpin;
+
+    // Realistic pelvis motion: gait bob, lateral shift, water-treading buoyancy bob, grappling zip lean, controlled/uncontrolled fall & ragdoll
     const walkBob=(-Math.cos(ph*2-0.38)*0.5+0.5)*(0.044*wWalkOnly+0.095*wSprint);
     const latShift=-Math.sin(ph)*(0.036*wWalkOnly+0.026*wSprint)+idleShift;
     const grapPitch=GRAPPLE.active?clamp(Math.atan2(GRAPPLE.y-(P.y+1.1),Math.hypot(GRAPPLE.x-P.x,GRAPPLE.z-P.z)),-0.85,1.05):0;
-    const pelvisYaw=-Math.cos(ph)*(0.09*wWalkOnly+0.15*wSprint)+Math.sin(CLIMB.phase)*0.11*CHAR.climbS+Math.sin(tp)*0.08*CHAR.treadS-0.18*CHAR.grappleS;
-    const pelvisRoll=-Math.sin(ph)*(0.042*wWalkOnly+0.058*wSprint)+CHAR.turnRoll*0.45+Math.sin(CLIMB.phase)*0.08*CHAR.climbS+Math.sin(fp*0.9)*0.07*CHAR.fallS-0.14*CHAR.grappleS;
+    const pelvisYaw=(-Math.cos(ph)*(0.09*wWalkOnly+0.15*wSprint)+Math.sin(CLIMB.phase)*0.11*CHAR.climbS+Math.sin(tp)*0.08*CHAR.treadS-0.18*CHAR.grappleS)*(1-ragW)+ragYaw*ragW;
+    const pelvisRoll=(-Math.sin(ph)*(0.042*wWalkOnly+0.058*wSprint)+CHAR.turnRoll*0.45+Math.sin(CLIMB.phase)*0.08*CHAR.climbS+Math.sin(fp*0.9)*0.12*CHAR.fallS-0.14*CHAR.grappleS)*(1-ragW)+ragRoll*ragW;
     const swimPitch=CHAR.swimS*(JET.seaGlide?-1.22:-0.88);
     const landDip=(CHAR.landSquash*0.18+CHAR.climbRecover*0.14)*groundedW;
 
-    // Forward drive lean, aim-directed jetpack pitch, grappling zip lean, falling arch, 3-phase mantle, and climb-to-stand recovery
+    // Forward drive lean, aim-directed jetpack pitch, grappling zip lean, controlled drop vs uncontrolled tumble, 3-phase mantle, and ragdoll
     const jetAimLean=JET.active&&!JET.seaGlide?clamp(-0.34+pitch*0.42,-0.68,0.18):-0.14;
     const mT=CLIMB.mantleProg;
     const mPull=smooth(0.0,0.36,mT)*(1-smooth(0.42,0.88,mT));
@@ -6483,18 +6750,20 @@ function buildCharacterMeshes(time){
     const mLean=-(0.44*mPull+0.26*(1-mRise)+0.06*mRise);
     const grapLean=(-0.42+grapPitch*0.32)*CHAR.grappleS;
     const treadBob=Math.sin(tp*2)*0.05*CHAR.treadS;
-    const leanPitch=-0.08*wWalkOnly-0.23*wSprint-0.18*CHAR.crouchS+0.42*CHAR.slideS+jetAimLean*CHAR.jetS+swimPitch-0.06*CHAR.treadS
-      +0.15*CHAR.fallS+grapLean+CHAR.slopePitch*wRun-0.12*CHAR.climbS+mLean*CHAR.mantleS+0.26*CHAR.slopeS
-      -(CHAR.landSquash*0.16+CHAR.climbRecover*0.20)*groundedW;
-    const climbPullZ=CHAR.climbS*(-0.06+Math.cos(CLIMB.phase*2)*0.025)+CHAR.mantleS*(-0.14*mPull);
-    const climbLatX=CHAR.climbS*(Math.sin(CLIMB.phase)*0.045);
-    const hipY=0.86+walkBob+breathe+treadBob-landDip-CHAR.crouchS*0.24-CHAR.slideS*0.36+CHAR.swimS*0.18
+    const leanPitch=(-0.08*wWalkOnly-0.23*wSprint-0.18*CHAR.crouchS+0.42*CHAR.slideS+jetAimLean*CHAR.jetS+swimPitch-0.06*CHAR.treadS
+      -0.18*CHAR.ctrlFallS+0.20*CHAR.fallS+grapLean+CHAR.slopePitch*wRun-0.12*CHAR.climbS+mLean*CHAR.mantleS+0.26*CHAR.slopeS
+      -(CHAR.landSquash*0.16+CHAR.climbRecover*0.20)*groundedW)*(1-ragW)+(RAGDOLL.phase==='getup'?(-0.28*guPush*(1-guStand)):0)*ragW;
+    const climbPullZ=(CHAR.climbS*(-0.06+Math.cos(CLIMB.phase*2)*0.025)+CHAR.mantleS*(-0.14*mPull))*(1-ragW);
+    const climbLatX=(CHAR.climbS*(Math.sin(CLIMB.phase)*0.045))*(1-ragW);
+    const baseHipY=0.86+walkBob+breathe+treadBob-landDip-CHAR.crouchS*0.24-CHAR.slideS*0.36+CHAR.swimS*0.18
       +CHAR.climbS*(0.06+Math.sin(CLIMB.phase*2)*0.03)+CHAR.mantleS*(-0.10*(1-mRise)+0.06*mPull)-CHAR.slopeS*0.14;
+    const hipY=baseHipY*(1-ragW)+ragHipY*ragW;
 
     const cyan=[106,244,234],gCore=gunCoreColor(),M=CMAT;
     const root={p:[P.x,P.y,P.z],R:m3Y(CHAR.bodyYaw)};
-    const pelvisPitch=CHAR.slideS*0.25+swimPitch*0.65+(JET.active&&!JET.seaGlide?jetAimLean*0.42*CHAR.jetS:0)
-      +grapLean*0.65+0.09*CHAR.fallS-0.06*wSprint-0.08*CHAR.climbS+(mLean*0.55)*CHAR.mantleS+0.14*CHAR.slopeS;
+    const basePelvisPitch=CHAR.slideS*0.25+swimPitch*0.65+(JET.active&&!JET.seaGlide?jetAimLean*0.42*CHAR.jetS:0)
+      +grapLean*0.65-0.08*CHAR.ctrlFallS+0.12*CHAR.fallS-0.06*wSprint-0.08*CHAR.climbS+(mLean*0.55)*CHAR.mantleS+0.14*CHAR.slopeS;
+    const pelvisPitch=basePelvisPitch*(1-ragW)+ragPitch*ragW;
     const pelvis=childFrame(root,latShift+climbLatX,hipY,climbPullZ,pelvisPitch,pelvisYaw,pelvisRoll);
 
     // ---- Pelvis, Utility Belt, Buckle, Pouches & Angled Hip Armor ----
@@ -6540,8 +6809,16 @@ function buildCharacterMeshes(time){
         kneeRx=kneeRx*(1-CHAR.airS)+(isL?0.68:0.34)*CHAR.airS;
         ankleRx=ankleRx*(1-CHAR.airS)+(-0.22)*CHAR.airS;
       }
+      if(CHAR.ctrlFallS>0.05){
+        // New Control Fall: composed, poised landing-ready stance with bent shock-absorbing knees
+        const sw=Math.sin(time*4.5+(isL?0:Math.PI))*0.05;
+        hipRx=hipRx*(1-CHAR.ctrlFallS)+((isL?0.56:0.18)+sw)*CHAR.ctrlFallS;
+        kneeRx=kneeRx*(1-CHAR.ctrlFallS)+(isL?0.74:0.90)*CHAR.ctrlFallS;
+        ankleRx=ankleRx*(1-CHAR.ctrlFallS)+(isL?-0.10:-0.24)*CHAR.ctrlFallS;
+        hipRz=hipRz*(1-CHAR.ctrlFallS)+(side*0.07)*CHAR.ctrlFallS;
+      }
       if(CHAR.fallS>0.05){
-        // Dynamic aerial falling: pedaling/tucked legs bracing for balance in freefall
+        // Uncontrolled Fall: flailing aerial pedaling & wind-tossed balance
         const fcyc=fp*1.15+(isL?0:Math.PI);
         hipRx=hipRx*(1-CHAR.fallS)+(0.52+Math.sin(fcyc)*0.40)*CHAR.fallS;
         kneeRx=kneeRx*(1-CHAR.fallS)+(0.80+Math.cos(fcyc)*0.34)*CHAR.fallS;
@@ -6620,6 +6897,18 @@ function buildCharacterMeshes(time){
         ankleRx=ankleRx*(1-CHAR.mantleS)+mAnk*CHAR.mantleS;
         hipRz=hipRz*(1-CHAR.mantleS)+(side*(0.16*(1-p3)+0.03*p3))*CHAR.mantleS;
       }
+      if(ragW>0.02){
+        // Smart ragdoll articulated legs + kneeling stand-up recovery
+        const rH=isL?RAGDOLL.lHip:RAGDOLL.rHip,rK=isL?RAGDOLL.lKnee:RAGDOLL.rKnee,rZ=isL?RAGDOLL.lHipZ:RAGDOLL.rHipZ;
+        const gHip=RAGDOLL.phase==='getup'?(rH*(1-guPush)+(isL?1.25:0.45)*guPush*(1-guStand)+0.12*guStand):rH;
+        const gKnee=RAGDOLL.phase==='getup'?(rK*(1-guPush)+(isL?1.45:1.25)*guPush*(1-guStand)+0.18*guStand):rK;
+        const gAnk=RAGDOLL.phase==='getup'?(0.15*guPush*(1-guStand)):(-0.22);
+        const gZ=RAGDOLL.phase==='getup'?(rZ*(1-guStand)+side*0.04*guStand):rZ;
+        hipRx=hipRx*(1-ragW)+gHip*ragW;
+        kneeRx=kneeRx*(1-ragW)+gKnee*ragW;
+        ankleRx=ankleRx*(1-ragW)+gAnk*ragW;
+        hipRz=hipRz*(1-ragW)+gZ*ragW;
+      }
       const hipF=childFrame(pelvis,side*0.124,-0.04,0,hipRx,hipRy,hipRz);
       // Hip joint bellows sphere
       emitEllipsoid(hipF,0,-0.02,0,0.084,0.082,0.088,10,6,M.RIB,WHT,165,220,sky);
@@ -6655,9 +6944,9 @@ function buildCharacterMeshes(time){
     }
 
     // ---- Upper Torso: Counter-rotating shoulders, athletic forward lean & turn banking ----
-    const torsoYaw=aimYawDelta*0.45*(1-CHAR.climbS)+Math.cos(ph)*(0.14*wWalkOnly+0.24*wSprint)-Math.sin(CLIMB.phase)*0.16*CHAR.climbS;
+    const torsoYaw=(aimYawDelta*0.45*(1-CHAR.climbS)+Math.cos(ph)*(0.14*wWalkOnly+0.24*wSprint)-Math.sin(CLIMB.phase)*0.16*CHAR.climbS)*(1-ragW)+clamp(RAGDOLL.vYaw*0.09,-0.28,0.28)*ragW;
     const torsoPitch=leanPitch+pitch*0.24*CHAR.aimS;
-    const torsoRoll=CHAR.turnRoll*0.75+Math.sin(ph)*(0.032*wWalkOnly+0.045*wSprint)-Math.sin(CLIMB.phase)*0.09*CHAR.climbS;
+    const torsoRoll=(CHAR.turnRoll*0.75+Math.sin(ph)*(0.032*wWalkOnly+0.045*wSprint)-Math.sin(CLIMB.phase)*0.09*CHAR.climbS)*(1-ragW)+clamp(RAGDOLL.vRoll*0.06,-0.22,0.22)*ragW;
     const torso=childFrame(pelvis,0,0.08,0,torsoPitch,torsoYaw,torsoRoll);
 
     // Ballistic under-suit core torso
@@ -6745,10 +7034,12 @@ function buildCharacterMeshes(time){
       if(side>0)CHAR.nozzleDir=m3Vec(pod.R,0,-1,0);
     }
 
-    // ---- Sculpted Helmet / Head (Vestibular Stabilization, Looking Up While Climbing & Down While Falling) ----
-    const headPitch=clamp(pitch*0.68*(1-CHAR.climbS)+0.24*CHAR.climbS-0.14*CHAR.mantleS-0.18*CHAR.fallS-torsoPitch*0.62,-0.75,0.75);
-    const headYaw=clamp(aimYawDelta*0.55*(1-CHAR.climbS)-torsoYaw*0.52,-0.75,0.75);
-    const headRoll=-torsoRoll*0.52;
+    // ---- Sculpted Helmet / Head (Vestibular Stabilization, Looking Up While Climbing, Down While Falling & Ragdoll Inertia) ----
+    const baseHeadP=clamp(pitch*0.68*(1-CHAR.climbS)+0.24*CHAR.climbS-0.14*CHAR.mantleS-0.14*CHAR.ctrlFallS-0.20*CHAR.fallS-torsoPitch*0.62,-0.75,0.75);
+    const baseHeadY=clamp(aimYawDelta*0.55*(1-CHAR.climbS)-torsoYaw*0.52,-0.75,0.75);
+    const headPitch=baseHeadP*(1-ragW)+(RAGDOLL.phase==='getup'?RAGDOLL.headP*(1-guStand):RAGDOLL.headP)*ragW;
+    const headYaw=baseHeadY*(1-ragW)+(RAGDOLL.phase==='getup'?RAGDOLL.headY*(1-guStand):RAGDOLL.headY)*ragW;
+    const headRoll=-torsoRoll*0.52*(1-ragW);
     const head=childFrame(torso,0,0.525,0,headPitch,headYaw,headRoll);
     // Main curved anatomical cranial helmet shell
     emitLathe(head,0,0,0,[
@@ -6796,6 +7087,12 @@ function buildCharacterMeshes(time){
     let lArmY=0;
     let lArmZ=-0.10-0.06*wSprint-0.25*CHAR.airS-0.32*CHAR.jetS-0.35*CHAR.slideS;
     let lElbow=0.22+0.36*wWalkOnly+0.88*wSprint+Math.max(0,lSwing)*0.34+0.42*CHAR.aimS;
+    if(CHAR.ctrlFallS>0.05){
+      // Control Fall: poised arms bent forward & out for stable aerial drop
+      lArmX=lArmX*(1-CHAR.ctrlFallS)+(0.64+Math.sin(time*4)*0.06)*CHAR.ctrlFallS;
+      lArmZ=lArmZ*(1-CHAR.ctrlFallS)+(-0.36)*CHAR.ctrlFallS;
+      lElbow=lElbow*(1-CHAR.ctrlFallS)+(0.78)*CHAR.ctrlFallS;
+    }
     if(CHAR.fallS>0.05){
       lArmX=lArmX*(1-CHAR.fallS)+(1.62+Math.sin(fp)*0.40)*CHAR.fallS;
       lArmZ=lArmZ*(1-CHAR.fallS)+(-0.78-Math.cos(fp*0.85)*0.20)*CHAR.fallS;
@@ -6841,6 +7138,14 @@ function buildCharacterMeshes(time){
       lArmZ=lArmZ*(1-CHAR.mantleS)+(-0.30*(1-p3)-0.12*p3)*CHAR.mantleS;
       lElbow=lElbow*(1-CHAR.mantleS)+mEl*CHAR.mantleS;
     }
+    if(ragW>0.02){
+      const gAX=RAGDOLL.phase==='getup'?(RAGDOLL.lArmX*(1-guPush)+1.15*guPush*(1-guStand)+0.08*guStand):RAGDOLL.lArmX;
+      const gAZ=RAGDOLL.phase==='getup'?(RAGDOLL.lArmZ*(1-guPush)-0.32*guPush*(1-guStand)-0.10*guStand):RAGDOLL.lArmZ;
+      const gEl=RAGDOLL.phase==='getup'?(RAGDOLL.lElb*(1-guPush)+0.42*guPush*(1-guStand)+0.24*guStand):RAGDOLL.lElb;
+      lArmX=lArmX*(1-ragW)+gAX*ragW;
+      lArmZ=lArmZ*(1-ragW)+gAZ*ragW;
+      lElbow=lElbow*(1-ragW)+gEl*ragW;
+    }
     const emitArm=(shF,elF,side,withBeacon)=>{
       // Shoulder ribbed joint sphere
       emitEllipsoid(shF,0,0,0,0.072,0.072,0.074,10,6,M.RIB,WHT,165,220,sky);
@@ -6878,6 +7183,11 @@ function buildCharacterMeshes(time){
     let rArmXFree=rSwingFree+0.45*CHAR.airS+0.55*CHAR.jetS+CHAR.landSquash*0.32*groundedW;
     let rArmZFree=0.10+0.06*wSprint+0.25*CHAR.airS+0.32*CHAR.jetS+0.35*CHAR.slideS;
     let rElbowFree=0.22+0.36*wWalkOnly+0.88*wSprint+Math.max(0,rSwingFree)*0.34;
+    if(CHAR.ctrlFallS>0.05){
+      rArmXFree=rArmXFree*(1-CHAR.ctrlFallS)+(0.64-Math.sin(time*4)*0.06)*CHAR.ctrlFallS;
+      rArmZFree=rArmZFree*(1-CHAR.ctrlFallS)+(0.36)*CHAR.ctrlFallS;
+      rElbowFree=rElbowFree*(1-CHAR.ctrlFallS)+(0.78)*CHAR.ctrlFallS;
+    }
     if(CHAR.fallS>0.05){
       rArmXFree=rArmXFree*(1-CHAR.fallS)+(1.62+Math.sin(fp+Math.PI)*0.40)*CHAR.fallS;
       rArmZFree=rArmZFree*(1-CHAR.fallS)+(0.78+Math.cos(fp*0.85)*0.20)*CHAR.fallS;
@@ -6931,12 +7241,21 @@ function buildCharacterMeshes(time){
       rArmZ=rArmZ*(1-CHAR.mantleS)+(0.30*(1-p3)+0.12*p3)*CHAR.mantleS;
       rElbow=rElbow*(1-CHAR.mantleS)+mEl*CHAR.mantleS;
     }
+    if(ragW>0.02){
+      const gAX=RAGDOLL.phase==='getup'?(RAGDOLL.rArmX*(1-guPush)+1.15*guPush*(1-guStand)+0.08*guStand):RAGDOLL.rArmX;
+      const gAZ=RAGDOLL.phase==='getup'?(RAGDOLL.rArmZ*(1-guPush)+0.32*guPush*(1-guStand)+0.10*guStand):RAGDOLL.rArmZ;
+      const gEl=RAGDOLL.phase==='getup'?(RAGDOLL.rElb*(1-guPush)+0.42*guPush*(1-guStand)+0.24*guStand):RAGDOLL.rElb;
+      rArmX=rArmX*(1-ragW)+gAX*ragW;
+      rArmY=rArmY*(1-ragW);
+      rArmZ=rArmZ*(1-ragW)+gAZ*ragW;
+      rElbow=rElbow*(1-ragW)+gEl*ragW;
+    }
     const rSh=childFrame(torso,0.275+0.01*gd,0.37,-0.02*gd,rArmX,rArmY,rArmZ);
     const rEl=childFrame(rSh,0,-0.28+0.01*gd,0,rElbow,0,-0.06-0.04*gd);
     emitArm(rSh,rEl,1,false);
 
-    // Stow transforming multi-tool when not in use or while climbing/mantling
-    const stowTool=CHAR.climbS>0.42||CHAR.mantleS>0.42||gd<=0.04;
+    // Stow transforming multi-tool when not in use, while climbing/mantling, or during ragdoll
+    const stowTool=CHAR.climbS>0.42||CHAR.mantleS>0.42||ragW>0.25||gd<=0.04;
     const handPos=xformPt(rEl,0.06,-0.27,-0.08);
     if(stowTool){
       GUN.muzzle=handPos;
@@ -7133,8 +7452,9 @@ const lineBuf=new Float32Array(4096);
 // own normal split every shared edge and left a crack.) Built again when the rock is dug or it moves.
 const RBOX=new Map(),rboxVAO=gl.createVertexArray(),rboxVBO=gl.createBuffer();let rboxKey='',rboxN=0,rboxT=0;
 gl.bindVertexArray(rboxVAO);gl.bindBuffer(gl.ARRAY_BUFFER,rboxVBO);gl.enableVertexAttribArray(0);gl.vertexAttribPointer(0,3,gl.FLOAT,false,12,0);gl.bindVertexArray(null);
-function rockCage(r){const S_=r.shape,ra=S_.ra||(S_.ra=Math.max(...S_.ax)),cs=rockCS(r,ra),ext=ra*1.3,o=cs*0.25+0.03,raw=[];
-rockMesh(r,cs,S_.c[0]-ext-cs,S_.c[2]-ext-cs,2*ext+2*cs,(ax,ay,az,bx,by,bz,qx,qy,qz,nx,ny,nz,mx,my,mz)=>{if(densAt(mx,my,mz)>0.6)return false;raw.push(ax,ay,az,bx,by,bz,qx,qy,qz,nx,ny,nz);return false;});
+function rockCage(r){const info=rockColInfo(r);if(info.colOff)return new Float32Array(0);
+const S_=r.shape,ra=S_.ra||(S_.ra=Math.max(...S_.ax)),cs=rockCS(r,ra),ext=ra*1.3,o=cs*0.25+0.03,raw=[];
+rockMesh(r,cs,S_.c[0]-ext-cs,S_.c[2]-ext-cs,2*ext+2*cs,(ax,ay,az,bx,by,bz,qx,qy,qz,nx,ny,nz,mx,my,mz)=>{if(densAt(mx,my,mz)>0.6)return false;raw.push(ax,ay,az,bx,by,bz,qx,qy,qz,nx,ny,nz);return false;},rockColF);
 const q=Math.max(cs*1e-4,1e-4),map=new Map(),pos=[],nrm=[],idx=[],add=(x,y,z,nx,ny,nz)=>{const k=Math.round(x/q)+','+Math.round(y/q)+','+Math.round(z/q);let i=map.get(k);
 if(i==null){i=pos.length/3;map.set(k,i);pos.push(x,y,z);nrm.push(0,0,0);}nrm[i*3]+=nx;nrm[i*3+1]+=ny;nrm[i*3+2]+=nz;return i;};
 for(let t=0;t<raw.length;t+=12){const nx=raw[t+9],ny=raw[t+10],nz=raw[t+11];idx.push(add(raw[t],raw[t+1],raw[t+2],nx,ny,nz),add(raw[t+3],raw[t+4],raw[t+5],nx,ny,nz),add(raw[t+6],raw[t+7],raw[t+8],nx,ny,nz));}
@@ -7145,7 +7465,7 @@ return new Float32Array(out);}
 // the rocks within about 36 m (a few new cages a frame, so walking into a crag field doesn't stall)
 function rockBoxUpdate(){const now=performance.now();if(now-rboxT<400)return;rboxT=now;const pcx=Math.floor(P.x)>>4,pcz=Math.floor(P.z)>>4,L=new Map();
 for(let dz=-2;dz<=2;dz++)for(let dx=-2;dx<=2;dx++){const c=getChunk(pcx+dx,pcz+dz);if(c&&c.rk)for(const r of c.rk)if(!L.has(r.id)&&Math.hypot(r.x-P.x,r.z-P.z)<r.R*2+36)L.set(r.id,r);}
-let built=0,key='';const parts=[];for(const id of [...L.keys()].sort()){const r=L.get(id),S_=r.shape,c0=S_.c,v=(ROCKCUT.get(id)||[]).length+'|'+((RDROP.get(id)||0).toFixed(2))+'|'+c0[0].toFixed(2)+','+c0[1].toFixed(2)+','+c0[2].toFixed(2);let e=RBOX.get(id);
+let built=0,key='';const parts=[];for(const id of [...L.keys()].sort()){const r=L.get(id),S_=r.shape,c0=S_.c,K=ROCKCUT.get(id),kl=K?K.length:0,v=kl+'|'+(kl?K[kl-4]+','+K[kl-1]:0)+'|'+((RDROP.get(id)||0).toFixed(2))+'|'+c0[0].toFixed(2)+','+c0[1].toFixed(2)+','+c0[2].toFixed(2);let e=RBOX.get(id);
 if(!e||e.v!==v){if(built>=6){rboxT=0;continue;}e={v,a:rockCage(r)};RBOX.set(id,e);built++;}key+=id+':'+v+';';parts.push(e.a);}
 if(RBOX.size>600)for(const k of [...RBOX.keys()])if(!L.has(k))RBOX.delete(k);
 if(key===rboxKey)return;rboxKey=key;let n=0;for(const a of parts)n+=a.length;const buf=new Float32Array(n);n=0;for(const a of parts){buf.set(a,n);n+=a.length;}
@@ -8120,7 +8440,7 @@ if(/[?&]reset\b/.test(location.search))wipeAll();
 $('bReset').addEventListener('click',()=>{const now=performance.now();if(now-confirmReset>3000){confirmReset=now;$('bReset').textContent='Click again to undo every edit';setTimeout(()=>{$('bReset').textContent='Undo all my edits';},3000);return;}
 confirmReset=0;$('bReset').textContent='Undo all my edits';mods.clear();removed.clear();placed.clear();clearFelled();harvested.clear();LEDGER.clear();FELLED.clear();MARKS.length=0;tmpChunks.clear();ROCKCUT.clear();RDROP.clear();for(const O of RFALL.values())dynFree(O);RFALL.clear();RCHK.length=0;RSET.clear();LEGACYCUT.clear();GIANTC.clear();rockTileQ.clear();W_ACT.clear();for(const t of tiles.values())t.stale=true;resetChunks();saveWorld();toast('World restored to how it was generated');});
 function resetChunks(){for(const c of chunks.values())freeChunk(c);chunks.clear();for(const B of FQ)B.length=0;fqN=0;fqLow=SEA;cacheK=-1;target=null;parts.length=0;}
-function newWorld(seed){setSeed(seed);rebuildFlora();botany={};harvested.clear();LEDGER.clear();FELLED.clear();MARKS.length=0;worldT=0;showSurvey(false);mods.clear();removed.clear();placed.clear();clearFelled();tmpChunks.clear();ROCKCUT.clear();RDROP.clear();for(const O of RFALL.values())dynFree(O);RFALL.clear();RCHK.length=0;RSET.clear();LEGACYCUT.clear();GIANTC.clear();rockTileQ.clear();W_ACT.clear();resetChunks();for(const t of tiles.values())freeTile(t);tiles.clear();lodPlan(true);const s=findSpawn();P.x=s[0];P.z=s[1];P.y=60;P.vx=P.vy=P.vz=0;P.ready=false;P.needY=true;P.fly=false;dayT=0.3;soil=600;crystals=0;waypoint=null;importProg(null);JET.energy=jetMax();JET.cooldown=false;GRAPPLE.active=false;CLIMB.active=false;CLIMB.mantleT=0;CLIMB.mantleProg=0;CLIMB.topOutT=0;CLIMB.jumpArmed=false;CLIMB.wallPushT=0;CLIMB.cd=0;GUN.useT=0;GUN.lastAction='';CHAR.gunDrawS=0;CHAR.alpha=1;CHAR.climbRecover=0;SCAN.active=false;SCAN.pings.length=0;updateJetUI();mapCacheReset();updateMapWpUI();updateSoil();$('sSeed').value=seedStr;saveWorld();updatePlayBtn();toast('New world: '+seedStr);}
+function newWorld(seed){setSeed(seed);rebuildFlora();botany={};harvested.clear();LEDGER.clear();FELLED.clear();MARKS.length=0;worldT=0;showSurvey(false);mods.clear();removed.clear();placed.clear();clearFelled();tmpChunks.clear();ROCKCUT.clear();RDROP.clear();for(const O of RFALL.values())dynFree(O);RFALL.clear();RCHK.length=0;RSET.clear();LEGACYCUT.clear();GIANTC.clear();rockTileQ.clear();W_ACT.clear();resetChunks();for(const t of tiles.values())freeTile(t);tiles.clear();lodPlan(true);const s=findSpawn();P.x=s[0];P.z=s[1];P.y=60;P.vx=P.vy=P.vz=0;P.ready=false;P.needY=true;P.fly=false;dayT=0.3;soil=600;crystals=0;waypoint=null;importProg(null);JET.energy=jetMax();JET.cooldown=false;GRAPPLE.active=false;CLIMB.active=false;CLIMB.mantleT=0;CLIMB.mantleProg=0;CLIMB.topOutT=0;CLIMB.jumpArmed=false;CLIMB.wallPushT=0;CLIMB.cd=0;resetFallState();stopRagdoll(false);GUN.useT=0;GUN.lastAction='';CHAR.gunDrawS=0;CHAR.alpha=1;CHAR.climbRecover=0;SCAN.active=false;SCAN.pings.length=0;updateJetUI();mapCacheReset();updateMapWpUI();updateSoil();$('sSeed').value=seedStr;saveWorld();updatePlayBtn();toast('New world: '+seedStr);}
 function updatePlayBtn(){$('play').textContent=everPlayed?'Resume':'Play';}
 $('play').addEventListener('click',()=>play());
 function play(){audioInit();$('menu').classList.remove('show');playing=true;everPlayed=true;updatePlayBtn();if(gpuMoved){gpuMoved=false;saveSettings();toast('Lighter graphics for this laptop GPU · change them in World and graphics');}
@@ -8503,7 +8823,7 @@ function teleportToXZ(tx,tz){
     const c=chunks.get(ck(cx+a,cz+b));
     if(c&&!c.meshed&&((a===0&&b===0)||(Math.abs((cx+a)*16+8-tx)<20&&Math.abs((cz+b)*16+8-tz)<20)))meshChunk(c);
   }
-  const buriedAt=(x,y,z)=>warpBlocked(x,y,z)||!!rockSolid(x,y+0.15,z)||!!rockSolid(x,y+0.55,z)||!!rockSolid(x,y+0.85,z)||!!rockSolid(x,y+1.2,z)||!!rockSolid(x,y+1.6,z);
+  const buriedAt=(x,y,z)=>warpBlocked(x,y,z)||!!rockSolid(x,y+0.15,z,null,true)||!!rockSolid(x,y+0.55,z,null,true)||!!rockSolid(x,y+0.85,z,null,true)||!!rockSolid(x,y+1.2,z,null,true)||!!rockSolid(x,y+1.6,z,null,true);
   const exactGround=(x,z)=>{
     let y=surfAt(Math.floor(x),Math.floor(z));if(y<0)y=terrainAt(x,z);
     for(let i=0;i<24&&densAt(x,y,z)>0;i++)y+=0.25;
@@ -8664,7 +8984,7 @@ mapStage.addEventListener('wheel',e=>{
 // Hold G, then click: the crosshair is a teleport. Land on the surface that was hit, outside any solid rock.
 const WARP_REACH=140;
 function setWarp(on){on=!!on;if(warpHold===on)return;warpHold=on;$('cross').classList.toggle('warp',on);$('warpHint').hidden=!on;if(on)hold.l=false;updateChip();}
-function warpBlocked(x,y,z){for(let s=0;s<3;s++){const py=y+SPH[s]+0.16;if(rockSolid(x,py,z))return true;const d=densAt(x,py,z);if(d>-1.5){const g=gradAt(x,py,z),gl=Math.hypot(g[0],g[1],g[2]);if(gl>1e-5&&-d/(gl/0.6)<PR*0.45)return true;}}return false;}
+function warpBlocked(x,y,z){for(let s=0;s<3;s++){const py=y+SPH[s]+0.16;if(rockSolid(x,py,z,null,true))return true;const d=densAt(x,py,z);if(d>-1.5){const g=gradAt(x,py,z),gl=Math.hypot(g[0],g[1],g[2]);if(gl>1e-5&&-d/(gl/0.6)<PR*0.45)return true;}}return false;}
 function warpCast(){const f=camFwd(),use3=S.cam3p&&CAM3.dist>0.2,ox=use3?camPos[0]:P.x,oy=use3?camPos[1]:camY,oz=use3?camPos[2]:P.z,dx=f[0],dy=f[1],dz=f[2],step=0.4,tStart=use3?Math.max(step,CAM3.dist-0.2):step,maxR=WARP_REACH+(use3?CAM3.dist:0);
 const chunk=(x,z)=>getChunk(Math.floor(x)>>4,Math.floor(z)>>4);
 const SOL=(x,y,z)=>!!chunk(x,z)&&(densAt(x,y,z)>0||!!rockSolid(x,y,z));
@@ -8683,7 +9003,7 @@ let spot=null;for(const s of spots)if(!warpBlocked(s[0],s[1],s[2])){spot=s;break
 if(!spot){toast('That spot is solid rock');return;}
 const prev=[P.x,P.y,P.z,P.vx,P.vy,P.vz];
 P.x=spot[0];P.y=spot[1];P.z=spot[2];P.vx=P.vy=P.vz=0;collide();
-const buried=()=>warpBlocked(P.x,P.y,P.z)||!!rockSolid(P.x,P.y+0.55,P.z)||!!rockSolid(P.x,P.y+1.15,P.z);
+const buried=()=>warpBlocked(P.x,P.y,P.z)||!!rockSolid(P.x,P.y+0.55,P.z,null,true)||!!rockSolid(P.x,P.y+1.15,P.z,null,true);
 if(buried()){let saved=false;for(let dy=0.4;dy<=6&&!saved;dy+=0.4){P.x=spot[0];P.y=spot[1]+dy;P.z=spot[2];P.vx=P.vy=P.vz=0;if(!buried())saved=true;}
 if(!saved){[P.x,P.y,P.z,P.vx,P.vy,P.vz]=prev;toast('That spot is solid rock');return;}}
 camY=P.y+EYE;saveDirty=true;}
@@ -9124,7 +9444,7 @@ $('info').textContent=`X ${P.x.toFixed(1)}  Y ${(P.y-YOFF).toFixed(1)}  Z ${P.z.
 if(!playing){const pct=Math.round(stats.meshedIn/Math.max(1,stats.totalIn)*100);$('progbar').style.width=pct+'%';$('status').textContent=pct<100?`Shaping terrain · ${pct}%`:'World ready';}}
 saveT+=dt;if(saveT>5&&playing&&saveDirty){saveT=0;saveWorld();}else if(saveT>15&&playing){saveT=0;saveWorld();}}
 requestAnimationFrame(frame);
-window.TETRA={coralsIn,buildWater,creekCols,creekRocks,creekAt,CKI,creekPrep,CREEKC,creekWAt,deepGen,YOFF,applyBrush,rockGravityStep,DRS,drsTick,RDROP,RFALL,RSET,RCHK,rockSupported,rocksAround,trueDen,groundBelow,rockShape,get chunks(){return chunks;},climAt,wlAt,ghAt,surfAt,W_ACT,runWaterAt,wStep,newWorld,findSpawn,unstick,giantsIn,rocksIn,ROCKCUT,rockSolid,getChunk,rockF,rockCage,get Lt(){return L;},get atlas(){return atlasCanvas;},starDump(){if(!STB)return null;const f=new Float32Array(STN*28);gl.bindBuffer(gl.ARRAY_BUFFER,STB.b[stFlip]);gl.getBufferSubData(gl.ARRAY_BUFFER,0,f);gl.bindBuffer(gl.ARRAY_BUFFER,null);return Array.from(f);},treesIn,treeTier,wlAt,flowAt,get fallL(){return fallL;},DT,get SPECIES(){return SPECIES;},climAt,get BIO_NAMES(){return BIO_NAMES;},biomeAtXZ:(x,z)=>BIO_NAMES[biomeAt(x,z,terrainAt(x,z))],get parts(){return parts;},get fqN(){return fqN;},floodStep,floodLevel,waterAt,waterTop,currentAt,maskPick,get MASKV(){return MASKV;},DBG,set impForce(v){impForce=v;},set tlodForce(v){tlodForce=v;},TLOD0,TLOD1,TIMP0,TIMP1,get impMs(){return impMs;},get IMPU(){return IMPU;},bakeImpostors,updateTarget,surfaceY,saveWorld,get TREESP(){return TREESP;},get GUILDS(){return GUILDS;},doSurvey,toggleSurvey,get surveyMode(){return surveyMode;},nodesNear,soilAt,habAt,balanceOf,canRegrow,LEDGER,FELLED,MARKS,get worldT(){return worldT;},set worldT(v){worldT=v;},regrowTick,harvestLeaf,harvestPlant,treeAt,plantAt,waterPlantAt,guildAt,patchOf,rebuildFlora,get SPECIES(){return SPECIES;},get botany(){return botany;},harvested,toggleHarvest,openBook,closeBook,get harvestMode(){return harvestMode;},speciesPic,fallen,flying,removedLeaves,treeLeafList,fellTree,snapPiece,propsNear,lodFlush:()=>{lodPlan(true);lodWork(performance.now(),1e9);},get want(){return want;},lodLevels,get lodMs(){return lodMs;},get lodTiles(){return lodTiles;},buildMC,readHDR:(x,y,w,h)=>{gl.bindFramebuffer(gl.FRAMEBUFFER,RT.cFB);const b=new Float32Array(w*h*4);gl.readPixels(x,y,w,h,gl.RGBA,gl.FLOAT,b);gl.bindFramebuffer(gl.FRAMEBUFFER,null);return Array.from(b);},HDR,tilePaintMs,step:stepPlayer,P,S,chunks,tiles,densAt,raycast,applyBrush,useTool,teleportAim,get warpHold(){return warpHold;},terrainAt,biomeAt,genChunk,meshChunk,buildFoliage,buildTreeLOD,treesIn,stats,play,pause,get target(){return target;},get dayT(){return dayT;},setDay:v=>{dayT=v;},get camY(){return camY;},updateCamera,grappleCast,keys,toggleFly,mods,removed,placed,atlasCanvas,lodPlan,setDbg:v=>setDbg(v),get soil(){return soil;},MC_TRI,refreshFlora,applyTexRes,openMap,closeMap,setWaypoint,clearWaypoint,teleportToWaypoint,teleportToXZ,get waypoint(){return waypoint;},get mapOpen(){return mapOpen;},get mapScale(){return mapScale;},set mapScale(v){mapScale=clamp(+v||4,0.5,64);},get mapCX(){return mapCX;},set mapCX(v){mapCX=+v||0;},get mapCZ(){return mapCZ;},set mapCZ(v){mapCZ=+v||0;},mapStats:()=>({tiles:mapTiles.size,gen:mapCacheGen,bpp:mapPickBpp(mapScale),mmPending,mapPending}),gfx(){let leaf=0,card=0,vine=0,tr=0,tl=0,tb=0;for(const c of chunks.values()){if(c.gF)leaf+=c.gF.n;if(c.gPS)card+=c.gPS.n;if(c.gPC)card+=c.gPC.n;if(c.gV)vine+=c.gV.n;if(c.gTr)tr+=c.gTr.n;if(c.gTL)tl+=c.gTL.n;if(c.gTB)tb+=c.gTB.n;}return {leaf,card,vine,tr,tl,tb,tilePx,atlasPx,floraI:S.floraI|0,texI:S.texI|0};},get cam3p(){return S.cam3p;},toggleCamera,camPos,CAM3,CHAR,GUN,GUN_MODES,get gunMode(){return GUN_MODES[GUN.mode];},setGunMode,cycleGunMode,JET,CROUCH,DASH,GRAPPLE,CLIMB,WALK_NY,probeCliffSurface,findMantleSpot,tryStartClimb,stopClimb,evalGaitLeg,SCAN,PROG,odLevel,addXP,fireGrapple,releaseGrapple,triggerScan,triggerDash,startSlide,exportProg,importProg,toolReach,jetMax,grappleRange,scanRadius,charTex,buildCharTextures,renderCharMapsPreview,CMAT,CMAT_NAMES,priWheel,secWheel,syncTouchWheels,get touchMode(){return touchMode;},set touchMode(v){touchMode=!!v;document.body.classList.toggle('touch-ui',touchMode);if(playing)$('touch').hidden=!touchMode;},get joy(){return {x:joyX,y:joyY};},setJoy(x,y){joyX=x;joyY=y;},setTouchInputs(o){if(!o)return;if('jump' in o)touchJump=!!o.jump;if('down' in o)touchDown=!!o.down;if('crouch' in o)touchCrouch=!!o.crouch;if('jumpQ' in o)jumpQ=!!o.jumpQ;}};
+window.TETRA={coralsIn,buildWater,creekCols,creekRocks,creekAt,CKI,creekPrep,CREEKC,creekWAt,deepGen,YOFF,applyBrush,rockGravityStep,DRS,drsTick,RDROP,RFALL,RSET,RCHK,rockSupported,rocksAround,trueDen,groundBelow,rockShape,get chunks(){return chunks;},climAt,wlAt,ghAt,surfAt,W_ACT,runWaterAt,wStep,newWorld,findSpawn,unstick,giantsIn,rocksIn,ROCKCUT,rockSolid,getChunk,rockF,rockColInfo,rockColF,rockCage,get Lt(){return L;},get atlas(){return atlasCanvas;},starDump(){if(!STB)return null;const f=new Float32Array(STN*28);gl.bindBuffer(gl.ARRAY_BUFFER,STB.b[stFlip]);gl.getBufferSubData(gl.ARRAY_BUFFER,0,f);gl.bindBuffer(gl.ARRAY_BUFFER,null);return Array.from(f);},treesIn,treeTier,wlAt,flowAt,get fallL(){return fallL;},DT,get SPECIES(){return SPECIES;},climAt,get BIO_NAMES(){return BIO_NAMES;},biomeAtXZ:(x,z)=>BIO_NAMES[biomeAt(x,z,terrainAt(x,z))],get parts(){return parts;},get fqN(){return fqN;},floodStep,floodLevel,waterAt,waterTop,currentAt,maskPick,get MASKV(){return MASKV;},DBG,set impForce(v){impForce=v;},set tlodForce(v){tlodForce=v;},TLOD0,TLOD1,TIMP0,TIMP1,get impMs(){return impMs;},get IMPU(){return IMPU;},bakeImpostors,updateTarget,surfaceY,saveWorld,get TREESP(){return TREESP;},get GUILDS(){return GUILDS;},doSurvey,toggleSurvey,get surveyMode(){return surveyMode;},nodesNear,soilAt,habAt,balanceOf,canRegrow,LEDGER,FELLED,MARKS,get worldT(){return worldT;},set worldT(v){worldT=v;},regrowTick,harvestLeaf,harvestPlant,treeAt,plantAt,waterPlantAt,guildAt,patchOf,rebuildFlora,get SPECIES(){return SPECIES;},get botany(){return botany;},harvested,toggleHarvest,openBook,closeBook,get harvestMode(){return harvestMode;},speciesPic,fallen,flying,removedLeaves,treeLeafList,fellTree,snapPiece,propsNear,lodFlush:()=>{lodPlan(true);lodWork(performance.now(),1e9);},get want(){return want;},lodLevels,get lodMs(){return lodMs;},get lodTiles(){return lodTiles;},buildMC,readHDR:(x,y,w,h)=>{gl.bindFramebuffer(gl.FRAMEBUFFER,RT.cFB);const b=new Float32Array(w*h*4);gl.readPixels(x,y,w,h,gl.RGBA,gl.FLOAT,b);gl.bindFramebuffer(gl.FRAMEBUFFER,null);return Array.from(b);},HDR,tilePaintMs,step:stepPlayer,P,S,chunks,tiles,densAt,raycast,applyBrush,useTool,teleportAim,get warpHold(){return warpHold;},terrainAt,biomeAt,genChunk,meshChunk,buildFoliage,buildTreeLOD,treesIn,stats,play,pause,get target(){return target;},get dayT(){return dayT;},setDay:v=>{dayT=v;},get camY(){return camY;},updateCamera,grappleCast,keys,toggleFly,mods,removed,placed,atlasCanvas,lodPlan,setDbg:v=>setDbg(v),get soil(){return soil;},MC_TRI,refreshFlora,applyTexRes,openMap,closeMap,setWaypoint,clearWaypoint,teleportToWaypoint,teleportToXZ,get waypoint(){return waypoint;},get mapOpen(){return mapOpen;},get mapScale(){return mapScale;},set mapScale(v){mapScale=clamp(+v||4,0.5,64);},get mapCX(){return mapCX;},set mapCX(v){mapCX=+v||0;},get mapCZ(){return mapCZ;},set mapCZ(v){mapCZ=+v||0;},mapStats:()=>({tiles:mapTiles.size,gen:mapCacheGen,bpp:mapPickBpp(mapScale),mmPending,mapPending}),gfx(){let leaf=0,card=0,vine=0,tr=0,tl=0,tb=0;for(const c of chunks.values()){if(c.gF)leaf+=c.gF.n;if(c.gPS)card+=c.gPS.n;if(c.gPC)card+=c.gPC.n;if(c.gV)vine+=c.gV.n;if(c.gTr)tr+=c.gTr.n;if(c.gTL)tl+=c.gTL.n;if(c.gTB)tb+=c.gTB.n;}return {leaf,card,vine,tr,tl,tb,tilePx,atlasPx,floraI:S.floraI|0,texI:S.texI|0};},get cam3p(){return S.cam3p;},toggleCamera,camPos,CAM3,CHAR,GUN,GUN_MODES,get gunMode(){return GUN_MODES[GUN.mode];},setGunMode,cycleGunMode,JET,CROUCH,DASH,GRAPPLE,CLIMB,FALL,RAGDOLL,startRagdoll,stopRagdoll,WALK_NY,probeCliffSurface,findMantleSpot,tryStartClimb,stopClimb,evalGaitLeg,SCAN,PROG,odLevel,addXP,fireGrapple,releaseGrapple,triggerScan,triggerDash,startSlide,exportProg,importProg,toolReach,jetMax,grappleRange,scanRadius,charTex,buildCharTextures,renderCharMapsPreview,CMAT,CMAT_NAMES,priWheel,secWheel,syncTouchWheels,get touchMode(){return touchMode;},set touchMode(v){touchMode=!!v;document.body.classList.toggle('touch-ui',touchMode);if(playing)$('touch').hidden=!touchMode;},get joy(){return {x:joyX,y:joyY};},setJoy(x,y){joyX=x;joyY=y;},setTouchInputs(o){if(!o)return;if('jump' in o)touchJump=!!o.jump;if('down' in o)touchDown=!!o.down;if('crouch' in o)touchCrouch=!!o.crouch;if('jumpQ' in o)jumpQ=!!o.jumpQ;}};
 }
 }
 </script>
