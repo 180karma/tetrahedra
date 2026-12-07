@@ -3806,29 +3806,44 @@ for(int j=0;j<4;j++){vec2 o=vec2(float(j&1),float(j>>1)),w2=mix(1.0-tf,tf,o),r=p
  fa+=w*(vnz(vec2(q.x*0.35-uTime*1.1,q.y*3.4))*0.6+vnz(vec2(q.x*1.4-uTime*1.9,q.y*7.5))*0.4-0.5);}
 float nk=inversesqrt(max(ww,1e-4));rn*=nk;rfs=0.5+fa*nk;
 vec2 gr=fd*rn.x*0.15+sdv*rn.y*0.1+fd*rn.z*0.05*fade;g=mix(g,g*0.35+gr,rk);}
-// ---- shoreline as a distance field: the water's depth and its slope give the distance to the waterline (s = depth / slope,
-// ~ the signed distance to the shore), and the shoreward direction is the way depth falls. Swash fronts are phase fields of s.
+// ---- dedicated shoreline layer: SDF animated wave trains + analytical wave normals + trough & foam occlusion mapping
 float dS=max(vD,0.0);   // the mesh's own water depth: smooth, and free of the plants and coral that clutter the depth buffer
 vec2 q1=dFdx(vW.xz),q2=dFdy(vW.xz);float dt=q1.x*q2.y-q1.y*q2.x,dgx=dFdx(dS),dgy=dFdy(dS);
-vec2 sg=abs(dt)>1e-7?vec2(dgx*q2.y-q1.y*dgy,q1.x*dgy-q2.x*dgx)/dt:vec2(0.0,0.0);float sgr=length(sg),sgl=clamp(sgr,0.25,1.2),coh=1.0-smoothstep(0.75,1.5,sgr);
-vec2 sdir=sg/max(length(sg),1e-4);                       // direction of increasing depth (out to sea)
-float sS=clamp(dS/sgl,0.0,8.0);                             // distance to the shoreline
-coh*=1.0-smoothstep(1.7,3.2,fwidth(sS)/max(length(q1)+length(q2),1e-3));   // a true distance field changes at ~1 m per metre; reef and plants make it jump   // plants and rocks in the depth give wild slopes: only coherent shelving counts as shore
-float swK=coh*(1.0-rk)*(1.0-smoothstep(1.2,3.4,dS))*(1.0-vM*0.7)*(1.0-smoothstep(35.0,110.0,length(uCam-vW)));
-// swash: waves arrive in sets (each its own strength), shoal in and slow as they climb, break with a steep shoreward face
-// and a long back, run up as far as their strength takes them, then drain back seaward leaving a thinning lace.
-// All of it is skipped (a coherent branch) wherever the water is not near a gently shelving shore.
-float swD=0.0,swF=0.0,swL=0.0,lz=0.5,fpx=max(length(q1),length(q2)),aaw=fpx*fpx*4.0;   // fpx: metres per pixel here (bigger far off and at grazing angles)
-if(uWQ>0&&swK>0.003){lz=vnz(p*0.27+7.3);                 // slow along-shore variation: fronts bend and arrive out of step
-for(int i=0;i<3;i++){float fi=float(i),tt=uTime*0.11+fi*0.3333+lz*0.45,ph=fract(tt),cyc=floor(tt);
- float st=0.45+0.55*h21(vec2(cyc*1.37+fi*17.3,fi*3.1+5.7));        // this wave's strength within its set
- float x=clamp(ph/0.62,0.0,1.0),inK=1.0-(1.0-x)*(1.0-x),back=smoothstep(0.6,1.0,ph);
- float fr=mix(4.6,mix(0.55,-0.1,st),inK),d=sS-fr;                    // the front: in fast, slowing as it climbs the beach
- float env=st*swK*smoothstep(0.0,0.1,ph)*(1.0-0.8*back);
- float w=(d<0.0?0.08:0.5)+aaw,bump=exp(-d*d/w)*(1.0-0.55*inK*inK);        // the crest: steep face shoreward, long back
- swD+=env*(-2.0*d/w)*bump;
- swF+=env*exp(-d*d/(0.06+aaw))*sqrt(0.06/(0.06+aaw))*(0.35+0.65*inK)*(1.0-back);               // white where it breaks, whitest as it reaches the beach
- float dl=sS-fr-back*1.5;swL+=env*step(-0.15,dl)*exp(-max(dl,0.0)*0.75)*(1.0-0.5*back);}}   // the wash behind it, draining back
+vec2 sg=abs(dt)>1e-7?vec2(dgx*q2.y-q1.y*dgy,q1.x*dgy-q2.x*dgx)/dt:vec2(0.0,0.0);float sgr=length(sg),sgl=clamp(sgr,0.22,1.25),coh=1.0-smoothstep(0.85,1.65,sgr);
+vec2 sdir=sg/max(length(sg),1e-4);                       // outward seaward normal of the shoreline SDF
+vec2 stan=vec2(-sdir.y,sdir.x);                          // along-shore tangent
+float sS=clamp(dS/sgl,0.0,9.5);                          // signed distance to the shoreline (metres)
+coh*=1.0-smoothstep(1.8,3.4,fwidth(sS)/max(length(q1)+length(q2),1e-3));
+float swK=coh*(1.0-rk)*(1.0-smoothstep(1.6,4.2,dS))*(1.0-vM*0.65)*(1.0-smoothstep(48.0,135.0,length(uCam-vW)));
+// Animated shoreline SDF waves: 4 overlapping wave trains shoaling toward the waterline, curving along coves via domain warp,
+// with analytical SDF crest normals (cross-shore + along-shore), curling foam fronts, receding wash, and under-crest occlusion.
+float swD=0.0,swT=0.0,swF=0.0,swL=0.0,swOcc=0.0,lz=0.5,fpx=max(length(q1),length(q2)),aaw=fpx*fpx*3.5;
+if(uWQ>0&&swK>0.003){
+  vec3 lzd=vnzd(p*0.24+7.3);
+  lz=lzd.x;
+  float warp2=vnz(p*0.68-vec2(2.1,uTime*0.12))-0.5;
+  float sEff=sS+(lz-0.5)*0.85+warp2*0.28;                // organically refracted shoreline SDF
+  float dWarpT=dot(lzd.yz*0.24*0.85,stan);               // along-shore derivative of wave curve for 3D normals
+  for(int i=0;i<4;i++){
+    float fi=float(i),tt=uTime*0.145+fi*0.25+lz*0.44,ph=fract(tt),cyc=floor(tt);
+    float st=0.48+0.52*h21(vec2(cyc*1.37+fi*17.3,fi*3.1+5.7));
+    float x=clamp(ph/0.64,0.0,1.0),inK=1.0-(1.0-x)*(1.0-x),back=smoothstep(0.60,1.0,ph);
+    // SDF front position rolling inward from 5.8m out to runup at the waterline
+    float fr=mix(5.8,mix(0.45,-0.12,st),inK),d=sEff-fr;
+    float env=st*swK*smoothstep(0.0,0.08,ph)*(1.0-0.78*back);
+    // Asymmetric curling wave profile: steep shoreward lip (d<0), broad sloping back (d>0)
+    float w=(d<0.0?0.065:0.44)+aaw,bump=exp(-d*d/w)*(0.52+0.62*sin(inK*3.14159));
+    float slopeS=(-2.0*d/w)*bump;
+    swD+=env*slopeS;
+    swT+=env*slopeS*dWarpT;
+    // Under-lip trough occlusion right in front of the steep breaking wave face (d slightly < 0)
+    swOcc+=env*exp(-pow((d+0.26)/(0.24+aaw*0.5),2.0))*(0.45+0.55*inK)*(1.0-back*0.7);
+    // Aerated breaking foam line right at the SDF crest (d == 0) + trailing swash sheet
+    swF+=env*exp(-d*d/(0.055+aaw))*sqrt(0.055/(0.055+aaw))*(0.42+0.68*inK)*(1.0-back*0.85);
+    float dl=sEff-fr-back*1.65;
+    swL+=env*step(-0.18,dl)*exp(-max(dl,0.0)*0.68)*(1.0-0.45*back);
+  }
+}
 // ---- interactive player water layer: thinner white ripples, bow wave, V-shaped Kelvin wake normals & 40%-transparent foam
 vec2 wg=vec2(0.0);float wFoam=0.0;
 if(uPWake.w>0.001){
@@ -3874,7 +3889,7 @@ if(uPWake.w>0.001){
   }
 }
 g+=wg*0.62*fade;
-vec3 n=normalize(N0+vec3(-g.x,0.0,-g.y)*(1.0-0.65*bk)+vec3(sdir.x,0.0,sdir.y)*swD*0.25*fade);bool below=uCam.y<vW.y&&(vK<0.5||uUnder>0.5);
+vec3 n=normalize(N0+vec3(-g.x,0.0,-g.y)*(1.0-0.65*bk)+(vec3(sdir.x,0.0,sdir.y)*swD*0.58+vec3(stan.x,0.0,stan.y)*swT*0.32)*fade);bool below=uCam.y<vW.y&&(vK<0.5||uUnder>0.5);
 float ndv=max(dot(n,V),0.0),F=0.02+0.98*pow(1.0-ndv,5.0);
 vec3 R=reflect(-V,n);R.y=abs(R.y);vec3 refl=skyC(R);
 float sd=max(dot(R,uSunDir),0.0),shW=uShadowOn==1?shadowF(vL):1.0;vec3 glint=uSunCol*(pow(sd,900.0)*40.0+pow(sd,90.0)*0.5)*(1.0-uNight*0.5)*shW;
@@ -3893,25 +3908,28 @@ depthV=thick*max(V.y,0.0);tr=exp(-thick*ABS);under=texture(uScene,uv2).rgb*tr+de
 if(uWQ>0&&depthV<3.0&&dist<(uWQ>1?45.0:22.0)){int nT=uWQ>1?8:4;float zs=wz+thick,rr=0.55*uVP[1][1]/max(zs,0.5)*0.5,occ=0.0;for(int i=0;i<8;i++){if(i>=nT)break;float aa=float(i)*(uWQ>1?2.39996:1.5708),rd=rr*(0.3+0.7*float(i)/float(nT-1));
 vec2 tq=clamp(uv2+vec2(cos(aa)*rd/(uRes.x/uRes.y),sin(aa)*rd),0.002,0.998);float zt=linZ(texture(uDepth,tq).r),dz=zs-zt;occ+=smoothstep(0.08,0.5,dz)*(1.0-smoothstep(1.2,3.0,dz));}
 under*=1.0-0.3*clamp(occ/float(nT)*1.5,0.0,1.0)*fade*smoothstep(0.15,0.6,depthV);}
-// wet bed under the swash: the sand darkens where the wash runs up it
-under*=1.0-0.18*clamp(swL*0.8+swF*0.3,0.0,1.0)*swK;}
+// Shoreline occlusion mapping: under-crest trough shadow + wet swash contact darkening along the shore
+float shoreAO=1.0-clamp(swOcc*0.42+clamp(swL*0.55+swF*0.35,0.0,1.0)*0.26+(1.0-smoothstep(0.0,0.65,sS))*0.20*swK,0.0,0.58);
+under*=shoreAO;}
 else{tr=exp(-thick*ABS);under=deep*(1.0-tr)+vec3(0.5,0.56,0.42)*(uSkyCol+uSunCol)*0.32*tr;a=clamp(1.0-tr.g*0.65+F*0.3,0.35,0.97);}
 vec3 col=min(mix(under,refl,F)+glint,vec3(30.0));
-// foam: an eroded distance field. The waterline itself holds a lacy fringe, each swash front a bright crest with a
-// lace of bubbles behind it; the lace is a noise height, and its gradient lights the bubbles while its troughs are occluded
+// Shoreline SDF foam layer: eroded distance-field surf crests + cellular bubble web with bump normals & cavity occlusion
 float fn=vnz(p*2.3+vec2(uTime*0.25,uTime*0.18))*0.6+vnz(p*5.1-vec2(uTime*0.4,0.0))*0.4;
-float edge=coh*(1.0-rk)*(1.0-smoothstep(0.0,0.5+0.35*lz,sS))*(1.0-smoothstep(0.5,1.4,dS));   // fringe hugging the waterline
-float cov=clamp(edge+swF*1.1+swL*0.5,0.0,1.4),foam=0.0;vec3 foamC=(uSkyCol*0.9+uSunCol*0.8)*0.95;
-if(cov>0.004){if(uWQ>0){vec2 wp=p+sdir*swL*0.25;vec3 n1=vnzd(wp*3.2+vec2(uTime*0.3,-uTime*0.2)),n2=vnzd(wp*7.5-vec2(0.0,uTime*0.5));
- // octaves finer than a pixel or two fade to their mean, and the threshold widens, so the lace never breaks into pixel speckle
- float k1=1.0-smoothstep(0.07,0.16,fpx),k2=1.0-smoothstep(0.03,0.07,fpx),aa=clamp(fpx*1.5,0.0,0.3);
- float lc=0.5+(n1.x-0.5)*0.62*k1+(n2.x-0.5)*0.38*k2;vec2 lg=n1.yz*(3.2*0.62*k1)+n2.yz*(7.5*0.38*k2);
- foam=smoothstep(0.3-aa,0.72+aa,lc+(cov-0.62)*0.75)*clamp(cov*1.6,0.0,1.0);
- // lit like a bubbly surface: the lace height's own gradient against the sun, its troughs occluded
- vec3 fN=normalize(vec3(-lg.x*0.2,1.0,-lg.y*0.2));foamC*=(0.72+0.38*clamp(dot(fN,uSunDir),0.0,1.0)*(1.0-uNight*0.6))*mix(0.62,1.0,smoothstep(0.25,0.75,lc));}
- else foam=smoothstep(0.45,0.75,fn+(cov-0.6)*0.8)*clamp(cov*1.6,0.0,1.0);
- foam*=(1.0-vM*0.85)*(1.0-rk*0.5);}
-col=mix(col,foamC*(1.0-0.75*vCov),foam*0.88*fade);a=max(a,foam);
+float edge=coh*(1.0-rk)*(1.0-smoothstep(0.0,0.62+0.38*lz,sS))*(1.0-smoothstep(0.55,1.55,dS));
+float cov=clamp(edge*1.05+swF*1.28+swL*0.62,0.0,1.5),foam=0.0;vec3 foamC=(uSkyCol*0.9+uSunCol*0.85)*0.96;
+if(cov>0.004){if(uWQ>0){vec2 wp=p+sdir*swL*0.32;vec3 n1=vnzd(wp*3.2+vec2(uTime*0.32,-uTime*0.22)),n2=vnzd(wp*7.8-vec2(0.0,uTime*0.55));
+ float k1=1.0-smoothstep(0.07,0.18,fpx),k2=1.0-smoothstep(0.03,0.08,fpx),aa=clamp(fpx*1.4,0.0,0.28);
+ float lc=0.5+(n1.x-0.5)*0.62*k1+(n2.x-0.5)*0.38*k2;vec2 lg=n1.yz*(3.2*0.62*k1)+n2.yz*(7.8*0.38*k2);
+ foam=smoothstep(0.28-aa,0.70+aa,lc+(cov-0.58)*0.78)*clamp(cov*1.65,0.0,1.0);
+ // Combined foam-bubble + SDF wave-lip normal against the sun, with cellular cavity occlusion in foam pockets
+ vec3 fN=normalize(vec3(-lg.x*0.34+sdir.x*swD*0.26,1.0,-lg.y*0.34+sdir.y*swD*0.26));
+ float fLit=0.66+0.44*clamp(dot(fN,uSunDir),0.0,1.0)*(1.0-uNight*0.55);
+ float fSpec=pow(max(dot(reflect(-V,fN),uSunDir),0.0),36.0)*0.45*(1.0-uNight*0.7);
+ float fOcc=mix(0.50,1.0,smoothstep(0.22,0.78,lc))*(1.0-0.18*clamp(swOcc,0.0,1.0));
+ foamC=foamC*fLit*fOcc+uSunCol*fSpec;}
+ else foam=smoothstep(0.42,0.74,fn+(cov-0.58)*0.8)*clamp(cov*1.65,0.0,1.0);
+ foam*=(1.0-vM*0.82)*(1.0-rk*0.45);}
+col=mix(col,foamC*(1.0-0.75*vCov),foam*0.92*fade);a=max(a,foam);
 // Player wake/ripple foam: crisp white, slightly thinner, 40% transparent (60% max opacity)
 if(wFoam>0.012){
   float wf=smoothstep(0.36,0.78,fn+wFoam*0.76-0.36)*clamp(wFoam*1.35,0.0,1.0);
@@ -4324,14 +4342,14 @@ void main(){
       col+=scCol*b*tw*(lv==0?2.6:1.45);
     }
   }
-  // Blazing star disc + HDR bloom corona + subtle cinema anamorphic lens flare streak
+  // Blazing star disc + HDR bloom corona + subtle cinema anamorphic lens flare streak (behind Planet Tetrahedria's limb!)
   float sd=max(dot(d,uSun),0.0);
-  col+=vec3(1.0,0.96,0.88)*smoothstep(0.9986,0.9995,sd)*11.0;
-  col+=vec3(1.0,0.84,0.58)*(pow(sd,220.0)*1.35+pow(sd,28.0)*0.18);
+  vec3 sunGlow=vec3(1.0,0.96,0.88)*smoothstep(0.9982,0.9994,sd)*13.0
+    +vec3(1.0,0.86,0.62)*(pow(sd,180.0)*1.65+pow(sd,22.0)*0.24);
   vec3 toSun=d-uSun*dot(d,uSun);
   float streakY=abs(dot(normalize(toSun+vec3(1e-5)),normalize(cross(uCamR,uSun)+vec3(1e-5))));
-  float anam=pow(sd,18.0)*exp(-streakY*22.0)*0.45;
-  col+=vec3(0.55,0.85,1.0)*anam;
+  float anam=pow(sd,16.0)*exp(-streakY*20.0)*0.68;
+  col+=sunGlow+vec3(0.72,0.90,1.0)*anam;
 
   // Analytic ray-sphere intersection with Planet Tetrahedria
   vec3 oc=uCam-uPlanet.xyz;
@@ -4361,31 +4379,33 @@ void main(){
       // Swirling dynamic cloud bands
       vec3 cp=vec3(sp.x*1.15+uTime*0.008,sp.y*1.6,sp.z*1.15-uTime*0.005);
       float cld=smoothstep(0.50,0.72,fbm3(cp*4.6+vec3(fbm3(cp*2.4)*1.1)));
-      // Physically inspired day/night lighting + twilight terminator + ocean specular
+      // Physically inspired backlit crescent lighting from the sun behind the planet + twilight terminator
       float ndl=dot(N,uSun);
-      float lit=smoothstep(-0.12,0.22,ndl);
-      float twi=exp(-pow((ndl-0.02)*9.0,2.0));
+      float lit=smoothstep(-0.18,0.26,ndl);
+      float twi=exp(-pow((ndl+0.02)*8.0,2.0));
       vec3 H=normalize(uSun-d);
-      float spec=pow(max(dot(N,H),0.0),52.0)*(1.0-land)*(1.0-cld*0.85)*lit;
+      float spec=pow(max(dot(N,H),0.0),46.0)*(1.0-land)*(1.0-cld*0.85)*lit;
       vec3 pCol=mix(surf,vec3(0.95,0.97,1.0),cld*0.82);
-      pCol=pCol*(vec3(0.014,0.022,0.045)+vec3(1.18,1.08,0.94)*lit)+vec3(1.0,0.46,0.16)*twi*0.28+vec3(1.1,0.98,0.82)*spec*0.95;
-      // Luminous Rayleigh atmospheric scattering Fresnel rim
-      float fres=pow(1.0-max(dot(N,-d),0.0),3.1);
-      vec3 atmCol=mix(vec3(0.22,0.68,1.35),vec3(1.15,0.48,0.18),uReentry*0.72);
-      pCol+=atmCol*fres*(0.24+1.35*smoothstep(-0.22,0.35,ndl));
-      col=pCol;
+      pCol=pCol*(vec3(0.018,0.030,0.058)+vec3(1.26,1.12,0.94)*lit)+vec3(1.0,0.48,0.16)*twi*0.38+vec3(1.15,1.0,0.82)*spec*1.1;
+      // Luminous Rayleigh + solar-rim Fresnel scattering wrapping the backlit crescent limb
+      float fres=pow(1.0-max(dot(N,-d),0.0),2.7);
+      float sunNear=pow(sd,6.0);
+      vec3 atmCol=mix(vec3(0.24,0.72,1.45),vec3(1.35,0.74,0.34),clamp(sunNear*0.85+uReentry*0.65,0.0,1.0));
+      pCol+=atmCol*fres*(0.28+1.65*smoothstep(-0.28,0.35,ndl)+sunNear*1.2);
+      // Subtle diffraction glare bleeding slightly over the silhouetted planet edge right where the sun peeks out
+      col=pCol+vec3(1.0,0.86,0.62)*pow(sd,90.0)*0.45+vec3(0.72,0.90,1.0)*anam*0.45;
     }
   }else{
-    // Atmospheric limb halo glowing past the planet silhouette
+    // Atmospheric limb halo glowing past the planet silhouette (brightest where the sun peeks from behind!)
     float tClose=max(0.0,-b);
     vec3 pClose=oc+d*tClose;
     float distR=length(pClose)-R;
-    if(distR<R*0.28){
+    if(distR<R*0.32){
       vec3 limbN=normalize(pClose);
-      float sunWrap=smoothstep(-0.35,0.45,dot(limbN,uSun));
-      float halo=exp(-max(distR,0.0)/(R*0.038))*1.35+exp(-max(distR,0.0)/(R*0.11))*0.35;
-      vec3 haloCol=mix(vec3(0.24,0.74,1.55),vec3(1.35,0.52,0.16),uReentry*0.78);
-      col+=haloCol*halo*(0.16+0.95*sunWrap);
+      float sunWrap=smoothstep(-0.38,0.42,dot(limbN,uSun));
+      float halo=exp(-max(distR,0.0)/(R*0.042))*1.55+exp(-max(distR,0.0)/(R*0.12))*0.42;
+      vec3 haloCol=mix(vec3(0.26,0.76,1.58),vec3(1.42,0.72,0.28),clamp(pow(sd,5.0)*0.82+uReentry*0.72,0.0,1.0));
+      col+=haloCol*halo*(0.18+1.15*sunWrap+pow(sd,8.0)*0.95);
     }
   }
   // Upper-atmosphere fiery re-entry plasma envelope during plunge (keeps rich contrast around the ship & horizon)
@@ -4438,6 +4458,27 @@ vec3 envRefl(vec3 R,float rgh,float sunVis){
   env+=uSunCol*sunSpec;
   return env;
 }
+float rH2(vec2 p){return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453);}
+float rN2(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*(3.0-2.0*f);return mix(mix(rH2(i),rH2(i+vec2(1,0)),f.x),mix(rH2(i+vec2(0,1)),rH2(i+vec2(1,1)),f.x),f.y);}
+// Multi-scale procedural bump heightfield for ancient ruins (ashlar mortar grooves, chiseled bevels, weathered pitting & carved glyphs)
+float ruinBumpH(vec2 sp,float isGlyph){
+  float row=floor(sp.y),st=mod(row,2.0)*0.5;
+  vec2 cp=vec2(sp.x+st,sp.y),f=fract(cp),id=floor(cp);
+  float hB=rH2(id);
+  float ed=min(min(f.x,1.0-f.x),min(f.y,1.0-f.y));
+  float mort=smoothstep(0.015,0.075,ed);
+  float bev=smoothstep(0.05,0.16,ed);
+  float pit=rN2(sp*7.5+hB*13.0)*0.58+rN2(sp*19.5-hB*7.0)*0.42;
+  float crack=smoothstep(0.04,0.12,abs(rN2(sp*3.2+vec2(2.7,5.1))-0.5));
+  float h=mort*0.56+bev*0.18+hB*0.10+(pit-0.5)*0.28-(1.0-crack)*0.22;
+  if(isGlyph>0.5){
+    float gx=abs(fract(sp.x*5.2+floor(sp.y*6.0)*0.37)-0.5);
+    float gy=abs(fract(sp.y*6.0)-0.5);
+    float groove=smoothstep(0.10,0.22,min(gx,gy));
+    h=mix(h,0.25+groove*0.55+(pit-0.5)*0.12,0.85);
+  }
+  return h;
+}
 void main(){
   vec3 N=normalize(vN);if(!gl_FrontFacing)N=-N;
   vec3 V=normalize(uCam-vW);
@@ -4464,9 +4505,17 @@ void main(){
   float rough=clamp(orm.g+(vMat.x-0.5)*0.75,0.05,0.97);
   float metal=clamp(orm.b+(vMat.y-0.5)*0.75,0.0,1.0);
   float tEmi=orm.a;
-  // Perturb normal via screen-space cotangent frame
+  // Perturb normal via screen-space cotangent frame + extra crisp metallic micro-bump on ships
   float nFade=1.0-smoothstep(uNFade.x,uNFade.y,dist);
-  vec3 tn=normalize(vec3(tNrm.xy*uNormK*nFade,max(tNrm.z,0.05)));
+  float nBoost=uShip==1?uNormK*1.55:uNormK;
+  vec2 bumpXY=tNrm.xy*nBoost*nFade;
+  if(uShip==1&&nFade>0.02){
+    // Secondary crisp metallic micro-bump (rivet-line micro-relief & plate-edge bevel highlight)
+    vec2 mUV=uvA*48.0;
+    float m0=rN2(mUV),mx=rN2(mUV+vec2(0.18,0.0)),my=rN2(mUV+vec2(0.0,0.18));
+    bumpXY+=vec2(m0-mx,m0-my)*0.42*nFade;
+  }
+  vec3 tn=normalize(vec3(bumpXY,max(tNrm.z,0.05)));
   vec3 dp1=dFdx(vW),dp2=dFdy(vW);vec2 duv1=dFdx(vUV),duv2=dFdy(vUV);
   vec3 dp2p=cross(dp2,N),dp1p=cross(N,dp1);
   vec3 T=dp2p*duv1.x+dp1p*duv2.x,B=dp2p*duv1.y+dp1p*duv2.y;
@@ -4474,26 +4523,38 @@ void main(){
   vec3 n=N;
   if(m2>1e-10){float im=inversesqrt(m2);n=normalize(mat3(T*im,B*im,N)*tn);}
   vec3 baseCol=tAlb.rgb*vCol;
-  float ao=clamp(vAO*mix(1.0,tAO,0.82),0.16,1.0);
+  float ao=clamp(vAO*mix(1.0,tAO,uShip==1?0.92:0.82),0.14,1.0);
   if(uRuinStone==1){
-    if(vEmi<0.08){
-      // Procedural weathered cut-stone ashlar courses & moss patina (no sci-fi armor panels on ancient ruins!)
-      vec2 sp=abs(N.y)>0.65?vW.xz*1.35:vec2((abs(N.x)>abs(N.z)?vW.z:vW.x)*1.15,vW.y*2.25);
+    // Planar tangent basis aligned with ashlar stone courses for per-pixel analytical bump mapping
+    vec2 sp;vec3 rTu,rTv;
+    if(abs(N.y)>0.65){sp=vW.xz*1.35;rTu=vec3(1.0,0.0,0.0);rTv=vec3(0.0,0.0,1.0);}
+    else if(abs(N.x)>abs(N.z)){sp=vec2(vW.z*1.15,vW.y*2.25);rTu=vec3(0.0,0.0,1.0);rTv=vec3(0.0,1.0,0.0);}
+    else{sp=vec2(vW.x*1.15,vW.y*2.25);rTu=vec3(1.0,0.0,0.0);rTv=vec3(0.0,1.0,0.0);}
+    rTu=normalize(rTu-N*dot(rTu,N));
+    rTv=normalize(rTv-N*dot(rTv,N));
+    float isGl=vEmi>=0.08?1.0:0.0;
+    float eps=0.018;
+    float hC=ruinBumpH(sp,isGl),hU=ruinBumpH(sp+vec2(eps,0.0),isGl),hV=ruinBumpH(sp+vec2(0.0,eps),isGl);
+    float rFade=1.0-smoothstep(24.0,95.0,dist);
+    float bStr=(isGl>0.5?0.68:0.95)*rFade;
+    n=normalize(N-rTu*((hU-hC)/eps*0.032*bStr)-rTv*((hV-hC)/eps*0.032*bStr));
+    if(isGl<0.5){
       float row=floor(sp.y),bx=floor(sp.x+mod(row,2.0)*0.5);
       vec2 f=fract(vec2(sp.x+mod(row,2.0)*0.5,sp.y));
-      float hBlk=fract(sin(dot(vec2(bx,row),vec2(127.1,311.7)))*43758.5453);
-      float gr=fract(sin(dot(floor(vW.xz*11.0+vW.y*9.0),vec2(41.7,289.3)))*43758.5453);
-      float mortar=smoothstep(0.0,0.06,min(min(f.x,1.0-f.x),min(f.y,1.0-f.y)));
-      float moss=smoothstep(0.68,0.92,hBlk)*smoothstep(0.25,0.85,N.y+0.25)*0.22;
-      baseCol=vCol*(0.84+0.26*hBlk)*(0.92+0.12*gr)*mix(0.56,1.0,mortar);
+      float hBlk=rH2(vec2(bx,row));
+      float gr=rN2(sp*14.0+hBlk*7.0);
+      float mortar=smoothstep(0.0,0.065,min(min(f.x,1.0-f.x),min(f.y,1.0-f.y)));
+      float moss=smoothstep(0.66,0.92,hBlk)*smoothstep(0.25,0.85,N.y+0.25)*0.24;
+      baseCol=vCol*(0.82+0.28*hBlk)*(0.88+0.22*gr)*mix(0.50,1.0,mortar);
       baseCol=mix(baseCol,vec3(0.24,0.34,0.18),moss);
-      ao=clamp(vAO*mix(0.62,1.0,mortar),0.18,1.0);
-      rough=0.90;metal=0.03;tEmi=0.0;n=N;
+      ao=clamp(vAO*mix(0.44,1.0,mortar)*(0.82+0.18*clamp(hC,0.0,1.0)),0.16,1.0);
+      rough=0.86-0.12*clamp(hC,0.0,1.0);metal=0.04;tEmi=0.0;
     }else{
-      // Luminous etched ancient glyph bands along pillars & tombs
+      // Luminous etched ancient glyph bands with carved bump channel relief
       float rune=step(0.26,fract(vW.y*12.0))*step(0.22,fract((vW.x+vW.z)*11.0+floor(vW.y*12.0)*0.37));
       baseCol=vCol*(0.55+0.65*rune);
-      tEmi=0.45+0.55*rune;rough=0.35;metal=0.12;n=N;
+      ao=clamp(vAO*(0.65+0.35*clamp(hC,0.0,1.0)),0.22,1.0);
+      tEmi=0.45+0.55*rune;rough=0.32;metal=0.14;
     }
   }
   float sk=vSky;
@@ -4907,7 +4968,130 @@ void main(){
   vec3 lit=baseCol*clamp(uSkyCol*0.58+uSunCol*(0.82+0.48*fw)*(1.0-uNight*0.55)+vec3(0.32*(1.0-uNight*0.72)),vec3(0.22),vec3(1.38));
   o=vec4(fogApply(lit,vW)*alpha,alpha);
 }`;
-const PMI=prog(MIVS,MIFS),PDR=prog(DRVS,DRFS),PSP=prog(SPVS,SPFS),PSPL=prog(SPLVS,SPLFS),PFSPL=prog(FSPLVS,FSPLFS),PT=prog(TVS,mkTFS(false)),PTS=prog(TVS,mkTFS(true)),PWAT=prog(WVS,WFS),PF=prog(FVS,FFS),PTL=prog(TLVS,TLFS),PTB=prog(TBVS,TBFS),PS=prog(SVS,SFS),PSF=prog(SFVS,SFFS),PG=prog(GVS,GFS),PCD=prog(CVS,CFS),PVB=prog(VBVS,VBFS),PVD=prog(VDVS,VDFS),PI=prog(IVS,IFS),PK=prog(KVS,KFS),PSPACE=prog(KVS,SPACEFS),PL=prog(LVS,LFS),PFX=prog(FXVS,FXFS),PCHAR=prog(CHARVS,CHARFS),PB=prog(BVS,SFS);
+// ---- 2D billboard card particle shader: translucent normal-lit smoke circles, animated 2D velocity-stretched sparks, soft dust puffs, and bubbles (ZERO 3D polygon particles!)
+const PARTVS=`#version 300 es
+precision highp float;
+layout(location=0) in vec4 aPos;  // xyz world pos, w radius
+layout(location=1) in vec4 aVel;  // xyz world vel, w kind (0=dust, 1=smoke, 2=spark, 3=bubble)
+layout(location=2) in vec4 aCol;  // rgb, alpha
+layout(location=3) in vec4 aMisc; // x=ageFrac(0..1), y=seed, z=rot, w=emi
+uniform mat4 uVP;uniform vec3 uRight,uUp,uFwd;
+out vec2 vUV;out vec3 vW,vCol;out float vKind,vAge,vSeed,vAlpha,vEmi,vSpd;
+void main(){
+  vec2 q=vec2(float(gl_VertexID&1)*2.0-1.0,float((gl_VertexID>>1)&1)*2.0-1.0);
+  vUV=q;
+  float kind=aVel.w;
+  vec3 axR=uRight,axU=uUp;
+  float sx=aPos.w,sy=aPos.w;
+  float spd=length(aVel.xyz);
+  if(kind>1.5&&kind<2.5){
+    // 2D animated spark card: orient along screen-projected velocity and stretch into a crisp streak
+    vec2 sv=vec2(dot(aVel.xyz,uRight),dot(aVel.xyz,uUp));
+    float sl=length(sv);
+    vec2 dir=sl>0.05?sv/sl:vec2(cos(aMisc.z),sin(aMisc.z));
+    vec2 perp=vec2(-dir.y,dir.x);
+    axR=uRight*dir.x+uUp*dir.y;
+    axU=uRight*perp.x+uUp*perp.y;
+    sx=aPos.w*clamp(2.2+spd*0.42,2.0,6.5);
+    sy=aPos.w*0.68;
+  }else{
+    float cr=cos(aMisc.z),sr=sin(aMisc.z);
+    axR=uRight*cr+uUp*sr;
+    axU=-uRight*sr+uUp*cr;
+  }
+  vec3 wp=aPos.xyz+axR*(q.x*sx)+axU*(q.y*sy);
+  vW=wp;vCol=aCol.rgb;vAlpha=aCol.a;vKind=kind;vAge=aMisc.x;vSeed=aMisc.y;vEmi=aMisc.w;vSpd=spd;
+  gl_Position=uVP*vec4(wp,1.0);
+}`;
+const PARTFS=`#version 300 es
+precision highp float;
+in vec2 vUV;in vec3 vW,vCol;in float vKind,vAge,vSeed,vAlpha,vEmi,vSpd;
+uniform vec3 uCam,uRight,uUp,uFwd,uSunDir,uSunCol,uSkyCol,uGndCol,uFogCol;
+uniform vec2 uFog;uniform float uUnder,uNight,uTime;
+uniform vec4 uLights[12];uniform vec3 uLCol[12];uniform int uNL;
+out vec4 o;
+${LIGHTSFN}
+${FOGFN}
+float ph2(vec2 p){return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453);}
+float pnz(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*(3.0-2.0*f);return mix(mix(ph2(i),ph2(i+vec2(1,0)),f.x),mix(ph2(i+vec2(0,1)),ph2(i+vec2(1,1)),f.x),f.y);}
+void main(){
+  vec2 uv=vUV;
+  float r=length(uv);
+  if(vKind>0.5&&vKind<1.5){
+    // ---- 1: 2D SMOKE CARD — translucent circle with 3D spherical/billowy normals reacting to sun & point lights ----
+    float n1=pnz(uv*2.6+vec2(vSeed*3.1,vSeed*1.7-uTime*0.35));
+    float n2=pnz(uv*5.4+vec2(-vSeed*2.3+uTime*0.25,vSeed*4.2));
+    float wisp=(n1*0.65+n2*0.35-0.5)*0.22;
+    float edge=smoothstep(1.0,0.44,r+wisp);
+    float core=smoothstep(0.95,0.12,r);
+    float env=smoothstep(0.0,0.14,vAge)*(1.0-smoothstep(0.55,1.0,vAge));
+    float alpha=clamp(edge*(0.42+0.26*core)*env*vAlpha,0.0,0.68);
+    if(alpha<0.01)discard;
+    // True 3D normal on the translucent smoke circle (+ soft billow perturbation) transformed to world space
+    float nz=sqrt(max(0.04,1.0-min(r*r,0.96)));
+    float nR=pnz((uv+vec2(0.08,0.0))*3.2+vSeed*2.7)-pnz((uv-vec2(0.08,0.0))*3.2+vSeed*2.7);
+    float nU=pnz((uv+vec2(0.0,0.08))*3.2+vSeed*2.7)-pnz((uv-vec2(0.0,0.08))*3.2+vSeed*2.7);
+    vec3 ln=normalize(vec3(uv.x*0.92+nR*0.42,uv.y*0.92+nU*0.42,nz));
+    vec3 N=normalize(uRight*ln.x+uUp*ln.y-uFwd*ln.z);
+    vec3 V=normalize(uCam-vW);
+    // Directional sunlight (wrap diffuse + sunlit silver-lining forward scatter) + hemisphere ambient + local fire/point lights!
+    float ndl=dot(N,uSunDir);
+    float wrapSun=clamp((ndl+0.42)/1.42,0.0,1.0);
+    float backLit=pow(max(dot(-V,uSunDir),0.0),3.5)*(1.0-core*0.55)*0.65;
+    vec3 amb=mix(uGndCol*0.85,uSkyCol*1.12,N.y*0.5+0.5);
+    vec3 pts=pointLights(vW,N,0.28);
+    vec3 lit=vCol*(amb*0.72+uSunCol*(wrapSun*1.15+backLit)*(1.0-uNight*0.65)+pts*1.45+vec3(0.04));
+    o=vec4(fogApply(lit,vW)*alpha,alpha);
+    return;
+  }
+  if(vKind>1.5&&vKind<2.5){
+    // ---- 2: 2D ANIMATED SPARK CARD — velocity-aligned plasma streak with electric flicker & crackling core ----
+    float x=uv.x; // -1 tail -> +1 leading spark tip
+    float y=uv.y;
+    float flick=0.68+0.32*sin(uTime*54.0+vSeed*41.0)*cos(uTime*31.0+vSeed*19.0);
+    float kink=sin(x*9.5-uTime*42.0+vSeed*17.0)*0.16*(1.0-smoothstep(0.15,0.85,x));
+    float yOff=abs(y-kink);
+    float taper=mix(0.16,0.62,smoothstep(-0.95,0.65,x))*smoothstep(1.02,0.72,x);
+    float tailEnv=smoothstep(-1.0,-0.25,x)*smoothstep(1.02,0.68,x);
+    float beam=exp(-pow(yOff/max(taper*0.55,0.04),2.0))*tailEnv;
+    float head=exp(-((x-0.55)*(x-0.55)*12.0+y*y*9.5));
+    // Secondary tiny animated micro-spark glint trailing along the card
+    float subX=-0.35+0.25*sin(uTime*26.0+vSeed*13.0);
+    float sub=exp(-((x-subX)*(x-subX)*32.0+(y-kink*1.4)*(y-kink*1.4)*26.0))*0.75;
+    float lifeEnv=smoothstep(0.0,0.08,vAge)*(1.0-smoothstep(0.55,1.0,vAge));
+    float inten=(beam*0.95+head*1.65+sub)*flick*lifeEnv*vAlpha;
+    if(inten<0.015)discard;
+    vec3 coreCol=mix(vCol,vec3(1.0,0.98,0.92),clamp(head*0.92+beam*0.35,0.0,1.0));
+    vec3 hdr=coreCol*(1.65+head*1.85)*inten;
+    float alpha=clamp(inten*0.92,0.0,0.98);
+    o=vec4(fogApply(hdr,vW),alpha);
+    return;
+  }
+  if(vKind>2.5){
+    // ---- 3: 2D TRANSLUCENT BUBBLE CARD ----
+    if(r>1.0)discard;
+    float rim=smoothstep(0.55,0.96,r)*smoothstep(1.0,0.88,r);
+    float spec=exp(-dot(uv-vec2(-0.32,0.34),uv-vec2(-0.32,0.34))*18.0);
+    float alpha=clamp((rim*0.55+spec*0.85+0.12*(1.0-r*r))*vAlpha*(1.0-smoothstep(0.8,1.0,vAge)),0.0,0.9);
+    if(alpha<0.01)discard;
+    vec3 col=mix(vCol,vec3(1.0),spec*0.9)*(0.75+0.35*uSunCol);
+    o=vec4(fogApply(col,vW)*alpha,alpha);
+    return;
+  }
+  // ---- 0: 2D DUST / SOIL / LEAF / CHIP CARD (normal-lit circular puff, zero 3D polygons) ----
+  float grain=pnz(uv*3.8+vSeed*5.3);
+  float edge=smoothstep(1.0,0.38,r+(grain-0.5)*0.28);
+  float env=smoothstep(0.0,0.10,vAge)*(1.0-smoothstep(0.50,1.0,vAge));
+  float alpha=clamp(edge*env*vAlpha*(vEmi>0.5?0.95:0.82),0.0,0.95);
+  if(alpha<0.012)discard;
+  float nz=sqrt(max(0.05,1.0-min(r*r,0.95)));
+  vec3 N=normalize(uRight*uv.x+uUp*uv.y-uFwd*nz);
+  float ndl=clamp((dot(N,uSunDir)+0.35)/1.35,0.0,1.0);
+  vec3 amb=mix(uGndCol*0.8,uSkyCol*1.05,N.y*0.5+0.5);
+  vec3 lit=vEmi>0.5?vCol*1.85:vCol*(amb*0.75+uSunCol*ndl*1.05*(1.0-uNight*0.65)+pointLights(vW,N,0.2));
+  o=vec4(fogApply(lit,vW)*alpha,alpha);
+}`;
+const PMI=prog(MIVS,MIFS),PDR=prog(DRVS,DRFS),PSP=prog(SPVS,SPFS),PSPL=prog(SPLVS,SPLFS),PFSPL=prog(FSPLVS,FSPLFS),PPART=prog(PARTVS,PARTFS),PT=prog(TVS,mkTFS(false)),PTS=prog(TVS,mkTFS(true)),PWAT=prog(WVS,WFS),PF=prog(FVS,FFS),PTL=prog(TLVS,TLFS),PTB=prog(TBVS,TBFS),PS=prog(SVS,SFS),PSF=prog(SFVS,SFFS),PG=prog(GVS,GFS),PCD=prog(CVS,CFS),PVB=prog(VBVS,VBFS),PVD=prog(VDVS,VDFS),PI=prog(IVS,IFS),PK=prog(KVS,KFS),PSPACE=prog(KVS,SPACEFS),PL=prog(LVS,LFS),PFX=prog(FXVS,FXFS),PCHAR=prog(CHARVS,CHARFS),PB=prog(BVS,SFS);
 const PST=prog(STVS,STFS),PSTU=progTF(STUVS,STUFS,['oA','oB','oC','oD','oE','oF','oG']),PDN=prog(QVS,DNFS),PUP=prog(QVS,UPFS),PSH=prog(QVS,SHFS),PCO=prog(QVS,COFS),PUW=prog(QVS,UWFS),PMP=prog(MPVS,MPFS);
 function makeMesh(){const vao=gl.createVertexArray(),vbo=gl.createBuffer();gl.bindVertexArray(vao);gl.bindBuffer(gl.ARRAY_BUFFER,vbo);
 gl.enableVertexAttribArray(0);gl.vertexAttribPointer(0,3,gl.FLOAT,false,24,0);
@@ -4948,7 +5132,13 @@ const lineVAO=gl.createVertexArray(),lineVBO=gl.createBuffer();gl.bindVertexArra
 const boxVAO=gl.createVertexArray(),boxVBO=gl.createBuffer();{const v=[],F=[[0,0,0,1,0,0,1,1,0,0,1,0],[0,0,1,0,1,1,1,1,1,1,0,1],[0,0,0,0,1,0,0,1,1,0,0,1],[1,0,0,1,0,1,1,1,1,1,1,0],[0,0,0,0,0,1,1,0,1,1,0,0],[0,1,0,1,1,0,1,1,1,0,1,1]];
 for(const f of F){const q=i=>f.slice(i*3,i*3+3);v.push(...q(0),...q(1),...q(2),...q(0),...q(2),...q(3));}
 gl.bindVertexArray(boxVAO);gl.bindBuffer(gl.ARRAY_BUFFER,boxVBO);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(v),gl.STATIC_DRAW);gl.enableVertexAttribArray(0);gl.vertexAttribPointer(0,3,gl.FLOAT,false,12,0);gl.bindVertexArray(null);}
-const partMesh=makeMesh();
+function makePartMesh(){
+  const vao=gl.createVertexArray(),vbo=gl.createBuffer();
+  gl.bindVertexArray(vao);gl.bindBuffer(gl.ARRAY_BUFFER,vbo);
+  for(let i=0;i<4;i++){gl.enableVertexAttribArray(i);gl.vertexAttribPointer(i,4,gl.FLOAT,false,64,i*16);gl.vertexAttribDivisor(i,1);}
+  gl.bindVertexArray(null);return {vao,vbo,n:0};
+}
+const partMesh=makePartMesh();
 function makeCharMesh(){const vao=gl.createVertexArray(),vbo=gl.createBuffer();gl.bindVertexArray(vao);gl.bindBuffer(gl.ARRAY_BUFFER,vbo);
 gl.enableVertexAttribArray(0);gl.vertexAttribPointer(0,3,gl.FLOAT,false,28,0);
 gl.enableVertexAttribArray(1);gl.vertexAttribPointer(1,4,gl.BYTE,true,28,12);
@@ -6712,21 +6902,104 @@ function splash(x,y,z,n,quiet=false){
   }
   if(!quiet)sfx('splash',0);
 }
-function bubbles(x,y,z,n){if(parts.length>240)return;for(let i=0;i<n;i++)parts.push({x:x+(Math.random()-0.5)*0.3,y:y+(Math.random()-0.5)*0.2,z:z+(Math.random()-0.5)*0.3,vx:(Math.random()-0.5)*0.4,vy:0.6+Math.random()*0.8,vz:(Math.random()-0.5)*0.4,life:2.5+Math.random()*2,r:225,g:242,b:255,emi:true,s:0.025+Math.random()*0.035,ra:0,rb:0,sp:(Math.random()-0.5)*4,bub:1});}
-function burst(x,y,z,col,n,emi){if(parts.length>260)parts.splice(0,n);for(let i=0;i<n;i++){const a=Math.random()*6.283;parts.push({x:x+(Math.random()-0.5)*0.6,y:y+(Math.random()-0.5)*0.6,z:z+(Math.random()-0.5)*0.6,vx:Math.cos(a)*(1+Math.random()*2.5),vy:1.5+Math.random()*3.5,vz:Math.sin(a)*(1+Math.random()*2.5),life:0.5+Math.random()*0.5,r:col[0],g:col[1],b:col[2],emi,s:0.07+Math.random()*0.08,ra:Math.random()*6,rb:Math.random()*6,sp:(Math.random()-0.5)*14});}}
-const PU=new ArrayBuffer(300*24*24),PUf=new Float32Array(PU),PUi=new Int8Array(PU),PUu=new Uint8Array(PU);
-const PRT=[[1,0,0],[-1,0,0],[0,1,0],[0,-1,0],[0,0,1],[0,0,-1]],PRF=[[0,2,4],[4,2,1],[1,2,5],[5,2,0],[0,4,3],[4,1,3],[1,5,3],[5,0,3]];
-function buildParticles(dt){let o=0;for(let i=parts.length-1;i>=0;i--){const p=parts[i];p.life-=dt;if(p.life<=0){parts.splice(i,1);continue;}
-const inW=p.y<SEA+NTIER*DT&&waterAt(p.x,p.y,p.z);if(p.bub){if(!inW){p.life=0;continue;}p.vy+=(2.2-p.vy)*Math.min(1,3*dt);p.vx+=Math.sin(p.ra+p.life*6)*0.4*dt;}
-else{p.vy-=(inW&&!p.dry?3:20)*dt;if(inW&&!p.dry){const dm=Math.exp(-4*dt);p.vx*=dm;p.vy*=dm;p.vz*=dm;}if(p.dry&&inW&&p.vy<0)p.life=0;}
-const nx=p.x+p.vx*dt,ny=p.y+p.vy*dt,nz=p.z+p.vz*dt;if(densAt(nx,ny,nz)>0){p.vy*=-0.25;p.vx*=0.55;p.vz*=0.55;}else{p.x=nx;p.y=ny;p.z=nz;}p.ra+=p.sp*dt;}
-for(const p of parts){if(o+24*24>PU.byteLength)break;if((p.x-camPos[0])**2+(p.y-camPos[1])**2+(p.z-camPos[2])**2<0.36)continue;   // nothing right against the camera lens
-const s=p.s*Math.min(1,p.life*3),ca=Math.cos(p.ra),sa=Math.sin(p.ra),cb=Math.cos(p.rb),sb=Math.sin(p.rb);
-const V=PRT.map(([x,y,z])=>{const x1=x*ca-z*sa,z1=x*sa+z*ca,y1=y*cb-z1*sb,z2=y*sb+z1*cb;return [p.x+x1*s,p.y+y1*s,p.z+z2*s];});
-for(const [a,bb,c] of PRF){let A=V[a],B=V[bb],C=V[c];const ux=B[0]-A[0],uy=B[1]-A[1],uz=B[2]-A[2],vx=C[0]-A[0],vy=C[1]-A[1],vz=C[2]-A[2];let nx=uy*vz-uz*vy,ny=uz*vx-ux*vz,nz=ux*vy-uy*vx;
-const mx=A[0]-p.x,my=A[1]-p.y,mz=A[2]-p.z;if(nx*mx+ny*my+nz*mz<0){const T=B;B=C;C=T;nx=-nx;ny=-ny;nz=-nz;}const l=Math.hypot(nx,ny,nz)||1;
-for(const q of [A,B,C]){vtx(PUf,PUi,PUu,o,q[0],q[1],q[2],Math.round(nx/l*127),Math.round(ny/l*127),Math.round(nz/l*127),p.r,p.g,p.b,255,255,p.emi?1:0);o+=24;}}}
-gl.bindBuffer(gl.ARRAY_BUFFER,partMesh.vbo);gl.bufferData(gl.ARRAY_BUFFER,PUu.subarray(0,o),gl.DYNAMIC_DRAW);partMesh.n=o/24;
+function bubbles(x,y,z,n){if(parts.length>420)return;for(let i=0;i<n;i++){const lf=2.5+Math.random()*2;parts.push({x:x+(Math.random()-0.5)*0.3,y:y+(Math.random()-0.5)*0.2,z:z+(Math.random()-0.5)*0.3,vx:(Math.random()-0.5)*0.4,vy:0.6+Math.random()*0.8,vz:(Math.random()-0.5)*0.4,life:lf,maxLife:lf,r:225,g:242,b:255,emi:false,s:0.055+Math.random()*0.055,ra:Math.random()*6,seed:Math.random()*97,sp:(Math.random()-0.5)*2,bub:1,kind:3,alpha:0.85});}}
+// 2D translucent circular smoke puffs whose spherical normals react to sunlight & local fire/point lights
+function smoke(x,y,z,col=[112,118,124],n=1,sz=0.55,rise=1.7,spread=0.75){
+  if(parts.length>460)parts.splice(0,n);
+  for(let i=0;i<n;i++){
+    const lf=1.9+Math.random()*1.5,a=Math.random()*6.283;
+    parts.push({
+      x:x+(Math.random()-0.5)*spread,y:y+Math.random()*0.35,z:z+(Math.random()-0.5)*spread,
+      vx:Math.cos(a)*(0.22+Math.random()*0.55),vy:rise*(0.75+Math.random()*0.55),vz:Math.sin(a)*(0.22+Math.random()*0.55),
+      life:lf,maxLife:lf,r:col[0],g:col[1],b:col[2],emi:false,
+      s:sz*(0.75+Math.random()*0.55),ra:Math.random()*6.283,seed:Math.random()*97,sp:(Math.random()-0.5)*0.65,
+      kind:1,alpha:0.62,dry:true
+    });
+  }
+}
+// 2D animated velocity-stretched spark streaks with electric crackle flicker
+function sparks(x,y,z,col=[255,192,72],n=8,spd=5.5){
+  if(parts.length>460)parts.splice(0,n);
+  for(let i=0;i<n;i++){
+    const a=Math.random()*6.283,v=spd*(0.45+Math.random()*0.85),lf=0.34+Math.random()*0.42;
+    parts.push({
+      x:x+(Math.random()-0.5)*0.32,y:y+(Math.random()-0.5)*0.32,z:z+(Math.random()-0.5)*0.32,
+      vx:Math.cos(a)*v,vy:1.4+Math.random()*spd*0.85,vz:Math.sin(a)*v,
+      life:lf,maxLife:lf,r:col[0],g:col[1],b:col[2],emi:true,
+      s:0.068+Math.random()*0.055,ra:Math.random()*6.283,seed:Math.random()*97,sp:0,
+      kind:2,alpha:0.98,dry:true
+    });
+  }
+}
+function burst(x,y,z,col,n,emi){
+  if(emi){sparks(x,y,z,col,n,4.2);return;}
+  if(parts.length>460)parts.splice(0,n);
+  for(let i=0;i<n;i++){
+    const a=Math.random()*6.283,lf=0.52+Math.random()*0.52;
+    parts.push({
+      x:x+(Math.random()-0.5)*0.6,y:y+(Math.random()-0.5)*0.6,z:z+(Math.random()-0.5)*0.6,
+      vx:Math.cos(a)*(1+Math.random()*2.5),vy:1.5+Math.random()*3.5,vz:Math.sin(a)*(1+Math.random()*2.5),
+      life:lf,maxLife:lf,r:col[0],g:col[1],b:col[2],emi:false,
+      s:0.12+Math.random()*0.11,ra:Math.random()*6.283,seed:Math.random()*97,sp:(Math.random()-0.5)*4,
+      kind:0,alpha:0.86
+    });
+  }
+}
+const MAX_PART=512,PART_BUF=new Float32Array(MAX_PART*16),PART_DRAW=[];
+function buildParticles(dt){
+  PART_DRAW.length=0;
+  for(let i=parts.length-1;i>=0;i--){
+    const p=parts[i];
+    if(p.maxLife==null)p.maxLife=Math.max(p.life,0.4);
+    if(p.seed==null)p.seed=(i*13.7)%97;
+    if(p.kind==null)p.kind=p.bub?3:(p.emi?2:((p.r<90&&p.g<90&&p.b<90&&p.s>=0.22)?1:0));
+    p.life-=dt;
+    if(p.life<=0){parts.splice(i,1);continue;}
+    const inW=p.y<SEA+NTIER*DT&&waterAt(p.x,p.y,p.z);
+    if(p.kind===3){
+      if(!inW){p.life=0;continue;}
+      p.vy+=(2.2-p.vy)*Math.min(1,3*dt);p.vx+=Math.sin(p.ra+p.life*6)*0.4*dt;
+    }else if(p.kind===1){
+      // Translucent smoke circles rise buoyantly, drift softly with gentle breeze, and expand smoothly
+      const drag=Math.exp(-0.85*dt);
+      p.vx=p.vx*drag+Math.sin(p.seed+p.life*1.7)*0.42*dt;
+      p.vz=p.vz*drag+Math.cos(p.seed*1.3+p.life*1.5)*0.42*dt;
+      p.vy+=(1.55-p.vy)*Math.min(1,0.9*dt);
+    }else if(p.kind===2){
+      // Animated 2D sparks arc fast under gravity with lively bounce
+      p.vy-=18.5*dt;
+      const drag=Math.exp(-0.9*dt);p.vx*=drag;p.vz*=drag;
+    }else{
+      p.vy-=(inW&&!p.dry?3:20)*dt;
+      if(inW&&!p.dry){const dm=Math.exp(-4*dt);p.vx*=dm;p.vy*=dm;p.vz*=dm;}
+      if(p.dry&&inW&&p.vy<0)p.life=0;
+    }
+    const nx=p.x+p.vx*dt,ny=p.y+p.vy*dt,nz=p.z+p.vz*dt;
+    if(p.kind!==1&&densAt(nx,ny,nz)>0){
+      p.vy*=(p.kind===2?-0.52:-0.25);p.vx*=0.62;p.vz*=0.62;
+    }else{p.x=nx;p.y=ny;p.z=nz;}
+    p.ra+=(p.sp||0)*dt;
+    const dx=p.x-camPos[0],dy=p.y-camPos[1],dz=p.z-camPos[2],d2=dx*dx+dy*dy+dz*dz;
+    if(d2<0.36)continue;
+    p._d2=d2;
+    PART_DRAW.push(p);
+  }
+  // Back-to-front sort so translucent normal-lit smoke circles layer cleanly without sorting pops
+  PART_DRAW.sort((a,b)=>b._d2-a._d2);
+  let n=0;
+  for(let i=0;i<PART_DRAW.length&&n<MAX_PART;i++){
+    const p=PART_DRAW[i];
+    const ageFrac=clamp(1-p.life/Math.max(p.maxLife,0.05),0,1);
+    const sz=p.kind===1?p.s*(0.68+ageFrac*1.85):p.kind===2?p.s*(1.05-ageFrac*0.35):p.s*(0.75+0.45*(1-ageFrac));
+    const b=n*16;
+    PART_BUF[b]=p.x;PART_BUF[b+1]=p.y;PART_BUF[b+2]=p.z;PART_BUF[b+3]=sz;
+    PART_BUF[b+4]=p.vx;PART_BUF[b+5]=p.vy;PART_BUF[b+6]=p.vz;PART_BUF[b+7]=p.kind;
+    PART_BUF[b+8]=p.r/255;PART_BUF[b+9]=p.g/255;PART_BUF[b+10]=p.b/255;PART_BUF[b+11]=p.alpha!=null?p.alpha:0.9;
+    PART_BUF[b+12]=ageFrac;PART_BUF[b+13]=p.seed;PART_BUF[b+14]=p.ra||0;PART_BUF[b+15]=p.emi?1:0;
+    n++;
+  }
+  partMesh.n=n;
+  if(n>0){gl.bindBuffer(gl.ARRAY_BUFFER,partMesh.vbo);gl.bufferData(gl.ARRAY_BUFFER,PART_BUF.subarray(0,n*16),gl.DYNAMIC_DRAW);}
 // Update & upload 2D water splash droplets
 let sn=0;
 for(let i=splashParts.length-1;i>=0;i--){
@@ -7023,6 +7296,13 @@ if(typeof STRUCTS!=='undefined'&&STRUCTS.length){
     if(st.type!=='campfire'&&st.type!=='bed'&&st.type!=='workbench')continue;
     const x=st.x-P.x,y=(st.y+0.7)-camY,z=st.z-P.z,d=x*x+y*y+z*z;
     if(d<1600)cand.push([d,st.x,st.y+(st.type==='campfire'?0.55:0.85),st.z,st.type==='campfire'?2:1]);
+  }
+}
+if(typeof CRAFTS!=='undefined'&&CRAFTS.length){
+  for(const c of CRAFTS){
+    if(c.isPlayerShip&&typeof CINE==='object'&&CINE.active&&CINE.t<CT.IMPACT+0.3)continue;
+    const x=c.x-P.x,y=(c.y+1.2)-camY,z=c.z-P.z,d=x*x+y*y+z*z;
+    if(d<1600)cand.push([d,c.x,c.y+c.design.hgt*0.48,c.z,2]);
   }
 }
 cand.sort((a,b)=>a[0]-b[0]);nLights=Math.min(11,cand.length);for(let i=0;i<nLights;i++){const c=cand[i],lc=LIGHTCOL[c[4]];LU[i*4]=c[1];LU[i*4+1]=c[2];LU[i*4+2]=c[3];LU[i*4+3]=lc[3];LCu[i*3]=lc[0];LCu[i*3+1]=lc[1];LCu[i*3+2]=lc[2];}
@@ -11797,6 +12077,31 @@ function raycastCrafts(ox,oy,oz,dx,dy,dz,maxD,minT=0.12){
   return hit;
 }
 
+// Sculpted multi-stage aerospace vector thruster: armored cowl, cooling collar, 6 gimbal actuators, 8 turkey-feather petals, recessed plasma core
+function emitAeroThruster(F,rad,len,coreCol,emi,sky,metal,acc,dark){
+  const T0=CBTILE;CBTILE=0;
+  // Outer armored shroud + recessed radiator collar
+  emitLathe(F,0,0,0,[[-len*0.22,rad*0.92,rad*0.92,190],[len*0.18,rad*1.12,rad*1.12,242],[len*0.42,rad*1.04,rad*1.04,220]],14,'z',SMAT.METAL,acc,sky);
+  emitLathe(F,0,0,len*0.30,[[-len*0.12,rad*1.15,rad*1.15,200],[len*0.12,rad*1.15,rad*1.15,244]],14,'z',SMAT.VENT,metal,sky,0,false,false);
+  // Converging-diverging titanium combustion bell throat
+  emitLathe(F,0,0,len*0.38,[[0,rad*0.86,rad*0.86,180],[len*0.24,rad*0.76,rad*0.76,225],[len*0.68,rad*0.96,rad*0.96,215]],14,'z',SMAT.THRUST,metal,sky);
+  // 6 radial gimbal hydraulic actuator struts linking cowl to vector nozzle ring
+  for(let k=0;k<6;k++){
+    const a=k*Math.PI/3,af=childFrame(F,Math.cos(a)*rad*1.02,Math.sin(a)*rad*1.02,len*0.58,0,0,a);
+    emitGBox(af,0,0,0,rad*0.10,rad*0.09,len*0.24,SMAT.METAL,metal,175,245,sky);
+  }
+  // 8 segmented overlapping turkey-feather vector exhaust petals forming the nozzle lip
+  for(let k=0;k<8;k++){
+    const a=k*Math.PI*0.25,pf=childFrame(F,Math.cos(a)*rad*0.92,Math.sin(a)*rad*0.92,len*0.92,0,0,a);
+    const tiltF=childFrame(pf,0,0,0,0,-0.16,0);
+    emitGBox(tiltF,0,0,0,rad*0.08,rad*0.34,len*0.26,SMAT.THRUST,k&1?dark:acc,170,240,sky,0,0.78);
+  }
+  // Deep recessed glowing plasma turbine core + concentric stabilizer injector ring
+  emitArcLathe(F,0,0,len*0.84,[[-len*0.07,rad*0.64,rad*0.64,235],[len*0.07,rad*0.64,rad*0.64,255]],12,0,Math.PI*2,'z',SMAT.CORE,coreCol,sky,emi);
+  emitEllipsoid(F,0,0,len*0.76,rad*0.56,rad*0.56,len*0.24,10,5,SMAT.CORE,coreCol,242,255,sky,emi);
+  CBTILE=T0;
+}
+
 // Reusable modular PBR spacecraft builder shared by downed planetary wrecks & opening cutscene vessels
 function emitCraftVessel(F,d,sky,mode='wreck'){
   const M=CMAT,TILE0=CBTILE;
@@ -11807,49 +12112,65 @@ function emitCraftVessel(F,d,sky,mode='wreck'){
   const hl=d.len*0.5,hw=d.wid*0.5,hh=d.hgt*0.5;
   const wS=d.brokenSide||1;
 
-  // 1. MAIN FUSELAGE (6 hullClass silhouettes + structural chine ribs & layered armor plates)
+  // 1. MAIN FUSELAGE (6 sculpted aerospace hullClass silhouettes + side intake ducts, dorsal spine fairings & ventral keel)
   if(d.hullClass===1){
-    // Twin-Boom Catamaran Hull linked by armored center bridge spine
+    // Twin-Boom Catamaran Hull linked by armored center bridge spine & forward cross-intakes
     for(const s of [-1,1]){
-      emitChamferBox(F,s*hw*0.56,0,0,hw*0.34,hl*0.66,hw*0.28,hl*0.58,d.hgt*0.78,0.16,M.ARMOR,hull,182,250,sky);
-      emitChamferBox(F,s*hw*0.56,hh*0.44,-hl*0.04,hw*0.20,hl*0.48,hw*0.16,hl*0.42,0.22,0.06,M.TRIM,trim,205,255,sky);
+      emitChamferBox(F,s*hw*0.56,0,0,hw*0.36,hl*0.68,hw*0.27,hl*0.58,d.hgt*0.80,0.18,M.ARMOR,hull,182,250,sky);
+      emitChamferBox(F,s*hw*0.56,hh*0.44,-hl*0.04,hw*0.20,hl*0.50,hw*0.15,hl*0.42,0.22,0.06,M.TRIM,trim,205,255,sky);
+      emitGBox(F,s*hw*0.56,-hh*0.02,-hl*0.69,hw*0.20,hh*0.24,0.10,SMAT.VENT,dark,150,220,sky);
     }
-    emitChamferBox(F,0,hh*0.06,-hl*0.06,hw*0.58,hl*0.36,hw*0.48,hl*0.30,d.hgt*0.56,0.12,M.METAL,acc,175,244,sky);
-    for(const rz of [-hl*0.36,hl*0.34])emitChamferBox(F,0,-hh*0.08,rz,hw*0.62,0.28,hw*0.56,0.22,0.42,0.06,M.METAL,metal,180,245,sky);
+    emitChamferBox(F,0,hh*0.06,-hl*0.06,hw*0.58,hl*0.38,hw*0.46,hl*0.30,d.hgt*0.56,0.12,M.METAL,acc,175,244,sky);
+    for(const rz of [-hl*0.36,hl*0.34])emitChamferBox(F,0,-hh*0.08,rz,hw*0.64,0.26,hw*0.56,0.20,0.42,0.06,M.METAL,metal,180,245,sky);
   }else if(d.hullClass===2){
-    // Ribbed Cylindrical Habitat / Seed-Liner Tube with Exo-Rings
+    // Ribbed Cylindrical Habitat / Seed-Liner Tube with Exo-Rings & Ventral Spine
     emitLathe(F,0,0.04,0,[
-      [-hl*0.66,hw*0.56,hh*0.64,210],[-hl*0.42,hw*0.82,hh*0.84,235],[0,hw*0.88,hh*0.90,245],
-      [hl*0.45,hw*0.82,hh*0.84,230],[hl*0.68,hw*0.64,hh*0.70,200]
-    ],12,'z',M.ARMOR,hull,sky);
-    for(const rz of [-hl*0.38,-hl*0.08,hl*0.24,hl*0.50]){
-      emitLathe(F,0,0.04,rz,[[-0.14,hw*0.92,hh*0.94,195],[0.14,hw*0.92,hh*0.94,242]],12,'z',M.METAL,acc,sky,0,false,false);
+      [-hl*0.68,hw*0.54,hh*0.62,210],[-hl*0.44,hw*0.82,hh*0.84,235],[0,hw*0.89,hh*0.91,245],
+      [hl*0.45,hw*0.83,hh*0.85,230],[hl*0.68,hw*0.62,hh*0.68,200]
+    ],14,'z',M.ARMOR,hull,sky);
+    for(const rz of [-hl*0.40,-hl*0.10,hl*0.22,hl*0.50]){
+      emitLathe(F,0,0.04,rz,[[-0.14,hw*0.93,hh*0.95,195],[0.14,hw*0.93,hh*0.95,242]],14,'z',M.METAL,acc,sky,0,false,false);
     }
-    emitChamferBox(F,0,-hh*0.64,0,hw*0.64,hl*0.56,hw*0.56,hl*0.50,0.44,0.08,SMAT.HEAT,dark,165,225,sky);
+    emitChamferBox(F,0,-hh*0.66,0,hw*0.60,hl*0.56,hw*0.50,hl*0.48,0.44,0.08,SMAT.HEAT,dark,165,225,sky);
   }else if(d.hullClass===3){
-    // Broad Flat-Deck Heavy Dropship with Stepped Terraces & Side Skirts
-    emitChamferBox(F,0,-hh*0.16,0,hw*0.98,hl*0.66,hw*0.88,hl*0.60,d.hgt*0.56,0.18,M.ARMOR,hull,180,248,sky);
-    emitChamferBox(F,0,hh*0.28,hl*0.04,hw*0.72,hl*0.52,hw*0.58,hl*0.44,d.hgt*0.46,0.14,M.ARMOR,hull,195,254,sky);
-    emitChamferBox(F,0,hh*0.54,hl*0.04,hw*0.54,hl*0.42,hw*0.40,hl*0.34,0.22,0.06,M.TRIM,trim,210,255,sky);
+    // Broad Flat-Deck Heavy Dropship with Stepped Terraces, Cheek Intakes & Armored Skirts
+    emitChamferBox(F,0,-hh*0.16,0,hw*0.98,hl*0.66,hw*0.88,hl*0.60,d.hgt*0.54,0.18,M.ARMOR,hull,180,248,sky);
+    emitChamferBox(F,0,hh*0.26,hl*0.04,hw*0.72,hl*0.54,hw*0.56,hl*0.44,d.hgt*0.48,0.16,M.ARMOR,hull,195,254,sky);
+    emitChamferBox(F,0,hh*0.54,hl*0.04,hw*0.52,hl*0.42,hw*0.38,hl*0.34,0.22,0.06,M.TRIM,trim,210,255,sky);
   }else if(d.hullClass===4){
-    // Faceted Stealth Delta Frame with Angular Chines
-    emitChamferBox(F,0,-hh*0.06,hl*0.04,hw*0.96,hl*0.66,hw*0.48,hl*0.56,d.hgt*0.76,0.26,M.ARMOR,hull,185,252,sky);
-    emitChamferBox(F,0,hh*0.26,-hl*0.06,hw*0.42,hl*0.58,hw*0.22,hl*0.46,0.52,0.14,SMAT.HEAT,acc,175,240,sky);
-    for(const s of [-1,1])emitChamferBox(F,s*hw*0.64,-hh*0.04,hl*0.08,hw*0.26,hl*0.46,hw*0.14,hl*0.38,0.48,0.10,M.TRIM,trim,198,255,sky);
+    // Faceted Stealth Delta Frame with Angular Chines, Cheek Intakes & Ventral Heat-Shield Spine
+    emitChamferBox(F,0,-hh*0.08,hl*0.04,hw*0.98,hl*0.68,hw*0.52,hl*0.56,d.hgt*0.74,0.28,M.ARMOR,hull,185,252,sky);
+    emitChamferBox(F,0,hh*0.28,-hl*0.04,hw*0.44,hl*0.58,hw*0.24,hl*0.46,0.52,0.14,SMAT.HEAT,acc,175,240,sky);
+    for(const s of [-1,1]){
+      emitChamferBox(F,s*hw*0.66,-hh*0.02,hl*0.06,hw*0.26,hl*0.48,hw*0.14,hl*0.38,0.48,0.10,M.TRIM,trim,198,255,sky);
+      emitGBox(F,s*hw*0.62,-hh*0.06,-hl*0.44,hw*0.18,hh*0.20,0.14,SMAT.VENT,dark,145,215,sky);
+    }
   }else if(d.hullClass===5){
-    // Modular Spaceframe Truss Freighter with Bolted Cargo Bays
+    // Modular Spaceframe Truss Freighter with Bolted Cargo Bays & Exposed Backbone
     emitChamferBox(F,0,0,0,hw*0.38,hl*0.74,hw*0.34,hl*0.68,d.hgt*0.72,0.10,M.METAL,acc,180,245,sky);
     for(const cz of [-hl*0.32,0,hl*0.32]){
       emitChamferBox(F,0,0,cz,hw*0.84,hl*0.13,hw*0.78,hl*0.12,d.hgt*0.78,0.12,M.ARMOR,hull,188,252,sky);
       emitChamferBox(F,0,hh*0.42,cz,hw*0.72,hl*0.06,hw*0.66,hl*0.05,0.18,0.04,M.TRIM,trim,205,255,sky);
     }
   }else{
-    // 0: Sculpted Armored Wedge Corvette (layered upper/lower deck + beveled armor flank ribs)
-    emitChamferBox(F,0,-hh*0.14,0,hw*0.88,hl*0.66,hw*0.80,hl*0.60,d.hgt*0.54,0.18,M.ARMOR,acc,178,244,sky);
-    emitChamferBox(F,0,hh*0.16,-hl*0.02,hw*0.80,hl*0.60,hw*0.62,hl*0.50,d.hgt*0.56,0.20,M.ARMOR,hull,194,255,sky);
-    emitChamferBox(F,0,hh*0.48,-hl*0.08,hw*0.56,hl*0.46,hw*0.38,hl*0.36,0.34,0.09,M.TRIM,trim,208,255,sky);
-    for(const rz of [-hl*0.34,0.02,hl*0.36])emitChamferBox(F,0,0.04,rz,hw*0.84,0.14,hw*0.68,0.12,d.hgt*0.72,0.04,M.METAL,metal,188,248,sky);
+    // 0: Sculpted Aerospace Wedge Corvette (tapered upper/lower chines, forward side intake scoops, dorsal cooling spine & keel)
+    emitChamferBox(F,0,-hh*0.18,hl*0.02,hw*0.92,hl*0.66,hw*0.82,hl*0.60,d.hgt*0.48,0.20,M.ARMOR,acc,178,244,sky);
+    emitChamferBox(F,0,hh*0.16,-hl*0.02,hw*0.82,hl*0.62,hw*0.58,hl*0.50,d.hgt*0.56,0.22,M.ARMOR,hull,194,255,sky);
+    // Stepped dorsal spine fairing + recessed aft radiator vent bank
+    emitChamferBox(F,0,hh*0.48,-hl*0.06,hw*0.54,hl*0.46,hw*0.36,hl*0.36,0.34,0.09,M.TRIM,trim,208,255,sky);
+    emitGBox(F,0,hh*0.64,hl*0.26,hw*0.26,0.06,hl*0.16,SMAT.VENT,dark,155,225,sky);
+    // Sculpted side-cheek ram intake cowls with dark splitter grilles & armored rib collars
+    for(const s of [-1,1]){
+      const inF=childFrame(F,s*hw*0.86,0.02,-hl*0.34,0,s*-0.14,0);
+      emitChamferBox(inF,0,0,0,hw*0.18,hl*0.24,hw*0.14,hl*0.20,d.hgt*0.42,0.06,M.ARMOR,hull,184,248,sky);
+      emitGBox(inF,0,0,-hl*0.23,hw*0.13,hh*0.24,0.06,SMAT.VENT,dark,140,210,sky);
+    }
+    for(const rz of [-hl*0.36,0.0,hl*0.38])emitChamferBox(F,0,0.04,rz,hw*0.85,0.12,hw*0.66,0.10,d.hgt*0.72,0.04,M.METAL,metal,188,248,sky);
+    // Ventral armored thermal keel spine
+    emitChamferBox(F,0,-hh*0.50,0,hw*0.46,hl*0.58,hw*0.34,hl*0.52,0.24,0.06,SMAT.HEAT,dark,162,222,sky);
   }
+  // Aft bulkhead transition collar joining main fuselage cleanly into the engine assembly
+  emitChamferBox(F,0,0.02,hl*0.60,hw*0.74,0.26,hw*0.66,0.22,d.hgt*0.66,0.08,SMAT.RIB,acc,172,238,sky);
 
   // 2. FORWARD PROW / NOSE ASSEMBLY (6 noseStyles)
   const noseF=childFrame(F,0,-0.04,-hl*0.68,0,0,0);
@@ -11900,36 +12221,55 @@ function emitCraftVessel(F,d,sky,mode='wreck'){
     emitEllipsoid(F,0,0,-hl*1.46,0.16,0.16,0.16,8,5,M.CORE,coreCol,245,255,sky,isWreck?140:240);
   }
 
-  // 3. COCKPIT / COMMAND BRIDGE (5 cockpitStyles)
+  // 3. COCKPIT / COMMAND BRIDGE (5 detailed aerospace bridge & canopy styles + glare coamings, console glow & chin sensor turret)
   if(d.cockpitStyle===1){
-    // Raised Command Bridge Tower with Multi-Pane Slit Visor & Twin Mast Antennae
-    emitChamferBox(F,0,hh*0.92,-hl*0.18,hw*0.46,hl*0.26,hw*0.36,hl*0.20,1.08,0.12,M.ARMOR,hull,195,254,sky);
-    emitChamferBox(F,0,hh*1.12,-hl*0.34,hw*0.38,0.18,hw*0.34,0.14,0.34,0.04,M.VISOR,glass,230,255,sky,isWreck?115:185);
-    emitChamferBox(F,0,hh*1.48,-hl*0.18,hw*0.32,hl*0.16,hw*0.26,hl*0.12,0.18,0.04,M.TRIM,trim,210,255,sky);
-    for(const s of [-1,1])emitChamferBox(F,s*hw*0.26,hh*1.88,-hl*0.14,0.04,0.04,0.03,0.03,0.92,0.01,M.METAL,metal,205,255,sky);
+    // Raised Command Bridge Tower with Angled Brow Visor, Side Bridge Wings & Twin Comms Masts
+    emitChamferBox(F,0,hh*0.88,-hl*0.18,hw*0.50,hl*0.28,hw*0.38,hl*0.21,1.10,0.12,M.ARMOR,hull,195,254,sky);
+    emitChamferBox(F,0,hh*1.12,-hl*0.36,hw*0.40,0.18,hw*0.34,0.14,0.34,0.04,M.VISOR,glass,230,255,sky,isWreck?95:165);
+    emitChamferBox(F,0,hh*1.32,-hl*0.36,hw*0.42,0.22,hw*0.36,0.16,0.12,0.03,M.METAL,acc,195,250,sky); // angled armored brow hood
+    for(const s of [-1,1]){
+      emitGBox(F,s*hw*0.46,hh*1.12,-hl*0.20,0.22,0.14,0.30,SMAT.METAL,acc,180,242,sky); // side bridge wing lookouts
+      emitChamferBox(F,s*hw*0.26,hh*1.90,-hl*0.14,0.04,0.04,0.03,0.03,0.96,0.01,M.METAL,metal,205,255,sky);
+    }
+    emitChamferBox(F,0,hh*1.50,-hl*0.18,hw*0.32,hl*0.16,hw*0.26,hl*0.12,0.18,0.04,M.TRIM,trim,210,255,sky);
   }else if(d.cockpitStyle===2){
-    // Recessed Armored Bunker Bridge with External Roll-Cage Struts
-    emitChamferBox(F,0,hh*0.76,-hl*0.28,hw*0.52,hl*0.24,hw*0.44,hl*0.18,0.72,0.10,SMAT.HEAT,acc,180,242,sky);
-    emitChamferBox(F,0,hh*0.80,-hl*0.44,hw*0.40,0.14,hw*0.36,0.10,0.30,0.03,M.VISOR,glass,225,255,sky,isWreck?105:175);
-    for(const s of [-1,0,1])emitChamferBox(F,s*hw*0.22,hh*0.84,-hl*0.48,0.06,0.06,0.05,0.05,0.58,0.02,M.METAL,metal,195,250,sky);
+    // Armored Combat Bridge with Recessed Slit Visor, External Roll-Cage Struts & Side Targeting Pods
+    emitChamferBox(F,0,hh*0.76,-hl*0.28,hw*0.54,hl*0.26,hw*0.44,hl*0.20,0.74,0.10,SMAT.HEAT,acc,180,242,sky);
+    emitChamferBox(F,0,hh*0.80,-hl*0.45,hw*0.42,0.14,hw*0.36,0.10,0.30,0.03,M.VISOR,glass,225,255,sky,isWreck?95:175);
+    emitChamferBox(F,0,hh*1.04,-hl*0.34,hw*0.46,0.24,hw*0.38,0.18,0.14,0.03,M.ARMOR,hull,195,252,sky);
+    for(const s of [-1,0,1])emitChamferBox(F,s*hw*0.22,hh*0.84,-hl*0.50,0.055,0.06,0.045,0.05,0.58,0.02,M.METAL,metal,195,250,sky);
   }else if(d.cockpitStyle===3){
-    // Offset Asymmetric Side-Pod Cockpit with Armored Tunnel Tube
+    // Offset Asymmetric Side-Pod Cockpit with Armored Tunnel Tube, Frame Mullions & Chin Sensor
     const cS=wS;
-    emitChamferBox(F,cS*hw*0.92,hh*0.16,-hl*0.18,hw*0.32,0.34,hw*0.28,0.28,0.68,0.08,M.METAL,acc,180,244,sky);
-    emitLathe(F,cS*hw*1.26,hh*0.20,-hl*0.22,[[-hl*0.26,0.42,0.42,235],[0,0.62,0.58,248],[hl*0.26,0.46,0.44,215]],10,'z',M.ARMOR,hull,sky);
-    emitEllipsoid(F,cS*hw*1.26,hh*0.26,-hl*0.46,0.44,0.36,0.28,10,6,M.VISOR,glass,230,255,sky,isWreck?115:185);
+    emitChamferBox(F,cS*hw*0.92,hh*0.16,-hl*0.18,hw*0.34,0.36,hw*0.28,0.30,0.70,0.08,M.METAL,acc,180,244,sky);
+    emitLathe(F,cS*hw*1.28,hh*0.20,-hl*0.22,[[-hl*0.28,0.40,0.40,235],[0,0.64,0.60,248],[hl*0.28,0.46,0.44,215]],12,'z',M.ARMOR,hull,sky);
+    emitEllipsoid(F,cS*hw*1.28,hh*0.26,-hl*0.48,0.44,0.36,0.30,12,6,M.VISOR,glass,230,255,sky,isWreck?105:175);
+    emitLathe(F,cS*hw*1.28,hh*0.22,-hl*0.38,[[-0.08,0.54,0.48,200],[0.08,0.56,0.50,245]],10,'z',M.METAL,acc,sky,0,false,false);
   }else if(d.cockpitStyle===4){
-    // Twin-Deck Panoramic Observation Bridge with Trim Rim
-    emitChamferBox(F,0,hh*0.86,-hl*0.26,hw*0.50,hl*0.26,hw*0.42,hl*0.20,0.88,0.12,M.ARMOR,hull,195,252,sky);
-    emitChamferBox(F,0,hh*0.72,-hl*0.42,hw*0.44,0.14,hw*0.40,0.12,0.20,0.03,M.VISOR,glass,225,255,sky,isWreck?100:170);
-    emitChamferBox(F,0,hh*1.04,-hl*0.38,hw*0.36,0.14,hw*0.32,0.12,0.22,0.03,M.VISOR,glass,235,255,sky,isWreck?110:185);
-    emitChamferBox(F,0,hh*1.32,-hl*0.24,hw*0.38,hl*0.18,hw*0.32,hl*0.14,0.14,0.04,M.TRIM,trim,210,255,sky);
+    // Twin-Deck Panoramic Observation Bridge with Catwalk Collar & Recessed Frame Bars
+    emitChamferBox(F,0,hh*0.86,-hl*0.26,hw*0.52,hl*0.28,hw*0.42,hl*0.22,0.90,0.12,M.ARMOR,hull,195,252,sky);
+    emitChamferBox(F,0,hh*0.72,-hl*0.44,hw*0.46,0.14,hw*0.40,0.12,0.20,0.03,M.VISOR,glass,225,255,sky,isWreck?95:165);
+    emitChamferBox(F,0,hh*1.04,-hl*0.40,hw*0.38,0.14,hw*0.32,0.12,0.22,0.03,M.VISOR,glass,235,255,sky,isWreck?105:180);
+    emitChamferBox(F,0,hh*1.34,-hl*0.24,hw*0.38,hl*0.18,hw*0.32,hl*0.14,0.14,0.04,M.TRIM,trim,210,255,sky);
   }else{
-    // 0: Sleek Fighter Bubble Canopy + Braced Rib Arch
-    emitEllipsoid(F,0,hh*0.84,-hl*0.28,hw*0.40,0.56,hl*0.26,12,7,M.VISOR,glass,230,255,sky,isWreck?110:190);
-    emitChamferBox(F,0,hh*0.92,-hl*0.20,hw*0.42,0.12,hw*0.34,0.10,0.68,0.04,M.METAL,acc,190,248,sky);
-    emitChamferBox(F,0,hh*0.64,-hl*0.30,hw*0.48,hl*0.28,hw*0.42,hl*0.24,0.22,0.06,M.TRIM,trim,205,255,sky);
+    // 0: Sculpted Multi-Pane Aerospace Canopy with Glare-Shield Coaming, Glowing Console, Angled Mullion Bows & Rear Spine Fairing
+    emitChamferBox(F,0,hh*0.62,-hl*0.30,hw*0.50,hl*0.32,hw*0.42,hl*0.26,0.26,0.07,M.TRIM,trim,200,252,sky);
+    emitChamferBox(F,0,hh*0.72,-hl*0.34,hw*0.38,hl*0.22,hw*0.34,hl*0.18,0.16,0.04,SMAT.HEAT,dark,150,210,sky); // dark interior glare-shield tub
+    // Subtle glowing cockpit console & HUD strip visible beneath canopy
+    if(!isWreck)emitGBox(F,0,hh*0.80,-hl*0.42,hw*0.22,0.07,0.14,SMAT.CORE,coreCol,240,255,sky,175);
+    // Tapered faceted glass canopy shell (sleek aerospace forward rake + aft teardrop taper)
+    const canF=childFrame(F,0,hh*0.86,-hl*0.30,0.14,0,0);
+    emitChamferBox(canF,0,0.06,0,hw*0.40,hl*0.26,hw*0.24,hl*0.16,0.52,0.16,M.VISOR,glass,228,255,sky,isWreck?90:160);
+    // Angled armored canopy framing bows & central windscreen mullion spine
+    for(const cz of [-hl*0.18,hl*0.02])emitChamferBox(canF,0,0.10,cz,hw*0.42,0.07,hw*0.26,0.06,0.56,0.03,M.METAL,acc,190,248,sky);
+    emitGBox(canF,0,0.32,-hl*0.06,0.05,0.05,hl*0.22,SMAT.METAL,acc,195,250,sky);
+    // Armored aft headrest spine cowling blending canopy smoothly into dorsal deck
+    emitChamferBox(F,0,hh*0.88,-hl*0.04,hw*0.34,hl*0.14,hw*0.24,hl*0.10,0.44,0.08,M.ARMOR,hull,195,252,sky);
   }
+  // Under-nose gimballed FLIR / optical target-acquisition sensor turret ball
+  emitLathe(F,0,-hh*0.56,-hl*0.54,[[0,0.20,0.20,185],[0.24,0.24,0.24,230]],10,'y',M.METAL,acc,sky);
+  emitEllipsoid(F,0,-hh*0.72,-hl*0.54,0.22,0.20,0.24,10,6,SMAT.HEAT,dark,180,235,sky);
+  emitEllipsoid(F,0,-hh*0.72,-hl*0.74,0.10,0.10,0.06,8,4,M.CORE,d.faction==='federation'?[255,72,66]:coreCol,245,255,sky,isWreck?80:220);
 
   // 4. DORSAL SUPERSTRUCTURE (7 dorsalStyles)
   if(d.dorsalStyle===0){
@@ -12058,49 +12398,74 @@ function emitCraftVessel(F,d,sky,mode='wreck'){
       emitChamferBox(F,side*(hw+ws*0.20),0,sweepZ,ws*0.24,hl*0.16,ws*0.22,hl*0.14,0.26,0.05,M.METAL,acc,185,245,sky);
       return;
     }
-    // Styles 0 (Swept-Back), 1 (Forward-Swept), 2 (Gull-Wing Bent Dihedral)
+    // Styles 0 (Swept-Back), 1 (Forward-Swept), 2 (Gull-Wing Bent Dihedral) — sculpted multi-section aerospace airfoils!
     const yawW=d.wingStyle===1?-0.30:0.26;
-    const wingF=childFrame(F,side*(hw*0.76+ws*0.44),0.02,sweepZ,0,side*yawW,side*(d.wingStyle===2?0.18:-0.08));
+    // Sculpted wing-root fuselage fillet fairing with recessed intake louver
+    emitChamferBox(F,side*hw*0.92,0.04,sweepZ-hl*0.02,hw*0.26,hl*0.34,hw*0.18,hl*0.28,0.62,0.12,M.ARMOR,hull,184,248,sky);
+    emitGBox(F,side*hw*0.98,0.06,sweepZ-hl*0.35,hw*0.14,0.16,0.08,SMAT.VENT,dark,145,210,sky);
+    const wingF=childFrame(F,side*(hw*0.78+ws*0.44),0.02,sweepZ,0,side*yawW,side*(d.wingStyle===2?0.18:-0.08));
     if(d.wingStyle===2){
-      emitChamferBox(wingF,-side*ws*0.18,-0.08,0,ws*0.28,hl*0.30,ws*0.26,hl*0.26,0.36,0.07,M.ARMOR,hull,185,248,sky);
+      emitChamferBox(wingF,-side*ws*0.18,-0.08,0,ws*0.28,hl*0.30,ws*0.25,hl*0.25,0.36,0.08,M.ARMOR,hull,185,248,sky);
       const outerF=childFrame(wingF,side*ws*0.24,0.10,0,0,0,side*-0.32);
-      emitChamferBox(outerF,0,0,0,ws*0.32,hl*0.24,ws*0.28,hl*0.20,0.28,0.06,M.ARMOR,hull,192,252,sky);
+      emitChamferBox(outerF,0,0,0,ws*0.32,hl*0.24,ws*0.27,hl*0.19,0.28,0.07,M.ARMOR,hull,192,252,sky);
       emitChamferBox(outerF,0,0.16,0,ws*0.18,hl*0.12,ws*0.16,hl*0.10,0.10,0.03,M.TRIM,trim,210,255,sky);
+      emitChamferBox(outerF,0,-0.02,-hl*0.22,ws*0.28,0.10,ws*0.26,0.08,0.16,0.04,M.METAL,metal,195,250,sky);
     }else{
-      emitChamferBox(wingF,0,0,0,ws*0.54,hl*0.30,ws*0.48,hl*0.24,0.34,0.08,M.ARMOR,hull,186,250,sky);
-      emitChamferBox(wingF,side*ws*0.14,0.20,0,ws*0.28,hl*0.14,ws*0.24,hl*0.12,0.12,0.04,M.TRIM,trim,208,255,sky);
-      // Trailing flap strip
-      emitChamferBox(wingF,0,-0.04,hl*0.28,ws*0.40,0.16,ws*0.38,0.12,0.14,0.03,M.METAL,acc,180,242,sky);
+      // Thickened inner wingbox + tapered outer airfoil section
+      emitChamferBox(wingF,-side*ws*0.16,0.02,-hl*0.02,ws*0.34,hl*0.31,ws*0.30,hl*0.25,0.38,0.09,M.ARMOR,hull,186,250,sky);
+      emitChamferBox(wingF,side*ws*0.24,-0.01,hl*0.03,ws*0.30,hl*0.22,ws*0.26,hl*0.17,0.24,0.07,M.ARMOR,hull,190,252,sky);
+      // Sharp beveled metallic leading-edge slat armor
+      emitChamferBox(wingF,0,0,-hl*0.26,ws*0.50,0.10,ws*0.46,0.08,0.18,0.05,M.METAL,metal,196,252,sky);
+      // Livery accent stripe & inspection plate
+      emitChamferBox(wingF,side*ws*0.12,0.18,0,ws*0.30,hl*0.13,ws*0.26,hl*0.11,0.10,0.03,M.TRIM,trim,208,255,sky);
+      // Articulated trailing-edge flaps & ailerons + underwing flap-track actuator canoes
+      emitChamferBox(wingF,-side*ws*0.14,-0.03,hl*0.28,ws*0.22,0.15,ws*0.20,0.12,0.12,0.03,M.METAL,acc,178,242,sky);
+      emitChamferBox(wingF,side*ws*0.24,-0.03,hl*0.24,ws*0.18,0.13,ws*0.16,0.10,0.10,0.02,M.METAL,acc,180,244,sky);
+      for(const fx of [-ws*0.18,ws*0.06,ws*0.28]){
+        emitLathe(wingF,side*fx,-0.19,hl*0.12,[[-0.55,0.06,0.06,210],[0,0.11,0.09,240],[0.55,0.04,0.04,190]],7,'z',SMAT.METAL,acc,sky);
+      }
     }
-    // Wingtip attachment (5 wingtipStyles)
-    const tipX=side*ws*0.52;
+    // Wingtip attachment (5 detailed wingtipStyles)
+    const tipX=side*ws*0.54;
     if(d.wingtipStyle===0){
-      emitChamferBox(wingF,tipX,0.36,0.08,0.14,hl*0.26,0.10,hl*0.18,1.35,0.04,M.ARMOR,acc,185,246,sky);
-      emitChamferBox(wingF,tipX,0.68,0.10,0.16,hl*0.12,0.12,hl*0.08,0.34,0.02,M.TRIM,trim,210,255,sky);
+      const finW=childFrame(wingF,tipX,0.42,0.10,0,0,side*-0.16);
+      emitChamferBox(finW,0,0,0,0.14,hl*0.26,0.08,hl*0.16,1.42,0.04,M.ARMOR,acc,185,246,sky);
+      emitChamferBox(finW,0,0.34,0.04,0.16,hl*0.12,0.10,hl*0.08,0.34,0.02,M.TRIM,trim,210,255,sky);
     }else if(d.wingtipStyle===1){
-      emitLathe(wingF,tipX,-0.08,0,[[-hl*0.36,0.18,0.18,240],[0,0.38,0.38,245],[hl*0.34,0.24,0.24,205]],10,'z',M.METAL,trim,sky);
+      emitLathe(wingF,tipX,-0.06,0,[[-hl*0.40,0.12,0.12,242],[-hl*0.22,0.34,0.34,248],[hl*0.18,0.34,0.34,235],[hl*0.38,0.18,0.18,200]],12,'z',M.METAL,trim,sky);
     }else if(d.wingtipStyle===2){
-      emitChamferBox(wingF,tipX,0.04,-hl*0.08,0.20,0.48,0.16,0.42,0.26,0.04,M.METAL,dark,180,240,sky);
-      emitLathe(wingF,tipX,0.04,-hl*0.42,[[-0.95,0.07,0.07,248],[0.45,0.11,0.11,210]],8,'z',M.METAL,metal,sky);
-      emitEllipsoid(wingF,tipX,0.04,-hl*0.64,0.09,0.09,0.12,7,4,M.CORE,d.faction==='federation'?[255,66,78]:coreCol,245,255,sky,isWreck?105:225);
+      emitChamferBox(wingF,tipX,0.03,-hl*0.06,0.20,0.52,0.16,0.44,0.26,0.05,M.METAL,dark,180,240,sky);
+      emitLathe(wingF,tipX,0.03,-hl*0.44,[[-1.05,0.06,0.06,248],[-0.15,0.09,0.09,235],[0.45,0.12,0.12,210]],8,'z',M.METAL,metal,sky);
+      emitEllipsoid(wingF,tipX,0.03,-hl*0.66,0.09,0.09,0.12,7,4,M.CORE,d.faction==='federation'?[255,66,78]:coreCol,245,255,sky,isWreck?105:225);
     }else if(d.wingtipStyle===3){
-      emitChamferBox(wingF,tipX,0.06,0,0.22,0.52,0.18,0.44,0.28,0.05,M.METAL,acc,190,248,sky);
-      emitEllipsoid(wingF,tipX,0.10,-0.44,0.16,0.16,0.16,8,5,M.CORE,side>0?[74,242,204]:[255,78,72],248,255,sky,235);
+      // Sculpted canted winglet + navigation strobe pod
+      const wlP=childFrame(wingF,tipX,0.34,0.06,0,0,side*-0.24);
+      emitChamferBox(wlP,0,0,0,0.10,hl*0.22,0.06,hl*0.14,0.92,0.03,M.ARMOR,hull,192,250,sky);
+      emitChamferBox(wingF,tipX,0.04,-0.04,0.20,0.54,0.16,0.46,0.24,0.05,M.METAL,acc,190,248,sky);
+      emitEllipsoid(wingF,tipX,0.06,-0.52,0.15,0.15,0.16,8,5,M.CORE,side>0?[74,242,204]:[255,78,72],248,255,sky,235);
     }else{
-      const wlF=childFrame(wingF,tipX,0.42,0.12,0,0,side*-0.35);
-      emitChamferBox(wlF,0,0,0,0.10,hl*0.24,0.06,hl*0.16,1.15,0.03,M.TRIM,trim,205,255,sky);
+      const wlF=childFrame(wingF,tipX,0.46,0.12,0,0,side*-0.32);
+      emitChamferBox(wlF,0,0,0,0.10,hl*0.24,0.06,hl*0.15,1.22,0.03,M.TRIM,trim,205,255,sky);
     }
   };
   emitWingSide(wS,false);
   emitWingSide(-wS,isDamaged);
 
-  // 7. VENTRAL LANDING GEAR / BELLY ASSEMBLY (4 ventralStyles — visible under pitched hull)
+  // 7. VENTRAL LANDING GEAR / BELLY ASSEMBLY (retracted flush when flying in space; deployed hydraulic struts & pads on wrecks!)
   if(d.ventralStyle===0){
-    // Extended Hydraulic Landing Struts & Articulated Footpads (one bent on wreck)
-    for(const [sx,sz,bent] of [[-hw*0.58,-hl*0.30,false],[hw*0.58,-hl*0.30,isWreck],[-hw*0.62,hl*0.32,isWreck],[hw*0.62,hl*0.32,false]]){
-      const legF=childFrame(F,sx,-hh*0.52,sz,bent?0.55:0.08,0,bent?-0.42:0);
-      emitChamferBox(legF,0,-0.52,0,0.12,0.12,0.10,0.10,1.08,0.03,M.METAL,metal,180,238,sky);
-      emitChamferBox(legF,0,-1.08,0,0.42,0.48,0.34,0.40,0.16,0.04,SMAT.HEAT,dark,165,220,sky);
+    if(isWreck){
+      for(const [sx,sz,bent] of [[-hw*0.58,-hl*0.30,false],[hw*0.58,-hl*0.30,true],[-hw*0.62,hl*0.32,true],[hw*0.62,hl*0.32,false]]){
+        emitGBox(F,sx,-hh*0.46,sz,0.26,0.06,0.34,SMAT.HEAT,dark,140,195,sky); // recessed wheel well
+        const legF=childFrame(F,sx,-hh*0.50,sz,bent?0.55:0.08,0,bent?-0.42:0);
+        emitLathe(legF,0,-0.50,0,[[-0.45,0.08,0.08,215],[0.15,0.11,0.11,240],[0.48,0.14,0.14,195]],8,'y',M.METAL,metal,sky);
+        emitGBox(legF,0,-0.46,0.12,0.05,0.28,0.05,SMAT.METAL,acc,175,235,sky); // hydraulic damper link
+        emitChamferBox(legF,0,-1.06,0,0.44,0.52,0.34,0.42,0.16,0.05,SMAT.HEAT,dark,165,220,sky);
+      }
+    }else{
+      // Flush closed armored gear-bay doors while flying in space!
+      for(const [sx,sz] of [[-hw*0.54,-hl*0.28],[hw*0.54,-hl*0.28],[-hw*0.56,hl*0.30],[hw*0.56,hl*0.30]]){
+        emitGBox(F,sx,-hh*0.44,sz,0.26,0.05,0.38,SMAT.HEAT,acc,165,225,sky);
+      }
     }
   }else if(d.ventralStyle===1){
     emitChamferBox(F,0,-hh*0.68,0,hw*0.58,hl*0.38,hw*0.50,hl*0.32,0.52,0.10,M.METAL,acc,170,232,sky);
@@ -12110,71 +12475,79 @@ function emitCraftVessel(F,d,sky,mode='wreck'){
     emitChamferBox(F,0,-hh*0.62,-hl*0.14,hw*0.52,hl*0.42,hw*0.44,hl*0.36,0.30,0.06,SMAT.HEAT,dark,165,222,sky);
   }
 
-  // 8. STERN PROPULSION & THRUSTER ASSEMBLY (6 engineStyles × 2..5 engines + optional Split-Tail wreck snap!)
+  // 8. STERN PROPULSION & AEROSPACE VECTOR THRUSTERS (6 engineStyles upgraded with turkey-feather nozzles, gimbal struts & intakes!)
   const splitTail=isWreck&&d.damageProfile===1;
   const sternF=splitTail?childFrame(F,wS*0.85,-0.55,hl*0.92,-0.32,wS*0.38,wS*0.26):F;
   const sternBaseZ=splitTail?0:hl*0.66;
   if(splitTail){
     emitChamferBox(sternF,0,0,-0.35,hw*0.68,0.68,hw*0.58,0.58,d.hgt*0.68,0.12,M.ARMOR,hull,175,240,sky);
     emitChamferBox(sternF,0,0,-0.98,hw*0.56,0.18,hw*0.50,0.14,d.hgt*0.52,0.04,M.CARBON,scorch,145,195,sky);
-    // Dangling power cables between snapped stern and main hull
     emitTube(F,[[-hw*0.24,0,hl*0.62],[wS*0.25,-0.35,hl*0.78],[wS*0.65,-0.45,hl*0.88]],0.08,0.08,6,M.CONDUIT,amber,220,sky,155);
   }
   const thrustCol=d.faction==='federation'?[255,74,64]:[82,226,255];
   if(d.engineStyle===1){
-    // Rectangular Vector-Thrust Boxes with Louvered Exhaust Vanes
+    // Rectangular Vector-Thrust Boxes with Top/Bottom Articulated Paddles & Recessed Plasma Turbines
     const cnt=Math.min(4,d.engineCount);
     for(let ei=0;ei<cnt;ei++){
       const frac=cnt===1?0:(ei/(cnt-1)-0.5)*2;
       const eF=childFrame(sternF,frac*hw*0.58,-0.04,sternBaseZ,0,0,0);
-      emitChamferBox(eF,0,0,0.48,0.56,0.52,0.48,0.46,0.68,0.08,M.THRUST,acc,185,244,sky);
-      emitChamferBox(eF,0,0,0.92,0.44,0.18,0.42,0.16,0.52,0.04,M.CORE,(isWreck&&ei===0)?amber:thrustCol,240,255,sky,(isWreck&&ei===0)?220:isWreck?115:250);
+      emitChamferBox(eF,0,0,0.44,0.58,0.52,0.50,0.46,0.70,0.08,M.THRUST,acc,185,244,sky);
+      for(const vS of [-1,1]){
+        const padF=childFrame(eF,0,vS*0.36,0.92,vS*-0.18,0,0);
+        emitGBox(padF,0,0,0,0.48,0.06,0.28,SMAT.THRUST,dark,175,235,sky);
+      }
+      emitChamferBox(eF,0,0,0.88,0.44,0.18,0.42,0.16,0.50,0.04,M.CORE,(isWreck&&ei===0)?amber:thrustCol,240,255,sky,(isWreck&&ei===0)?220:isWreck?115:250);
     }
   }else if(d.engineStyle===2){
-    // Twin Oversized Outrigger Warp Nacelles on Side Pylons + Central Auxiliary Core
+    // Twin Oversized Outrigger Warp Nacelles with Forward Ram-Scoops, Armored Pylons & Turkey-Feather Vector Nozzles!
     for(const s of [-1,1]){
       const isHit=isDamaged&&s===-wS;
       const pF=childFrame(sternF,s*hw*0.92,0.22,sternBaseZ-0.25,isHit?0.24:0,0,isHit?s*0.26:0);
-      emitChamferBox(pF,-s*0.36,-0.12,0,0.42,0.44,0.36,0.38,0.22,0.05,M.METAL,acc,185,245,sky);
-      emitLathe(pF,0,0,0,[[-1.15,0.44,0.44,205],[0,0.62,0.62,248],[1.15,0.52,0.52,215]],12,'z',M.ARMOR,hull,sky);
-      emitLathe(pF,0,0,-0.22,[[-0.45,0.66,0.66,225],[0.45,0.66,0.66,252]],12,'z',M.CORE,isHit?amber:thrustCol,sky,isHit?225:isWreck?135:245,false,false);
-      emitEllipsoid(pF,0,0,1.08,0.44,0.44,0.24,8,5,M.CORE,isHit?amber:thrustCol,242,255,sky,isHit?235:isWreck?120:255);
+      // Sculpted armored pylon winglet + coolant pipe
+      emitChamferBox(pF,-s*0.38,-0.10,0,0.44,0.54,0.36,0.44,0.24,0.06,M.METAL,acc,185,245,sky);
+      emitTube(pF,[[-s*0.64,-0.06,-0.25],[-s*0.24,-0.02,0.08]],0.07,0.07,6,SMAT.PIPES,metal,205,sky);
+      // Multi-ring tapered nacelle body + forward Bussard ram-scoop cowl
+      emitLathe(pF,0,0,0,[[-1.38,0.56,0.56,225],[-1.12,0.46,0.46,195],[-0.55,0.64,0.64,248],[0.55,0.62,0.62,245],[0.92,0.54,0.54,215]],14,'z',M.ARMOR,hull,sky);
+      emitEllipsoid(pF,0,0,-1.28,0.38,0.38,0.16,10,5,M.CORE,isHit?amber:thrustCol,235,255,sky,isWreck?110:215);
+      emitLathe(pF,0,0,-0.20,[[-0.44,0.68,0.68,225],[0.44,0.68,0.68,252]],14,'z',M.CORE,isHit?amber:thrustCol,sky,isHit?225:isWreck?135:245,false,false);
+      // Detailed turkey-feather vector thruster nozzle at rear of nacelle!
+      const nF=childFrame(pF,0,0,0.86,0,0,0);
+      emitAeroThruster(nF,0.52,0.88,isHit?amber:thrustCol,isHit?235:isWreck?125:255,sky,metal,acc,dark);
     }
-    emitLathe(sternF,0,-0.10,sternBaseZ+0.12,[[0,0.46,0.46,195],[0.88,0.60,0.60,232]],10,'z',M.THRUST,metal,sky);
-    emitEllipsoid(sternF,0,-0.10,sternBaseZ+0.88,0.38,0.38,0.22,8,5,M.CORE,thrustCol,240,255,sky,isWreck?120:250);
+    const cF=childFrame(sternF,0,-0.10,sternBaseZ+0.10,0,0,0);
+    emitAeroThruster(cF,0.52,0.92,thrustCol,isWreck?120:250,sky,metal,acc,dark);
   }else if(d.engineStyle===3){
-    // Ring Ion-Drive Halo Thruster (annular glowing thruster ring at stern!)
-    emitArcLathe(sternF,0,0.04,sternBaseZ+0.55,[[-0.36,hw*0.72,hh*0.76,205],[0.36,hw*0.72,hh*0.76,245]],14,0,Math.PI*2,'z',M.METAL,acc,sky);
-    emitArcLathe(sternF,0,0.04,sternBaseZ+0.78,[[-0.14,hw*0.64,hh*0.68,235],[0.14,hw*0.64,hh*0.68,255]],14,0,Math.PI*2,'z',M.CORE,thrustCol,sky,isWreck?145:250);
+    // Ring Ion-Drive Halo Thruster with Radial Magnetic Field Pylons
+    emitArcLathe(sternF,0,0.04,sternBaseZ+0.55,[[-0.36,hw*0.72,hh*0.76,205],[0.36,hw*0.72,hh*0.76,245]],16,0,Math.PI*2,'z',M.METAL,acc,sky);
+    emitArcLathe(sternF,0,0.04,sternBaseZ+0.78,[[-0.14,hw*0.64,hh*0.68,235],[0.14,hw*0.64,hh*0.68,255]],16,0,Math.PI*2,'z',M.CORE,thrustCol,sky,isWreck?145:250);
     for(const a of [0,Math.PI*0.5,Math.PI,Math.PI*1.5]){
-      emitChamferBox(sternF,Math.cos(a)*hw*0.42,Math.sin(a)*hh*0.44,sternBaseZ+0.42,0.16,0.42,0.14,0.38,0.16,0.03,M.METAL,metal,195,248,sky);
+      emitChamferBox(sternF,Math.cos(a)*hw*0.42,Math.sin(a)*hh*0.44,sternBaseZ+0.42,0.16,0.44,0.14,0.38,0.16,0.03,M.METAL,metal,195,248,sky);
     }
+    const hubF=childFrame(sternF,0,0.04,sternBaseZ+0.12,0,0,0);
+    emitAeroThruster(hubF,0.44,0.76,thrustCol,isWreck?125:245,sky,metal,acc,dark);
   }else if(d.engineStyle===4){
-    // Quad Banked Heavy Cargo Thrusters + Armored Heat Shrouds
+    // Quad Banked Heavy Cargo Vector Thrusters
     for(const sx of [-1,1])for(const sy of [-1,1]){
       const eF=childFrame(sternF,sx*hw*0.48,sy*hh*0.36,sternBaseZ,0,0,0);
-      emitLathe(eF,0,0,0,[[0,0.42,0.42,195],[0.55,0.52,0.52,235],[1.05,0.66,0.66,215]],10,'z',M.THRUST,metal,sky);
-      emitEllipsoid(eF,0,0,0.88,0.38,0.38,0.22,8,5,M.CORE,(isWreck&&sx<0&&sy<0)?amber:thrustCol,240,255,sky,(isWreck&&sx<0&&sy<0)?225:isWreck?125:250);
+      const hitE=isWreck&&sx<0&&sy<0;
+      emitAeroThruster(eF,0.52,0.96,hitE?amber:thrustCol,hitE?225:isWreck?125:250,sky,metal,acc,dark);
     }
   }else if(d.engineStyle===5){
-    // Exposed Ribbed Reactor Chamber + Asymmetric Auxiliary Boosters
-    emitLathe(sternF,0,0.06,sternBaseZ+0.20,[[-0.30,0.58,0.58,200],[0.30,0.66,0.66,245],[0.95,0.82,0.82,225]],12,'z',M.THRUST,dark,sky);
-    emitEllipsoid(sternF,0,0.06,sternBaseZ+0.74,0.54,0.54,0.42,10,6,M.CORE,isWreck?amber:coreCol,245,255,sky,isWreck?225:255);
+    // Exposed Ribbed Reactor Chamber + Twin Vector Auxiliary Boosters
+    const mainF=childFrame(sternF,0,0.06,sternBaseZ+0.14,0,0,0);
+    emitAeroThruster(mainF,0.72,1.12,isWreck?amber:coreCol,isWreck?225:255,sky,metal,acc,dark);
     for(const s of [-1,1]){
-      emitLathe(sternF,s*hw*0.72,-0.12,sternBaseZ+0.10,[[0,0.34,0.34,195],[0.92,0.48,0.48,235]],10,'z',M.METAL,metal,sky);
-      emitEllipsoid(sternF,s*hw*0.72,-0.12,sternBaseZ+0.86,0.28,0.28,0.18,8,5,M.CORE,thrustCol,240,255,sky,isWreck?115:245);
+      const aF=childFrame(sternF,s*hw*0.72,-0.12,sternBaseZ+0.08,0,0,0);
+      emitAeroThruster(aF,0.42,0.86,thrustCol,isWreck?115:245,sky,metal,acc,dark);
     }
   }else{
-    // 0: Clustered Tapered Bell Nozzles with Cooling Ribs & Glowing Exhaust Cones
+    // 0: Clustered Aerospace Vector Bell Nozzles with Gimbal Actuators & Turkey-Feather Petals
     for(let ei=0;ei<d.engineCount;ei++){
       const frac=d.engineCount===1?0:(ei/(d.engineCount-1)-0.5)*2;
       const ex=frac*hw*0.64,ey=(d.engineCount>=3&&(ei&1)===1)?0.32:-0.10;
       const hitE=isWreck&&ei===0;
       const eF=childFrame(sternF,ex,ey,sternBaseZ,hitE?0.18:0,0,hitE?-0.22:0);
-      emitLathe(eF,0,0,0,[
-        [0,0.44,0.44,195],[0.45,0.54,0.54,238],[0.80,0.50,0.50,210],[1.22,0.72,0.72,225]
-      ],10,'z',M.THRUST,metal,sky);
-      emitEllipsoid(eF,0,0,0.98,0.40,0.40,0.24,8,5,M.CORE,hitE?amber:thrustCol,242,255,sky,hitE?230:isWreck?130:255);
+      emitAeroThruster(eF,0.56,1.08,hitE?amber:thrustCol,hitE?230:isWreck?130:255,sky,metal,acc,dark);
     }
   }
 
@@ -14718,16 +15091,10 @@ function buildFxMesh(time){
           const sx=c.x+(wS*(d.wid*0.46+d.wingSpan*0.46))*cy,sz=c.z-(wS*(d.wid*0.46+d.wingSpan*0.46))*sy;
           fxCone([sx,c.y+d.hgt*0.65,sz],[0,1,0],0.65,0.22,c.faction==='federation'?[255,68,78]:[82,240,255],215);
         }
-        // Rising dark smoke & spark particles from burning breach / thruster
-        if(parts.length<210&&Math.random()<0.16){
-          const isSpark=Math.random()<0.34;
-          parts.push({
-            x:bx+(Math.random()-0.5)*1.1,y:by+0.4+Math.random()*0.4,z:bz+(Math.random()-0.5)*1.1,
-            vx:(Math.random()-0.5)*(isSpark?2.6:0.7),vy:isSpark?(2.2+Math.random()*3.2):(1.8+Math.random()*1.6),vz:(Math.random()-0.5)*(isSpark?2.6:0.7),
-            life:isSpark?(0.45+Math.random()*0.4):(1.4+Math.random()*1.2),
-            r:isSpark?255:42,g:isSpark?(145+Math.random()*85|0):46,b:isSpark?58:52,
-            emi:isSpark,s:isSpark?0.055:(0.26+Math.random()*0.22),ra:Math.random()*6,rb:Math.random()*6,sp:(Math.random()-0.5)*4,dry:true
-          });
+        // Rising 2D translucent normal-lit smoke circles & animated 2D breach sparks from torn hull / thruster
+        if(parts.length<380&&Math.random()<0.22){
+          if(Math.random()<0.38)sparks(bx+(Math.random()-0.5)*0.8,by+0.35,bz+(Math.random()-0.5)*0.8,[255,178,66],2,4.2);
+          else smoke(bx+(Math.random()-0.5)*0.9,by+0.45,bz+(Math.random()-0.5)*0.9,[102,108,116],1,0.72,1.9,0.65);
         }
       }
       if(!playing||!c.discovered||c.looted)continue;
@@ -15810,7 +16177,7 @@ const DREAD_MUZZLE=[0,-2.2,-124.5];
 const CINE={
   active:false,t:0,phase:0,reentry:0,blur:0,dmgFlash:0,shake:0,
   camPos:[0,0,0],camTarget:[0,0,-10],camRoll:0,fov:56,wide:1,
-  sunDir:[0.80,0.42,-0.42],planetPos:[88,-238,-415],planetRad:255,   // the star stands off to starboard and above, so both the chase and the reverse angles see lit hull
+  sunDir:[0.36,0.14,-0.92],planetPos:[88,-238,-415],planetRad:255,   // directional sunlight sourced directly from the sun peeking behind Planet Tetrahedria's upper-right limb
   crashX:0,crashY:60,crashZ:0,crashYaw:0,wreckSpawned:false,rose:false,
   lastLineIdx:-1,cues:new Set(),
   playerDesign:null,fedDesigns:null,replay:false,audio:null,
@@ -15917,6 +16284,27 @@ function emitDreadnought(F,sky=255){
   CBTILE=T0;
 }
 
+// Minimum 3D distance from point p to a ship's full swept trajectory across [t0, t1]
+function cineMinShipDist(p,posFn,t0,t1,step=0.05){
+  let best=1e9;
+  for(let tt=t0;tt<=t1+1e-4;tt+=step){
+    const q=posFn(tt).pos;
+    const d=Math.hypot(p[0]-q[0],p[1]-q[1],p[2]-q[2]);
+    if(d<best)best=d;
+  }
+  return best;
+}
+function cineAsteroidClearance(){
+  let minPlayer=1e9,worstIdx=-1;
+  const all=[...CINE.rocks,...CINE.shards];
+  for(let i=0;i<all.length;i++){
+    const r=all[i];
+    const tEnd=r.ts!=null?r.ts:CT.E;
+    const clear=cineMinShipDist(r.p,cinePlayerPosAt,0,tEnd,0.04)-r.r;
+    if(clear<minPlayer){minPlayer=clear;worstIdx=i;}
+  }
+  return {minPlayerSurfaceDist:+minPlayer.toFixed(2),worstIdx,rockCount:CINE.rocks.length,shardCount:CINE.shards.length};
+}
 // Bake every ship, rock and missile the cutscene shows into its own static mesh, once. Each is then drawn with a model
 // matrix, where the first version rebuilt four whole ships every frame.
 function initCine(){
@@ -15924,18 +16312,37 @@ function initCine(){
   if(!CINE.rocks.length){
     const R=mulberry32(0xA57E401D),unit=()=>{const a=R()*6.283,z=R()*2-1,s=Math.sqrt(1-z*z);return [Math.cos(a)*s,z,Math.sin(a)*s];};
     const mk=(p,r)=>({p,r,v:(R()*4)|0,ax:unit(),ph:R()*6,spin:(R()-0.5)*0.9});
-    // the belt: rocks strung along UNS-07's path, clear of it and of each pursuer's line
-    for(let i=0;i<40;i++)for(let tries=0;tries<10;tries++){
-      const tt=CT.C1-1.6+R()*(CT.D-CT.C1+2.2),pp=cinePlayerPosAt(tt).pos,a=R()*6.283,r=1.3+R()*R()*4.8,ds=r+4.4+R()*22;
-      const p=[pp[0]+Math.cos(a)*ds,pp[1]+Math.sin(a)*ds*0.75,pp[2]+(R()-0.5)*5];
-      let ok=true;
-      for(let f=0;f<3&&ok;f++){const fp=cineFedPosAt(f,tt+FED_FORM[f][2]/6.5).pos;if(Math.hypot(fp[0]-p[0],fp[1]-p[1])<r+3.6)ok=false;}
-      if(ok){CINE.rocks.push(mk(p,r));break;}
+    const PL_CLR=8.8; // full UNS-07 wingspan + barrel-roll envelope + safety margin so UNS-07 NEVER clips any asteroid!
+    // 1. Place killRock first (Razor Wing collides with it at CT.K1), strictly clear of UNS-07 across the entire sequence!
+    const kp0=cineFedPosAt(1,CT.K1).pos;
+    let kp=[kp0[0]-1.8,kp0[1]-0.4,kp0[2]-3.2];
+    const kRad=4.8;
+    for(let tries=0;tries<16&&cineMinShipDist(kp,cinePlayerPosAt,0,CT.E,0.04)<kRad+PL_CLR;tries++){
+      kp=[kp[0]-1.5,kp[1]-0.35,kp[2]];
     }
-    // the rock Razor Wing never sees, and two that the Federation's own fire shatters ahead of UNS-07
-    const kp=cineFedPosAt(1,CT.K1).pos;
-    CINE.killRock=mk([kp[0]+0.9,kp[1]-0.5,kp[2]-3.6],5.4);CINE.rocks.push(CINE.killRock);
-    CINE.shards=CINE_ROCK_HITS.map((ts,i)=>{const pp=cinePlayerPosAt(ts+0.95).pos;return Object.assign(mk([pp[0]+(i?6.4:-6.0),pp[1]+(i?-2.2:2.6),pp[2]],2.9),{ts});});
+    CINE.killRock=mk(kp,kRad);CINE.rocks.push(CINE.killRock);
+    // 2. Place the two shattered rocks strictly clear of UNS-07 across the whole sequence!
+    CINE.shards=CINE_ROCK_HITS.map((ts,i)=>{
+      const pp=cinePlayerPosAt(ts+0.95).pos;
+      const side=i?1:-1;
+      let sp=[pp[0]+side*11.5,pp[1]+(i?-3.4:3.8),pp[2]];
+      for(let tries=0;tries<16&&cineMinShipDist(sp,cinePlayerPosAt,0,CT.E,0.05)<2.8+PL_CLR;tries++){
+        sp=[sp[0]+side*1.8,sp[1]+(i?-0.6:0.6),sp[2]];
+      }
+      return Object.assign(mk(sp,2.8),{ts,side});
+    });
+    // 3. Populate the 40-asteroid debris belt with strict swept-trajectory clearance against UNS-07 and all pursuers!
+    for(let i=0;i<40;i++)for(let tries=0;tries<28;tries++){
+      const tt=CT.C1-1.6+R()*(CT.D-CT.C1+2.4),pp=cinePlayerPosAt(tt).pos,a=R()*6.283,r=1.3+R()*R()*4.6,ds=r+PL_CLR+1.2+R()*20;
+      const p=[pp[0]+Math.cos(a)*ds,pp[1]+Math.sin(a)*ds*0.80,pp[2]+(R()-0.5)*5];
+      if(cineMinShipDist(p,cinePlayerPosAt,Math.max(0,tt-3.2),Math.min(CT.E,tt+3.2),0.05)<r+PL_CLR)continue;
+      if(cineMinShipDist(p,q=>cineFedPosAt(0,q),Math.max(0,tt-1.0),Math.min(CT.E,tt+5.5),0.08)<r+7.2)continue;
+      if(cineMinShipDist(p,q=>cineFedPosAt(1,q),Math.max(0,tt-1.0),Math.min(CT.K1-0.4,tt+5.0),0.08)<r+6.4)continue;
+      if(cineMinShipDist(p,q=>cineFedPosAt(2,q),Math.max(0,tt-1.0),Math.min(CT.K2,tt+5.5),0.08)<r+6.4)continue;
+      if(CINE.rocks.some(o=>Math.hypot(o.p[0]-p[0],o.p[1]-p[1],o.p[2]-p[2])<r+o.r+1.6))continue;
+      if(CINE.shards.some(o=>Math.hypot(o.p[0]-p[0],o.p[1]-p[1],o.p[2]-p[2])<r+o.r+2.2))continue;
+      CINE.rocks.push(mk(p,r));break;
+    }
   }
   const bake=(key,fn)=>{
     if(CINE_MESH.has(key))return;
@@ -16198,6 +16605,12 @@ function cineFedPosAt(i,t){
   const p=cinePlayerPosAt(t),f=FED_FORM[i],close=i===0?1-0.12*smooth(CT.B,CT.C1,t):1;
   let x=p.pos[0]*0.82+f[0]+Math.sin(t*(0.9+i*0.25)+i*1.7)*2.2,y=p.pos[1]*0.82+f[1]+Math.cos(t*(0.75+i*0.2)+i)*1.3,z=p.pos[2]+f[2]*close;
   const dir=[(p.pos[0]-x)*0.03,(p.pos[1]-y)*0.03,-1];let roll=Math.sin(t*0.9+i)*0.28;
+  // Razor Wing's final veer straight into killRock (kept cleanly clear of UNS-07)
+  if(i===1&&CINE.killRock&&t>CT.K1-1.4&&t<=CT.K1+0.05){
+    const u=smooth(CT.K1-1.4,CT.K1,t),kr=CINE.killRock.p;
+    const tx=kr[0],ty=kr[1],tz=kr[2]+CINE.killRock.r*0.55;
+    x=x+(tx-x)*u;y=y+(ty-y)*u;z=z+(tz-z)*u;roll-=u*1.1;
+  }
   // the lead corvette follows into the atmosphere, then pulls up and away
   if(i===0&&t>CT.G2){const u=smooth(CT.G2,CT.W,t);x+=u*22;y+=u*u*70;z+=u*30;dir[0]+=u*0.5;dir[1]+=u*1.1;roll-=u*0.9;}
   return {pos:[x,y,z],dir,roll};
@@ -16440,13 +16853,13 @@ function buildCineWorld(t){
       const lag=(t*34+q*1.8)%22*k,s0=[o[0]+back[0]*lag+Math.sin(t*15+q*2)*1.8,o[1]+back[1]*lag+Math.cos(t*13+q*3)*1.8,o[2]+back[2]*lag];
       fxBeamRibbon(s0,[s0[0]+back[0]*3.4,s0[1]+back[1]*3.4,s0[2]+back[2]*3.4],0.18,0.03,[255,152,38],Math.round(215*(1-lag/22)),0,t,2);
     }
-    if(parts.length<230){
-      // a smoke trail down the sky; earth, sparks and dust thrown up along the skid
-      parts.push({x:ws.pos[0]+(Math.random()-0.5)*2.2,y:ws.pos[1]+(Math.random()-0.5)*2.2,z:ws.pos[2]+(Math.random()-0.5)*2.2,vx:back[0]*6+(Math.random()-0.5)*3,vy:back[1]*6+1.5,vz:back[2]*6+(Math.random()-0.5)*3,
-        life:1.6+Math.random()*0.9,r:46,g:44,b:48,emi:false,s:0.55+Math.random()*0.45,ra:Math.random()*6,rb:Math.random()*6,sp:3,dry:true});
-      if(skid&&ws.hop<0.9)for(let q=0;q<4;q++){const sp=q<2,a=Math.random()*6.283;
-        parts.push({x:ws.pos[0]+(Math.random()-0.5)*3,y:ws.pos[1]-0.8,z:ws.pos[2]+(Math.random()-0.5)*3,vx:Math.cos(a)*(sp?7:3.5),vy:3+Math.random()*(sp?9:5),vz:Math.sin(a)*(sp?7:3.5),
-          life:sp?0.5+Math.random()*0.5:0.9+Math.random()*0.8,r:sp?255:104,g:sp?160+(Math.random()*70|0):86,b:sp?56:62,emi:sp,s:sp?0.08:0.4+Math.random()*0.4,ra:Math.random()*6,rb:Math.random()*6,sp:(Math.random()-0.5)*8,dry:true});}
+    if(parts.length<380){
+      // 2D translucent normal-lit smoke trail down the sky; 2D sparks & dust puffs thrown up along the skid
+      smoke(ws.pos[0],ws.pos[1],ws.pos[2],[96,100,108],1,1.35,1.2,1.6);
+      if(skid&&ws.hop<0.9){
+        sparks(ws.pos[0],ws.pos[1]-0.6,ws.pos[2],[255,186,62],3,8.5);
+        smoke(ws.pos[0],ws.pos[1]-0.5,ws.pos[2],[132,122,108],2,1.15,2.4,2.0);
+      }
     }
   }else if(t<CT.IMPACT+1.4){
     const hu=clamp((t-CT.IMPACT)/1.25,0,1),rs=3.5+Math.pow(hu,0.65)*36;
@@ -16523,13 +16936,11 @@ function stepIntroCutscene(dt){
   cue('mhit',CT.MHIT,()=>{cineSfx('kill');CINE.shake=1.2;CINE.dmgFlash=0.95;});
   cue('hit1',CT.HIT1,()=>{cineSfx('crash');cineSfx('skid');CINE.shake=1.2;CINE.dmgFlash=0.5;
     const w=cineWorldShipAt(CT.HIT1).pos;
-    for(let k=0;k<34;k++){const a=Math.random()*6.283,sp=3+Math.random()*10,hot=k<12;
-      parts.push({x:w[0]+(Math.random()-0.5)*3,y:w[1]-0.6,z:w[2]+(Math.random()-0.5)*3,vx:Math.cos(a)*sp,vy:4+Math.random()*11,vz:Math.sin(a)*sp,life:1+Math.random()*1.2,
-        r:hot?255:98,g:hot?150+(Math.random()*80|0):82,b:hot?50:60,emi:hot,s:hot?0.16:0.5,ra:Math.random()*6,rb:Math.random()*6,sp:(Math.random()-0.5)*9,dry:true});}});
+    sparks(w[0],w[1]-0.4,w[2],[255,182,58],22,11);
+    smoke(w[0],w[1]-0.2,w[2],[126,118,108],14,1.35,2.8,3.2);});
   cue('imp',CT.IMPACT,()=>{cineSfx('crash');CINE.shake=1.4;CINE.dmgFlash=0.9;
-    for(let k=0;k<36;k++){const a=Math.random()*6.283,sp=3+Math.random()*14,hot=k<18;
-      parts.push({x:CINE.crashX+(Math.random()-0.5)*4,y:CINE.crashY+1.2+Math.random()*2.5,z:CINE.crashZ+(Math.random()-0.5)*4,vx:Math.cos(a)*sp,vy:4+Math.random()*14,vz:Math.sin(a)*sp,life:1.2+Math.random()*1.4,
-        r:hot?255:86,g:hot?130+(Math.random()*90|0):74,b:hot?44:62,emi:hot,s:hot?0.24:0.35,ra:Math.random()*6,rb:Math.random()*6,sp:(Math.random()-0.5)*10,dry:true});}});
+    sparks(CINE.crashX,CINE.crashY+1.4,CINE.crashZ,[255,172,52],28,13);
+    smoke(CINE.crashX,CINE.crashY+1.2,CINE.crashZ,[112,110,108],18,1.65,3.2,4.0);});
   cue('fly',CT.AFT+1.6,()=>cineSfx('flyby'));
   CINE.shake=Math.max(0,CINE.shake-dt*1.9);
   CINE.dmgFlash=Math.max(0,CINE.dmgFlash-dt*1.6);
@@ -16694,10 +17105,10 @@ function renderCineSpace(time,W,H){
   gl.uniform1f(PSPACE.u.uTime,CINE.t);gl.uniform1f(PSPACE.u.uReentry,CINE.reentry);
   gl.bindVertexArray(emptyVAO);gl.drawArrays(gl.TRIANGLES,0,3);
 
-  // 2. the ships, lit by the star with planet-shine from below
+  // 2. the ships, lit by crisp directional sunlight from the sun behind Planet Tetrahedria + cool planetary crescent bounce
   const prevFogKv=fogKv,prevSun=L.sun,prevLight=L.light,prevSunC=L.sunCol,prevSky=L.sky,prevGnd=L.gnd,prevNight=L.night,prevSunset=L.sunset;
-  fogKv=0;L.sun=CINE.sunDir;L.light=CINE.sunDir;L.sunCol=[1.62,1.54,1.42];L.sky=[0.30,0.40,0.62];
-  L.gnd=[0.30+CINE.reentry*0.85,0.50+CINE.reentry*0.22,0.74-CINE.reentry*0.28];L.night=0;L.sunset=0.22;
+  fogKv=0;L.sun=CINE.sunDir;L.light=CINE.sunDir;L.sunCol=[2.18,1.98,1.72];L.sky=[0.24,0.38,0.66];
+  L.gnd=[0.26+CINE.reentry*0.92,0.52+CINE.reentry*0.24,0.82-CINE.reentry*0.32];L.night=0;L.sunset=0.28;
   // this frame's twelve strongest FX lights stand in for the world's lamps while the ships are drawn
   const sLU=LU.slice(),sLC=LCu.slice(),sNL=nLights,lts=CINE.lights.sort((a,b)=>b[3]-a[3]);
   nLights=Math.min(12,lts.length);
@@ -16872,7 +17283,7 @@ const cd=c=>Math.hypot(c.cx*16+8-P.x,c.cz*16+8-P.z),trOut=[Math.min(TLOD0,F0.o[0
 gl.enable(gl.CULL_FACE);gl.cullFace(gl.BACK);gl.useProgram(PT.p);setTerrainU(PT.u,VP,false,shadowOn,fogNear,fogFar,time);
 for(const e of secs){if(e.sq.occl){stats.secOccl++;continue;}stats.secDrawn++;if(!e.band)drawOpaque(e.c,e.s,e.x0,e.y0,e.z0,e.x0+16,e.y1,e.z0+16,camPos[0],camPos[1],camPos[2],false);}
 if(!impForce&&!tlodForce){if(PT.u.uTreeMask)gl.uniform1i(PT.u.uTreeMask,1);for(const c of visC){if(!c.gTr||!c.gTr.n||!c.folBuilt||c.allOccl)continue;if(cd(c)+14<trOut[0]){gl.bindVertexArray(c.gTr.vao);gl.drawArrays(gl.TRIANGLES,0,c.gTr.n);}}if(PT.u.uTreeMask)gl.uniform1i(PT.u.uTreeMask,0);}
-if(partMesh.n){gl.disable(gl.CULL_FACE);gl.bindVertexArray(partMesh.vao);gl.drawArrays(gl.TRIANGLES,0,partMesh.n);gl.enable(gl.CULL_FACE);}
+// (2D card particles are rendered in the translucent billboard pass via PPART below — no 3D polygon particles!)
 // felled trees and flying pieces, textured in their own frame
 if(DYN.length){const u=PT.u;gl.uniform1i(u.uObj,1);if(u.uTreeMask)gl.uniform1i(u.uTreeMask,1);for(const O of DYN){const b=O.bb;if(!O.gO.n||((b[0]+b[3])/2-P.x)**2+((b[2]+b[5])/2-P.z)**2>maxD2||!boxVis(b[0],b[1],b[2],b[3],b[4],b[5]))continue;
 gl.uniformMatrix3fv(u.uOR,false,O.Rc);gl.uniform4f(u.uOT,O.tp[0],O.tp[1],O.tp[2],O.s);gl.uniform3f(u.uOO,O.oo[0],O.oo[1],O.oo[2]);gl.bindVertexArray(O.gO.vao);gl.drawArrays(gl.TRIANGLES,0,O.gO.n);}gl.uniform1i(u.uObj,0);if(u.uTreeMask)gl.uniform1i(u.uTreeMask,0);}
@@ -16881,7 +17292,7 @@ if(structMesh.n||enemyMesh.n||wreckMesh.n||ruinMesh.n||(cineWorld&&(cineMesh.n||
   gl.disable(gl.CULL_FACE);
   if(structMesh.n){setCharU(VP,shadowOn,fogNear,fogFar,time,1.0);gl.bindVertexArray(structMesh.vao);gl.drawArrays(gl.TRIANGLES,0,structMesh.n);}
   if(enemyMesh.n){setCharU(VP,shadowOn,fogNear,fogFar,time,1.0,enemyMesh.org);gl.bindVertexArray(enemyMesh.vao);gl.drawArrays(gl.TRIANGLES,0,enemyMesh.n);}
-  if(wreckMesh.n){setCharU(VP,shadowOn,fogNear,fogFar,time,1.0,wreckMesh.org,true,90);gl.bindVertexArray(wreckMesh.vao);gl.drawArrays(gl.TRIANGLES,0,wreckMesh.n);}
+  if(wreckMesh.n){setCharU(VP,shadowOn,fogNear,fogFar,time,1.0,wreckMesh.org,true,180);gl.bindVertexArray(wreckMesh.vao);gl.drawArrays(gl.TRIANGLES,0,wreckMesh.n);}
   if(cineWorld)cineDrawShips(time,fogNear,fogFar,220);
   if(ruinMesh.n){setCharU(VP,shadowOn,fogNear,fogFar,time,1.0,ruinMesh.org);if(PCHAR.u.uRuinStone)gl.uniform1i(PCHAR.u.uRuinStone,1);gl.bindVertexArray(ruinMesh.vao);gl.drawArrays(gl.TRIANGLES,0,ruinMesh.n);if(PCHAR.u.uRuinStone)gl.uniform1i(PCHAR.u.uRuinStone,0);}
   gl.enable(gl.CULL_FACE);
@@ -16981,6 +17392,18 @@ if(splMesh.n){
   gl.uniform3fv(u.uFogCol,L.fog);gl.uniform2f(u.uFog,fogNear,fogFar);gl.uniform1f(u.uFogK,fogKv);gl.uniform3fv(u.uFogG,fogG);gl.uniform3fv(u.uFogS,L.sun);gl.uniform4fv(u.uFogP,fogP);
   gl.uniform1f(u.uUnder,headWater?1:0);gl.uniform1f(u.uNight,L.night);
   gl.bindVertexArray(splMesh.vao);gl.drawArrays(gl.POINTS,0,splMesh.n);
+}
+// ---- 2D billboard card particles: translucent normal-lit smoke circles, animated 2D sparks, soft dust puffs, and bubbles
+if(partMesh.n){
+  gl.enable(gl.DEPTH_TEST);gl.depthMask(false);gl.disable(gl.CULL_FACE);gl.enable(gl.BLEND);gl.blendFunc(gl.ONE,gl.ONE_MINUS_SRC_ALPHA);
+  const u=PPART.u;gl.useProgram(PPART.p);
+  gl.uniformMatrix4fv(u.uVP,false,VP);gl.uniform3fv(u.uCam,camPos);
+  gl.uniform3fv(u.uRight,right);gl.uniform3fv(u.uUp,up);gl.uniform3fv(u.uFwd,f);
+  gl.uniform3fv(u.uSunDir,L.light);gl.uniform3fv(u.uSunCol,L.sunCol);gl.uniform3fv(u.uSkyCol,L.sky);gl.uniform3fv(u.uGndCol,L.gnd);
+  gl.uniform3fv(u.uFogCol,L.fog);gl.uniform2f(u.uFog,fogNear,fogFar);gl.uniform1f(u.uFogK,fogKv);gl.uniform3fv(u.uFogG,fogG);gl.uniform3fv(u.uFogS,L.sun);gl.uniform4fv(u.uFogP,fogP);
+  gl.uniform1f(u.uUnder,headWater?1:0);gl.uniform1f(u.uNight,L.night);gl.uniform1f(u.uTime,time);
+  gl.uniform4fv(u.uLights,LU);gl.uniform3fv(u.uLCol,LCu);gl.uniform1i(u.uNL,nLights);
+  gl.bindVertexArray(partMesh.vao);gl.drawArraysInstanced(gl.TRIANGLE_STRIP,0,4,partMesh.n);
 }
 // ---- smooth close-camera character transparency (depth pre-pass + EQUAL alpha blend prevents internal X-ray overlap)
 if(charMesh.n&&CHAR.alpha<0.99){
@@ -19126,7 +19549,7 @@ $('info').textContent=`X ${P.x.toFixed(1)}  Y ${(P.y-YOFF).toFixed(1)}  Z ${P.z.
 if(!playing){const pct=Math.round(stats.meshedIn/Math.max(1,stats.totalIn)*100);$('progbar').style.width=pct+'%';$('status').textContent=pct<100?`Shaping terrain · ${pct}%`:'World ready';}}
 saveT+=dt;if(saveT>5&&playing&&saveDirty){saveT=0;saveWorld();}else if(saveT>15&&playing){saveT=0;saveWorld();}}
 requestAnimationFrame(frame);
-window.TETRA={coralsIn,buildWater,creekCols,creekRocks,creekAt,CKI,creekPrep,CREEKC,creekWAt,deepGen,YOFF,applyBrush,rockGravityStep,DRS,drsTick,RDROP,RFALL,RSET,RCHK,rockSupported,rocksAround,trueDen,groundBelow,rockShape,get chunks(){return chunks;},climAt,wlAt,ghAt,surfAt,W_ACT,runWaterAt,wStep,newWorld,findSpawn,unstick,giantsIn,rocksIn,ROCKCUT,rockSolid,getChunk,rockF,rockColInfo,rockColF,rockCage,get Lt(){return L;},get atlas(){return atlasCanvas;},starDump(){if(!STB)return null;const f=new Float32Array(STN*28);gl.bindBuffer(gl.ARRAY_BUFFER,STB.b[stFlip]);gl.getBufferSubData(gl.ARRAY_BUFFER,0,f);gl.bindBuffer(gl.ARRAY_BUFFER,null);return Array.from(f);},treesIn,treeTier,wlAt,flowAt,get fallL(){return fallL;},DT,get SPECIES(){return SPECIES;},climAt,get BIO_NAMES(){return BIO_NAMES;},biomeAtXZ:(x,z)=>BIO_NAMES[biomeAt(x,z,terrainAt(x,z))],get parts(){return parts;},get splashParts(){return splashParts;},get splN(){return splMesh.n;},get footSplashes(){return footSplashes;},get fsplN(){return fsplMesh.n;},addFootSplash,splash,get fqN(){return fqN;},floodStep,floodLevel,waterAt,waterTop,currentAt,maskPick,get MASKV(){return MASKV;},DBG,set impForce(v){impForce=v;},set tlodForce(v){tlodForce=v;},TLOD0,TLOD1,TIMP0,TIMP1,get impMs(){return impMs;},get IMPU(){return IMPU;},bakeImpostors,updateTarget,surfaceY,saveWorld,get TREESP(){return TREESP;},get GUILDS(){return GUILDS;},doSurvey,toggleSurvey,get surveyMode(){return surveyMode;},nodesNear,soilAt,habAt,balanceOf,canRegrow,LEDGER,FELLED,MARKS,get worldT(){return worldT;},set worldT(v){worldT=v;},regrowTick,harvestLeaf,harvestPlant,harvestRadius,scanFloraRadius,WATER_FX,WAKE_BUF,stampWaterWake,stepWaterFx,get joyLocked(){return joyLocked;},unlockJoy,treeAt,plantAt,waterPlantAt,guildAt,patchOf,rebuildFlora,get SPECIES(){return SPECIES;},get botany(){return botany;},harvested,toggleHarvest,openBook,closeBook,get harvestMode(){return harvestMode;},speciesPic,fallen,flying,removedLeaves,treeLeafList,fellTree,snapPiece,propsNear,lodFlush:()=>{lodPlan(true);lodWork(performance.now(),1e9);},get want(){return want;},lodLevels,get lodMs(){return lodMs;},get lodTiles(){return lodTiles;},buildMC,readHDR:(x,y,w,h)=>{gl.bindFramebuffer(gl.FRAMEBUFFER,RT.cFB);const b=new Float32Array(w*h*4);gl.readPixels(x,y,w,h,gl.RGBA,gl.FLOAT,b);gl.bindFramebuffer(gl.FRAMEBUFFER,null);return Array.from(b);},HDR,tilePaintMs,step:stepPlayer,P,S,chunks,tiles,densAt,raycast,applyBrush,useTool,teleportAim,get warpHold(){return warpHold;},terrainAt,biomeAt,genChunk,meshChunk,buildFoliage,buildTreeLOD,treesIn,stats,play,pause,get target(){return target;},get dayT(){return dayT;},setDay:v=>{dayT=v;},get camY(){return camY;},updateCamera,grappleCast,keys,toggleFly,mods,removed,placed,atlasCanvas,lodPlan,setDbg:v=>setDbg(v),get soil(){return soil;},MC_TRI,refreshFlora,applyTexRes,openMap,closeMap,setWaypoint,clearWaypoint,teleportToWaypoint,teleportToXZ,get waypoint(){return waypoint;},get mapOpen(){return mapOpen;},get mapScale(){return mapScale;},set mapScale(v){mapScale=clamp(+v||4,0.5,64);},get mapCX(){return mapCX;},set mapCX(v){mapCX=+v||0;},get mapCZ(){return mapCZ;},set mapCZ(v){mapCZ=+v||0;},mapStats:()=>({tiles:mapTiles.size,gen:mapCacheGen,bpp:mapPickBpp(mapScale),mmPending,mapPending}),gfx(){let leaf=0,card=0,vine=0,tr=0,tl=0,tb=0;for(const c of chunks.values()){if(c.gF)leaf+=c.gF.n;if(c.gPS)card+=c.gPS.n;if(c.gPC)card+=c.gPC.n;if(c.gV)vine+=c.gV.n;if(c.gTr)tr+=c.gTr.n;if(c.gTL)tl+=c.gTL.n;if(c.gTB)tb+=c.gTB.n;}return {leaf,card,vine,tr,tl,tb,tilePx,atlasPx,floraI:S.floraI|0,texI:S.texI|0};},get cam3p(){return S.cam3p;},toggleCamera,camPos,CAM3,CHAR,GUN,GUN_MODES,get gunMode(){return GUN_MODES[GUN.mode];},setGunMode,cycleGunMode,JET,CROUCH,DASH,GRAPPLE,CLIMB,FALL,RAGDOLL,startRagdoll,stopRagdoll,WALK_NY,probeCliffSurface,findMantleSpot,tryStartClimb,stopClimb,evalGaitLeg,SCAN,PROG,odLevel,addXP,fireGrapple,releaseGrapple,triggerScan,triggerDash,startSlide,exportProg,importProg,toolReach,jetMax,grappleRange,scanRadius,charTex,buildCharTextures,renderCharMapsPreview,CMAT,CMAT_NAMES,priWheel,secWheel,syncTouchWheels,get touchMode(){return touchMode;},set touchMode(v){touchMode=!!v;document.body.classList.toggle('touch-ui',touchMode);if(playing)$('touch').hidden=!touchMode;},get joy(){return {x:joyX,y:joyY};},setJoy(x,y){joyX=x;joyY=y;},setTouchInputs(o){if(!o)return;if('jump' in o)touchJump=!!o.jump;if('down' in o)touchDown=!!o.down;if('crouch' in o)touchCrouch=!!o.crouch;if('jumpQ' in o)jumpQ=!!o.jumpQ;},VITAL,spendEnergy,damagePlayer,healPlayer,updateVitalsUI,BUILD,BUILD_TYPES,STRUCTS,setBuildPiece,rotateBuildPiece,toggleBuildDemolish,stepBuildCarousel,computeBuildSnap,placeStructureAtPreview,demolishStructureAtAim,interactStructure,collideStructures,structSolidAt,raycastStructures,get NEAR_INTERACT(){return NEAR_INTERACT;},findNearbyInteractable,updateNearInteract,AUTO_TARGET,AUTO_LASER_RANGE,updateAutoTarget,LASERS,fireLaser,ENEMIES,ENEMY_PARTS,genEnemyGear,biomeGroupCountAt,spawnEnemyGroup,ensureEnemySectors,stepCombat,get structMeshN(){return structMesh.n;},get enemyMeshN(){return enemyMesh.n;},get wreckMeshN(){return wreckMesh.n;},get ruinMeshN(){return ruinMesh.n;},LORE,LOG_ENTRIES,PROC_LOG,ANCIENT_WRITINGS,BLUEPRINTS,ALCH_RECIPES,UPGRADE_RECIPES,CRAFTS,CRAFT_PART_COUNTS,genCraftDesign,createCraftAt,RUINS,RUIN_STYLES,RUIN_RARITY,ALL_EL,TERRA_WAVE,openLore,closeLore,openAlch,closeAlch,openProcLog,closeProcLog,wipeAll,getStorageStats,updateStorageStat,runAlchRecipe,runUpgradeRecipe,searchDeadEnemy,searchCrashedCraft,revealNextSpacecraft,ensureCraftSectors,ensureRuinSectors,revealDistantRuinForLog,createRuinAt,scanRuinMonument,activateSpawningPool,interactNearby,unlockBlueprint,unlockLog,exportLore,importLore,unlockedBuildTypes,closeTopPopup,openPicker,closePicker,CINE,CT,CINE_LINES,CINE_MESH,shipTex,SMAT,SMAT_NAMES,buildShipTextures,startIntroCutscene,skipIntroCutscene,seekIntroCutscene,get introSeen(){return introSeen;},set introSeen(v){introSeen=!!v;}};
+window.TETRA={coralsIn,buildWater,creekCols,creekRocks,creekAt,CKI,creekPrep,CREEKC,creekWAt,deepGen,YOFF,applyBrush,rockGravityStep,DRS,drsTick,RDROP,RFALL,RSET,RCHK,rockSupported,rocksAround,trueDen,groundBelow,rockShape,get chunks(){return chunks;},climAt,wlAt,ghAt,surfAt,W_ACT,runWaterAt,wStep,newWorld,findSpawn,unstick,giantsIn,rocksIn,ROCKCUT,rockSolid,getChunk,rockF,rockColInfo,rockColF,rockCage,get Lt(){return L;},get atlas(){return atlasCanvas;},starDump(){if(!STB)return null;const f=new Float32Array(STN*28);gl.bindBuffer(gl.ARRAY_BUFFER,STB.b[stFlip]);gl.getBufferSubData(gl.ARRAY_BUFFER,0,f);gl.bindBuffer(gl.ARRAY_BUFFER,null);return Array.from(f);},treesIn,treeTier,wlAt,flowAt,get fallL(){return fallL;},DT,get SPECIES(){return SPECIES;},climAt,get BIO_NAMES(){return BIO_NAMES;},biomeAtXZ:(x,z)=>BIO_NAMES[biomeAt(x,z,terrainAt(x,z))],get parts(){return parts;},smoke,sparks,burst,get splashParts(){return splashParts;},get splN(){return splMesh.n;},get footSplashes(){return footSplashes;},get fsplN(){return fsplMesh.n;},addFootSplash,splash,get fqN(){return fqN;},floodStep,floodLevel,waterAt,waterTop,currentAt,maskPick,get MASKV(){return MASKV;},DBG,set impForce(v){impForce=v;},set tlodForce(v){tlodForce=v;},TLOD0,TLOD1,TIMP0,TIMP1,get impMs(){return impMs;},get IMPU(){return IMPU;},bakeImpostors,updateTarget,surfaceY,saveWorld,get TREESP(){return TREESP;},get GUILDS(){return GUILDS;},doSurvey,toggleSurvey,get surveyMode(){return surveyMode;},nodesNear,soilAt,habAt,balanceOf,canRegrow,LEDGER,FELLED,MARKS,get worldT(){return worldT;},set worldT(v){worldT=v;},regrowTick,harvestLeaf,harvestPlant,harvestRadius,scanFloraRadius,WATER_FX,WAKE_BUF,stampWaterWake,stepWaterFx,get joyLocked(){return joyLocked;},unlockJoy,treeAt,plantAt,waterPlantAt,guildAt,patchOf,rebuildFlora,get SPECIES(){return SPECIES;},get botany(){return botany;},harvested,toggleHarvest,openBook,closeBook,get harvestMode(){return harvestMode;},speciesPic,fallen,flying,removedLeaves,treeLeafList,fellTree,snapPiece,propsNear,lodFlush:()=>{lodPlan(true);lodWork(performance.now(),1e9);},get want(){return want;},lodLevels,get lodMs(){return lodMs;},get lodTiles(){return lodTiles;},buildMC,readHDR:(x,y,w,h)=>{gl.bindFramebuffer(gl.FRAMEBUFFER,RT.cFB);const b=new Float32Array(w*h*4);gl.readPixels(x,y,w,h,gl.RGBA,gl.FLOAT,b);gl.bindFramebuffer(gl.FRAMEBUFFER,null);return Array.from(b);},HDR,tilePaintMs,step:stepPlayer,P,S,chunks,tiles,densAt,raycast,applyBrush,useTool,teleportAim,get warpHold(){return warpHold;},terrainAt,biomeAt,genChunk,meshChunk,buildFoliage,buildTreeLOD,treesIn,stats,play,pause,get target(){return target;},get dayT(){return dayT;},setDay:v=>{dayT=v;},get camY(){return camY;},updateCamera,grappleCast,keys,toggleFly,mods,removed,placed,atlasCanvas,lodPlan,setDbg:v=>setDbg(v),get soil(){return soil;},MC_TRI,refreshFlora,applyTexRes,openMap,closeMap,setWaypoint,clearWaypoint,teleportToWaypoint,teleportToXZ,get waypoint(){return waypoint;},get mapOpen(){return mapOpen;},get mapScale(){return mapScale;},set mapScale(v){mapScale=clamp(+v||4,0.5,64);},get mapCX(){return mapCX;},set mapCX(v){mapCX=+v||0;},get mapCZ(){return mapCZ;},set mapCZ(v){mapCZ=+v||0;},mapStats:()=>({tiles:mapTiles.size,gen:mapCacheGen,bpp:mapPickBpp(mapScale),mmPending,mapPending}),gfx(){let leaf=0,card=0,vine=0,tr=0,tl=0,tb=0;for(const c of chunks.values()){if(c.gF)leaf+=c.gF.n;if(c.gPS)card+=c.gPS.n;if(c.gPC)card+=c.gPC.n;if(c.gV)vine+=c.gV.n;if(c.gTr)tr+=c.gTr.n;if(c.gTL)tl+=c.gTL.n;if(c.gTB)tb+=c.gTB.n;}return {leaf,card,vine,tr,tl,tb,tilePx,atlasPx,floraI:S.floraI|0,texI:S.texI|0};},get cam3p(){return S.cam3p;},toggleCamera,camPos,CAM3,CHAR,GUN,GUN_MODES,get gunMode(){return GUN_MODES[GUN.mode];},setGunMode,cycleGunMode,JET,CROUCH,DASH,GRAPPLE,CLIMB,FALL,RAGDOLL,startRagdoll,stopRagdoll,WALK_NY,probeCliffSurface,findMantleSpot,tryStartClimb,stopClimb,evalGaitLeg,SCAN,PROG,odLevel,addXP,fireGrapple,releaseGrapple,triggerScan,triggerDash,startSlide,exportProg,importProg,toolReach,jetMax,grappleRange,scanRadius,charTex,buildCharTextures,renderCharMapsPreview,CMAT,CMAT_NAMES,priWheel,secWheel,syncTouchWheels,get touchMode(){return touchMode;},set touchMode(v){touchMode=!!v;document.body.classList.toggle('touch-ui',touchMode);if(playing)$('touch').hidden=!touchMode;},get joy(){return {x:joyX,y:joyY};},setJoy(x,y){joyX=x;joyY=y;},setTouchInputs(o){if(!o)return;if('jump' in o)touchJump=!!o.jump;if('down' in o)touchDown=!!o.down;if('crouch' in o)touchCrouch=!!o.crouch;if('jumpQ' in o)jumpQ=!!o.jumpQ;},VITAL,spendEnergy,damagePlayer,healPlayer,updateVitalsUI,BUILD,BUILD_TYPES,STRUCTS,setBuildPiece,rotateBuildPiece,toggleBuildDemolish,stepBuildCarousel,computeBuildSnap,placeStructureAtPreview,demolishStructureAtAim,interactStructure,collideStructures,structSolidAt,raycastStructures,get NEAR_INTERACT(){return NEAR_INTERACT;},findNearbyInteractable,updateNearInteract,AUTO_TARGET,AUTO_LASER_RANGE,updateAutoTarget,LASERS,fireLaser,ENEMIES,ENEMY_PARTS,genEnemyGear,biomeGroupCountAt,spawnEnemyGroup,ensureEnemySectors,stepCombat,get structMeshN(){return structMesh.n;},get enemyMeshN(){return enemyMesh.n;},get wreckMeshN(){return wreckMesh.n;},get ruinMeshN(){return ruinMesh.n;},LORE,LOG_ENTRIES,PROC_LOG,ANCIENT_WRITINGS,BLUEPRINTS,ALCH_RECIPES,UPGRADE_RECIPES,CRAFTS,CRAFT_PART_COUNTS,genCraftDesign,createCraftAt,RUINS,RUIN_STYLES,RUIN_RARITY,ALL_EL,TERRA_WAVE,openLore,closeLore,openAlch,closeAlch,openProcLog,closeProcLog,wipeAll,getStorageStats,updateStorageStat,runAlchRecipe,runUpgradeRecipe,searchDeadEnemy,searchCrashedCraft,revealNextSpacecraft,ensureCraftSectors,ensureRuinSectors,revealDistantRuinForLog,createRuinAt,scanRuinMonument,activateSpawningPool,interactNearby,unlockBlueprint,unlockLog,exportLore,importLore,unlockedBuildTypes,closeTopPopup,openPicker,closePicker,CINE,CT,CINE_LINES,CINE_MESH,cineAsteroidClearance,shipTex,SMAT,SMAT_NAMES,buildShipTextures,startIntroCutscene,skipIntroCutscene,seekIntroCutscene,get introSeen(){return introSeen;},set introSeen(v){introSeen=!!v;}};
 }
 }
 </script>
