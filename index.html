@@ -4096,13 +4096,35 @@ const ATNFN=`uniform sampler2D uAtN;
 vec4 atDetail(vec3 W,vec2 uv,vec3 cam,float k){vec4 d=texture(uAtN,uv);vec2 t=d.rg*2.0-1.0;vec3 p1=dFdx(W),p2=dFdy(W);vec2 u1=dFdx(uv),u2=dFdy(uv);vec3 N0=cross(p1,p2);
 float nl=length(N0);if(nl<1e-12)return vec4(normalize(cam-W),d.a);N0/=nl;vec3 c1=cross(p2,N0),c2=cross(N0,p1),T=c1*u1.x+c2*u2.x,B=c1*u1.y+c2*u2.y;
 float im=inversesqrt(max(max(dot(T,T),dot(B,B)),1e-20));vec3 Nf=dot(N0,cam-W)<0.0?-N0:N0;return vec4(normalize((T*t.x+B*t.y)*im*k+Nf),d.a);}`;
+// movers brushing flora: uPush xyz/radius, uPushV xz velocity, vertical reach, strength. Tips bend (sw/q.y), bases stay put.
+const FOLIAPUSH=`uniform vec4 uPush[6];uniform vec4 uPushV[6];
+void floraPush(inout vec3 p,float bend){
+  if(bend<0.012)return;
+  for(int i=0;i<6;i++){
+    float rad=uPush[i].w;if(rad<0.04)continue;
+    vec3 c=uPush[i].xyz;float reach=max(uPushV[i].z,0.3);float hy=p.y-c.y;
+    if(hy>reach||hy<-reach)continue;
+    vec2 d=p.xz-c.xz;float h=length(d);vec2 vel=uPushV[i].xy;float spd=length(vel);
+    vec2 fwd=spd>0.3?vel/spd:vec2(0.0,1.0);float along=dot(d,fwd);float side=d.x*fwd.y-d.y*fwd.x;
+    vec2 away=h>0.035?d/h:vec2(-fwd.y,fwd.x);
+    float vy=smoothstep(reach,reach*0.15,abs(hy));
+    float body=smoothstep(rad,rad*0.12,h)*vy;
+    float wake=exp(-side*side/(rad*rad*0.22))*smoothstep(rad*0.55,-rad*3.8,along)*smoothstep(-rad*4.6,-rad*0.15,along)*vy;
+    float wob=sin(uTime*9.0-along*2.1+p.x*0.65)*wake;
+    vec2 sideDir=vec2(-fwd.y,fwd.x);if(side<0.0)sideDir=-sideDir;
+    float power=uPushV[i].w;
+    vec2 kick=away*body*(0.7+min(spd,16.0)*0.045)+fwd*wake*0.22+sideDir*wob*0.55;
+    p.xz+=kick*bend*power;p.y-=body*bend*power*0.22;
+  }
+}`;
 const FVS=`#version 300 es
 precision highp float;
 layout(location=0) in vec3 aP;layout(location=1) in vec2 aUV;layout(location=2) in vec4 aC;layout(location=3) in vec4 aE;
 uniform mat4 uVP;uniform mat4 uLVP;uniform float uTime;
+${FOLIAPUSH}
 out vec2 vUV;out vec3 vC;out float vAO;out float vSky;out vec3 vW;out vec4 vL;flat out int vF;
 void main(){vec3 p=aP;int f=int(aE.y*255.0+0.5);float sw=aE.z,ph=aE.w*6.2832;
-float w=sin(uTime*1.6+ph+p.x*0.21+p.z*0.17)*0.6+sin(uTime*2.7+ph*2.3)*0.3;if((f&128)!=0){w=(sin(uTime*0.55+ph+p.x*0.05)*0.7+sin(uTime*1.1+ph*1.7+p.z*0.04)*0.3)*11.0;}p.x+=w*0.09*sw;p.z+=w*0.07*sw;p.y+=w*0.02*sw;
+float w=sin(uTime*1.6+ph+p.x*0.21+p.z*0.17)*0.6+sin(uTime*2.7+ph*2.3)*0.3;if((f&128)!=0){w=(sin(uTime*0.55+ph+p.x*0.05)*0.7+sin(uTime*1.1+ph*1.7+p.z*0.04)*0.3)*11.0;}p.x+=w*0.09*sw;p.z+=w*0.07*sw;p.y+=w*0.02*sw;floraPush(p,sw);
 bool grass=(f&32)!=0;vUV=aUV;vC=aC.rgb*2.0;vAO=grass?aC.a*mix(0.58,1.0,sw):aC.a;vSky=aE.x;vF=f;vW=p;vL=uLVP*vec4(p+vec3(0.0,0.15,0.0),1.0);gl_Position=uVP*vec4(p,1.0);}`;
 const FFS=`#version 300 es
 precision highp float;precision highp sampler2DShadow;
@@ -4134,6 +4156,7 @@ const TLVS=`#version 300 es
 precision highp float;
 layout(location=0) in vec3 iC;layout(location=1) in vec2 iR;layout(location=2) in vec4 iCol;
 uniform mat4 uVP;uniform mat4 uLVP;uniform vec3 uCam,uRight,uUp;uniform float uTime;uniform vec2 uFadeIn,uFadeOut,uChunkOut;
+${FOLIAPUSH}
 out vec2 vUV;out float vAO;out float vSky;out vec3 vW;out vec4 vL;flat out float vM;
 void main(){
 float d0=length(iC.xz-uCam.xz),hr=iR.x+1.0;
@@ -4142,7 +4165,7 @@ vec2 q=vec2(float(gl_VertexID&1),float((gl_VertexID>>1)&1));
 float pk=iR.y,flp=step(65535.5,pk);pk-=flp*65536.0;float phB=floor(pk/256.0+0.001),skyB=pk-phB*256.0;
 float ph=phB/255.0*6.2832,sw=mix(120.0,170.0,q.y)/255.0;vec3 c=iC;
 float w=sin(uTime*1.6+ph+c.x*0.21+c.z*0.17)*0.6+sin(uTime*2.7+ph*2.3)*0.3;
-c.x+=w*0.09*sw;c.z+=w*0.07*sw;c.y+=w*0.02*sw;
+c.x+=w*0.09*sw;c.z+=w*0.07*sw;c.y+=w*0.02*sw;floraPush(c,sw);
 float tl=(iCol.a-0.5)*0.5,ct=cos(tl),st=sin(tl);vec3 R=uRight*ct+uUp*st,U=uUp*ct-uRight*st;
 vec3 p=c+(R*(q.x-0.5)+U*(q.y-0.5))*iR.x;
 int t=int(iCol.r*255.0+0.5)+((int(iCol.g*255.0+0.5)>>7)<<8);vec2 o=vec2(float(t%${ACOLS}),float(t/${ACOLS}))*${AT}.0;
@@ -4226,8 +4249,8 @@ layout(location=0) in vec3 aP;uniform mat4 uLVP;void main(){gl_Position=uLVP*vec
 const SFS=`#version 300 es
 precision mediump float;void main(){}`;
 const SFVS=`#version 300 es
-layout(location=0) in vec3 aP;layout(location=1) in vec2 aUV;layout(location=3) in vec4 aE;uniform mat4 uLVP;uniform float uTime;out vec2 vUV;
-void main(){vec3 p=aP;float sw=aE.z,ph=aE.w*6.2832;float w=sin(uTime*1.6+ph+p.x*0.21+p.z*0.17)*0.6+sin(uTime*2.7+ph*2.3)*0.3;p.x+=w*0.09*sw;p.z+=w*0.07*sw;vUV=aUV;gl_Position=uLVP*vec4(p,1.0);}`;
+layout(location=0) in vec3 aP;layout(location=1) in vec2 aUV;layout(location=3) in vec4 aE;uniform mat4 uLVP;uniform float uTime;${FOLIAPUSH}out vec2 vUV;
+void main(){vec3 p=aP;float sw=aE.z,ph=aE.w*6.2832;float w=sin(uTime*1.6+ph+p.x*0.21+p.z*0.17)*0.6+sin(uTime*2.7+ph*2.3)*0.3;p.x+=w*0.09*sw;p.z+=w*0.07*sw;floraPush(p,sw);vUV=aUV;gl_Position=uLVP*vec4(p,1.0);}`;
 const SFFS=`#version 300 es
 precision mediump float;in vec2 vUV;uniform sampler2D uAtlas;void main(){if(texture(uAtlas,vUV).a<0.5)discard;}`;
 // soft splats (a flat-topped gaussian): far trees (lit like their impostors) and plants (lit like the billboards).
@@ -4270,7 +4293,8 @@ o=vec4(fogApply(vCol*lit*uTint,vW)*g,g);}`;
 const CVS=`#version 300 es
 precision highp float;
 layout(location=0) in vec3 iC;layout(location=1) in vec2 iR;layout(location=2) in vec4 iCol;
-uniform mat4 uVP;uniform vec3 uCam;uniform vec2 uFadeIn,uFadeOut;uniform int uInMask;uniform float uPx;
+uniform mat4 uVP;uniform vec3 uCam;uniform vec2 uFadeIn,uFadeOut;uniform int uInMask;uniform float uPx,uTime;
+${FOLIAPUSH}
 ${MASKFN}
 out vec2 vUV;out vec3 vW;out float vAO;flat out float vIn,vOut,vA,vM;
 void main(){vec2 q=vec2(float(gl_VertexID&1),float((gl_VertexID>>1)&1));
@@ -4279,7 +4303,7 @@ float dist=max(length(iC-uCam),0.1),k=max(1.0,2.5/max(iR.y*uPx/dist,1e-3));vA=1.
 int t=int(iCol.r*255.0+0.5)+((int(iCol.g*255.0+0.5)>>7)<<8);vec2 o=vec2(float(t%${ACOLS}),float(t/${ACOLS}))*${AT}.0;float u=iCol.b>0.5?1.0-q.x:q.x;
 vUV=(o+vec2(3.0+u*${AT-6}.0,${AT-3}.0-q.y*${AT-6}.0))/${ASZ}.0;
 vec2 tc=uCam.xz-iC.xz;tc/=max(length(tc),1e-4);vec3 r=vec3(tc.y,0.0,-tc.x);
-vec3 p=iC+r*(q.x-0.5)*iR.x*k+vec3(0.0,q.y*iR.y*k,0.0);vW=p;vM=float(int(iCol.g*255.0+0.5)&127)/63.5;vAO=mix(0.58,1.0,q.y);vIn=inK;vOut=outK;
+vec3 p=iC+r*(q.x-0.5)*iR.x*k+vec3(0.0,q.y*iR.y*k,0.0);floraPush(p,q.y);vW=p;vM=float(int(iCol.g*255.0+0.5)&127)/63.5;vAO=mix(0.58,1.0,q.y);vIn=inK;vOut=outK;
 gl_Position=min(inK,outK)<=0.001?vec4(0.0,0.0,2.0,1.0):uVP*vec4(p,1.0);}`;
 const CFS=`#version 300 es
 precision highp float;
@@ -4310,7 +4334,8 @@ n=vec3(cos(yw)*hl,ny,sin(yw)*hl);u=hl>1e-3?vec3(-n.z,0.0,n.x)/hl:vec3(1.0,0.0,0.
 const VBVS=`#version 300 es
 precision highp float;
 layout(location=0) in vec3 iC;layout(location=1) in vec2 iR;layout(location=2) in vec4 iCol;
-uniform mat4 uVP;uniform vec3 uCam;uniform vec2 uFadeIn,uFadeOut;uniform float uPx;uniform int uLow;
+uniform mat4 uVP;uniform vec3 uCam;uniform vec2 uFadeIn,uFadeOut;uniform float uPx,uTime;uniform int uLow;
+${FOLIAPUSH}
 ${VINEDEC}
 out vec2 vUV;out vec3 vW;out float vAO;flat out float vIn,vOut,vA,vM;flat out vec3 vN;flat out ivec2 vB;
 void main(){vec2 q=vec2(float(gl_VertexID&1),float((gl_VertexID>>1)&1));vec3 n,u,v;bool fl;int t;vineFrame(iCol,n,u,v,fl,t);
@@ -4318,7 +4343,7 @@ float d=length(iC.xz-uCam.xz),inK=smoothstep(uFadeIn.x,uFadeIn.y,d),outK=1.0-smo
 float dist=max(length(iC-uCam),0.1),k=max(1.0,2.5/max(iR.y*uPx/dist,1e-3));vA=1.0/(k*k);
 float s=fl?1.0-q.x:q.x;ivec2 o=ivec2(t%${ACOLS},t/${ACOLS});vB=o*ivec2(${VLW},${VLH});
 vUV=uLow==0?(vec2(o*${AT})+vec2(3.0+s*${AT-6}.0,${AT-3}.0-q.y*${AT-6}.0))/${ASZ}.0:vec2(s,1.0-q.y)*${VLW}.0;
-vec3 p=iC+(u*(q.x-0.5)*iR.x+v*q.y*iR.y)*k;vW=p;vN=n;vM=float(int(iCol.g*255.0+0.5)&127)/63.5;vAO=uLow==0?1.0:mix(0.8,1.0,q.y);vIn=inK;vOut=outK;
+vec3 p=iC+(u*(q.x-0.5)*iR.x+v*q.y*iR.y)*k;floraPush(p,q.y*0.9);vW=p;vN=n;vM=float(int(iCol.g*255.0+0.5)&127)/63.5;vAO=uLow==0?1.0:mix(0.8,1.0,q.y);vIn=inK;vOut=outK;
 gl_Position=min(inK,outK)<=0.001?vec4(0.0,0.0,2.0,1.0):uVP*vec4(p,1.0);}`;
 const VBFS=`#version 300 es
 precision highp float;
@@ -7315,10 +7340,34 @@ function restAngle(F){const a=F.dir,dx=Math.cos(a),dz=Math.sin(a);
 for(let deg=8;deg<=125;deg+=1.5){const th=deg*Math.PI/180,s=Math.sin(th),c=Math.cos(th);
 for(let f=0.3;f<=1.001;f+=0.1){const yo=F.yB*f,wx=F.B[0]+dx*yo*s,wz=F.B[2]+dz*yo*s,wy=F.B[1]+yo*c,g=surfaceY(wx,wz);if(g>0&&wy-radAt(F,yo)-0.05<g)return th;}}
 return 125*Math.PI/180;}
-function fellTree(c,p){c.props=c.props.filter(q=>q!==p);removed.add(p.id);c.dirty=true;saveDirty=true;
-let dx=p.x-P.x,dz=p.z-P.z;const l=Math.hypot(dx,dz);if(l<1e-3){dx=-Math.sin(P.yaw);dz=-Math.cos(P.yaw);}else{dx/=l;dz/=l;}
+function fellTree(c,p,fx,fz){c.props=c.props.filter(q=>q!==p);removed.add(p.id);c.dirty=true;saveDirty=true;
+let dx,dz;if(fx!=null&&fz!=null){dx=fx;dz=fz;}else{dx=p.x-P.x;dz=p.z-P.z;}
+const l=Math.hypot(dx,dz);if(l<1e-3){dx=-Math.sin(P.yaw);dz=-Math.cos(P.yaw);}else{dx/=l;dz/=l;}
 const F=newFallen({id:p.id,T:p.T,x:p.x,z:p.z,py:p.y,dir:Math.atan2(dz,dx),pc:15});F.tf=restAngle(F);F.st=0;F.th=0.025;F.om=0.3;
 fallen.set(F.id,F);fallenBuild(F);noteFelled(p.id,p.x,p.y,p.z);burst(p.x,p.y+0.6,p.z,TS(p.T).bc,7,false);sfx('break',-1);}
+// A hull sweeping (x0,y0,z0)->(x,y,z) bowls standing trees over along its travel. Chopping still falls away from the player.
+function fellTreesInPath(x,y,z,vx,vz,rad,halfH,x0,y0,z0){
+  const spd=Math.hypot(vx,vz);if(spd<5)return 0;
+  let ax=x0!=null?x0:x,ay=y0!=null?y0:y,az=z0!=null?z0:z;
+  if(Math.hypot(x-ax,z-az)>24){ax=x;ay=y;az=z;}
+  const fx=vx/spd,fz=vz/spd,pad=rad+2.4;
+  const minx=Math.min(ax,x)-pad,maxx=Math.max(ax,x)+pad,minz=Math.min(az,z)-pad,maxz=Math.max(az,z)+pad;
+  const abx=x-ax,abz=z-az,ab2=abx*abx+abz*abz+1e-6;let n=0;
+  for(const T of treesIn(minx,minz,maxx,maxz)){
+    if(n>=2)break;
+    const id='t'+T.x+','+T.z;if(removed.has(id)||fallen.has(id))continue;
+    const tx=T.x+0.5,tz=T.z+0.5;let t=((tx-ax)*abx+(tz-az)*abz)/ab2;t=t<0?0:t>1?1:t;
+    const cx=ax+abx*t,cz=az+abz*t,cy=ay+(y-ay)*t,hd=Math.hypot(tx-cx,tz-cz);
+    const base=T.y0,top=base+(T.th||4);
+    const hitTrunk=hd<rad*0.62+0.75&&cy+halfH>base+0.15&&cy-halfH<top+0.7;
+    const hitCrown=hd<Math.min((T.R||1.2)*0.5,2.6)+rad*0.3&&cy>base+(T.th||4)*0.38&&cy<top+1.15;
+    if(!hitTrunk&&!hitCrown)continue;
+    const c=getChunk(Math.floor(tx)>>4,Math.floor(tz)>>4);
+    if(c&&c.props){const p=c.props.find(q=>q.id===id);if(p&&p.type==='tree'){fellTree(c,p,fx,fz);n++;continue;}}
+    removed.add(id);saveDirty=true;if(c)c.dirty=true;noteFelled(id,tx,base,tz);n++;
+  }
+  return n;
+}
 const lvWorld=(F,j)=>{const R=F.R,x=F.lv[j],y=F.lv[j+1],z=F.lv[j+2];return [F.B[0]+R[0]*x+R[1]*y+R[2]*z,F.B[1]+R[3]*x+R[4]*y+R[5]*z,F.B[2]+R[6]*x+R[7]*y+R[8]*z];};
 function fallenImpact(F){const R=F.R,y=F.yB*0.75,x=F.B[0]+R[1]*y,yy=F.B[1]+R[4]*y,z=F.B[2]+R[7]*y;
 if(F.T.sp!==SP_CACTUS)burst(x,yy+0.6,z,TS(F.T).lc,18,false);burst(x,yy,z,[COL[M_DIRT*3],COL[M_DIRT*3+1],COL[M_DIRT*3+2]],10,false);sfx('fall',-1);}
@@ -15403,7 +15452,9 @@ function stepScoutShip(e,dt,time){
     const gh=Math.max(SEA+0.3,surfaceY(e.x,e.z),terrainAt(e.x,e.z));
     if(!e.crashed){
       e.vy-=14.5*dt;
+      const fx0=e.x,fy0=e.y,fz0=e.z;
       e.x+=e.vx*dt;e.y+=e.vy*dt;e.z+=e.vz*dt;
+      if(Math.hypot(e.vx,e.vz)>6&&Math.hypot(e.x-P.x,e.z-P.z)<170)fellTreesInPath(e.x,e.y,e.z,e.vx,e.vz,Math.max(d.wid*0.48,1.7),d.hgt*0.5+0.3,fx0,fy0,fz0);
       e.vx*=Math.exp(-dt*0.6);e.vz*=Math.exp(-dt*0.6);
       e.roll+=e.crashSpin*dt;
       const spd=Math.hypot(e.vx,e.vy,e.vz)||1;
@@ -15508,8 +15559,10 @@ function stepScoutShip(e,dt,time){
   const curSpd=Math.hypot(e.vx,e.vy,e.vz)||wantSpd;
   const nextSpd=curSpd+(wantSpd-curSpd)*(1-Math.exp(-dt*2.2));
   e.vx=e.dir[0]*nextSpd;e.vy=e.dir[1]*nextSpd;e.vz=e.dir[2]*nextSpd;
+  const sx0=e.x,sy0=e.y,sz0=e.z;
   e.x+=e.vx*dt;e.y+=e.vy*dt;e.z+=e.vz*dt;
   if(e.y<gHere+5.5){e.y=gHere+5.5;if(e.vy<0)e.vy=1.5;}
+  if(Math.hypot(e.x-P.x,e.z-P.z)<170&&fellTreesInPath(e.x,e.y,e.z,e.vx,e.vz,Math.max(d.wid*0.48,1.7),d.hgt*0.5+0.3,sx0,sy0,sz0))e.vy=Math.max(e.vy,3.2);
 
   const newYaw=Math.atan2(-e.dir[0],-e.dir[2]);
   const dYaw=wrapAng(newYaw-prevYaw);
@@ -16041,6 +16094,7 @@ function stepCombat(dt,time){
     e.strafeT-=dt;if(e.strafeT<=0){e.strafeT=1.6+Math.random()*2.2;e.strafeDir=-e.strafeDir;}
     if(e.kind==='humanoid'){
       if(e.stunT>0){
+        e.fvx=e.fvz=0;
         if(GRAPPLE.active&&GRAPPLE.kind==='humanoid'&&GRAPPLE.enemy===e){GRAPPLE.x=e.x;GRAPPLE.y=e.y+1.05;GRAPPLE.z=e.z;}
         continue;
       }
@@ -16058,7 +16112,7 @@ function stepCombat(dt,time){
         const pdx=tx-e.x,pdz=tz-e.z,pd=Math.hypot(pdx,pdz);
         if(pd>0.4){mvx=pdx/pd;mvz=pdz/pd;spd=1.6;e.yaw=wrapAng(e.yaw+wrapAng(Math.atan2(-mvx,-mvz)-e.yaw)*Math.min(1,dt*5));}
       }
-      const ml=Math.hypot(mvx,mvz)||1;
+      const ml=Math.hypot(mvx,mvz)||1,oxe=e.x,oze=e.z;
       const nx=e.x+(mvx/ml)*spd*dt,nz=e.z+(mvz/ml)*spd*dt;
       const gh=surfaceY(nx,nz);
       const wallBlocked=raycastStructures(e.x,e.y+0.9,e.z,mvx/ml,0,mvz/ml,0.9,0.05);
@@ -16066,6 +16120,7 @@ function stepCombat(dt,time){
         e.x=nx;e.z=nz;e.y+=(gh-e.y)*Math.min(1,dt*10);
         e.walkPhase+=dt*spd*2.2;
       }else{e.strafeDir=-e.strafeDir;}
+      e.fvx=(e.x-oxe)/Math.max(dt,1e-4);e.fvz=(e.z-oze)/Math.max(dt,1e-4);
       if(GRAPPLE.active&&GRAPPLE.kind==='humanoid'&&GRAPPLE.enemy===e){GRAPPLE.x=e.x;GRAPPLE.y=e.y+1.05;GRAPPLE.z=e.z;}
       // Fire laser rifle at player if aggro & clear LOS
       if(e.aggro&&playing&&dist<44){
@@ -17480,17 +17535,53 @@ gl.uniform1f(u.uTexel,1/SM);gl.uniform1f(u.uTime,time);gl.uniform1f(u.uUnder,hea
 function setFadeU(u,F,Lv=0){gl.uniform2f(u.uFadeIn,F.i[0],F.i[1]);gl.uniform2f(u.uFadeOut,F.o[0],F.o[1]);gl.uniform1i(u.uInMask,F.m);gl.uniform3fv(u.uTint,TINT[dbgLOD?Math.min(Lv,TINT.length-1):0]);}
 function setImpU(vp,F,fogNear,fogFar,Lv=0){const u=PI.u;gl.useProgram(PI.p);gl.uniformMatrix4fv(u.uVP,false,vp);gl.uniform3fv(u.uCam,camPos);setFadeU(u,F,Lv);gl.uniform2f(u.uMaskO,maskOX,maskOZ);gl.uniform4fv(u.uImp,IMPU);gl.uniform2f(u.uImpN,IMPV*2,impRows);
 gl.uniform3fv(u.uSunDir,L.light);gl.uniform3fv(u.uSunCol,L.sunCol);gl.uniform3fv(u.uSkyCol,L.sky);gl.uniform3fv(u.uGndCol,L.gnd);gl.uniform3fv(u.uFogCol,L.fog);gl.uniform2f(u.uFog,fogNear,fogFar);gl.uniform1f(u.uFogK,fogKv);gl.uniform3fv(u.uFogG,fogG);gl.uniform3fv(u.uFogS,L.sun);gl.uniform4fv(u.uFogP,fogP);gl.uniform1f(u.uUnder,headWater?1:0);}
+const FLORA_N=6,floraP=new Float32Array(FLORA_N*4),floraV=new Float32Array(FLORA_N*4),floraFade=[];
+let floraTime=0,floraClock=-1;
+function setFloraU(u){if(u&&u.uPush){gl.uniform4fv(u.uPush,floraP);gl.uniform4fv(u.uPushV,floraV);}}
+// Up to six movers part grass, plants, leaves and vines. A short fade keeps the wake springing after they pass.
+function gatherFloraPush(time){
+  const dt=floraClock<0?0.016:Math.min(0.05,Math.max(0,time-floraClock));
+  floraClock=time;floraTime=time;
+  const cand=[],push=(id,x,y,z,rad,vx,vz,reach,power,d)=>{if(rad>0.04&&power>0.04)cand.push({id,x,y,z,rad,vx,vz,reach,power,d});};
+  const riding=SCOUT_RIDE&&SCOUT_RIDE.ship,cineOn=CINE.active&&CINE.t<CT.AFT;
+  if(P.ready&&!riding&&!cineOn){const ps=Math.hypot(P.vx,P.vz);if(ps>0.35)push('pl',P.x,P.y+0.9,P.z,0.95+Math.min(ps,9)*0.055,P.vx,P.vz,1.45,1.15+Math.min(ps,8)*0.04,0);}
+  if(CINE.active&&CINE.t>=CT.W&&CINE.t<CT.IMPACT+0.2){
+    const a=cineWorldShipAt(CINE.t),b=cineWorldShipAt(Math.max(CT.W,CINE.t-0.08));
+    const vx=(a.pos[0]-b.pos[0])/0.08,vz=(a.pos[2]-b.pos[2])/0.08;
+    if(Math.hypot(vx,vz)>3)push('cine',a.pos[0],a.pos[1],a.pos[2],6.5,vx,vz,3.2,2.4,0.01);
+  }
+  const cx=camPos[0],cz=camPos[2];
+  for(const e of ENEMIES){
+    if(e.dead&&e.kind!=='drone'&&e.kind!=='scout')continue;
+    const dx=e.x-cx,dz=e.z-cz,d=dx*dx+dz*dz;if(d>85*85)continue;
+    if(e.kind==='scout'){const sp=Math.hypot(e.vx||0,e.vz||0);if(sp<2.5)continue;const dw=(e.design&&e.design.wid)||3.2,dh=(e.design&&e.design.hgt)||1.8;
+      push(e.id,e.x,e.y,e.z,Math.max(dw*0.72,2.8),e.vx,e.vz,dh*0.7+1.15,2.15,d);
+    }else if(e.kind==='drone'){const sp=Math.hypot(e.vx||0,e.vz||0);if(sp<0.35)continue;push(e.id,e.x,e.y,e.z,0.9,e.vx||0,e.vz||0,0.85,0.85,d);
+    }else{const sp=Math.hypot(e.fvx||0,e.fvz||0);if(sp<0.35)continue;push(e.id,e.x,e.y+0.85,e.z,0.72,e.fvx,e.fvz,1.2,0.8,d);}
+  }
+  for(const m of MISSILES){const sp=Math.hypot(m.vx||0,m.vz||0);if(sp<6)continue;const dx=m.x-cx,dz=m.z-cz,d=dx*dx+dz*dz;if(d>64*64)continue;push(m.id,m.x,m.y,m.z,0.62,m.vx,m.vz,0.55,0.72,d);}
+  cand.sort((a,b)=>a.d-b.d);const seen=new Set();
+  for(let i=0;i<cand.length&&seen.size<FLORA_N;i++){const o=cand[i];seen.add(o.id);let f=floraFade.find(q=>q.id===o.id);if(!f){f={id:o.id};floraFade.push(f);}
+    f.x=o.x;f.y=o.y;f.z=o.z;f.rad=o.rad;f.vx=o.vx;f.vz=o.vz;f.reach=o.reach;f.power=o.power;f.d=o.d;f.life=0.32;f.seen=1;}
+  for(let i=floraFade.length-1;i>=0;i--){const f=floraFade[i];if(!seen.has(f.id)){f.seen=0;f.life-=dt;}if(f.life<=0)floraFade.splice(i,1);}
+  if(floraFade.length>16){floraFade.sort((a,b)=>a.d-b.d);floraFade.length=16;}
+  const active=[],ghost=[];for(const f of floraFade)(f.seen?active:ghost).push(f);
+  active.sort((a,b)=>a.d-b.d);ghost.sort((a,b)=>a.d-b.d);const pick=active.concat(ghost);
+  for(let i=0;i<FLORA_N;i++){const o=i<pick.length?pick[i]:null,b=i*4,k=o?(o.seen?1:Math.max(0,o.life/0.32)):0;
+    if(!o){floraP[b]=floraP[b+1]=floraP[b+2]=floraP[b+3]=floraV[b]=floraV[b+1]=floraV[b+2]=floraV[b+3]=0;continue;}
+    floraP[b]=o.x;floraP[b+1]=o.y;floraP[b+2]=o.z;floraP[b+3]=o.rad;floraV[b]=o.vx;floraV[b+1]=o.vz;floraV[b+2]=o.reach;floraV[b+3]=o.power*k;}
+}
 function setCardU(vp,F,fogNear,fogFar){const u=PCD.u;gl.useProgram(PCD.p);gl.uniformMatrix4fv(u.uVP,false,vp);gl.uniform1f(u.uPx,canvas.height/(2*Math.tan(S.fov*Math.PI/360)));gl.uniform3fv(u.uCam,camPos);setFadeU(u,F,0);gl.uniform2f(u.uMaskO,maskOX,maskOZ);setOcclU(u);
-gl.uniform3fv(u.uSunDir,L.light);gl.uniform3fv(u.uSunCol,L.sunCol);gl.uniform3fv(u.uSkyCol,L.sky);gl.uniform3fv(u.uGndCol,L.gnd);gl.uniform3fv(u.uFogCol,L.fog);gl.uniform2f(u.uFog,fogNear,fogFar);gl.uniform1f(u.uFogK,fogKv);gl.uniform3fv(u.uFogG,fogG);gl.uniform3fv(u.uFogS,L.sun);gl.uniform4fv(u.uFogP,fogP);gl.uniform1f(u.uUnder,headWater?1:0);}
+gl.uniform3fv(u.uSunDir,L.light);gl.uniform3fv(u.uSunCol,L.sunCol);gl.uniform3fv(u.uSkyCol,L.sky);gl.uniform3fv(u.uGndCol,L.gnd);gl.uniform3fv(u.uFogCol,L.fog);gl.uniform2f(u.uFog,fogNear,fogFar);gl.uniform1f(u.uFogK,fogKv);gl.uniform3fv(u.uFogG,fogG);gl.uniform3fv(u.uFogS,L.sun);gl.uniform4fv(u.uFogP,fogP);gl.uniform1f(u.uUnder,headWater?1:0);if(u.uTime)gl.uniform1f(u.uTime,floraTime);setFloraU(u);}
 function setVineU(P_,vp,F,fogNear,fogFar,Lv,right,up){const u=P_.u;gl.useProgram(P_.p);gl.uniformMatrix4fv(u.uVP,false,vp);gl.uniform1f(u.uPx,canvas.height/(2*Math.tan(S.fov*Math.PI/360)));gl.uniform3fv(u.uCam,camPos);setFadeU(u,F,Lv);setOcclU(u);
 if(u.uMaskO)gl.uniform2f(u.uMaskO,maskOX,maskOZ);if(u.uRight){gl.uniform3fv(u.uRight,right);gl.uniform3fv(u.uUp,up);}
-gl.uniform3fv(u.uSunDir,L.light);gl.uniform3fv(u.uSunCol,L.sunCol);gl.uniform3fv(u.uSkyCol,L.sky);gl.uniform3fv(u.uGndCol,L.gnd);gl.uniform3fv(u.uFogCol,L.fog);gl.uniform2f(u.uFog,fogNear,fogFar);gl.uniform1f(u.uFogK,fogKv);gl.uniform3fv(u.uFogG,fogG);gl.uniform3fv(u.uFogS,L.sun);gl.uniform4fv(u.uFogP,fogP);gl.uniform1f(u.uUnder,headWater?1:0);}
+gl.uniform3fv(u.uSunDir,L.light);gl.uniform3fv(u.uSunCol,L.sunCol);gl.uniform3fv(u.uSkyCol,L.sky);gl.uniform3fv(u.uGndCol,L.gnd);gl.uniform3fv(u.uFogCol,L.fog);gl.uniform2f(u.uFog,fogNear,fogFar);gl.uniform1f(u.uFogK,fogKv);gl.uniform3fv(u.uFogG,fogG);gl.uniform3fv(u.uFogS,L.sun);gl.uniform4fv(u.uFogP,fogP);gl.uniform1f(u.uUnder,headWater?1:0);if(u.uTime)gl.uniform1f(u.uTime,floraTime);setFloraU(u);}
 function setSplatU(vp,right,up,F,fogNear,fogFar,Lv=0){const u=PG.u;gl.useProgram(PG.p);gl.uniformMatrix4fv(u.uVP,false,vp);gl.uniform1f(u.uPx,canvas.height/(2*Math.tan(S.fov*Math.PI/360)));gl.uniform3fv(u.uCam,camPos);gl.uniform3fv(u.uRight,right);gl.uniform3fv(u.uUp,up);setFadeU(u,F,Lv);gl.uniform2f(u.uMaskO,maskOX,maskOZ);
 gl.uniform3fv(u.uSunDir,L.light);gl.uniform3fv(u.uSunCol,L.sunCol);gl.uniform3fv(u.uSkyCol,L.sky);gl.uniform3fv(u.uGndCol,L.gnd);gl.uniform3fv(u.uFogCol,L.fog);gl.uniform2f(u.uFog,fogNear,fogFar);gl.uniform1f(u.uFogK,fogKv);gl.uniform3fv(u.uFogG,fogG);gl.uniform3fv(u.uFogS,L.sun);gl.uniform4fv(u.uFogP,fogP);gl.uniform1f(u.uUnder,headWater?1:0);}
 function setTreeLodU(vp,right,up,fi,fo,co,shadowOn,fogNear,fogFar,time){const u=PTL.u;gl.useProgram(PTL.p);gl.uniformMatrix4fv(u.uVP,false,vp);gl.uniformMatrix4fv(u.uLVP,false,LVP);gl.uniform3fv(u.uCam,camPos);gl.uniform3fv(u.uRight,right);gl.uniform3fv(u.uUp,up);gl.uniform1f(u.uTime,time);setOcclU(u);
 gl.uniform2f(u.uFadeIn,fi[0],fi[1]);gl.uniform2f(u.uFadeOut,fo[0],fo[1]);gl.uniform2f(u.uChunkOut,co[0],co[1]);
 gl.uniform3fv(u.uSunDir,L.light);gl.uniform3fv(u.uSunCol,L.sunCol);gl.uniform3fv(u.uSkyCol,L.sky);gl.uniform3fv(u.uGndCol,L.gnd);gl.uniform3fv(u.uFogCol,L.fog);gl.uniform2f(u.uFog,fogNear,fogFar);gl.uniform1f(u.uFogK,fogKv);gl.uniform3fv(u.uFogG,fogG);gl.uniform3fv(u.uFogS,L.sun);gl.uniform4fv(u.uFogP,fogP);
-gl.uniform1i(u.uShadowOn,shadowOn?1:0);gl.uniform1f(u.uTexel,1/SM);gl.uniform1f(u.uUnder,headWater?1:0);gl.uniform4fv(u.uLights,LU);gl.uniform3fv(u.uLCol,LCu);gl.uniform1i(u.uNL,nLights);gl.uniform1f(u.uLift,LIFTV[S.gam]);}
+gl.uniform1i(u.uShadowOn,shadowOn?1:0);gl.uniform1f(u.uTexel,1/SM);gl.uniform1f(u.uUnder,headWater?1:0);gl.uniform4fv(u.uLights,LU);gl.uniform3fv(u.uLCol,LCu);gl.uniform1i(u.uNL,nLights);gl.uniform1f(u.uLift,LIFTV[S.gam]);setFloraU(u);}
 function setTrunkU(vp,fi,fo,co,shadowOn,fogNear,fogFar){const u=PTB.u;gl.useProgram(PTB.p);gl.uniformMatrix4fv(u.uVP,false,vp);gl.uniformMatrix4fv(u.uLVP,false,LVP);gl.uniform3fv(u.uCam,camPos);setOcclU(u);
 gl.uniform2f(u.uFadeIn,fi[0],fi[1]);gl.uniform2f(u.uFadeOut,fo[0],fo[1]);gl.uniform2f(u.uChunkOut,co[0],co[1]);
 gl.uniform3fv(u.uSunDir,L.light);gl.uniform3fv(u.uSunCol,L.sunCol);gl.uniform3fv(u.uSkyCol,L.sky);gl.uniform3fv(u.uGndCol,L.gnd);gl.uniform3fv(u.uFogCol,L.fog);gl.uniform2f(u.uFog,fogNear,fogFar);gl.uniform1f(u.uFogK,fogKv);gl.uniform3fv(u.uFogG,fogG);gl.uniform3fv(u.uFogS,L.sun);gl.uniform4fv(u.uFogP,fogP);
@@ -18507,6 +18598,11 @@ function stepIntroCutscene(dt){
   if(!CINE.active)return;
   CINE.t+=dt;
   const t=CINE.t;
+  if(t>=CT.HIT1&&t<CT.IMPACT+0.08){
+    const a=cineWorldShipAt(t),b=cineWorldShipAt(Math.max(CT.HIT1,t-0.05));
+    const vx=(a.pos[0]-b.pos[0])/0.05,vz=(a.pos[2]-b.pos[2])/0.05;
+    fellTreesInPath(a.pos[0],a.pos[1],a.pos[2],vx,vz,5.2,1.7,b.pos[0],b.pos[1],b.pos[2]);
+  }
   cineUpdateAudio(t);
   // one-shot sound and shake cues; a cue more than a third of a second stale (after a seek) is marked done in silence
   const cue=(key,at,fn)=>{if(t>=at&&!CINE.cues.has(key)){CINE.cues.add(key);if(t-at<0.34)fn();}};
@@ -18831,6 +18927,7 @@ blurNF[1]=nearFar;blurD[0]=Math.max(24,S.rd*16*0.4);blurD[1]=S.rd*16*0.95;blurK=
 const maxD2=((S.rd+0.8)*16)**2;updateMask(maxD2);
 for(const k in stats)if(k!=='fps'&&k!=='meshedIn'&&k!=='totalIn')stats[k]=0;
 if(!DBG.noStar)starUpdate(VP,time,nearFar,fogNear,fogFar);
+gatherFloraPush(time);
 // ---- shadow pass (light-facing buckets only)
 const shadowOn=S.shadows&&shadowOK&&L.sunCol[0]+L.sunCol[1]>0.05;lastShadow=shadowOn;updateLs();
 if(shadowOn){const ld=L.light,upx=Math.abs(ld[1])>0.98?1:0,upy=Math.abs(ld[1])>0.98?0:1;M4.look(LV,ld[0],ld[1],ld[2],0,0,0,upx,upy,0);
@@ -18846,7 +18943,7 @@ if(enemyMesh.n){gl.uniformMatrix4fv(PS.u.uLVP,false,M4.at(RLVP,LVP,enemyMesh.org
 if(wreckMesh.n){gl.uniformMatrix4fv(PS.u.uLVP,false,M4.at(RLVP,LVP,wreckMesh.org));gl.bindVertexArray(wreckMesh.vao);gl.drawArrays(gl.TRIANGLES,0,wreckMesh.n);gl.uniformMatrix4fv(PS.u.uLVP,false,LVP);}
 if(ENEMIES.length){for(const e of ENEMIES){if(e.kind!=='scout'||!e.mesh||!e.mesh.n||Math.hypot(e.x-P.x,e.z-P.z)>180)continue;gl.uniformMatrix4fv(PS.u.uLVP,false,M4.atR(RLVP,LVP,[e.x,e.y,e.z],e.R));gl.bindVertexArray(e.mesh.vao);gl.drawArrays(gl.TRIANGLES,0,e.mesh.n);}gl.uniformMatrix4fv(PS.u.uLVP,false,LVP);}
 if(ruinMesh.n){gl.uniformMatrix4fv(PS.u.uLVP,false,M4.at(RLVP,LVP,ruinMesh.org));gl.bindVertexArray(ruinMesh.vao);gl.drawArrays(gl.TRIANGLES,0,ruinMesh.n);gl.uniformMatrix4fv(PS.u.uLVP,false,LVP);}
-gl.useProgram(PSF.p);gl.uniformMatrix4fv(PSF.u.uLVP,false,LVP);gl.uniform1f(PSF.u.uTime,time);for(const c of near)if(c.gF&&c.gF.n){gl.bindVertexArray(c.gF.vao);gl.drawArrays(gl.TRIANGLES,0,c.gF.n);}
+gl.useProgram(PSF.p);gl.uniformMatrix4fv(PSF.u.uLVP,false,LVP);gl.uniform1f(PSF.u.uTime,time);setFloraU(PSF.u);for(const c of near)if(c.gF&&c.gF.n){gl.bindVertexArray(c.gF.vao);gl.drawArrays(gl.TRIANGLES,0,c.gF.n);}
 for(const O of DYN)if(O.gF&&O.gF.n&&Math.abs(O.bb[0]-cx)<lim&&Math.abs(O.bb[2]-cz)<lim){gl.bindVertexArray(O.gF.vao);gl.drawArrays(gl.TRIANGLES,0,O.gF.n);}
 gl.disable(gl.POLYGON_OFFSET_FILL);}
 gl.bindFramebuffer(gl.FRAMEBUFFER,RT.sFB);gl.viewport(0,0,W,H);gl.clearColor(L.fog[0],L.fog[1],L.fog[2],0);gl.depthMask(true);gl.colorMask(true,true,true,true);gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);   // clear() obeys the depth mask, which post-processing leaves off
@@ -18943,7 +19040,7 @@ if(aF){gl.disable(gl.BLEND);gl.uniform1i(PTS.u.uAlphaFade,0);}
 // ---- billboard foliage (alpha-tested, two-sided)
 gl.disable(gl.CULL_FACE);gl.useProgram(PF.p);{const u=PF.u;gl.uniformMatrix4fv(u.uVP,false,VP);gl.uniformMatrix4fv(u.uLVP,false,LVP);gl.uniform1f(u.uTime,time);gl.uniform3fv(u.uCam,camPos);gl.uniform3fv(u.uSunDir,L.light);gl.uniform3fv(u.uSunCol,L.sunCol);setOcclU(u);
 gl.uniform3fv(u.uSkyCol,L.sky);gl.uniform3fv(u.uGndCol,L.gnd);gl.uniform3fv(u.uFogCol,L.fog);gl.uniform2f(u.uFog,fogNear,fogFar);gl.uniform1f(u.uFogK,fogKv);gl.uniform3fv(u.uFogG,fogG);gl.uniform3fv(u.uFogS,L.sun);gl.uniform4fv(u.uFogP,fogP);gl.uniform2f(u.uFadeLeaf,impForce?-2:FOLD-8,impForce?-1:FOLD);gl.uniform2f(u.uFadeTree,impForce||tlodForce?-2:TLOD0,impForce||tlodForce?-1:TLOD1);gl.uniform2f(u.uFadeGrass,GRASSFADE[0],GRASSFADE[1]);gl.uniform2f(u.uFadeOut,F0.o[0],F0.o[1]);
-gl.uniform1i(u.uShadowOn,shadowOn?1:0);gl.uniform1f(u.uTexel,1/SM);gl.uniform1f(u.uUnder,headWater?1:0);gl.uniform4fv(u.uLights,LU);gl.uniform3fv(u.uLCol,LCu);gl.uniform1i(u.uNL,nLights);gl.uniform1f(u.uLift,LIFTV[S.gam]);}
+gl.uniform1i(u.uShadowOn,shadowOn?1:0);gl.uniform1f(u.uTexel,1/SM);gl.uniform1f(u.uUnder,headWater?1:0);gl.uniform4fv(u.uLights,LU);gl.uniform3fv(u.uLCol,LCu);gl.uniform1i(u.uNL,nLights);gl.uniform1f(u.uLift,LIFTV[S.gam]);setFloraU(u);}
 let lastVao=null;for(const e of secs){if(DBG.noFol||e.sq.occl||!e.c.gF||!e.c.folBuilt)continue;const n=e.c.fCnt[e.s];if(!n||e.hd>(FOLD+2)**2)continue;if(lastVao!==e.c.gF.vao){lastVao=e.c.gF.vao;gl.bindVertexArray(lastVao);}gl.drawArrays(gl.TRIANGLES,e.c.fFst[e.s],n);}
 for(const O of DYN)if(O.gF&&O.gF.n&&boxVis(O.bb[0],O.bb[1],O.bb[2],O.bb[3],O.bb[4],O.bb[5])){gl.bindVertexArray(O.gF.vao);gl.drawArrays(gl.TRIANGLES,0,O.gF.n);}
 // ---- mid tree LOD: billboard trunks + single camera-facing leaf cards (copy of LOD 0), handing off to tree impostors
