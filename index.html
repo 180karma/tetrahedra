@@ -5432,7 +5432,7 @@ const h=terrainAt(P.x,P.z),bio=biomeAt(P.x,P.z,h);
 if(bio>=0&&!PROG.biomes.has(bio)){PROG.biomes.add(bio);const first=PROG.biomes.size===1;if(!first)addXP(40,`Biome discovered: ${BIO_NAMES[bio]}`);else saveDirty=true;}}
 
 // ================= player =================
-const P={x:0.5,y:60,z:0.5,vx:0,vy:0,vz:0,yaw:0.6,pitch:-0.25,ground:false,fly:false,water:false,ready:false,needY:true};
+const P={x:0.5,y:60,z:0.5,vx:0,vy:0,vz:0,yaw:0.6,pitch:-0.25,ground:false,fly:false,water:false,ready:false,needY:true,groundN:[0,1,0],steepN:[0,1,0],cliffN:[0,0,-1]};
 const SPH=[0.32,0.86,1.40],PR=0.32,EYE=1.58;
 let camY=60,dayT=0.3,sel=0,playing=false,everPlayed=false,introSeen=false,headWater=false,brushI=1,flatMode=false,flatY=0;
 // ---------- where a new world starts you: open, level, dry ground ----------
@@ -5537,7 +5537,7 @@ const CLIMB={
   mantleFrom:[0,0,0],mantleTo:[0,0,0],lastInX:0,lastInZ:-1,
   stepAcc:0,hintShown:false,entryReason:''
 };
-const FALL={airTime:0,steepSlideT:0,uncontrolled:false,reason:''};
+const FALL={airTime:0,steepSlideT:0,uncontrolled:false,reason:'',peakY:0,dropH:0};
 const RAGDOLL={
   active:false,phase:'tumble',t:0,restT:0,getupProg:0,
   pitch:0,roll:0,yawSpin:0,vPitch:0,vRoll:0,vYaw:0,rollTotal:0,
@@ -6088,7 +6088,7 @@ function probeGroundDist(x,y,z,maxD=16){
   for(let d=0.4;d<=maxD;d+=0.6)if(SOL(x,y-d,z))return d;
   return maxD+1;
 }
-function resetFallState(){FALL.airTime=0;FALL.steepSlideT=0;FALL.uncontrolled=false;FALL.reason='';}
+function resetFallState(){FALL.airTime=0;FALL.steepSlideT=0;FALL.uncontrolled=false;FALL.reason='';FALL.peakY=P.y;FALL.dropH=0;}
 function stopRagdoll(recover=true){
   if(!RAGDOLL.active)return;
   RAGDOLL.active=false;RAGDOLL.phase='tumble';RAGDOLL.t=0;RAGDOLL.restT=0;RAGDOLL.getupProg=0;
@@ -6096,6 +6096,7 @@ function stopRagdoll(recover=true){
 }
 function startRagdoll(impactVy){
   if(P.fly||P.water||GRAPPLE.active)return;
+  const fallDrop=FALL.dropH||0;
   const n=P.ground?P.groundN:P.steepSlope?P.steepN:[0,1,0];
   const E=clamp((-impactVy)/15,0.45,1.65);
   const fx=-Math.sin(CHAR.bodyYaw),fz=-Math.cos(CHAR.bodyYaw),rx=Math.cos(CHAR.bodyYaw),rz=-Math.sin(CHAR.bodyYaw);
@@ -6126,7 +6127,7 @@ function startRagdoll(impactVy){
   RAGDOLL.vHeadP=(faceUp?-1:1)*E*2.2;RAGDOLL.vHeadY=sideV*0.35;
   // Ground impact absorbs momentum and bounces 40% less far than before
   P.vx*=0.72;P.vz*=0.72;
-  if(impactVy<-6.5)P.vy=clamp(-impactVy*0.132,0.54,2.64);
+  if(impactVy<-14)P.vy=clamp(-impactVy*0.1,0.4,2.2);
   if(n[1]<WALK_NY){const sl=8.4*(1-n[1]*n[1]);P.vx+=n[0]*sl;P.vz+=n[2]*sl;}
   RAGDOLL.prevVx=P.vx;RAGDOLL.prevVy=P.vy;RAGDOLL.prevVz=P.vz;
   resetFallState();
@@ -6134,9 +6135,10 @@ function startRagdoll(impactVy){
   const mBelow=matNear(P.x,P.y-0.3,P.z);
   sfx('step',mBelow);
   burst(P.x,P.y+0.25,P.z,[178,168,152],Math.min(18,Math.round(8+E*6)),false);
-  // Damage bar takes a hit when landing from an uncontrolled fall
-  const fallDmg=clamp(Math.round((-impactVy-5.2)*2.8),10,54);
-  damagePlayer(fallDmg,'Hard landing');
+  // Hull damage only after a long drop. ~20 units is a cliff; jumps and ledges stay under it.
+  const dropH=Math.max(fallDrop,(-impactVy)*(-impactVy)/(2*27));
+  const fallDmg=Math.round((dropH-20)*1.55+Math.max(0,-impactVy-22)*0.28);
+  if(fallDmg>0)damagePlayer(clamp(fallDmg,6,54),'Hard landing');
 }
 function startBlastRagdoll(kvx,kvy,kvz,power=1.1){
   if(P.fly)return;
@@ -6193,8 +6195,8 @@ function stepRagdoll(dt,jumpHeld,wx,wz){
   // Active smart ragdoll physics ('tumble' & 'settle')
   const preVy=P.vy;
   P.vy-=27*dt;if(P.vy<-50)P.vy=-50;
-  const onSlope=P.steepSlope||(P.ground&&P.groundN[1]<WALK_NY+0.05);
-  const nSrc=P.ground?P.groundN:P.steepSlope?P.steepN:null;
+  const onSlope=P.steepSlope||(P.ground&&P.groundN&&P.groundN[1]<WALK_NY+0.05);
+  const nSrc=P.ground&&P.groundN?P.groundN:P.steepSlope&&P.steepN?P.steepN:null;
   if(nSrc){
     const nk=1-Math.exp(-dt*12);
     RAGDOLL.gNx+=(nSrc[0]-RAGDOLL.gNx)*nk;RAGDOLL.gNy+=(nSrc[1]-RAGDOLL.gNy)*nk;RAGDOLL.gNz+=(nSrc[2]-RAGDOLL.gNz)*nk;
@@ -6804,7 +6806,7 @@ else{
   }else{
     P.slopeSlide=false;
   }
-  if(P.ground||P.water||P.slopeSlide){JET.airTime=0;CLIMB.jumpArmed=false;CLIMB.jumpAirT=0;CLIMB.airClearT=0;CLIMB.fallDist=0;if(P.water||P.slopeSlide)resetFallState();else if(!FALL.uncontrolled){FALL.airTime=0;FALL.steepSlideT=0;}}
+  if(P.ground||P.water||P.slopeSlide){JET.airTime=0;CLIMB.jumpArmed=false;CLIMB.jumpAirT=0;CLIMB.airClearT=0;CLIMB.fallDist=0;if(P.water||P.slopeSlide)resetFallState();else if(!FALL.uncontrolled){FALL.airTime=0;FALL.steepSlideT=0;FALL.peakY=P.y;FALL.dropH=0;}}
   else{
     JET.airTime+=dt;
     if(CLIMB.jumpArmed){
@@ -6818,19 +6820,21 @@ else{
     }else{
       CLIMB.airClearT=0;CLIMB.fallDist=0;
     }
-    // Track uncontrolled fall: falling > 2 seconds OR falling/tumbling down a mountain/cliff (never while facing outwards sliding!)
-    if(!JET.active&&!(GRAPPLE.active&&GRAPPLE.kind!=='drone')&&!P.slopeSlide){
+    // Uncontrolled fall only after a long drop. Jumps crest near 1.5 units and ordinary
+    // ledges stay well under 20; a cliff or a long mountain pitch is what arms the landing.
+    if(JET.active||(GRAPPLE.active&&GRAPPLE.kind!=='drone')){
+      FALL.peakY=P.y;FALL.dropH=0;FALL.airTime=0;FALL.steepSlideT=0;FALL.uncontrolled=false;
+    }else if(!P.slopeSlide){
+      if(typeof FALL.peakY!=='number')FALL.peakY=P.y;
+      if(P.y>FALL.peakY)FALL.peakY=P.y;
+      FALL.dropH=Math.max(0,FALL.peakY-P.y);
       if(P.vy<-0.5)FALL.airTime+=dt;
-      else if(P.vy>1.5){FALL.airTime=0;FALL.uncontrolled=false;}
-      if(P.steepSlope&&P.vy<-2.0)FALL.steepSlideT+=dt;
+      else if(P.vy>1.5&&FALL.dropH<8){FALL.airTime=0;FALL.uncontrolled=false;}
+      if(P.steepSlope&&P.vy<-3.5)FALL.steepSlideT+=dt;
       else if(!P.steepSlope)FALL.steepSlideT=Math.max(0,FALL.steepSlideT-dt*0.6);
-      if(!FALL.uncontrolled){
-        if(FALL.airTime>2.0){FALL.uncontrolled=true;FALL.reason='air';}
-        else if(FALL.steepSlideT>0.42&&P.vy<-2.6){FALL.uncontrolled=true;FALL.reason='cliff';}
-        else if(P.vy<-5.5&&CLIMB.fallDist>2.2){
-          const dropD=probeGroundDist(P.x,P.y,P.z,14);
-          if(dropD>7.5){FALL.uncontrolled=true;FALL.reason='cliff';}
-        }
+      if(!FALL.uncontrolled&&FALL.dropH>20){
+        if(FALL.airTime>0.75&&P.vy<-12){FALL.uncontrolled=true;FALL.reason='air';}
+        else if(FALL.steepSlideT>0.9&&P.vy<-8){FALL.uncontrolled=true;FALL.reason='cliff';}
       }
     }
   }
@@ -7050,8 +7054,8 @@ for(let i=0;i<n;i++){
 P.ground=g;P.steepSlope=anySteep&&!g&&CLIMB.topOutT<=0;P.cliffHit=anyCliff;
 P.groundN=bestGN;P.steepN=bestSN;P.cliffN=bestCN;
 // Uncontrolled fall ground / mountain-slope slam -> body-first smart ragdoll impact!
-if(!P.water&&!P.fly&&!(GRAPPLE.active&&GRAPPLE.kind!=='drone')&&!JET.active&&!P.slopeSlide&&FALL.uncontrolled&&(P.ground||(P.steepSlope&&preImpactVy<-4.5))){
-  startRagdoll(Math.min(preImpactVy,-6.5));
+if(!P.water&&!P.fly&&!(GRAPPLE.active&&GRAPPLE.kind!=='drone')&&!JET.active&&!P.slopeSlide&&FALL.uncontrolled&&FALL.dropH>20&&(P.ground||(P.steepSlope&&preImpactVy<-12))){
+  startRagdoll(preImpactVy);
 }
 // Immediate post-collision climb grab: grapple-to-wall/slope, jump-onto-cliff/slope, or fall-onto-wall/slope (never grabs when facing outwards sliding!)
 if(!RAGDOLL.active&&!P.water&&!P.fly&&!P.slopeSlide&&(anyCliff||anySteep)&&CLIMB.cd<=0){
@@ -15474,22 +15478,35 @@ function stepScoutShip(e,dt,time){
   const minClear=Math.max(gHere,gAhead1,gAhead2)+(e.aiState==='attack'?7.2:10.5);
   if(ty<minClear)ty=minClear;
 
-  // Smooth continuous flight steering with banking roll
+  // Sine-shaped turns: the nose eases into a heading change and eases out as it settles,
+  // and a continuous sine weave bends the path so attack and evade never snap to a straight line.
+  const ph=time*0.78+(e.ax||0)*0.012+(e.az||0)*0.009;
+  const weaveAmp=ridden?1.1:(e.aiState==='attack'?3.6:(e.aiState==='evade'?8.4:6.2));
+  const weave=(Math.sin(ph)+0.38*Math.sin(ph*2.05+1.15))*weaveAmp;
+  const weaveY=Math.sin(time*0.52+1.2)* (ridden?0.6:2.4);
+  const aimx=tx-e.x,aimz=tz-e.z,aimh=Math.hypot(aimx,aimz)||1;
+  const px=-aimz/aimh,pz=aimx/aimh;
+  tx+=px*weave;tz+=pz*weave;ty+=weaveY;
   const gx=tx-e.x,gy=ty-e.y,gz=tz-e.z,gl=Math.hypot(gx,gy,gz)||1;
-  const wantDx=gx/gl,wantDy=clamp(gy/gl,-0.45,0.48),wantDz=gz/gl;
+  const wantDx=gx/gl,wantDy=clamp(gy/gl,-0.42,0.45),wantDz=gz/gl;
   const wl=Math.hypot(wantDx,wantDy,wantDz)||1;
   const ux=wantDx/wl,uy=wantDy/wl,uz=wantDz/wl;
-  const turnRate=ridden?1.25:(e.aiState==='attack'?2.15:1.85);
+  const turnRate=ridden?0.92:(e.aiState==='attack'?1.38:1.18);
   const fDot=clamp(e.dir[0]*ux+e.dir[1]*uy+e.dir[2]*uz,-1,1);
   const ang=Math.acos(fDot);
   if(ang>1e-4){
-    const frac=Math.min(1,(turnRate*dt)/ang);
-    let nx=e.dir[0]+(ux-e.dir[0])*frac,ny=e.dir[1]+(uy-e.dir[1])*frac,nz=e.dir[2]+(uz-e.dir[2])*frac;
+    // sin(ang) is zero on the heading and peaks through the middle of the turn.
+    const omega=turnRate*Math.sin(Math.min(ang,Math.PI*0.92));
+    const frac=Math.min(1,(omega*dt)/ang);
+    const s=0.5-0.5*Math.cos(Math.PI*frac);
+    let nx=e.dir[0]+(ux-e.dir[0])*s,ny=e.dir[1]+(uy-e.dir[1])*s,nz=e.dir[2]+(uz-e.dir[2])*s;
+    const breath=0.011*Math.sin(time*1.65+ph);
+    nx+=px*breath;ny+=0.007*Math.sin(time*1.12+ph*1.3);nz+=pz*breath;
     const nl=Math.hypot(nx,ny,nz)||1;
-    e.dir=[nx/nl,clamp(ny/nl,-0.52,0.52),nz/nl];
+    e.dir=[nx/nl,clamp(ny/nl,-0.48,0.48),nz/nl];
   }
   const curSpd=Math.hypot(e.vx,e.vy,e.vz)||wantSpd;
-  const nextSpd=curSpd+(wantSpd-curSpd)*(1-Math.exp(-dt*2.8));
+  const nextSpd=curSpd+(wantSpd-curSpd)*(1-Math.exp(-dt*2.2));
   e.vx=e.dir[0]*nextSpd;e.vy=e.dir[1]*nextSpd;e.vz=e.dir[2]*nextSpd;
   e.x+=e.vx*dt;e.y+=e.vy*dt;e.z+=e.vz*dt;
   if(e.y<gHere+5.5){e.y=gHere+5.5;if(e.vy<0)e.vy=1.5;}
@@ -15497,9 +15514,10 @@ function stepScoutShip(e,dt,time){
   const newYaw=Math.atan2(-e.dir[0],-e.dir[2]);
   const dYaw=wrapAng(newYaw-prevYaw);
   e.yaw=newYaw;
-  const maxBank=ridden?0.16:0.44;
-  const tgtRoll=clamp(-dYaw/Math.max(dt,0.016)*0.32,-maxBank,maxBank);
-  e.roll+=(tgtRoll-e.roll)*(1-Math.exp(-dt*4.8));
+  const maxBank=ridden?0.14:0.42;
+  const yawRate=dYaw/Math.max(dt,0.016);
+  const tgtRoll=clamp(-Math.sin(clamp(yawRate,-1.35,1.35))*maxBank+Math.sin(time*0.9+ph)*0.045,-maxBank,maxBank);
+  e.roll+=(tgtRoll-e.roll)*(1-Math.exp(-dt*2.5));
   e.R=shipFrameFromDir([e.x,e.y,e.z],e.dir,e.roll,1).R;
 
   // Keep riding player or active grapple anchor locked to exact new ship transform with ZERO frame lag!
@@ -17645,10 +17663,11 @@ const SECPOOL=[];let secN=0;const SUNV=new Float32Array(4);
 
 // ================= Opening cutscene: orbital pursuit, debris belt, dreadnought lance, missiles, re-entry, crash =================
 // Every position below is a pure function of the cutscene clock, so any moment can be shown on its own (seekIntroCutscene).
-// CT names the beats: A2 the dreadnought reveal, B the opening salvo, C1/C2 the debris belt, K1/K2 the two interceptor kills,
+// CT names the beats: A2 the dreadnought reveal, B the opening salvo, C1 the debris chase,
+// C3 the asteroid canyon and C4 the crossfire gauntlet, C2 Razor Wing's impact, K1/K2 the two interceptor kills,
 // D return fire, E/FIRE/CUT the main-battery lance that shears the wing, F/FLARE/MHIT the missile spread, G/G2 re-entry,
 // W the live world, HIT1 the first ground strike, IMPACT the final stop, AFT the aftermath, RISE the robot getting up.
-const CT={A2:3.6,B:7.2,C1:11.0,C2:15.5,K1:17.2,D:19.2,K2:22.4,E:24.6,FIRE:27.0,CUT:27.7,F:30.2,FLARE:31.4,MHIT:33.8,G:35.2,G2:39.6,W:43.2,HIT1:48.4,IMPACT:51.0,AFT:52.4,RISE:56.0,END:60.0};
+const CT={A2:3.6,B:7.2,C1:11.0,C3:15.5,C4:20.2,C2:24.8,K1:26.5,D:28.5,K2:31.7,E:33.9,FIRE:36.3,CUT:37.0,F:39.5,FLARE:40.7,MHIT:43.1,G:44.5,G2:48.9,W:52.5,HIT1:57.7,IMPACT:60.3,AFT:61.7,RISE:65.3,END:69.3};
 const CINE_DUR=CT.END;
 const CINE_LINES=[
   {t0:1.0,t1:4.5,kind:'fed',spk:'FDN-01 "TRIBUNAL" · FEDERATION DREADNOUGHT',ch:'PRIORITY INTERCEPT',sfx:'comm_fed',
@@ -17659,33 +17678,37 @@ const CINE_LINES=[
    txt:'Cut your engines and surrender! <strong>Stop your vessel NOW, or you will be destroyed!</strong>'},
   {t0:11.1,t1:13.7,kind:'bot',spk:'UNIT-07 · SEED-VESSEL EOS CRADLE',ch:'NAVIGATION',sfx:'comm_bot',
    txt:'Debris belt ahead. <strong>They will not follow where I can fly.</strong>'},
-  {t0:14.0,t1:16.8,kind:'fed',spk:'CMDR. VEX · FEDERATION PURSUIT LEAD',ch:'SQUADRON NET',sfx:'comm_fed',
+  {t0:14.0,t1:15.3,kind:'fed',spk:'CMDR. VEX · FEDERATION PURSUIT LEAD',ch:'SQUADRON NET',sfx:'comm_fed',
    txt:'Stay on it! Bracket it against the rocks — <strong>do not lose that machine!</strong>'},
-  {t0:17.4,t1:19.0,kind:'fed',spk:'FVI-22 "RED HALBERD" · WINGMAN',ch:'SQUADRON NET',sfx:'comm_fed',
+  {t0:15.6,t1:19.6,kind:'bot',spk:'UNIT-07 · NAVIGATION',ch:'COLLISION ALARM',sfx:'comm_bot',
+   txt:'Canyon of iron ahead. Holding the sine line. <strong>If I drift, I become another rock.</strong>'},
+  {t0:20.4,t1:24.3,kind:'fed',spk:'CMDR. VEX · FEDERATION PURSUIT LEAD',ch:'SQUADRON NET',sfx:'comm_fed',
+   txt:'They are threading the field! <strong>Cross their bow — box them against the stone!</strong>'},
+  {t0:26.7,t1:28.3,kind:'fed',spk:'FVI-22 "RED HALBERD" · WINGMAN',ch:'SQUADRON NET',sfx:'comm_fed',
    txt:'Razor Wing is gone! Repeat, <strong>Razor Wing is gone—</strong>'},
-  {t0:19.4,t1:22.0,kind:'bot',spk:'UNIT-07 · SEED-VESSEL EOS CRADLE',ch:'WEAPONS',sfx:'comm_bot',
+  {t0:28.7,t1:31.3,kind:'bot',spk:'UNIT-07 · SEED-VESSEL EOS CRADLE',ch:'WEAPONS',sfx:'comm_bot',
    txt:'Rerouting the survey laser to the aft emitter. <strong>Returning fire.</strong>'},
-  {t0:22.7,t1:24.6,kind:'fed',spk:'CMDR. VEX · FEDERATION PURSUIT LEAD',ch:'FLEET COMMAND',sfx:'comm_fed',
+  {t0:32.0,t1:33.9,kind:'fed',spk:'CMDR. VEX · FEDERATION PURSUIT LEAD',ch:'FLEET COMMAND',sfx:'comm_fed',
    txt:'It is armed?! Enough. Tribunal — <strong>main battery. Burn it out of the sky!</strong>'},
-  {t0:24.8,t1:27.0,kind:'warn',spk:'FLIGHT TELEMETRY · UNS-07 EOS CRADLE',ch:'THREAT',sfx:'comm_warn',
+  {t0:34.1,t1:36.3,kind:'warn',spk:'FLIGHT TELEMETRY · UNS-07 EOS CRADLE',ch:'THREAT',sfx:'comm_warn',
    txt:'WARNING: CAPITAL-CLASS ENERGY BUILD-UP ASTERN — EVADE — EVADE—'},
-  {t0:28.1,t1:30.1,kind:'bot',spk:'UNIT-07 · DAMAGE CONTROL',ch:'HULL CRITICAL',sfx:'comm_warn',
+  {t0:37.4,t1:39.4,kind:'bot',spk:'UNIT-07 · DAMAGE CONTROL',ch:'HULL CRITICAL',sfx:'comm_warn',
    txt:'Port wing gone. Hull at thirty-four percent. <strong>Still flying.</strong>'},
-  {t0:30.3,t1:31.4,kind:'fed',spk:'CMDR. VEX · FEDERATION PURSUIT LEAD',ch:'ALL TUBES',sfx:'comm_fed',
+  {t0:39.6,t1:40.7,kind:'fed',spk:'CMDR. VEX · FEDERATION PURSUIT LEAD',ch:'ALL TUBES',sfx:'comm_fed',
    txt:'All tubes, full spread. <strong>Finish it.</strong>'},
-  {t0:31.6,t1:33.6,kind:'bot',spk:'UNIT-07 · COUNTERMEASURES',ch:'DEFENCE',sfx:'comm_bot',
+  {t0:40.9,t1:42.9,kind:'bot',spk:'UNIT-07 · COUNTERMEASURES',ch:'DEFENCE',sfx:'comm_bot',
    txt:'Venting reactor coolant as flares. Four decoyed… <strong>one still tracking—</strong>'},
-  {t0:34.0,t1:35.7,kind:'warn',spk:'FLIGHT TELEMETRY · UNS-07 EOS CRADLE',ch:'ENGINE ROOM',sfx:'comm_warn',
+  {t0:43.3,t1:45.0,kind:'warn',spk:'FLIGHT TELEMETRY · UNS-07 EOS CRADLE',ch:'ENGINE ROOM',sfx:'comm_warn',
    txt:'ENGINE ROOM HIT · MAIN THRUST OFFLINE · ATTITUDE CONTROL FAILING'},
-  {t0:36.0,t1:39.1,kind:'bot',spk:'UNIT-07 · DIRECTIVE CORE',ch:'DIRECTIVE',sfx:'comm_bot',
+  {t0:45.3,t1:48.4,kind:'bot',spk:'UNIT-07 · DIRECTIVE CORE',ch:'DIRECTIVE',sfx:'comm_bot',
    txt:'Humanity is gone… but the Cradle Directive stands. <strong>I will not let them erase the last seed.</strong>'},
-  {t0:39.4,t1:42.6,kind:'fed',spk:'CMDR. VEX · FEDERATION PURSUIT LEAD',ch:'BREAKING OFF',sfx:'comm_fed',
+  {t0:48.7,t1:51.9,kind:'fed',spk:'CMDR. VEX · FEDERATION PURSUIT LEAD',ch:'BREAKING OFF',sfx:'comm_fed',
    txt:'Break off, break off — we will burn up! Let the atmosphere finish it. <strong>Hunter teams to the impact zone.</strong>'},
-  {t0:43.8,t1:48.2,kind:'warn',spk:'FLIGHT TELEMETRY · UNS-07 EOS CRADLE',ch:'PROXIMITY ALARM',sfx:'comm_warn',
+  {t0:53.1,t1:57.5,kind:'warn',spk:'FLIGHT TELEMETRY · UNS-07 EOS CRADLE',ch:'PROXIMITY ALARM',sfx:'comm_warn',
    txt:'WARNING: TERRAIN — PULL UP — TERRAIN — SURFACE IMPACT IN 3… 2… 1—'},
-  {t0:53.0,t1:55.8,kind:'fed',spk:'FSV-14 "IRON WARD" · OVERFLIGHT',ch:'LONG RANGE',sfx:'comm_fed',
+  {t0:62.3,t1:65.1,kind:'fed',spk:'FSV-14 "IRON WARD" · OVERFLIGHT',ch:'LONG RANGE',sfx:'comm_fed',
    txt:'Tribunal, impact confirmed. No power signature. …<strong>Sweep the wreck anyway.</strong>'},
-  {t0:56.2,t1:59.7,kind:'bot',spk:'UNIT-07 · SYSTEM REBOOT COMPLETE',ch:'MISSION ACTIVE',sfx:'boot',
+  {t0:65.5,t1:69.0,kind:'bot',spk:'UNIT-07 · SYSTEM REBOOT COMPLETE',ch:'MISSION ACTIVE',sfx:'boot',
    txt:'Chassis online. Seed vault intact. Federation hunters inbound. <strong>Mission continues — begin planetary survey.</strong>'}
 ];
 // [launch time, shooter (0-2: a Federation ship, 3: UNS-07's aft emitter), flight time, result, aim offset x, y]
@@ -17695,12 +17718,14 @@ const CINE_BOLT_SPEC=[
   [7.4,0,0.44,'miss',2.0,0.6],[7.7,1,0.44,'miss',-2.3,-0.5],[8.0,2,0.46,'shield',0.2,0],[8.3,0,0.42,'miss',-1.6,1.1],[8.6,1,0.44,'miss',2.2,-0.8],
   [8.9,0,0.42,'shield',-0.3,0.1],[9.2,2,0.46,'miss',1.7,0.9],[9.5,1,0.44,'miss',-2.0,0.4],[9.8,0,0.42,'shield',0,-0.1],[10.1,2,0.46,'miss',2.4,-0.4],[10.5,1,0.44,'miss',-1.8,0.9],
   [11.4,0,0.44,'miss',2.1,0.7],[12.05,0,0.45,'rock',0,0],[12.7,2,0.46,'miss',-2.4,-0.6],[13.2,1,0.44,'miss',1.9,1.0],[13.95,2,0.45,'rock',1,0],[14.6,0,0.44,'shield',0.1,0],[15.1,1,0.44,'miss',-2.1,0.5],
-  [15.9,0,0.44,'miss',2.2,-0.5],[16.5,2,0.46,'miss',-1.7,0.9],[17.9,0,0.44,'miss',1.8,0.8],[18.5,2,0.46,'shield',0,0.1],
-  [19.7,2,0.46,'miss',-2.2,0.6],[20.2,3,0.42,'miss',1.6,0.9],[20.5,0,0.44,'miss',2.0,-0.6],[20.6,3,0.42,'miss',-1.4,-0.7],[21.0,3,0.42,'fhit',0,0],[21.3,2,0.46,'shield',0.1,0],
-  [21.4,3,0.42,'miss',1.2,0.5],[21.75,3,0.42,'fhit',0,0],[22.0,3,0.40,'fkill',0,0],[23.2,0,0.44,'miss',-2.0,0.8],[24.0,0,0.44,'miss',2.1,0.3],
-  [36.0,0,0.5,'miss',2.4,0.9],[36.8,0,0.5,'miss',-2.2,-0.5],[37.6,0,0.5,'miss',1.5,1.2],[38.5,0,0.5,'miss',-1.9,0.6]
+  [16.2,0,0.36,'miss',2.6,0.8],[16.7,2,0.36,'shield',0.15,0],[17.3,1,0.34,'miss',-2.4,-0.7],[18.1,0,0.45,'rock',2,0],[18.8,2,0.36,'miss',1.9,1.0],[19.4,1,0.36,'shield',-0.2,0.1],
+  [20.5,0,0.34,'miss',-2.5,0.5],[21.2,2,0.45,'rock',3,0],[21.8,1,0.34,'miss',2.1,-0.8],[22.4,0,0.36,'shield',0,0.05],[23.1,2,0.34,'miss',-1.7,0.9],[23.8,1,0.34,'miss',2.3,0.4],
+  [25.2,0,0.40,'miss',2.2,-0.5],[25.8,2,0.42,'miss',-1.7,0.9],[27.2,0,0.40,'miss',1.8,0.8],[27.8,2,0.42,'shield',0,0.1],
+  [29.0,2,0.42,'miss',-2.2,0.6],[29.5,3,0.38,'miss',1.6,0.9],[29.8,0,0.40,'miss',2.0,-0.6],[29.9,3,0.38,'miss',-1.4,-0.7],[30.3,3,0.38,'fhit',0,0],[30.6,2,0.42,'shield',0.1,0],
+  [30.7,3,0.38,'miss',1.2,0.5],[31.05,3,0.38,'fhit',0,0],[31.3,3,0.36,'fkill',0,0],[32.5,0,0.40,'miss',-2.0,0.8],[33.3,0,0.40,'miss',2.1,0.3],
+  [45.3,0,0.46,'miss',2.4,0.9],[46.1,0,0.46,'miss',-2.2,-0.5],[46.9,0,0.46,'miss',1.5,1.2],[47.8,0,0.46,'miss',-1.9,0.6]
 ];
-const CINE_ROCK_HITS=[12.5,14.4];
+const CINE_ROCK_HITS=[12.5,14.4,18.55,21.65];
 const FED_FORM=[[0,3.4,21.5],[-10.5,-1.2,17.8],[11.2,1.6,25.2]];   // where each pursuer sits behind UNS-07
 // six missiles from the lead corvette: four chase flares, one bursts close alongside, the last finds the engine room
 const CINE_MISSILES=[0,1,2,3,4,5].map(i=>({t0:CT.F+0.25+i*0.16,t1:i<4?CT.FLARE+0.55+i*0.24:i===4?CT.MHIT-0.55:CT.MHIT,decoy:i<4?i*3:-1,side:i&1?1:-1}));
@@ -17862,8 +17887,8 @@ function initCine(){
       }
       return Object.assign(mk(sp,2.8),{ts,side});
     });
-    // 3. Populate the 40-asteroid debris belt with strict swept-trajectory clearance against UNS-07 and all pursuers!
-    for(let i=0;i<40;i++)for(let tries=0;tries<28;tries++){
+    // 3. Populate the debris belt (denser, to fill the longer faster pass and the two extra canyon scenes)
+    for(let i=0;i<58;i++)for(let tries=0;tries<28;tries++){
       const tt=CT.C1-1.6+R()*(CT.D-CT.C1+2.4),pp=cinePlayerPosAt(tt).pos,a=R()*6.283,r=1.3+R()*R()*4.6,ds=r+PL_CLR+1.2+R()*20;
       const p=[pp[0]+Math.cos(a)*ds,pp[1]+Math.sin(a)*ds*0.80,pp[2]+(R()-0.5)*5];
       if(cineMinShipDist(p,cinePlayerPosAt,Math.max(0,tt-3.2),Math.min(CT.E,tt+3.2),0.05)<r+PL_CLR)continue;
@@ -18120,11 +18145,16 @@ function ensurePlayerCrashSite(){
 
 // ---- where everything is at time t ----
 function cinePlayerPosAt(t){
-  // a weave that tightens into hard jinks through the debris belt, a barrel roll, a wounded wobble, then the plunge
-  const tc=Math.min(t,CT.G),k=1+0.9*smooth(CT.C1-1,CT.C1+1,tc)*(1-smooth(CT.D-1.2,CT.D+0.4,tc));
-  let x=Math.sin(tc*0.72)*5.4*k+Math.sin(tc*1.65)*1.4,y=Math.cos(tc*0.58)*2.3*k+Math.sin(tc*1.25)*0.8,z=-tc*6.5;
-  let roll=-Math.cos(tc*0.72)*0.48*k+Math.PI*2*smooth(12.6,13.9,tc);
-  const dir=[Math.cos(tc*0.72)*0.24*k,-Math.sin(tc*0.58)*0.10*k,-1];
+  // faster closing speed, a sine weave through the belt, a harder sine slalom in the canyon, then the plunge
+  const tc=Math.min(t,CT.G);
+  const belt=smooth(CT.C1-0.8,CT.C1+0.7,tc)*(1-smooth(CT.D-0.8,CT.D+0.5,tc));
+  const slalom=smooth(CT.C3-0.15,CT.C3+0.45,tc)*(1-smooth(CT.C2-0.35,CT.C2+0.25,tc));
+  const k=1+0.72*belt+0.48*slalom;
+  let x=Math.sin(tc*1.05)*4.7*k+Math.sin(tc*2.25)*1.05*k+Math.sin(tc*3.15)*1.15*slalom;
+  let y=Math.cos(tc*0.82)*1.85*k+Math.sin(tc*1.7)*0.62+Math.sin(tc*2.45+1.1)*1.25*slalom;
+  let z=-tc*12.4;
+  let roll=-Math.cos(tc*1.05)*0.46*k+Math.sin(tc*2.25)*0.16*slalom+Math.PI*2*smooth(12.6,13.9,tc);
+  const dir=[Math.cos(tc*1.05)*0.30*k+Math.cos(tc*3.15)*0.18*slalom,-Math.sin(tc*0.82)*0.12*k,-1];
   if(t>CT.CUT){const q=t-CT.CUT;roll+=0.34+Math.sin(q*5.2)*0.55*Math.exp(-q*0.22);y-=smooth(0,3,q)*2.2;}
   if(t>CT.MHIT){const q=Math.min(t,CT.G)-CT.MHIT;dir[0]+=Math.sin(q*3.1)*0.16;roll+=q*0.5;}
   if(t>CT.G){const u=(t-CT.G)/(CT.W-CT.G),q=t-CT.G;
@@ -18134,8 +18164,8 @@ function cinePlayerPosAt(t){
 }
 function cineFedPosAt(i,t){
   const p=cinePlayerPosAt(t),f=FED_FORM[i],close=i===0?1-0.12*smooth(CT.B,CT.C1,t):1;
-  let x=p.pos[0]*0.82+f[0]+Math.sin(t*(0.9+i*0.25)+i*1.7)*2.2,y=p.pos[1]*0.82+f[1]+Math.cos(t*(0.75+i*0.2)+i)*1.3,z=p.pos[2]+f[2]*close;
-  const dir=[(p.pos[0]-x)*0.03,(p.pos[1]-y)*0.03,-1];let roll=Math.sin(t*0.9+i)*0.28;
+  let x=p.pos[0]*0.82+f[0]+Math.sin(t*(1.45+i*0.32)+i*1.7)*2.7,y=p.pos[1]*0.82+f[1]+Math.cos(t*(1.2+i*0.28)+i)*1.55,z=p.pos[2]+f[2]*close;
+  const dir=[(p.pos[0]-x)*0.04,(p.pos[1]-y)*0.04,-1];let roll=Math.sin(t*1.35+i)*0.34;
   // Razor Wing's final veer straight into killRock (kept cleanly clear of UNS-07)
   if(i===1&&CINE.killRock&&t>CT.K1-1.4&&t<=CT.K1+0.05){
     const u=smooth(CT.K1-1.4,CT.K1,t),kr=CINE.killRock.p;
@@ -18194,9 +18224,9 @@ function buildCineSpace(t){
     for(const e of [[-2.4,0.22,5.6],[2.4,0.22,5.6],[0,-0.1,5.6]]){
       const o=xformPt(plF,e[0],e[1],e[2]);
       if(cut&&e[0]<0){fxPlasmaCone(o,bk,2.2*flk,0.3,[255,120,40],150,12);continue;}
-      fxPlasmaCone(o,bk,(e[0]?5.2:3.6)*flk,e[0]?0.42:0.30,[82,232,255],140,14);
-      fxPlasmaCone(o,bk,(e[0]?2.6:1.8)*flk,0.2,[225,255,255],190,12);
-      fxGlow(o[0],o[1],o[2],e[0]?1.1:0.8,[120,240,255],150,12);
+      fxPlasmaCone(o,bk,(e[0]?8.4:5.8)*flk,e[0]?0.55:0.38,[82,232,255],155,16);
+      fxPlasmaCone(o,bk,(e[0]?4.2:2.8)*flk,0.24,[225,255,255],210,14);
+      fxGlow(o[0],o[1],o[2],e[0]?1.6:1.15,[120,240,255],170,12);
     }
     const o=xformPt(plF,0,0.4,7.2);LT.push([o[0],o[1],o[2],2.2*flk,0.3,0.9,1]);
   }else{
@@ -18223,7 +18253,8 @@ function buildCineSpace(t){
   const dr=cineDreadAt(t),drF=shipFrameFromDir(dr.pos,dr.dir,0,1),dbk=[drF.R[2],drF.R[5],drF.R[8]];
   D.push({m:M('dread'),p:drF.p,R:drF.R,role:'dread'});
   for(const e of [[0,-1.5,6.2],[-17,-2.5,4.6],[17,-2.5,4.6]]){const o=xformPt(drF,e[0],e[1],98);
-    fxPlasmaCone(o,dbk,46,e[2]*0.8,[255,70,52],110,16);fxPlasmaCone(o,dbk,20,e[2]*0.4,[255,214,180],150,12);}
+    fxPlasmaCone(o,dbk,68,e[2]*0.95,[255,70,52],125,16);fxPlasmaCone(o,dbk,30,e[2]*0.48,[255,214,180],165,12);
+    fxGlow(o[0],o[1],o[2],e[2]*0.55,[255,120,80],90,12);}
 
   // the pursuers still flying
   const alive=[true,t<CT.K1,t<CT.K2];
@@ -18232,16 +18263,42 @@ function buildCineSpace(t){
     const fp=cineFedPosAt(i,t),sc=i===0?0.64:0.52,fF=shipFrameFromDir(fp.pos,fp.dir,fp.roll,sc),fb=[fF.R[2]/sc,fF.R[5]/sc,fF.R[8]/sc];
     D.push({m:M('fed'+i),p:fF.p,R:fF.R});
     const o=xformPt(fF,0,0,CINE.fedDesigns[i].len*0.33+1.3);
-    fxPlasmaCone(o,fb,6.2*(0.88+0.16*Math.sin(t*31+i)),0.64,[255,62,56],140,16);fxPlasmaCone(o,fb,3.0,0.28,[255,214,178],190,14);
-    fxGlow(o[0],o[1],o[2],1.2,[255,96,80],150,12);LT.push([o[0]+fb[0],o[1]+fb[1]+0.4,o[2]+fb[2],1.8,1,0.3,0.25]);
+    fxPlasmaCone(o,fb,9.4*(0.88+0.16*Math.sin(t*31+i)),0.78,[255,62,56],155,16);fxPlasmaCone(o,fb,4.4,0.34,[255,214,178],205,14);
+    fxGlow(o[0],o[1],o[2],1.7,[255,96,80],170,12);LT.push([o[0]+fb[0],o[1]+fb[1]+0.4,o[2]+fb[2],2.4,1,0.3,0.25]);
     if(i===0&&CINE.reentry>0.05&&t<CT.G2+1.2){const rk=CINE.reentry*0.6,n=xformPt(fF,0,0,-8);
       fxPlasmaCone(n,fb,15,4.0*rk,[255,92,22],Math.round(74*rk),18);}
   }
 
   // the debris belt (left behind once the dreadnought takes over the chase), and the two rocks that stray fire breaks apart
-  const cz=CINE.camPos[2],belt=t<CT.E;
-  if(belt)for(const r of CINE.rocks)if(Math.abs(r.p[2]-cz)<240)D.push({m:M('rock'+r.v),p:r.p,R:cineRot(r.ax[0],r.ax[1],r.ax[2],r.ph+r.spin*t,r.r)});
-  for(let i=0;belt&&i<CINE.shards.length;i++){
+  const cz=CINE.camPos[2],beltOn=t<CT.E;
+  if(beltOn)for(const r of CINE.rocks)if(Math.abs(r.p[2]-cz)<240)D.push({m:M('rock'+r.v),p:r.p,R:cineRot(r.ax[0],r.ax[1],r.ax[2],r.ph+r.spin*t,r.r)});
+  // Near-miss shear: sparks and a thin shock ring where UNS-07 rips past a rock
+  if(beltOn&&t>=CT.C1){
+    let nearN=0;
+    for(const r of CINE.rocks){
+      const dx=r.p[0]-P0[0],dy=r.p[1]-P0[1],dz=r.p[2]-P0[2],d=Math.hypot(dx,dy,dz);
+      const gap=d-r.r;
+      if(gap<6.2||gap>15||Math.abs(dz)>22)continue;
+      if(++nearN>5)break;
+      const k=1-(gap-6.2)/8.8,nx=dx/(d||1),ny=dy/(d||1),nz=dz/(d||1);
+      const hx=r.p[0]-nx*r.r*0.82,hy=r.p[1]-ny*r.r*0.82,hz=r.p[2]-nz*r.r*0.82;
+      fxGlow(hx,hy,hz,0.55+k*1.1,[255,196,110],Math.round(50+k*110),10);
+      fxGlow(hx,hy,hz,0.22+k*0.35,[230,246,255],Math.round(40+k*80),8);
+      for(let s=0;s<5;s++){
+        const lag=(t*34+s*1.37+r.ph)%7.5;
+        const sx=hx+Math.sin(t*19+s*2.1)*0.35,sy=hy+Math.cos(t*15+s)*0.28,sz=hz;
+        fxBeamRibbon([sx,sy,sz],[sx+nx*0.15,sy+0.05,sz+1.7+lag*0.15],0.05,0.012,s&1?[255,214,140]:[190,230,255],Math.round((150+k*80)*(1-lag/8)),0,t,2);
+      }
+      if(k>0.62){fxRing(hx,hy,hz,0.35+k*1.6,0.16,[150,220,255],Math.round(70+k*80));LT.push([hx,hy,hz,1.6*k,1,0.7,0.45]);}
+    }
+    // ion grit streaming back from the hull while it is in the field
+    for(let s=0;s<10;s++){
+      const lag=(t*40+s*1.9)%14,a=s*0.9+t*1.4,rad=0.8+(s%4)*0.45;
+      const s0=[P0[0]+Math.cos(a)*rad,P0[1]+Math.sin(a)*rad*0.6,P0[2]+2.2+lag];
+      fxBeamRibbon(s0,[s0[0]*0.2+P0[0]*0.8,s0[1],s0[2]+2.4],0.04,0.01,s&1?[120,210,255]:[255,186,90],Math.round(160*(1-lag/14)),0,t,2);
+    }
+  }
+  for(let i=0;beltOn&&i<CINE.shards.length;i++){
     const r=CINE.shards[i],q=t-r.ts;
     if(q<0){if(Math.abs(r.p[2]-cz)<240)D.push({m:M('rock'+r.v),p:r.p,R:cineRot(r.ax[0],r.ax[1],r.ax[2],r.ph+r.spin*t,r.r)});continue;}
     if(q>3.2)continue;
@@ -18496,8 +18553,20 @@ function stepIntroCutscene(dt){
     }else if(t<CT.C1){      // B: over the lead corvette's shoulder as it opens fire
       const u=(t-CT.B)/(CT.C1-CT.B),fd=cineFedPosAt(0,t).pos;
       CINE.camPos=add(fd,-6.5+u*3.2,4.2-u*0.8,11.5-u*1.8);CINE.camTarget=P0.slice();CINE.camRoll=0.09-u*0.06;CINE.fov=52;CINE.blur=0.22;
-    }else if(t<CT.C2){      // C1: close chase through the debris belt
-      CINE.camPos=add(P0,Math.sin(t*0.9)*2.4,2.6,10.5);CINE.camTarget=add(P0,0,0.2,-14);CINE.camRoll=Math.sin(pl.roll)*0.22;CINE.fov=62;CINE.blur=0.42;
+    }else if(t<CT.C3){      // C1: close chase through the debris belt
+      CINE.camPos=add(P0,Math.sin(t*1.15)*2.2,2.4,8.2);CINE.camTarget=add(P0,0,0.2,-16);CINE.camRoll=Math.sin(pl.roll)*0.24;CINE.fov=64;CINE.blur=0.48;
+    }else if(t<CT.C4){      // C3: low and wide through the asteroid canyon, rolling with the sine slalom
+      const u=(t-CT.C3)/(CT.C4-CT.C3);
+      CINE.camPos=add(P0,Math.sin(t*1.7)*2.8-0.6,-0.8+Math.sin(t*2.05)*0.7,7.4-u*1.6);
+      CINE.camTarget=add(P0,Math.sin(t*1.7)*1.4,0.35,-20);
+      CINE.camRoll=Math.sin(pl.roll)*0.38+Math.sin(t*1.25)*0.06;CINE.fov=70;CINE.blur=0.62;
+      CINE.shake=Math.max(CINE.shake,0.12+u*0.08);
+    }else if(t<CT.C2){      // C4: the gauntlet — camera swings flank to flank through the crossfire
+      const u=(t-CT.C4)/(CT.C2-CT.C4),side=Math.sin(u*Math.PI*2);
+      CINE.camPos=add(P0,side*14.5,3.2+Math.sin(u*Math.PI)*2.4,5.5-u*2);
+      CINE.camTarget=add(P0,-side*3.5,0.45,-14);
+      CINE.camRoll=side*0.14;CINE.fov=62;CINE.blur=0.46;
+      CINE.shake=Math.max(CINE.shake,0.16);
     }else if(t<CT.D){       // C2: off to the side of the rock so Razor Wing's impact and blast play in clear view
       const u=(t-CT.C2)/(CT.D-CT.C2),kr=CINE.killRock.p,rw=cineFedPosAt(1,Math.min(t,CT.K1)).pos;
       CINE.camPos=[kr[0]-19+u*2.5,kr[1]+6.2-u*1.2,kr[2]+11-u*5];CINE.camTarget=[kr[0]*0.45+rw[0]*0.55,kr[1]*0.45+rw[1]*0.55,kr[2]*0.45+rw[2]*0.55];CINE.camRoll=-0.05;CINE.fov=54;CINE.blur=0.2;
@@ -18565,6 +18634,9 @@ function updateCineHUD(t){
     let s;
     if(t<CT.B)s=`ORBITAL SECTOR 09 · ALT ${alt} KM · PURSUIT DETECTED`;
     else if(t<CT.C1)s=`WEAPONS LOCK ×3 · ALT ${alt} KM · HULL INTEGRITY ${hull}%`;
+    else if(t<CT.C3)s=`DEBRIS BELT · ALT ${alt} KM · PURSUERS 3`;
+    else if(t<CT.C4)s=`ASTEROID CANYON · EVASIVE · ALT ${alt} KM · PROXIMITY`;
+    else if(t<CT.C2)s=`DEBRIS CROSSFIRE · ALT ${alt} KM · PURSUERS 3`;
     else if(t<CT.D)s=`DEBRIS BELT · ALT ${alt} KM · PURSUERS ${t<CT.K1?3:2}`;
     else if(t<CT.E)s=`AFT EMITTER HOT · ALT ${alt} KM · PURSUERS ${t<CT.K2?2:1}`;
     else if(t<CT.F)s=`CAPITAL WEAPON LOCK · ALT ${alt} KM · HULL INTEGRITY ${hull}%`;
@@ -18578,9 +18650,12 @@ function updateCineHUD(t){
   const al=$('cineAlert');
   if(al){
     let a='',c='';
-    if(t>=CT.K1&&t<CT.K1+1.8){a='✖ FVI-21 RAZOR WING · LOST TO DEBRIS';c='on amber';}
+    if(t>=CT.C3+0.25&&t<CT.C4){a='⚠ PROXIMITY · ASTEROID CANYON';c='on amber';}
+    else if(t>=CT.C4&&t<CT.C2){a='⚠ CROSSFIRE · BOXED IN THE FIELD';c='on';}
+    else if(t>=CT.K1&&t<CT.K1+1.8){a='✖ FVI-21 RAZOR WING · LOST TO DEBRIS';c='on amber';}
     else if(t>=CT.K2&&t<CT.K2+1.9){a='✖ FVI-22 RED HALBERD · DESTROYED';c='on amber';}
-    else if(t>=CT.E+0.1&&t<CT.CUT){a='⚠ DREADNOUGHT MAIN BATTERY · CHARGING';c='on';}
+    else if(t>=CT.E+0.1&&t<CT.FIRE){a='⚠ DREADNOUGHT MAIN BATTERY · CHARGING';c='on';}
+    else if(t>=CT.FIRE&&t<CT.CUT){a='⚠ MAIN BATTERY · FIRING';c='on';}
     else if(t>=CT.CUT&&t<CT.F){a='⚠ HULL BREACH · PORT WING SHEARED';c='on';}
     else if(t>=CT.F+0.2&&t<CT.MHIT){a='⚠ MISSILE LOCK · SIX INBOUND';c='on';}
     else if(t>=CT.MHIT&&t<CT.G+0.6){a='⚠ ENGINE ROOM HIT · THRUST OFFLINE';c='on';}
