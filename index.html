@@ -4097,8 +4097,12 @@ vec4 atDetail(vec3 W,vec2 uv,vec3 cam,float k){vec4 d=texture(uAtN,uv);vec2 t=d.
 float nl=length(N0);if(nl<1e-12)return vec4(normalize(cam-W),d.a);N0/=nl;vec3 c1=cross(p2,N0),c2=cross(N0,p1),T=c1*u1.x+c2*u2.x,B=c1*u1.y+c2*u2.y;
 float im=inversesqrt(max(max(dot(T,T),dot(B,B)),1e-20));vec3 Nf=dot(N0,cam-W)<0.0?-N0:N0;return vec4(normalize((T*t.x+B*t.y)*im*k+Nf),d.a);}`;
 // movers brushing flora: uPush xyz/radius, uPushV xz velocity, vertical reach, strength. Tips bend (sw/q.y), bases stay put.
-const FOLIAPUSH=`uniform vec4 uPush[6];uniform vec4 uPushV[6];
+const FOLIAPUSH=`uniform vec4 uPush[6];uniform vec4 uPushV[6];uniform vec4 uGust;
 void floraPush(inout vec3 p,float bend){
+  if(uGust.z>0.015&&bend>0.02){
+    float wob=0.7+0.3*sin(uTime*(0.85+uGust.z*1.7)+p.x*0.16+p.z*0.12);
+    p.x+=uGust.x*uGust.z*bend*wob;p.z+=uGust.y*uGust.z*bend*wob;p.y-=uGust.z*bend*0.05;
+  }
   if(bend<0.012)return;
   for(int i=0;i<6;i++){
     float rad=uPush[i].w;if(rad<0.04)continue;
@@ -5194,7 +5198,15 @@ void main(){
   vec3 axR=uRight*cr+uUp*sr;
   vec3 axU=-uRight*sr+uUp*cr;
   float sx=aPos.w,sy=aPos.w;
-  vec3 wp=aPos.xyz+axR*(q.x*sx)+axU*(q.y*sy);
+  vec3 wp;
+  if(kind>3.5&&kind<4.5){
+    vec3 dir=spd>0.4?aVel.xyz/spd:vec3(0.0,-1.0,0.0);
+    vec3 side=cross(dir,uFwd);float sl=length(side);side=sl>1e-4?side/sl:uRight;
+    wp=aPos.xyz+side*(q.x*sx*0.32)+dir*(q.y*sx*11.0);
+  }else{
+    if(kind>5.5){sx*=1.85;sy*=0.62;}
+    wp=aPos.xyz+axR*(q.x*sx)+axU*(q.y*sy);
+  }
   vW=wp;vCol=aCol.rgb;vAlpha=aCol.a;vKind=kind;vAge=aMisc.x;vSeed=aMisc.y;vEmi=aMisc.w;vSpd=spd;
   gl_Position=uVP*vec4(wp,1.0);
 }`;
@@ -5211,6 +5223,32 @@ void main(){
   vec2 uv=vUV;
   float r=length(uv);
   float life=smoothstep(0.0,0.05,vAge)*(1.0-smoothstep(0.72,1.0,vAge));
+  if(vKind>5.5){
+    float leaf=1.0-smoothstep(0.42,0.96,abs(uv.x)*0.62+abs(uv.y));
+    float vein=1.0-smoothstep(0.0,0.16,abs(uv.x));
+    if(leaf<0.25)discard;
+    float alpha=leaf*vAlpha*0.92;
+    vec3 col=vCol*(0.72+0.45*vein);
+    o=vec4(fogApply(col,vW)*alpha,alpha);
+    return;
+  }
+  if(vKind>4.5){
+    if(r>0.82)discard;
+    float flake=smoothstep(0.82,0.15,r);
+    float arm=pow(abs(cos(atan(uv.y,uv.x)*3.0+vSeed)),18.0);
+    float alpha=clamp((flake*0.72+arm*0.35)*vAlpha,0.0,0.9);
+    if(alpha<0.03)discard;
+    o=vec4(fogApply(mix(vCol,vec3(1.0),0.35+arm*0.4),vW)*alpha,alpha);
+    return;
+  }
+  if(vKind>3.5){
+    if(abs(uv.x)>0.42||abs(uv.y)>0.96)discard;
+    float streak=1.0-smoothstep(0.15,0.95,abs(uv.y));
+    float alpha=streak*(1.0-smoothstep(0.05,0.42,abs(uv.x)))*vAlpha;
+    if(alpha<0.03)discard;
+    o=vec4(fogApply(vCol,vW)*alpha,alpha);
+    return;
+  }
   if(vKind>2.5){
     // Tiny round bubble speckle: hard disc, bright rim
     if(r>0.70)discard;
@@ -5333,7 +5371,7 @@ function makePartMesh(){
   for(let i=0;i<4;i++){gl.enableVertexAttribArray(i);gl.vertexAttribPointer(i,4,gl.FLOAT,false,64,i*16);gl.vertexAttribDivisor(i,1);}
   gl.bindVertexArray(null);return {vao,vbo,n:0};
 }
-const partMesh=makePartMesh(),sparkMesh=makePartMesh();
+const partMesh=makePartMesh(),sparkMesh=makePartMesh(),wxMesh=makePartMesh();
 function makeCharMesh(){const vao=gl.createVertexArray(),vbo=gl.createBuffer();gl.bindVertexArray(vao);gl.bindBuffer(gl.ARRAY_BUFFER,vbo);
 gl.enableVertexAttribArray(0);gl.vertexAttribPointer(0,3,gl.FLOAT,false,28,0);
 gl.enableVertexAttribArray(1);gl.vertexAttribPointer(1,4,gl.BYTE,true,28,12);
@@ -7650,6 +7688,129 @@ for(let i=footSplashes.length-1;i>=0;i--){
 }
 fsplMesh.n=fn;
 if(fn>0){gl.bindBuffer(gl.ARRAY_BUFFER,fsplMesh.vbo);gl.bufferData(gl.ARRAY_BUFFER,FSPL_BUF.subarray(0,fn*8),gl.DYNAMIC_DRAW);}
+stepWeatherFx(dt);
+}
+
+// ================= weather: rain, snow, wind =================
+const WX_N=360,WX_BUF=new Float32Array(WX_N*16),wxP=[],GUST=new Float32Array(4);
+for(let i=0;i<WX_N;i++)wxP.push({on:0,k:0,x:0,y:0,z:0,vx:0,vy:0,vz:0,ra:0,sp:0,s:0.08,r:255,g:255,b:255,a:0.8,gy:-1e9,gk:''});
+const WEATHER={kind:'breeze',wind:0,power:0.2,dx:1,dz:0,wet:0,snow:0,name:'Weak wind'};
+const wxGround=new Map();
+let rainSrc=null,rainGain=null,rainFilt=null,wxClock=0;
+function weatherTarget(){
+  const cell=240,cx=Math.floor((camPos[0]||0)/cell),cz=Math.floor((camPos[2]||0)/cell);
+  const slot=Math.floor((worldT||0)/52);
+  const h=hash3(cx*17+slot*3,slot*13+91,cz*19-slot);
+  const h2=hash3(cx+slot,4401,cz-slot*2);
+  const h3v=hash3(cx*5,slot+7,cz*9);
+  const th=P.ready?terrainAt(camPos[0],camPos[2]):SEA;
+  const bio=P.ready?biomeAt(camPos[0],camPos[2],th):BIO_PLAINS;
+  const cold=bio===BIO_SNOW||bio===BIO_ICESPIKES||bio===BIO_TAIGA||bio===BIO_FROZEN_OCEAN||(bio===BIO_PEAKS&&th>SEA+26);
+  const dry=bio===BIO_DESERT||bio===BIO_BADLANDS||bio===BIO_SAVANNA;
+  const wetB=bio===BIO_JUNGLE||bio===BIO_SWAMP||bio===BIO_OCEAN||bio===BIO_WARM_OCEAN||bio===BIO_LUKE_OCEAN||bio===BIO_COLD_OCEAN||bio===BIO_DEEP_OCEAN;
+  const wind=h<0.28?0:h<0.68?1:2;
+  let precip=0;
+  if(cold)precip=h2<0.72?1:0;
+  else if(dry)precip=h2<0.08?1:0;
+  else if(wetB)precip=h2<0.46?1:0;
+  else precip=h2<0.24?1:0;
+  const ang=h3v*6.283185;
+  const pow=wind===0?0.16+h*0.14:wind===1?0.42+h2*0.16:0.78+h*0.2;
+  const wn=wind===0?'Weak wind':wind===1?'Mild wind':'Strong wind';
+  let kind,name,wet=0,snow=0;
+  if(cold&&precip){
+    kind=pow>0.72?'blizzard':'snow';name=(kind==='blizzard'?'Blizzard':'Snow')+' · '+wn;snow=kind==='blizzard'?1:0.78;
+  }else if(precip){
+    kind=pow>0.68?'storm':'rain';name=(kind==='storm'?'Storm':'Rain')+' · '+wn;wet=kind==='storm'?1:0.74;
+  }else if(wind===2){kind='gale';name='Strong wind';}
+  else if(wind===1){kind='wind';name='Mild wind';}
+  else {kind='breeze';name='Weak wind';}
+  return {kind,wind,pow,dx:Math.cos(ang),dz:Math.sin(ang),wet,snow,name};
+}
+function stepWeather(simDt){
+  const nowMs=performance.now(),dt=Math.min(0.5,wxClock?Math.max(0,(nowMs-wxClock)/1000):simDt);wxClock=nowMs;
+  const t=weatherTarget(),k=1-Math.exp(-Math.max(0.001,dt)*0.9);
+  WEATHER.dx+=(t.dx-WEATHER.dx)*k;WEATHER.dz+=(t.dz-WEATHER.dz)*k;
+  const len=Math.hypot(WEATHER.dx,WEATHER.dz)||1;WEATHER.dx/=len;WEATHER.dz/=len;
+  WEATHER.power+=(t.pow-WEATHER.power)*k;
+  WEATHER.wet+=(t.wet-WEATHER.wet)*k;
+  WEATHER.snow+=(t.snow-WEATHER.snow)*k;
+  WEATHER.kind=t.kind;WEATHER.wind=t.wind;WEATHER.name=t.name;
+  GUST[0]=WEATHER.dx;GUST[1]=WEATHER.dz;GUST[2]=WEATHER.power*(0.14+WEATHER.power*1.05);GUST[3]=WEATHER.wet;
+  if(playing&&!CINE.active&&!(SCOUT_RIDE&&SCOUT_RIDE.ship)&&P.ground&&!P.fly&&WEATHER.power>0.72){
+    const shove=(WEATHER.power-0.62)*1.35*Math.min(0.05,simDt);P.vx+=WEATHER.dx*shove;P.vz+=WEATHER.dz*shove;
+  }
+  if(AC&&noiseBuf&&S.sound&&AC.state==='running'){try{
+    if(!rainGain){
+      rainSrc=AC.createBufferSource();rainSrc.buffer=noiseBuf;rainSrc.loop=true;
+      rainFilt=AC.createBiquadFilter();rainFilt.type='bandpass';rainFilt.frequency.value=900;rainFilt.Q.value=0.55;
+      rainGain=AC.createGain();rainGain.gain.value=0;
+      rainSrc.connect(rainFilt);rainFilt.connect(rainGain);rainGain.connect(AC.destination);rainSrc.start();
+    }
+    rainGain.gain.setTargetAtTime(Math.min(0.2,WEATHER.wet*0.15+WEATHER.snow*0.04),AC.currentTime,0.45);
+    rainFilt.frequency.setTargetAtTime(WEATHER.snow>0.4?380:1000+WEATHER.power*420,AC.currentTime,0.5);
+  }catch(e){}}
+}
+function wxGroundY(x,z){
+  const gx=Math.floor(x/8),gz=Math.floor(z/8),key=gx+','+gz;
+  let y=wxGround.get(key);
+  if(y==null){y=surfaceY(gx*8+4,gz*8+4);if(!(y>0))y=terrainAt(gx*8+4,gz*8+4);wxGround.set(key,y);}
+  return y;
+}
+function wxSpawn(p,kind){
+  const side=(Math.random()-0.5)*18,ang=Math.random()*6.2832,rad=3+Math.random()*20;
+  if(kind===6){
+    p.x=camPos[0]-WEATHER.dx*16+WEATHER.dz*side;p.z=camPos[2]-WEATHER.dz*16-WEATHER.dx*side;p.y=camPos[1]+(Math.random()-0.2)*8;
+    const sp=1.6+WEATHER.power*10;p.vx=WEATHER.dx*sp+(Math.random()-0.5)*1.6;p.vz=WEATHER.dz*sp+(Math.random()-0.5)*1.6;p.vy=-0.2-Math.random()*1.2;
+    p.s=0.13+Math.random()*0.11;
+    const pal=[[92,168,62],[186,168,48],[196,92,42],[78,132,48],[214,176,72],[140,92,48]];
+    const c=pal[(Math.random()*pal.length)|0];p.r=c[0];p.g=c[1];p.b=c[2];p.a=0.92;
+  }else{
+    p.x=camPos[0]+Math.cos(ang)*rad;p.z=camPos[2]+Math.sin(ang)*rad;p.y=camPos[1]+7+Math.random()*12;
+    if(kind===5){
+      const sp=0.3+WEATHER.power*2.1;p.vx=WEATHER.dx*sp+(Math.random()-0.5)*0.8;p.vz=WEATHER.dz*sp+(Math.random()-0.5)*0.8;p.vy=-(0.85+Math.random()*0.9);
+      p.s=0.09+Math.random()*0.07;p.r=236;p.g=244;p.b=255;p.a=0.94;
+    }else{
+      const sp=2.5+WEATHER.power*13;p.vx=WEATHER.dx*sp;p.vz=WEATHER.dz*sp;p.vy=-(13+WEATHER.wet*11);
+      p.s=0.055+Math.random()*0.02;p.r=186;p.g=214;p.b=236;p.a=0.62+WEATHER.wet*0.28;
+    }
+  }
+  p.k=kind;p.on=1;p.ra=Math.random()*6.28;p.sp=(Math.random()*2-1)*(kind===6?6+WEATHER.power*9:kind===5?1.1:0.15);
+  p.gk='';
+}
+function stepWeatherFx(dt){
+  stepWeather(dt);
+  if(CINE.active&&CINE.t<CT.W){wxMesh.n=0;return;}
+  if(wxGround.size>96)wxGround.clear();
+  let rainN=Math.round(WEATHER.wet*(WEATHER.power>0.68?240:160));
+  let snowN=Math.round(WEATHER.snow*(WEATHER.power>0.68?220:150));
+  let leafN=WEATHER.snow>0.35?0:Math.round((WEATHER.wind===0?22:WEATHER.wind===1?56:110)*(0.7+WEATHER.power*0.45));
+  if(rainN+snowN+leafN>WX_N)leafN=Math.max(0,WX_N-rainN-snowN);
+  let n=0;
+  for(let i=0;i<WX_N;i++){
+    const p=wxP[i];
+    const kind=i<rainN?4:i<rainN+snowN?5:i<rainN+snowN+leafN?6:0;
+    if(!kind){p.on=0;continue;}
+    if(!p.on||p.k!==kind)wxSpawn(p,kind);
+    if(kind===6){p.vx+=(WEATHER.dx*(2+WEATHER.power*7)-p.vx)*dt*0.85;p.vz+=(WEATHER.dz*(2+WEATHER.power*7)-p.vz)*dt*0.85;p.vy-=0.4*dt;}
+    if(kind===5){p.vx+=Math.sin(p.ra+p.y*0.4)*0.55*dt;p.vz+=Math.cos(p.ra*1.3+p.x*0.3)*0.55*dt;}
+    p.x+=p.vx*dt;p.y+=p.vy*dt;p.z+=p.vz*dt;p.ra+=p.sp*dt;
+    const gk=(Math.floor(p.x/8))+','+(Math.floor(p.z/8));
+    if(p.gk!==gk){p.gk=gk;p.gy=wxGroundY(p.x,p.z);}
+    const dx=p.x-camPos[0],dz=p.z-camPos[2],far=dx*dx+dz*dz>36*36,below=p.y<p.gy-0.15;
+    if(far||below||p.y<camPos[1]-18||p.y>camPos[1]+24){
+      if(kind===4&&below&&(i%7)===0)addSplashDrop(p.x,p.gy+0.04,p.z,(Math.random()-0.5)*1.1,1.2+Math.random()*1.4,(Math.random()-0.5)*1.1,0.26,0.04,0.42);
+      wxSpawn(p,kind);
+    }
+    const b=n*16;
+    WX_BUF[b]=p.x;WX_BUF[b+1]=p.y;WX_BUF[b+2]=p.z;WX_BUF[b+3]=p.s;
+    WX_BUF[b+4]=p.vx;WX_BUF[b+5]=p.vy;WX_BUF[b+6]=p.vz;WX_BUF[b+7]=kind;
+    WX_BUF[b+8]=p.r/255;WX_BUF[b+9]=p.g/255;WX_BUF[b+10]=p.b/255;WX_BUF[b+11]=p.a;
+    WX_BUF[b+12]=0.35;WX_BUF[b+13]=((i*17)%100)/100;WX_BUF[b+14]=p.ra;WX_BUF[b+15]=0;
+    n++;
+  }
+  wxMesh.n=n;
+  if(n){gl.bindBuffer(gl.ARRAY_BUFFER,wxMesh.vbo);gl.bufferData(gl.ARRAY_BUFFER,WX_BUF.subarray(0,n*16),gl.DYNAMIC_DRAW);}
 }
 
 // ================= sound =================
@@ -12309,7 +12470,8 @@ const LORE={
   terraformCount:0,
   unread:0,
   logFilter:'all',
-  lastCraftBanner:null
+  lastCraftBanner:null,
+  eggs:[]
 };
 const CRAFTS=[];
 const CRAFT_SECTORS=new Map();
@@ -13491,6 +13653,7 @@ function createRuinAt(x,z,seed,styleId,writingId,discovered=false,mentionedBy=nu
     monX:+x.toFixed(2),monY:+(y+0.28).toFixed(2),monZ:+z.toFixed(2),
     monument,writingId:wObj.id,
     discovered:!!discovered,scanned:false,pendant:!!discovered,
+    eggTaken:LORE.eggs.some(e=>(e.seed>>>0)===(seed>>>0)),
     mentionedBy:mentionedBy||null,
     plan,boxes:[],settled:sy0>0
   };
@@ -13663,6 +13826,107 @@ function emitRuinTower(F,st,cx,cz,Ht,half,boxes,sky){
   }
 }
 
+function eggHeld(r){if(!r)return false;const s=r.seed>>>0;return !!r.eggTaken||LORE.eggs.some(e=>(e.seed>>>0)===s);}
+function genArtifactEgg(seed){
+  const R=mulberry32((seed>>>0)||1);
+  const pals=[
+    [[255,206,112],[92,46,22],[255,112,48]],
+    [[176,220,255],[28,58,112],[255,248,230]],
+    [[214,112,255],[46,18,72],[255,214,120]],
+    [[112,214,156],[18,62,44],[236,255,214]],
+    [[255,92,84],[52,16,18],[255,206,160]],
+    [[206,198,188],[48,46,54],[112,196,255]],
+    [[255,168,64],[72,28,12],[255,236,160]],
+    [[160,140,255],[24,20,64],[255,180,220]],
+    [[232,214,168],[86,54,28],[120,196,168]],
+    [[255,236,210],[120,48,64],[255,140,96]]
+  ];
+  const pal=pals[(R()*pals.length)|0];
+  const patterns=['bands','spots','spiral','chevron','lattice','cracked'];
+  const gkinds=['ring','stud','fin','gem','collar','spine','cap','filigree'];
+  const greebles=[];
+  const nG=3+(R()*5|0);
+  for(let i=0;i<nG;i++)greebles.push({k:gkinds[(R()*gkinds.length)|0],a:R()*6.2832,t:0.12+R()*0.76,s:0.45+R()*0.75,c:(R()*3)|0});
+  const A=['Auri','Ves','Keth','Luma','Orri','Sera','Nim','Thal','Iri','Quor','Bry','Sol','Mae','Vey','Orr','Lior','Nai','Esh'];
+  const B=['vane','lith','spire','heart','shard','bloom','coil','nest','glass','seed','arc','dawn','mire','glyph','halo'];
+  return {seed:seed>>>0,name:A[(R()*A.length)|0]+B[(R()*B.length)|0]+' Egg',shell:pal[0],trim:pal[1],accent:pal[2],pattern:patterns[(R()*patterns.length)|0],bands:2+(R()*4|0),greebles,scale:0.30+R()*0.14,glow:R()<0.42};
+}
+function eggMarkSVG(egg){
+  const hex=c=>'#'+c.map(v=>('0'+(v|0).toString(16)).slice(-2)).join('');
+  const s=hex(egg.shell),t=hex(egg.trim),a=hex(egg.accent);
+  let marks='';
+  if(egg.pattern==='bands'||egg.pattern==='lattice'){
+    for(let i=0;i<egg.bands;i++){
+      const y=34+i*(62/Math.max(1,egg.bands));
+      marks+=`<ellipse cx="60" cy="${y.toFixed(0)}" rx="${(32-Math.abs(y-64)*0.18).toFixed(0)}" ry="4.5" fill="none" stroke="${i%2?a:t}" stroke-width="3"/>`;
+    }
+  }
+  if(egg.pattern==='spots'||egg.pattern==='cracked'){
+    for(let i=0;i<6;i++){
+      const g=egg.greebles[i%egg.greebles.length];
+      marks+=`<circle cx="${38+((g.a*17+i*11)|0)%44}" cy="${40+((g.t*48+i*7)|0)%52}" r="${3.5+(i%3)}" fill="${i%2?a:t}"/>`;
+    }
+  }
+  if(egg.pattern==='spiral'||egg.pattern==='chevron')marks+=`<path d="M42 96 C52 74 74 78 80 60 C88 40 68 30 54 40" fill="none" stroke="${a}" stroke-width="3.2"/>`;
+  if(egg.pattern==='cracked')marks+=`<path d="M48 40 L58 62 L50 78 L66 96" fill="none" stroke="${t}" stroke-width="2"/>`;
+  const dots=egg.greebles.slice(0,4).map((g,i)=>`<circle cx="${34+i*16}" cy="${28+((g.t*36)|0)}" r="3.4" fill="${g.c?a:t}"/>`).join('');
+  return `<svg viewBox="0 0 120 130" width="88" height="96" aria-hidden="true"><ellipse cx="60" cy="70" rx="34" ry="46" fill="${s}" stroke="${t}" stroke-width="3"/>${marks}${dots}<ellipse cx="48" cy="50" rx="10" ry="14" fill="#fff" opacity="0.16"/></svg>`;
+}
+function emitArtifactEgg(F,egg,x,y,z,sky){
+  const M=CMAT,s=egg.scale||0.36,shell=egg.shell,trim=egg.trim,acc=egg.accent,em=egg.glow?150:0,cy=y+s*1.15;
+  emitChamferBox(F,x,y+0.07,z,s*0.62,s*0.62,s*0.55,s*0.55,0.14,0.02,M.TRIM,trim,210,250,sky);
+  emitEllipsoid(F,x,cy,z,s*0.72,s*1.02,s*0.64,10,7,M.ARMOR,shell,205,255,sky,em);
+  const pat=egg.pattern;
+  if(pat==='bands'||pat==='lattice'){
+    for(let i=0;i<egg.bands;i++){
+      const t=(i+1)/(egg.bands+1),yy=y+s*0.28+t*s*1.7,k=Math.sin(t*Math.PI),col=i%2?acc:trim;
+      emitLathe(F,x,yy,z,[[0,s*0.70*k,s*0.62*k,220],[s*0.045,s*0.78*k,s*0.70*k,250],[s*0.08,s*0.70*k,s*0.62*k,220]],8,'y',M.TRIM,col,sky,em?80:0);
+      if(pat==='lattice'&&i%2===0)emitLathe(F,x,yy,z,[[0,s*0.18,s*0.74*k,230],[s*0.04,s*0.18,s*0.84*k,250],[s*0.08,s*0.18,s*0.74*k,230]],6,'y',M.TRIM,acc,sky);
+    }
+  }else if(pat==='spots'){
+    for(let i=0;i<6+egg.bands;i++){
+      const a=i*2.399,tt=0.18+(i%5)*0.15,yy=y+s*0.32+tt*s*1.5,rad=s*(0.62*Math.sin(tt*Math.PI)+0.04);
+      emitEllipsoid(F,x+Math.cos(a)*rad,yy,z+Math.sin(a)*rad,s*0.1,s*0.12,s*0.09,5,4,M.TRIM,i%2?acc:trim,230,255,sky,em?50:0);
+    }
+  }else if(pat==='spiral'){
+    for(let i=0;i<14;i++){
+      const tt=i/13,a=tt*8.2,yy=y+s*0.28+tt*s*1.65,rad=s*(0.55*Math.sin(tt*Math.PI)+0.04);
+      emitEllipsoid(F,x+Math.cos(a)*rad,yy,z+Math.sin(a)*rad,s*0.07,s*0.07,s*0.07,4,3,M.CORE,i%2?acc:trim,240,255,sky,em?90:30);
+    }
+  }else if(pat==='chevron'){
+    for(let i=0;i<egg.bands;i++){
+      const yy=y+s*0.45+i*s*0.32,cf=childFrame(F,x,yy,z,0.55,i*0.45,0);
+      emitChamferBox(cf,0,0,s*0.5,s*0.4,s*0.045,s*0.26,s*0.035,s*0.08,0.01,M.TRIM,i%2?acc:trim,220,250,sky);
+    }
+  }else{
+    for(let i=0;i<5;i++){
+      const a=i*1.25,yy=y+s*0.38+(i%3)*s*0.42,cf=childFrame(F,x+Math.cos(a)*s*0.38,yy,z+Math.sin(a)*s*0.34,0.25,a,0.7);
+      emitChamferBox(cf,0,0,0,s*0.035,s*0.48,s*0.028,s*0.4,s*0.07,0.008,M.CARBON,[32,24,28],180,240,sky);
+    }
+  }
+  for(const g of egg.greebles){
+    const yy=y+s*0.22+g.t*s*1.75,rad=s*(0.4+0.38*Math.sin(Math.max(0.08,g.t)*Math.PI));
+    const gx=x+Math.cos(g.a)*rad,gz=z+Math.sin(g.a)*rad,col=g.c===0?acc:g.c===1?trim:shell;
+    if(g.k==='ring')emitLathe(F,x,yy,z,[[0,s*0.86,s*0.76,230],[s*0.05,s*0.96,s*0.86,255],[s*0.09,s*0.86,s*0.76,230]],10,'y',M.TRIM,trim,sky,em?70:0);
+    else if(g.k==='collar'||g.k==='cap')emitEllipsoid(F,x,y+s*2.08,z,s*0.3,s*0.18,s*0.26,7,4,M.TRIM,g.k==='cap'?acc:trim,225,255,sky,em?100:0);
+    else if(g.k==='gem')emitEllipsoid(F,gx,yy,gz,s*0.09*g.s,s*0.14*g.s,s*0.09*g.s,5,4,M.CORE,acc,255,255,sky,210);
+    else if(g.k==='fin'||g.k==='spine'){const gf=childFrame(F,gx,yy,gz,0,g.a,0);emitChamferBox(gf,0,s*0.08,s*0.05,s*0.04,s*0.045,s*0.035,s*0.04,s*(g.k==='fin'?0.34:0.22)*g.s,0.012,M.TRIM,col,215,250,sky);}
+    else emitEllipsoid(F,gx,yy,gz,s*0.1*g.s,s*0.1*g.s,s*0.1*g.s,5,4,M.TRIM,col,225,255,sky,em?40:0);
+  }
+}
+function collectArtifactEgg(r){
+  if(!r||eggHeld(r))return false;
+  const egg=genArtifactEgg(r.seed);
+  egg.ruinId=r.id;egg.x=r.x;egg.z=r.z;
+  LORE.eggs.push(egg);
+  r.eggTaken=true;r.discovered=true;r.pendant=true;ruinDirty=true;saveDirty=true;
+  burst(r.monX,r.monY+0.9,r.monZ,egg.accent,16);
+  sfx('discover',0);
+  toast('Artifact egg · '+egg.name);
+  showLogCard('egg','ARTIFACT',egg.name,'Recovered from '+r.name,()=>{openLore('eggs');});
+  if(loreOpen)renderLore();
+  return true;
+}
 function emitRuinMonument(F,r,st,sky){
   const M=CMAT,stone=st.stone,base=st.base;
   const glyphCol=r.scanned?[146,188,255]:[255,216,108];
@@ -13807,6 +14071,7 @@ function buildRuinMesh(){
     }
     // Central Scannable Ancient Inscribed Pillar or Tomb in the Courtyard!
     emitRuinMonument(F,r,st,sky);
+    if(!eggHeld(r))emitArtifactEgg(F,r._egg||(r._egg=genArtifactEgg(r.seed)),1.42,0.30,0.18,sky);
     r.boxes.push({cx:0,cy:0.85,cz:0,hx:r.monument==='tomb'?0.98:0.52,hy:0.85,hz:r.monument==='tomb'?0.58:0.52});
   }
   CBORG[0]=CBORG[1]=CBORG[2]=0;
@@ -14039,8 +14304,9 @@ function exportLore(){
     })),
     ruins:RUINS.filter(r=>r.discovered||r.scanned||r.mentionedBy).slice(0,40).map(r=>({
       id:r.id,seed:r.seed,styleId:r.styleId,x:r.x,y:r.y,z:r.z,yaw:r.yaw,
-      writingId:r.writingId,discovered:r.discovered,scanned:r.scanned,pendant:r.pendant,mentionedBy:r.mentionedBy
+      writingId:r.writingId,discovered:r.discovered,scanned:r.scanned,pendant:r.pendant,mentionedBy:r.mentionedBy,eggTaken:!!r.eggTaken
     })),
+    eggs:LORE.eggs.slice(0,48).map(e=>({seed:e.seed>>>0,ruinId:e.ruinId||'',name:e.name,x:+(+e.x||0).toFixed(1),z:+(+e.z||0).toFixed(1)})),
     corpses:ENEMIES.filter(e=>e.dead).slice(0,40).map(e=>({
       id:e.id,kind:e.kind,gender:e.gender||'male',gear:e.gear||null,x:+e.x.toFixed(2),y:+e.y.toFixed(2),z:+e.z.toFixed(2),yaw:+e.yaw.toFixed(3),
       searched:!!e.searched,scanned:!!e.scanned,fallRoll:+(e.fallRoll||0.3).toFixed(3)
@@ -14048,11 +14314,21 @@ function exportLore(){
   };
 }
 function importLore(o){
-  LORE.logs.length=0;LORE.bps.length=0;LORE.writings.length=0;LORE.ruinLinks={};LORE.customProcLogs.length=0;LORE.elem=defaultElem();
+  LORE.logs.length=0;LORE.bps.length=0;LORE.writings.length=0;LORE.ruinLinks={};LORE.customProcLogs.length=0;LORE.elem=defaultElem();LORE.eggs.length=0;
   LORE.upgrades={hpLv:0,enLv:0,laserLv:0,scanLv:0};LORE.terraformCount=0;LORE.unread=0;LORE.lastCraftBanner=null;LORE.logFilter='all';
   CRAFTS.length=0;CRAFT_SECTORS.clear();wreckDirty=true;
   RUINS.length=0;RUIN_SECTORS.clear();ruinDirty=true;
   if(o&&typeof o==='object'){
+    if(Array.isArray(o.eggs)){
+      for(const e of o.eggs){
+        if(!e||!isFinite(+e.seed))continue;
+        const g=genArtifactEgg(e.seed>>>0);
+        if(typeof e.name==='string'&&e.name)g.name=e.name;
+        g.ruinId=typeof e.ruinId==='string'?e.ruinId:'';
+        g.x=isFinite(+e.x)?+e.x:0;g.z=isFinite(+e.z)?+e.z:0;
+        if(!LORE.eggs.some(x=>x.seed===g.seed))LORE.eggs.push(g);
+      }
+    }
     if(Array.isArray(o.customProcLogs)){
       for(const pl of o.customProcLogs){
         if(pl&&pl.id&&pl.title&&Array.isArray(pl.body)){
@@ -14091,7 +14367,7 @@ function importLore(o){
         if(sr.id)r.id=sr.id;
         if(isFinite(+sr.y)){r.y=+sr.y;r.monY=+(r.y+0.28).toFixed(2);}
         if(isFinite(+sr.yaw))r.yaw=+sr.yaw;
-        r.scanned=!!sr.scanned;r.pendant=!!sr.pendant;
+        r.scanned=!!sr.scanned;r.pendant=!!sr.pendant;r.eggTaken=!!sr.eggTaken||eggHeld(r);
       }
     }
     if(Array.isArray(o.corpses)){
@@ -14514,6 +14790,14 @@ function findNearbyInteractable(){
       const hd=Math.hypot(dx,dz);
       if(hd>4.8||Math.abs(dy)>3.4)continue;
       const dot=hd>0.1?(dx*fx+dz*fz)/hd:1;
+      if(!eggHeld(r)&&hd<3.35){
+        const es=hd-dot*0.75-1.45;
+        if(es<bestScore){
+          bestScore=es;
+          const egg=r._egg||(r._egg=genArtifactEgg(r.seed));
+          best={kind:'egg',ruin:r,struct:null,verb:'Collect',noun:'EGG',name:egg.name,accent:'#ffd27a',dist:+hd.toFixed(2)};
+        }
+      }
       const score=hd-dot*0.75-0.35;
       if(score<bestScore){
         bestScore=score;
@@ -14560,6 +14844,7 @@ function interactNearby(explicitTarget){
   if(tgt){
     if(tgt.kind==='corpse'&&tgt.enemy)return searchDeadEnemy(tgt.enemy);
     if(tgt.kind==='craft'&&tgt.craft)return searchCrashedCraft(tgt.craft);
+    if(tgt.kind==='egg'&&tgt.ruin)return collectArtifactEgg(tgt.ruin);
     if(tgt.kind==='ruin'&&tgt.ruin)return scanRuinMonument(tgt.ruin);
     if(tgt.kind==='struct'&&tgt.struct)return interactStructure(tgt.struct);
   }
@@ -15435,7 +15720,7 @@ function spawnScoutShip(ax,az,seed=null,groupId='g_scout'){
     dir,roll:0,yaw:Math.atan2(-dir[0],-dir[2]),
     R:shipFrameFromDir([ax,gh+16,az],dir,0,1).R,
     ax,az,patrolAng:ang,hoverH:16,
-    hp:220,maxHp:220,aggro:false,
+    hp:660,maxHp:660,aggro:false,
     aiState:'patrol',stateT:0,evadeAng:ang,evadeDur:3.0,evadeAlt:15,
     fireCd:0.35,burstLeft:0,burstCd:0,missileCd:0.6,missileSide:1,nextHoming:false,
     hitT:0,smokeT:0,strafeDir:1,strafeT:2
@@ -17537,7 +17822,7 @@ function setImpU(vp,F,fogNear,fogFar,Lv=0){const u=PI.u;gl.useProgram(PI.p);gl.u
 gl.uniform3fv(u.uSunDir,L.light);gl.uniform3fv(u.uSunCol,L.sunCol);gl.uniform3fv(u.uSkyCol,L.sky);gl.uniform3fv(u.uGndCol,L.gnd);gl.uniform3fv(u.uFogCol,L.fog);gl.uniform2f(u.uFog,fogNear,fogFar);gl.uniform1f(u.uFogK,fogKv);gl.uniform3fv(u.uFogG,fogG);gl.uniform3fv(u.uFogS,L.sun);gl.uniform4fv(u.uFogP,fogP);gl.uniform1f(u.uUnder,headWater?1:0);}
 const FLORA_N=6,floraP=new Float32Array(FLORA_N*4),floraV=new Float32Array(FLORA_N*4),floraFade=[];
 let floraTime=0,floraClock=-1;
-function setFloraU(u){if(u&&u.uPush){gl.uniform4fv(u.uPush,floraP);gl.uniform4fv(u.uPushV,floraV);}}
+function setFloraU(u){if(u&&u.uPush){gl.uniform4fv(u.uPush,floraP);gl.uniform4fv(u.uPushV,floraV);}if(u&&u.uGust)gl.uniform4fv(u.uGust,GUST);}
 // Up to six movers part grass, plants, leaves and vines. A short fade keeps the wake springing after they pass.
 function gatherFloraPush(time){
   const dt=floraClock<0?0.016:Math.min(0.05,Math.max(0,time-floraClock));
@@ -18921,7 +19206,7 @@ const rl=Math.hypot(f[0],f[2])||1,right=[-f[2]/rl,0,f[0]/rl],up=[right[1]*f[2]-r
 const cRl=Math.hypot(f[2],f[0])||1,cR=[-f[2]/cRl,0,f[0]/cRl],cU=[cR[1]*f[2]-cR[2]*f[1],cR[2]*f[0]-cR[0]*f[2],cR[0]*f[1]-cR[1]*f[0]];
 const asp=W/H,fov=cineWorld?cineFov(CINE.fov*Math.PI/180,asp):(S.fov+CAM3.fovAdd)*Math.PI/180,nearFar=Math.max(cineWorld?380:0,Math.hypot((S.rd+1.5)*16*1.45,Math.max(0,camPos[1]))+16);
 M4.persp(PM,fov,asp,0.05,nearFar);M4.look(VM,camPos[0],camPos[1],camPos[2],camPos[0]+f[0],camPos[1]+f[1],camPos[2]+f[2],0,1,0);M4.mul(VP,PM,VM);M4.inv(IVP,VP);
-const lodOn=S.lod>0,fogFar=lodOn?S.lod*0.98:S.rd*16*0.98,fogM=FOGM[S.fogI],fogNear=fogM?fogFar*0.42:(lodOn?Math.max(S.rd*16*0.9,fogFar*0.22):fogFar*0.56);fogKv=fogM*(0.0007+2.2/fogFar);updateHaze(fogM,fogFar);
+const lodOn=S.lod>0,fogFar=lodOn?S.lod*0.98:S.rd*16*0.98,fogM=FOGM[S.fogI],fogNear=fogM?fogFar*0.42:(lodOn?Math.max(S.rd*16*0.9,fogFar*0.22):fogFar*0.56);fogKv=fogM*(0.0007+2.2/fogFar);if(WEATHER.wet>0.12||WEATHER.snow>0.12)fogKv*=1+WEATHER.wet*0.75+WEATHER.snow*0.5;updateHaze(fogM,fogFar);
 // haze thickens from close by (a fixed density per metre) as well as with the view distance, and distant land softens
 blurNF[1]=nearFar;blurD[0]=Math.max(24,S.rd*16*0.4);blurD[1]=S.rd*16*0.95;blurK=[0,0.6,1,1.35][S.fogI]*(S.post?1:0);
 const maxD2=((S.rd+0.8)*16)**2;updateMask(maxD2);
@@ -19123,8 +19408,8 @@ if(splMesh.n){
   gl.uniform1f(u.uUnder,headWater?1:0);gl.uniform1f(u.uNight,L.night);
   gl.bindVertexArray(splMesh.vao);gl.drawArrays(gl.POINTS,0,splMesh.n);
 }
-// ---- tiny round speckles and square pixels (dust, smoke, bubbles)
-if(partMesh.n){
+// ---- tiny round speckles and square pixels (dust, smoke, bubbles), plus rain, snow and wind-blown leaves
+if(partMesh.n||wxMesh.n){
   gl.enable(gl.DEPTH_TEST);gl.depthMask(false);gl.disable(gl.CULL_FACE);gl.enable(gl.BLEND);gl.blendFunc(gl.ONE,gl.ONE_MINUS_SRC_ALPHA);
   const u=PPART.u;gl.useProgram(PPART.p);
   gl.uniformMatrix4fv(u.uVP,false,VP);gl.uniform3fv(u.uCam,camPos);
@@ -19133,7 +19418,8 @@ if(partMesh.n){
   gl.uniform3fv(u.uFogCol,L.fog);gl.uniform2f(u.uFog,fogNear,fogFar);gl.uniform1f(u.uFogK,fogKv);gl.uniform3fv(u.uFogG,fogG);gl.uniform3fv(u.uFogS,L.sun);gl.uniform4fv(u.uFogP,fogP);
   gl.uniform1f(u.uUnder,headWater?1:0);gl.uniform1f(u.uNight,L.night);gl.uniform1f(u.uTime,time);
   gl.uniform4fv(u.uLights,LU);gl.uniform3fv(u.uLCol,LCu);gl.uniform1i(u.uNL,nLights);
-  gl.bindVertexArray(partMesh.vao);gl.drawArraysInstanced(gl.TRIANGLE_STRIP,0,4,partMesh.n);
+  if(partMesh.n){gl.bindVertexArray(partMesh.vao);gl.drawArraysInstanced(gl.TRIANGLE_STRIP,0,4,partMesh.n);}
+  if(wxMesh.n){gl.bindVertexArray(wxMesh.vao);gl.drawArraysInstanced(gl.TRIANGLE_STRIP,0,4,wxMesh.n);}
 }
 // ---- sparks: additive speckles, or tiny starbursts for the jetpack and the gun
 if(sparkMesh.n){
@@ -19641,11 +19927,12 @@ function renderLore(){
   const discCrafts=CRAFTS.filter(c=>c.discovered);
   const lootedCrafts=CRAFTS.filter(c=>c.looted);
   const discRuins=RUINS.filter(r=>r.discovered||r.scanned);
-  $('loreSub').textContent=`Logs ${foundLogs}/${totLogs} · Ancient Writings ${foundWrit}/${totWrit} · Blueprints ${foundBps}/${totBps} · Crafts ${lootedCrafts.length}/${discCrafts.length} · Terraforming ${LORE.terraformCount}`;
+  $('loreSub').textContent=`Logs ${foundLogs}/${totLogs} · Ancient Writings ${foundWrit}/${totWrit} · Eggs ${LORE.eggs.length} · Blueprints ${foundBps}/${totBps} · Crafts ${lootedCrafts.length}/${discCrafts.length} · Terraforming ${LORE.terraformCount}`;
   $('loreTabs').innerHTML=[
     ['core','Identity Core',''],
     ['logs','Log Books',`${foundLogs}/${totLogs}`],
     ['ruins','Ancient Ruins & Writings',`${foundWrit}/${totWrit}`],
+    ['eggs','Artifact Eggs',`${LORE.eggs.length}`],
     ['bps','Blueprints & Crafts',`${foundBps}/${totBps}`],
     ['elem','Element Pouch',`${LORE.elem.reduce((a,b)=>a+b,0)}`]
   ].map(([id,lbl,cnt])=>`<button type="button" class="tab${loreTab===id?' on':''}" data-lt="${id}">${lbl}${cnt?`<span>${cnt}</span>`:''}</button>`).join('');
@@ -19780,6 +20067,18 @@ function renderLore(){
     body.innerHTML=banner+`<h3 style="margin:2px 0 8px;font-size:15px">Located Crashed Spacecrafts</h3>`+craftHTML+`<h3 style="margin:16px 0 8px;font-size:15px">Spacecraft Blueprints</h3>`+bpHTML;
     return;
   }
+  if(loreTab==='eggs'){
+    const patName={bands:'Banded',spots:'Spotted',spiral:'Spiral',chevron:'Chevron',lattice:'Lattice',cracked:'Cracked'};
+    const eggHTML=LORE.eggs.length
+      ?`<div class="craftGrid">${LORE.eggs.map(e=>{
+          const d=Math.round(Math.hypot((e.x||0)-P.x,(e.z||0)-P.z)),dir=dirWord((e.x||0)-P.x,(e.z||0)-P.z);
+          const bits=e.greebles.map(g=>g.k).filter((k,i,a)=>a.indexOf(k)===i).slice(0,4).join(', ');
+          return `<div class="craftCard looted"><div style="display:flex;gap:12px;align-items:center">${eggMarkSVG(e)}<div><h4><span>${escHTML(e.name)}</span><small style="color:#ffd27a">${patName[e.pattern]||'Patterned'}${e.glow?' · Luminous':''}</small></h4><p>${bits} · X ${Math.round(e.x||0)}, Z ${Math.round(e.z||0)} · ${fmtDist(d)} ${dir}</p><div class="row" style="gap:8px;margin-top:4px"><button type="button" class="alchBtn" data-egg-wp="${e.seed}">Set Waypoint</button></div></div></div></div>`;
+        }).join('')}</div>`
+      :`<div class="bkEmpty" style="padding:18px"><b>No artifact eggs collected</b>Ancient ruins keep a patterned egg on the dais. Walk up to it and Collect it. Each ruin grows a different shell, palette, and set of greebles.</div>`;
+    body.innerHTML=banner+`<h3 style="margin:2px 0 8px;font-size:15px">Collected Artifact Eggs (${LORE.eggs.length})</h3>`+eggHTML;
+    return;
+  }
   // Element Pouch overview tab
   const hasAlchPlaced=STRUCTS.some(s=>s.type==='alchemizer');
   body.innerHTML=banner+elemPouchHTML()
@@ -19842,6 +20141,12 @@ $('loreBody').addEventListener('click',e=>{
   if(act){
     if(act.dataset.loreAct==='backLogs'){loreSel=null;renderLore();}
     else if(act.dataset.loreAct==='goBps'){loreTab='bps';loreSel=null;renderLore();}
+    return;
+  }
+  const eggB=e.target.closest('[data-egg-wp]');
+  if(eggB){
+    const egg=LORE.eggs.find(x=>String(x.seed)===eggB.dataset.eggWp);
+    if(egg){setWaypoint(egg.x,egg.z);toast(`Waypoint set to ${egg.name}`);closeLore(true);}
     return;
   }
   const rwpB=e.target.closest('[data-ruin-wp]');
@@ -21207,7 +21512,7 @@ function createRadialButton(cfg){
     const inter=(cfg.allowInteract&&NEAR_INTERACT&&!open)?NEAR_INTERACT:null;
     const it=items[index];
     const acc=inter?(inter.accent||'#52f5aa'):it.color;
-    const ico=inter?(inter.kind==='ruin'?INTERACT_ICO_SCAN:(inter.kind==='corpse'||inter.kind==='craft')?INTERACT_ICO_SEARCH:(inter.struct&&inter.struct.type==='doorway'?INTERACT_ICO_DOOR:INTERACT_ICO_USE)):it.icon;
+    const ico=inter?(inter.kind==='ruin'?INTERACT_ICO_SCAN:(inter.kind==='corpse'||inter.kind==='craft'||inter.kind==='egg')?INTERACT_ICO_SEARCH:(inter.struct&&inter.struct.type==='doorway'?INTERACT_ICO_DOOR:INTERACT_ICO_USE)):it.icon;
     const lbl=inter?inter.verb:(it.getLabel?it.getLabel():it.label);
     const sub=inter?inter.noun:cfg.roleSub;
     if(!open&&lastAcc!==acc){lastAcc=acc;cfg.wrapEl.style.setProperty('--rad-acc',acc);}
@@ -21516,11 +21821,11 @@ fallenStep(dt);rockGravityStep(dt);if(playing){deepWork();creekSplash(dt);}stepW
 render((now-time0)/1000);drsTick(rdt,performance.now()-t0);
 if(playing)updateMinimap(isTouch?1.5:2.5);else if(P.ready)warmMinimap(5);
 hudT+=dt;if(hudT>0.25){hudT=0;updateSoil();
-$('info').textContent=`X ${P.x.toFixed(1)}  Y ${(P.y-YOFF).toFixed(1)}  Z ${P.z.toFixed(1)}`;
+$('info').textContent=`X ${P.x.toFixed(1)}  Y ${(P.y-YOFF).toFixed(1)}  Z ${P.z.toFixed(1)}  ${WEATHER.name}`;
 if(!playing){const pct=Math.round(stats.meshedIn/Math.max(1,stats.totalIn)*100);$('progbar').style.width=pct+'%';const stTxt=pct<100?`Shaping terrain · ${pct}%`:'World ready';$('status').textContent=stTxt;if($('startProgBar'))$('startProgBar').style.width=pct+'%';if($('startStatus'))$('startStatus').textContent=stTxt;}}
 saveT+=dt;if(saveT>5&&playing&&saveDirty){saveT=0;saveWorld();}else if(saveT>15&&playing){saveT=0;saveWorld();}}
 requestAnimationFrame(frame);
-window.TETRA={coralsIn,buildWater,creekCols,creekRocks,creekAt,CKI,creekPrep,CREEKC,creekWAt,deepGen,YOFF,applyBrush,rockGravityStep,DRS,drsTick,RDROP,RFALL,RSET,RCHK,rockSupported,rocksAround,trueDen,groundBelow,rockShape,get chunks(){return chunks;},climAt,wlAt,ghAt,surfAt,W_ACT,runWaterAt,wStep,newWorld,findSpawn,unstick,giantsIn,rocksIn,ROCKCUT,rockSolid,getChunk,rockF,rockColInfo,rockColF,rockCage,get Lt(){return L;},get atlas(){return atlasCanvas;},starDump(){if(!STB)return null;const f=new Float32Array(STN*28);gl.bindBuffer(gl.ARRAY_BUFFER,STB.b[stFlip]);gl.getBufferSubData(gl.ARRAY_BUFFER,0,f);gl.bindBuffer(gl.ARRAY_BUFFER,null);return Array.from(f);},treesIn,treeTier,wlAt,flowAt,get fallL(){return fallL;},DT,get SPECIES(){return SPECIES;},climAt,get BIO_NAMES(){return BIO_NAMES;},biomeAtXZ:(x,z)=>BIO_NAMES[biomeAt(x,z,terrainAt(x,z))],get parts(){return parts;},get sparkList(){return sparkList;},get sparkN(){return sparkMesh.n;},smoke,sparks,burst,get splashParts(){return splashParts;},get splN(){return splMesh.n;},get footSplashes(){return footSplashes;},get fsplN(){return fsplMesh.n;},addFootSplash,splash,get fqN(){return fqN;},floodStep,floodLevel,waterAt,waterTop,currentAt,maskPick,get MASKV(){return MASKV;},DBG,set impForce(v){impForce=v;},set tlodForce(v){tlodForce=v;},TLOD0,TLOD1,TIMP0,TIMP1,get impMs(){return impMs;},get IMPU(){return IMPU;},bakeImpostors,updateTarget,surfaceY,saveWorld,get TREESP(){return TREESP;},get GUILDS(){return GUILDS;},doSurvey,toggleSurvey,get surveyMode(){return surveyMode;},nodesNear,soilAt,habAt,balanceOf,canRegrow,LEDGER,FELLED,MARKS,get worldT(){return worldT;},set worldT(v){worldT=v;},regrowTick,harvestLeaf,harvestPlant,harvestRadius,scanFloraRadius,WATER_FX,WAKE_BUF,stampWaterWake,stepWaterFx,get joyLocked(){return joyLocked;},unlockJoy,treeAt,plantAt,waterPlantAt,guildAt,patchOf,rebuildFlora,get SPECIES(){return SPECIES;},get botany(){return botany;},harvested,toggleHarvest,openBook,closeBook,get harvestMode(){return harvestMode;},speciesPic,fallen,flying,removedLeaves,treeLeafList,fellTree,snapPiece,propsNear,lodFlush:()=>{lodPlan(true);lodWork(performance.now(),1e9);},get want(){return want;},lodLevels,get lodMs(){return lodMs;},get lodTiles(){return lodTiles;},buildMC,readHDR:(x,y,w,h)=>{gl.bindFramebuffer(gl.FRAMEBUFFER,RT.cFB);const b=new Float32Array(w*h*4);gl.readPixels(x,y,w,h,gl.RGBA,gl.FLOAT,b);gl.bindFramebuffer(gl.FRAMEBUFFER,null);return Array.from(b);},HDR,tilePaintMs,step:stepPlayer,P,S,chunks,tiles,densAt,raycast,applyBrush,useTool,teleportAim,get warpHold(){return warpHold;},terrainAt,biomeAt,genChunk,meshChunk,buildFoliage,buildTreeLOD,treesIn,stats,play,pause,get target(){return target;},get dayT(){return dayT;},setDay:v=>{dayT=v;},get camY(){return camY;},updateCamera,grappleCast,keys,toggleFly,mods,removed,placed,atlasCanvas,lodPlan,setDbg:v=>setDbg(v),get soil(){return soil;},MC_TRI,refreshFlora,applyTexRes,openMap,closeMap,setWaypoint,clearWaypoint,teleportToWaypoint,teleportToXZ,get waypoint(){return waypoint;},get mapOpen(){return mapOpen;},get mapScale(){return mapScale;},set mapScale(v){mapScale=clamp(+v||4,0.5,64);},get mapCX(){return mapCX;},set mapCX(v){mapCX=+v||0;},get mapCZ(){return mapCZ;},set mapCZ(v){mapCZ=+v||0;},mapStats:()=>({tiles:mapTiles.size,gen:mapCacheGen,bpp:mapPickBpp(mapScale),mmPending,mapPending}),gfx(){let leaf=0,card=0,vine=0,tr=0,tl=0,tb=0;for(const c of chunks.values()){if(c.gF)leaf+=c.gF.n;if(c.gPS)card+=c.gPS.n;if(c.gPC)card+=c.gPC.n;if(c.gV)vine+=c.gV.n;if(c.gTr)tr+=c.gTr.n;if(c.gTL)tl+=c.gTL.n;if(c.gTB)tb+=c.gTB.n;}return {leaf,card,vine,tr,tl,tb,tilePx,atlasPx,floraI:S.floraI|0,texI:S.texI|0};},get cam3p(){return S.cam3p;},toggleCamera,camPos,CAM3,CHAR,GUN,GUN_MODES,get gunMode(){return GUN_MODES[GUN.mode];},setGunMode,cycleGunMode,JET,CROUCH,DASH,GRAPPLE,CLIMB,FALL,RAGDOLL,startRagdoll,startBlastRagdoll,stopRagdoll,WALK_NY,probeCliffSurface,findMantleSpot,tryStartClimb,stopClimb,evalGaitLeg,SCAN,PROG,odLevel,addXP,fireGrapple,releaseGrapple,triggerScan,triggerDash,startSlide,exportProg,importProg,toolReach,jetMax,grappleRange,scanRadius,charTex,buildCharTextures,renderCharMapsPreview,CMAT,CMAT_NAMES,priWheel,secWheel,syncTouchWheels,get touchMode(){return touchMode;},set touchMode(v){touchMode=!!v;document.body.classList.toggle('touch-ui',touchMode);if(playing)$('touch').hidden=!touchMode;syncMobileLandscapeFS(false);},MOBILE_FS,isMobileLandscape,enterMobileLandscapeFS,exitMobileLandscapeFS,syncMobileLandscapeFS,get joy(){return {x:joyX,y:joyY};},setJoy(x,y){joyX=x;joyY=y;},setTouchInputs(o){if(!o)return;if('jump' in o)touchJump=!!o.jump;if('down' in o)touchDown=!!o.down;if('crouch' in o)touchCrouch=!!o.crouch;if('jumpQ' in o)jumpQ=!!o.jumpQ;},VITAL,DEATH,triggerPlayerDeath,retryAfterDeath,deathToTitle,openStartScreen,closeStartScreen,startNewGame,continueGame,updateStartScreenUI,get startOpen(){return startOpen;},get hasSavedGame(){return hasSavedGame;},openLoreNav,closeLoreNav,get loreNavOpen(){return loreNavOpen;},spendEnergy,damagePlayer,healPlayer,updateVitalsUI,BUILD,BUILD_TYPES,STRUCTS,setBuildPiece,rotateBuildPiece,toggleBuildDemolish,stepBuildCarousel,computeBuildSnap,placeStructureAtPreview,demolishStructureAtAim,interactStructure,collideStructures,structSolidAt,raycastStructures,get NEAR_INTERACT(){return NEAR_INTERACT;},findNearbyInteractable,updateNearInteract,AUTO_TARGET,AUTO_LASER_RANGE,updateAutoTarget,LASERS,fireLaser,ENEMIES,ENEMY_PARTS,genEnemyGear,biomeGroupCountAt,spawnEnemyGroup,ensureEnemySectors,stepCombat,MISSILES,EXPLOSIONS,SCOUT_RIDE,genScoutDesign,spawnScoutShip,bakeScoutMesh,scoutWeakpointLocal,scoutWeakpointWorld,isPlayerOnScout,raycastScout,raycastScoutWeakpoint,raycastScoutGrapple,raycastEnemyGrapple,mountScoutFromGrapple,dismountScout,spawnMissile,carveMissileCrater,destroyScoutShip,get structMeshN(){return structMesh.n;},get enemyMeshN(){return enemyMesh.n;},get wreckMeshN(){return wreckMesh.n;},get ruinMeshN(){return ruinMesh.n;},LORE,LOG_ENTRIES,PROC_LOG,ANCIENT_WRITINGS,BLUEPRINTS,ALCH_RECIPES,UPGRADE_RECIPES,CRAFTS,CRAFT_PART_COUNTS,genCraftDesign,createCraftAt,RUINS,RUIN_STYLES,RUIN_RARITY,ALL_EL,TERRA_WAVE,openLore,closeLore,openAlch,closeAlch,openProcLog,closeProcLog,wipeAll,getStorageStats,updateStorageStat,runAlchRecipe,runUpgradeRecipe,searchDeadEnemy,searchCrashedCraft,revealNextSpacecraft,ensureCraftSectors,ensureRuinSectors,revealDistantRuinForLog,createRuinAt,scanRuinMonument,activateSpawningPool,interactNearby,unlockBlueprint,unlockLog,exportLore,importLore,unlockedBuildTypes,closeTopPopup,openPicker,closePicker,CINE,CT,CINE_LINES,CINE_MESH,cineAsteroidClearance,shipTex,SMAT,SMAT_NAMES,buildShipTextures,startIntroCutscene,skipIntroCutscene,seekIntroCutscene,get introSeen(){return introSeen;},set introSeen(v){introSeen=!!v;}};
+window.TETRA={coralsIn,buildWater,creekCols,creekRocks,creekAt,CKI,creekPrep,CREEKC,creekWAt,deepGen,YOFF,applyBrush,rockGravityStep,DRS,drsTick,RDROP,RFALL,RSET,RCHK,rockSupported,rocksAround,trueDen,groundBelow,rockShape,get chunks(){return chunks;},climAt,wlAt,ghAt,surfAt,W_ACT,runWaterAt,wStep,newWorld,findSpawn,unstick,giantsIn,rocksIn,ROCKCUT,rockSolid,getChunk,rockF,rockColInfo,rockColF,rockCage,get Lt(){return L;},get atlas(){return atlasCanvas;},starDump(){if(!STB)return null;const f=new Float32Array(STN*28);gl.bindBuffer(gl.ARRAY_BUFFER,STB.b[stFlip]);gl.getBufferSubData(gl.ARRAY_BUFFER,0,f);gl.bindBuffer(gl.ARRAY_BUFFER,null);return Array.from(f);},treesIn,treeTier,wlAt,flowAt,get fallL(){return fallL;},DT,get SPECIES(){return SPECIES;},climAt,get BIO_NAMES(){return BIO_NAMES;},biomeAtXZ:(x,z)=>BIO_NAMES[biomeAt(x,z,terrainAt(x,z))],get parts(){return parts;},get sparkList(){return sparkList;},get sparkN(){return sparkMesh.n;},smoke,sparks,burst,get splashParts(){return splashParts;},get splN(){return splMesh.n;},get footSplashes(){return footSplashes;},get fsplN(){return fsplMesh.n;},addFootSplash,splash,get fqN(){return fqN;},floodStep,floodLevel,waterAt,waterTop,currentAt,maskPick,get MASKV(){return MASKV;},DBG,set impForce(v){impForce=v;},set tlodForce(v){tlodForce=v;},TLOD0,TLOD1,TIMP0,TIMP1,get impMs(){return impMs;},get IMPU(){return IMPU;},bakeImpostors,updateTarget,surfaceY,saveWorld,get TREESP(){return TREESP;},get GUILDS(){return GUILDS;},doSurvey,toggleSurvey,get surveyMode(){return surveyMode;},nodesNear,soilAt,habAt,balanceOf,canRegrow,LEDGER,FELLED,MARKS,get worldT(){return worldT;},set worldT(v){worldT=v;},regrowTick,harvestLeaf,harvestPlant,harvestRadius,scanFloraRadius,WATER_FX,WAKE_BUF,stampWaterWake,stepWaterFx,get joyLocked(){return joyLocked;},unlockJoy,treeAt,plantAt,waterPlantAt,guildAt,patchOf,rebuildFlora,get SPECIES(){return SPECIES;},get botany(){return botany;},harvested,toggleHarvest,openBook,closeBook,get harvestMode(){return harvestMode;},speciesPic,fallen,flying,removedLeaves,treeLeafList,fellTree,snapPiece,propsNear,lodFlush:()=>{lodPlan(true);lodWork(performance.now(),1e9);},get want(){return want;},lodLevels,get lodMs(){return lodMs;},get lodTiles(){return lodTiles;},buildMC,readHDR:(x,y,w,h)=>{gl.bindFramebuffer(gl.FRAMEBUFFER,RT.cFB);const b=new Float32Array(w*h*4);gl.readPixels(x,y,w,h,gl.RGBA,gl.FLOAT,b);gl.bindFramebuffer(gl.FRAMEBUFFER,null);return Array.from(b);},HDR,tilePaintMs,step:stepPlayer,P,S,chunks,tiles,densAt,raycast,applyBrush,useTool,teleportAim,get warpHold(){return warpHold;},terrainAt,biomeAt,genChunk,meshChunk,buildFoliage,buildTreeLOD,treesIn,stats,play,pause,get target(){return target;},get dayT(){return dayT;},setDay:v=>{dayT=v;},get camY(){return camY;},updateCamera,grappleCast,keys,toggleFly,mods,removed,placed,atlasCanvas,lodPlan,setDbg:v=>setDbg(v),get soil(){return soil;},MC_TRI,refreshFlora,applyTexRes,openMap,closeMap,setWaypoint,clearWaypoint,teleportToWaypoint,teleportToXZ,get waypoint(){return waypoint;},get mapOpen(){return mapOpen;},get mapScale(){return mapScale;},set mapScale(v){mapScale=clamp(+v||4,0.5,64);},get mapCX(){return mapCX;},set mapCX(v){mapCX=+v||0;},get mapCZ(){return mapCZ;},set mapCZ(v){mapCZ=+v||0;},mapStats:()=>({tiles:mapTiles.size,gen:mapCacheGen,bpp:mapPickBpp(mapScale),mmPending,mapPending}),gfx(){let leaf=0,card=0,vine=0,tr=0,tl=0,tb=0;for(const c of chunks.values()){if(c.gF)leaf+=c.gF.n;if(c.gPS)card+=c.gPS.n;if(c.gPC)card+=c.gPC.n;if(c.gV)vine+=c.gV.n;if(c.gTr)tr+=c.gTr.n;if(c.gTL)tl+=c.gTL.n;if(c.gTB)tb+=c.gTB.n;}return {leaf,card,vine,tr,tl,tb,tilePx,atlasPx,floraI:S.floraI|0,texI:S.texI|0};},get cam3p(){return S.cam3p;},toggleCamera,camPos,CAM3,CHAR,GUN,GUN_MODES,get gunMode(){return GUN_MODES[GUN.mode];},setGunMode,cycleGunMode,JET,CROUCH,DASH,GRAPPLE,CLIMB,FALL,RAGDOLL,startRagdoll,startBlastRagdoll,stopRagdoll,WALK_NY,probeCliffSurface,findMantleSpot,tryStartClimb,stopClimb,evalGaitLeg,SCAN,PROG,odLevel,addXP,fireGrapple,releaseGrapple,triggerScan,triggerDash,startSlide,exportProg,importProg,toolReach,jetMax,grappleRange,scanRadius,charTex,buildCharTextures,renderCharMapsPreview,CMAT,CMAT_NAMES,priWheel,secWheel,syncTouchWheels,get touchMode(){return touchMode;},set touchMode(v){touchMode=!!v;document.body.classList.toggle('touch-ui',touchMode);if(playing)$('touch').hidden=!touchMode;syncMobileLandscapeFS(false);},MOBILE_FS,isMobileLandscape,enterMobileLandscapeFS,exitMobileLandscapeFS,syncMobileLandscapeFS,get joy(){return {x:joyX,y:joyY};},setJoy(x,y){joyX=x;joyY=y;},setTouchInputs(o){if(!o)return;if('jump' in o)touchJump=!!o.jump;if('down' in o)touchDown=!!o.down;if('crouch' in o)touchCrouch=!!o.crouch;if('jumpQ' in o)jumpQ=!!o.jumpQ;},VITAL,DEATH,triggerPlayerDeath,retryAfterDeath,deathToTitle,openStartScreen,closeStartScreen,startNewGame,continueGame,updateStartScreenUI,get startOpen(){return startOpen;},get hasSavedGame(){return hasSavedGame;},openLoreNav,closeLoreNav,get loreNavOpen(){return loreNavOpen;},spendEnergy,damagePlayer,healPlayer,updateVitalsUI,BUILD,BUILD_TYPES,STRUCTS,setBuildPiece,rotateBuildPiece,toggleBuildDemolish,stepBuildCarousel,computeBuildSnap,placeStructureAtPreview,demolishStructureAtAim,interactStructure,collideStructures,structSolidAt,raycastStructures,get NEAR_INTERACT(){return NEAR_INTERACT;},findNearbyInteractable,updateNearInteract,AUTO_TARGET,AUTO_LASER_RANGE,updateAutoTarget,LASERS,fireLaser,ENEMIES,ENEMY_PARTS,genEnemyGear,biomeGroupCountAt,spawnEnemyGroup,ensureEnemySectors,stepCombat,MISSILES,EXPLOSIONS,SCOUT_RIDE,genScoutDesign,spawnScoutShip,bakeScoutMesh,scoutWeakpointLocal,scoutWeakpointWorld,isPlayerOnScout,raycastScout,raycastScoutWeakpoint,raycastScoutGrapple,raycastEnemyGrapple,mountScoutFromGrapple,dismountScout,spawnMissile,carveMissileCrater,destroyScoutShip,get structMeshN(){return structMesh.n;},get enemyMeshN(){return enemyMesh.n;},get wreckMeshN(){return wreckMesh.n;},get ruinMeshN(){return ruinMesh.n;},LORE,LOG_ENTRIES,PROC_LOG,ANCIENT_WRITINGS,BLUEPRINTS,ALCH_RECIPES,UPGRADE_RECIPES,CRAFTS,CRAFT_PART_COUNTS,genCraftDesign,createCraftAt,RUINS,RUIN_STYLES,RUIN_RARITY,ALL_EL,TERRA_WAVE,openLore,closeLore,openAlch,closeAlch,openProcLog,closeProcLog,wipeAll,getStorageStats,updateStorageStat,runAlchRecipe,runUpgradeRecipe,searchDeadEnemy,searchCrashedCraft,revealNextSpacecraft,ensureCraftSectors,ensureRuinSectors,revealDistantRuinForLog,createRuinAt,scanRuinMonument,activateSpawningPool,interactNearby,unlockBlueprint,unlockLog,exportLore,importLore,unlockedBuildTypes,closeTopPopup,openPicker,closePicker,CINE,CT,CINE_LINES,CINE_MESH,cineAsteroidClearance,shipTex,SMAT,SMAT_NAMES,buildShipTextures,startIntroCutscene,skipIntroCutscene,seekIntroCutscene,get introSeen(){return introSeen;},set introSeen(v){introSeen=!!v;},WEATHER,genArtifactEgg,collectArtifactEgg,eggHeld,get wxN(){return wxMesh.n;}};
 }
 }
 </script>
