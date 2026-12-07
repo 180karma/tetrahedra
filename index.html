@@ -5901,6 +5901,41 @@ function startRagdoll(impactVy){
   const fallDmg=clamp(Math.round((-impactVy-5.2)*2.8),10,54);
   damagePlayer(fallDmg,'Hard landing');
 }
+function startBlastRagdoll(kvx,kvy,kvz,power=1.1){
+  if(P.fly)return;
+  if(GRAPPLE.active)releaseGrapple(false);
+  if(CLIMB.active||CLIMB.mantleT>0)stopClimb(false);
+  if(SCOUT_RIDE.ship&&typeof dismountScout==='function')dismountScout(false);
+  P.slopeSlide=false;CROUCH.slideT=0;
+  P.vx=kvx;P.vy=kvy;P.vz=kvz;P.ground=false;P.steepSlope=false;
+  resetFallState();
+  GUN.useT=0;hold.l=hold.r=false;JET.active=false;JET.seaGlide=false;CLIMB.jumpArmed=false;
+  if(P.water)return;
+  const E=clamp(power,0.65,1.65);
+  const fx=-Math.sin(CHAR.bodyYaw),fz=-Math.cos(CHAR.bodyYaw),rx=Math.cos(CHAR.bodyYaw),rz=-Math.sin(CHAR.bodyYaw);
+  const sideV=kvx*rx+kvz*rz;
+  const rollDir=Math.abs(sideV)>0.5?Math.sign(sideV):(Math.sin(P.x*1.7+P.z*1.3)>=0?1:-1);
+  RAGDOLL.active=true;RAGDOLL.phase='tumble';RAGDOLL.t=0;RAGDOLL.restT=0;RAGDOLL.getupProg=0;
+  RAGDOLL.faceUp=true;RAGDOLL.impactE=E;RAGDOLL.rollTotal=0;
+  RAGDOLL.gNx=0;RAGDOLL.gNy=1;RAGDOLL.gNz=0;
+  // Blasted backwards through the air onto their back, then tumbling hard onto the ground
+  RAGDOLL.pitch=-0.88;
+  RAGDOLL.roll=Math.PI;
+  RAGDOLL.yawSpin=0;
+  RAGDOLL.vPitch=-2.8*E;
+  RAGDOLL.vRoll=clamp(sideV*0.85+rollDir*(2.2+E*2.6),-9.5,9.5);
+  RAGDOLL.vYaw=clamp(sideV*0.22+rollDir*0.85,-2.4,2.4);
+  RAGDOLL.lArmX=1.65;RAGDOLL.lArmY=0.25;RAGDOLL.lArmZ=-1.05;RAGDOLL.lElb=0.42;
+  RAGDOLL.vlArmX=E*3.6;RAGDOLL.vlArmY=E*1.5;RAGDOLL.vlArmZ=-E*2.8;RAGDOLL.vlElb=E*1.8;
+  RAGDOLL.rArmX=1.72;RAGDOLL.rArmY=-0.28;RAGDOLL.rArmZ=1.02;RAGDOLL.rElb=0.50;
+  RAGDOLL.vrArmX=E*3.2;RAGDOLL.vrArmY=-E*1.7;RAGDOLL.vrArmZ=E*2.6;RAGDOLL.vrElb=E*2.0;
+  RAGDOLL.lHip=0.55;RAGDOLL.lKnee=0.72;RAGDOLL.lHipZ=-0.26;RAGDOLL.vlHip=-E*2.6;RAGDOLL.vlKnee=E*2.8;RAGDOLL.vlHipZ=-E*1.1;
+  RAGDOLL.rHip=0.32;RAGDOLL.rKnee=0.58;RAGDOLL.rHipZ=0.22;RAGDOLL.vrHip=-E*2.2;RAGDOLL.vrKnee=E*2.4;RAGDOLL.vrHipZ=E*1.2;
+  RAGDOLL.headP=-0.38;RAGDOLL.headY=clamp(sideV*0.12,-0.45,0.45);
+  RAGDOLL.vHeadP=-E*2.5;RAGDOLL.vHeadY=sideV*0.3;
+  RAGDOLL.prevVx=P.vx;RAGDOLL.prevVy=P.vy;RAGDOLL.prevVz=P.vz;
+  burst(P.x,P.y+0.7,P.z,[255,156,64],12,true,true);
+}
 function stepRagdoll(dt,jumpHeld,wx,wz){
   RAGDOLL.t+=dt;
   if(P.fly||P.water||GRAPPLE.active){stopRagdoll(false);return;}
@@ -14934,7 +14969,7 @@ function spawnMissile(e,homing=false){
     age:0,life:homing?11.5:5.4,armed:false,
     turnRate:homing?2.45:0,
     craterR:homing?3.4:2.8,
-    dmg:homing?28:22,
+    dmg:homing?64:52,
     trailT:0
   };
   MISSILES.push(m);
@@ -14966,7 +15001,7 @@ function destroyScoutShip(e,cause='weakpoint'){
   toast(cause==='homing_missile'?'BOOM! Homing Missile destroyed the Scout Ship!':'Scout Ship Cockpit Core destroyed!');
 }
 
-function detonateMissile(m,hx,hy,hz,hitScout=null){
+function detonateMissile(m,hx,hy,hz,hitScout=null,directHitPlayer=false){
   spawnExplosion(hx,hy,hz,m.homing?4.8:3.8,m.homing?[255,66,138]:[255,152,44],!!hitScout);
   if(hitScout&&!hitScout.dead){
     destroyScoutShip(hitScout,'homing_missile');
@@ -14974,14 +15009,36 @@ function detonateMissile(m,hx,hy,hz,hitScout=null){
   }
   // Destroy / crater the ground where the missile hits!
   carveMissileCrater(hx,hy,hz,m.craterR);
-  // Radial blast damage & knockback to player (reduced if player just ejected from a scout kill)
+  // Heavy blast damage, strong throw-back & ragdoll ground tumble when player is hit
   const pd=Math.hypot(P.x-hx,(P.y+0.9)-hy,P.z-hz);
-  const blastR=m.craterR+2.5;
-  if(pd<blastR&&playing&&!P.fly){
-    const k=1-pd/blastR;
-    damagePlayer(Math.round(m.dmg*(0.35+0.65*k)),m.homing?'Scout Homing Missile':'Scout Missile');
-    const bx=P.x-hx,bz=P.z-hz,bl=Math.hypot(bx,bz)||1;
-    if(!SCOUT_RIDE.ship){P.vx+=(bx/bl)*9.5*k;P.vy=Math.max(P.vy,5.5*k);P.vz+=(bz/bl)*9.5*k;}
+  const blastR=m.craterR+2.8;
+  if((directHitPlayer||pd<blastR)&&playing&&!P.fly){
+    const k=directHitPlayer?1.0:clamp(1-pd/blastR,0,1);
+    const dmg=Math.round(m.dmg*(directHitPlayer?1.0:(0.42+0.58*k)));
+    const willDie=dmg>=VITAL.hp;
+    // Compute throw-back direction: radial away from blast blended with incoming missile travel (so direct hits still launch backwards)
+    let rx=P.x-hx,rz=P.z-hz,rl=Math.hypot(rx,rz);
+    const mhl=Math.hypot(m.vx||0,m.vz||0);
+    let bx=0,bz=0;
+    if(rl>0.45&&!directHitPlayer){bx=rx/rl;bz=rz/rl;}
+    else if(mhl>0.5){
+      const mx=(m.vx||0)/mhl,mz=(m.vz||0)/mhl;
+      bx=rl>0.15?(rx/rl*0.45+mx*0.55):mx;
+      bz=rl>0.15?(rz/rl*0.45+mz*0.55):mz;
+    }else{
+      bx=Math.sin(P.yaw);bz=Math.cos(P.yaw);
+    }
+    const bl=Math.hypot(bx,bz)||1;bx/=bl;bz/=bl;
+    const throwSpd=(m.homing?16.5:14.5)*(0.65+0.55*k);
+    const throwVy=(m.homing?8.6:7.6)*(0.62+0.45*k);
+    damagePlayer(dmg,m.homing?'Scout Homing Missile':'Scout Missile');
+    if(!willDie){
+      if(directHitPlayer||k>=0.22){
+        startBlastRagdoll(bx*throwSpd,throwVy,bz*throwSpd,clamp(0.75+k*0.7,0.75,1.45));
+      }else if(!SCOUT_RIDE.ship){
+        P.vx+=bx*throwSpd*0.65;P.vy=Math.max(P.vy,4.2);P.vz+=bz*throwSpd*0.65;
+      }
+    }
   }
   // Blast nearby ground enemies too
   for(const e of ENEMIES){
@@ -15055,9 +15112,9 @@ function stepMissiles(dt,time){
       const hx=m.x+dx*hitT,hy=m.y+dy*hitT,hz=m.z+dz*hitT;
       // If a homing missile hits the player WHILE the player is on a scout, still credit the scout destruction (only >= 2s after launch)!
       if(hitP&&m.homing&&m.armed&&m.age>=2.0&&SCOUT_RIDE.ship&&!SCOUT_RIDE.ship.dead){
-        detonateMissile(m,hx,hy,hz,SCOUT_RIDE.ship);
+        detonateMissile(m,hx,hy,hz,SCOUT_RIDE.ship,false);
       }else{
-        detonateMissile(m,hx,hy,hz,null);
+        detonateMissile(m,hx,hy,hz,null,hitP);
       }
       MISSILES.splice(i,1);continue;
     }
@@ -20835,7 +20892,7 @@ $('info').textContent=`X ${P.x.toFixed(1)}  Y ${(P.y-YOFF).toFixed(1)}  Z ${P.z.
 if(!playing){const pct=Math.round(stats.meshedIn/Math.max(1,stats.totalIn)*100);$('progbar').style.width=pct+'%';$('status').textContent=pct<100?`Shaping terrain · ${pct}%`:'World ready';}}
 saveT+=dt;if(saveT>5&&playing&&saveDirty){saveT=0;saveWorld();}else if(saveT>15&&playing){saveT=0;saveWorld();}}
 requestAnimationFrame(frame);
-window.TETRA={coralsIn,buildWater,creekCols,creekRocks,creekAt,CKI,creekPrep,CREEKC,creekWAt,deepGen,YOFF,applyBrush,rockGravityStep,DRS,drsTick,RDROP,RFALL,RSET,RCHK,rockSupported,rocksAround,trueDen,groundBelow,rockShape,get chunks(){return chunks;},climAt,wlAt,ghAt,surfAt,W_ACT,runWaterAt,wStep,newWorld,findSpawn,unstick,giantsIn,rocksIn,ROCKCUT,rockSolid,getChunk,rockF,rockColInfo,rockColF,rockCage,get Lt(){return L;},get atlas(){return atlasCanvas;},starDump(){if(!STB)return null;const f=new Float32Array(STN*28);gl.bindBuffer(gl.ARRAY_BUFFER,STB.b[stFlip]);gl.getBufferSubData(gl.ARRAY_BUFFER,0,f);gl.bindBuffer(gl.ARRAY_BUFFER,null);return Array.from(f);},treesIn,treeTier,wlAt,flowAt,get fallL(){return fallL;},DT,get SPECIES(){return SPECIES;},climAt,get BIO_NAMES(){return BIO_NAMES;},biomeAtXZ:(x,z)=>BIO_NAMES[biomeAt(x,z,terrainAt(x,z))],get parts(){return parts;},get sparkList(){return sparkList;},get sparkN(){return sparkMesh.n;},smoke,sparks,burst,get splashParts(){return splashParts;},get splN(){return splMesh.n;},get footSplashes(){return footSplashes;},get fsplN(){return fsplMesh.n;},addFootSplash,splash,get fqN(){return fqN;},floodStep,floodLevel,waterAt,waterTop,currentAt,maskPick,get MASKV(){return MASKV;},DBG,set impForce(v){impForce=v;},set tlodForce(v){tlodForce=v;},TLOD0,TLOD1,TIMP0,TIMP1,get impMs(){return impMs;},get IMPU(){return IMPU;},bakeImpostors,updateTarget,surfaceY,saveWorld,get TREESP(){return TREESP;},get GUILDS(){return GUILDS;},doSurvey,toggleSurvey,get surveyMode(){return surveyMode;},nodesNear,soilAt,habAt,balanceOf,canRegrow,LEDGER,FELLED,MARKS,get worldT(){return worldT;},set worldT(v){worldT=v;},regrowTick,harvestLeaf,harvestPlant,harvestRadius,scanFloraRadius,WATER_FX,WAKE_BUF,stampWaterWake,stepWaterFx,get joyLocked(){return joyLocked;},unlockJoy,treeAt,plantAt,waterPlantAt,guildAt,patchOf,rebuildFlora,get SPECIES(){return SPECIES;},get botany(){return botany;},harvested,toggleHarvest,openBook,closeBook,get harvestMode(){return harvestMode;},speciesPic,fallen,flying,removedLeaves,treeLeafList,fellTree,snapPiece,propsNear,lodFlush:()=>{lodPlan(true);lodWork(performance.now(),1e9);},get want(){return want;},lodLevels,get lodMs(){return lodMs;},get lodTiles(){return lodTiles;},buildMC,readHDR:(x,y,w,h)=>{gl.bindFramebuffer(gl.FRAMEBUFFER,RT.cFB);const b=new Float32Array(w*h*4);gl.readPixels(x,y,w,h,gl.RGBA,gl.FLOAT,b);gl.bindFramebuffer(gl.FRAMEBUFFER,null);return Array.from(b);},HDR,tilePaintMs,step:stepPlayer,P,S,chunks,tiles,densAt,raycast,applyBrush,useTool,teleportAim,get warpHold(){return warpHold;},terrainAt,biomeAt,genChunk,meshChunk,buildFoliage,buildTreeLOD,treesIn,stats,play,pause,get target(){return target;},get dayT(){return dayT;},setDay:v=>{dayT=v;},get camY(){return camY;},updateCamera,grappleCast,keys,toggleFly,mods,removed,placed,atlasCanvas,lodPlan,setDbg:v=>setDbg(v),get soil(){return soil;},MC_TRI,refreshFlora,applyTexRes,openMap,closeMap,setWaypoint,clearWaypoint,teleportToWaypoint,teleportToXZ,get waypoint(){return waypoint;},get mapOpen(){return mapOpen;},get mapScale(){return mapScale;},set mapScale(v){mapScale=clamp(+v||4,0.5,64);},get mapCX(){return mapCX;},set mapCX(v){mapCX=+v||0;},get mapCZ(){return mapCZ;},set mapCZ(v){mapCZ=+v||0;},mapStats:()=>({tiles:mapTiles.size,gen:mapCacheGen,bpp:mapPickBpp(mapScale),mmPending,mapPending}),gfx(){let leaf=0,card=0,vine=0,tr=0,tl=0,tb=0;for(const c of chunks.values()){if(c.gF)leaf+=c.gF.n;if(c.gPS)card+=c.gPS.n;if(c.gPC)card+=c.gPC.n;if(c.gV)vine+=c.gV.n;if(c.gTr)tr+=c.gTr.n;if(c.gTL)tl+=c.gTL.n;if(c.gTB)tb+=c.gTB.n;}return {leaf,card,vine,tr,tl,tb,tilePx,atlasPx,floraI:S.floraI|0,texI:S.texI|0};},get cam3p(){return S.cam3p;},toggleCamera,camPos,CAM3,CHAR,GUN,GUN_MODES,get gunMode(){return GUN_MODES[GUN.mode];},setGunMode,cycleGunMode,JET,CROUCH,DASH,GRAPPLE,CLIMB,FALL,RAGDOLL,startRagdoll,stopRagdoll,WALK_NY,probeCliffSurface,findMantleSpot,tryStartClimb,stopClimb,evalGaitLeg,SCAN,PROG,odLevel,addXP,fireGrapple,releaseGrapple,triggerScan,triggerDash,startSlide,exportProg,importProg,toolReach,jetMax,grappleRange,scanRadius,charTex,buildCharTextures,renderCharMapsPreview,CMAT,CMAT_NAMES,priWheel,secWheel,syncTouchWheels,get touchMode(){return touchMode;},set touchMode(v){touchMode=!!v;document.body.classList.toggle('touch-ui',touchMode);if(playing)$('touch').hidden=!touchMode;},get joy(){return {x:joyX,y:joyY};},setJoy(x,y){joyX=x;joyY=y;},setTouchInputs(o){if(!o)return;if('jump' in o)touchJump=!!o.jump;if('down' in o)touchDown=!!o.down;if('crouch' in o)touchCrouch=!!o.crouch;if('jumpQ' in o)jumpQ=!!o.jumpQ;},VITAL,spendEnergy,damagePlayer,healPlayer,updateVitalsUI,BUILD,BUILD_TYPES,STRUCTS,setBuildPiece,rotateBuildPiece,toggleBuildDemolish,stepBuildCarousel,computeBuildSnap,placeStructureAtPreview,demolishStructureAtAim,interactStructure,collideStructures,structSolidAt,raycastStructures,get NEAR_INTERACT(){return NEAR_INTERACT;},findNearbyInteractable,updateNearInteract,AUTO_TARGET,AUTO_LASER_RANGE,updateAutoTarget,LASERS,fireLaser,ENEMIES,ENEMY_PARTS,genEnemyGear,biomeGroupCountAt,spawnEnemyGroup,ensureEnemySectors,stepCombat,MISSILES,EXPLOSIONS,SCOUT_RIDE,genScoutDesign,spawnScoutShip,bakeScoutMesh,scoutWeakpointLocal,scoutWeakpointWorld,isPlayerOnScout,raycastScout,raycastScoutWeakpoint,raycastScoutGrapple,raycastEnemyGrapple,mountScoutFromGrapple,dismountScout,spawnMissile,carveMissileCrater,destroyScoutShip,get structMeshN(){return structMesh.n;},get enemyMeshN(){return enemyMesh.n;},get wreckMeshN(){return wreckMesh.n;},get ruinMeshN(){return ruinMesh.n;},LORE,LOG_ENTRIES,PROC_LOG,ANCIENT_WRITINGS,BLUEPRINTS,ALCH_RECIPES,UPGRADE_RECIPES,CRAFTS,CRAFT_PART_COUNTS,genCraftDesign,createCraftAt,RUINS,RUIN_STYLES,RUIN_RARITY,ALL_EL,TERRA_WAVE,openLore,closeLore,openAlch,closeAlch,openProcLog,closeProcLog,wipeAll,getStorageStats,updateStorageStat,runAlchRecipe,runUpgradeRecipe,searchDeadEnemy,searchCrashedCraft,revealNextSpacecraft,ensureCraftSectors,ensureRuinSectors,revealDistantRuinForLog,createRuinAt,scanRuinMonument,activateSpawningPool,interactNearby,unlockBlueprint,unlockLog,exportLore,importLore,unlockedBuildTypes,closeTopPopup,openPicker,closePicker,CINE,CT,CINE_LINES,CINE_MESH,cineAsteroidClearance,shipTex,SMAT,SMAT_NAMES,buildShipTextures,startIntroCutscene,skipIntroCutscene,seekIntroCutscene,get introSeen(){return introSeen;},set introSeen(v){introSeen=!!v;}};
+window.TETRA={coralsIn,buildWater,creekCols,creekRocks,creekAt,CKI,creekPrep,CREEKC,creekWAt,deepGen,YOFF,applyBrush,rockGravityStep,DRS,drsTick,RDROP,RFALL,RSET,RCHK,rockSupported,rocksAround,trueDen,groundBelow,rockShape,get chunks(){return chunks;},climAt,wlAt,ghAt,surfAt,W_ACT,runWaterAt,wStep,newWorld,findSpawn,unstick,giantsIn,rocksIn,ROCKCUT,rockSolid,getChunk,rockF,rockColInfo,rockColF,rockCage,get Lt(){return L;},get atlas(){return atlasCanvas;},starDump(){if(!STB)return null;const f=new Float32Array(STN*28);gl.bindBuffer(gl.ARRAY_BUFFER,STB.b[stFlip]);gl.getBufferSubData(gl.ARRAY_BUFFER,0,f);gl.bindBuffer(gl.ARRAY_BUFFER,null);return Array.from(f);},treesIn,treeTier,wlAt,flowAt,get fallL(){return fallL;},DT,get SPECIES(){return SPECIES;},climAt,get BIO_NAMES(){return BIO_NAMES;},biomeAtXZ:(x,z)=>BIO_NAMES[biomeAt(x,z,terrainAt(x,z))],get parts(){return parts;},get sparkList(){return sparkList;},get sparkN(){return sparkMesh.n;},smoke,sparks,burst,get splashParts(){return splashParts;},get splN(){return splMesh.n;},get footSplashes(){return footSplashes;},get fsplN(){return fsplMesh.n;},addFootSplash,splash,get fqN(){return fqN;},floodStep,floodLevel,waterAt,waterTop,currentAt,maskPick,get MASKV(){return MASKV;},DBG,set impForce(v){impForce=v;},set tlodForce(v){tlodForce=v;},TLOD0,TLOD1,TIMP0,TIMP1,get impMs(){return impMs;},get IMPU(){return IMPU;},bakeImpostors,updateTarget,surfaceY,saveWorld,get TREESP(){return TREESP;},get GUILDS(){return GUILDS;},doSurvey,toggleSurvey,get surveyMode(){return surveyMode;},nodesNear,soilAt,habAt,balanceOf,canRegrow,LEDGER,FELLED,MARKS,get worldT(){return worldT;},set worldT(v){worldT=v;},regrowTick,harvestLeaf,harvestPlant,harvestRadius,scanFloraRadius,WATER_FX,WAKE_BUF,stampWaterWake,stepWaterFx,get joyLocked(){return joyLocked;},unlockJoy,treeAt,plantAt,waterPlantAt,guildAt,patchOf,rebuildFlora,get SPECIES(){return SPECIES;},get botany(){return botany;},harvested,toggleHarvest,openBook,closeBook,get harvestMode(){return harvestMode;},speciesPic,fallen,flying,removedLeaves,treeLeafList,fellTree,snapPiece,propsNear,lodFlush:()=>{lodPlan(true);lodWork(performance.now(),1e9);},get want(){return want;},lodLevels,get lodMs(){return lodMs;},get lodTiles(){return lodTiles;},buildMC,readHDR:(x,y,w,h)=>{gl.bindFramebuffer(gl.FRAMEBUFFER,RT.cFB);const b=new Float32Array(w*h*4);gl.readPixels(x,y,w,h,gl.RGBA,gl.FLOAT,b);gl.bindFramebuffer(gl.FRAMEBUFFER,null);return Array.from(b);},HDR,tilePaintMs,step:stepPlayer,P,S,chunks,tiles,densAt,raycast,applyBrush,useTool,teleportAim,get warpHold(){return warpHold;},terrainAt,biomeAt,genChunk,meshChunk,buildFoliage,buildTreeLOD,treesIn,stats,play,pause,get target(){return target;},get dayT(){return dayT;},setDay:v=>{dayT=v;},get camY(){return camY;},updateCamera,grappleCast,keys,toggleFly,mods,removed,placed,atlasCanvas,lodPlan,setDbg:v=>setDbg(v),get soil(){return soil;},MC_TRI,refreshFlora,applyTexRes,openMap,closeMap,setWaypoint,clearWaypoint,teleportToWaypoint,teleportToXZ,get waypoint(){return waypoint;},get mapOpen(){return mapOpen;},get mapScale(){return mapScale;},set mapScale(v){mapScale=clamp(+v||4,0.5,64);},get mapCX(){return mapCX;},set mapCX(v){mapCX=+v||0;},get mapCZ(){return mapCZ;},set mapCZ(v){mapCZ=+v||0;},mapStats:()=>({tiles:mapTiles.size,gen:mapCacheGen,bpp:mapPickBpp(mapScale),mmPending,mapPending}),gfx(){let leaf=0,card=0,vine=0,tr=0,tl=0,tb=0;for(const c of chunks.values()){if(c.gF)leaf+=c.gF.n;if(c.gPS)card+=c.gPS.n;if(c.gPC)card+=c.gPC.n;if(c.gV)vine+=c.gV.n;if(c.gTr)tr+=c.gTr.n;if(c.gTL)tl+=c.gTL.n;if(c.gTB)tb+=c.gTB.n;}return {leaf,card,vine,tr,tl,tb,tilePx,atlasPx,floraI:S.floraI|0,texI:S.texI|0};},get cam3p(){return S.cam3p;},toggleCamera,camPos,CAM3,CHAR,GUN,GUN_MODES,get gunMode(){return GUN_MODES[GUN.mode];},setGunMode,cycleGunMode,JET,CROUCH,DASH,GRAPPLE,CLIMB,FALL,RAGDOLL,startRagdoll,startBlastRagdoll,stopRagdoll,WALK_NY,probeCliffSurface,findMantleSpot,tryStartClimb,stopClimb,evalGaitLeg,SCAN,PROG,odLevel,addXP,fireGrapple,releaseGrapple,triggerScan,triggerDash,startSlide,exportProg,importProg,toolReach,jetMax,grappleRange,scanRadius,charTex,buildCharTextures,renderCharMapsPreview,CMAT,CMAT_NAMES,priWheel,secWheel,syncTouchWheels,get touchMode(){return touchMode;},set touchMode(v){touchMode=!!v;document.body.classList.toggle('touch-ui',touchMode);if(playing)$('touch').hidden=!touchMode;},get joy(){return {x:joyX,y:joyY};},setJoy(x,y){joyX=x;joyY=y;},setTouchInputs(o){if(!o)return;if('jump' in o)touchJump=!!o.jump;if('down' in o)touchDown=!!o.down;if('crouch' in o)touchCrouch=!!o.crouch;if('jumpQ' in o)jumpQ=!!o.jumpQ;},VITAL,spendEnergy,damagePlayer,healPlayer,updateVitalsUI,BUILD,BUILD_TYPES,STRUCTS,setBuildPiece,rotateBuildPiece,toggleBuildDemolish,stepBuildCarousel,computeBuildSnap,placeStructureAtPreview,demolishStructureAtAim,interactStructure,collideStructures,structSolidAt,raycastStructures,get NEAR_INTERACT(){return NEAR_INTERACT;},findNearbyInteractable,updateNearInteract,AUTO_TARGET,AUTO_LASER_RANGE,updateAutoTarget,LASERS,fireLaser,ENEMIES,ENEMY_PARTS,genEnemyGear,biomeGroupCountAt,spawnEnemyGroup,ensureEnemySectors,stepCombat,MISSILES,EXPLOSIONS,SCOUT_RIDE,genScoutDesign,spawnScoutShip,bakeScoutMesh,scoutWeakpointLocal,scoutWeakpointWorld,isPlayerOnScout,raycastScout,raycastScoutWeakpoint,raycastScoutGrapple,raycastEnemyGrapple,mountScoutFromGrapple,dismountScout,spawnMissile,carveMissileCrater,destroyScoutShip,get structMeshN(){return structMesh.n;},get enemyMeshN(){return enemyMesh.n;},get wreckMeshN(){return wreckMesh.n;},get ruinMeshN(){return ruinMesh.n;},LORE,LOG_ENTRIES,PROC_LOG,ANCIENT_WRITINGS,BLUEPRINTS,ALCH_RECIPES,UPGRADE_RECIPES,CRAFTS,CRAFT_PART_COUNTS,genCraftDesign,createCraftAt,RUINS,RUIN_STYLES,RUIN_RARITY,ALL_EL,TERRA_WAVE,openLore,closeLore,openAlch,closeAlch,openProcLog,closeProcLog,wipeAll,getStorageStats,updateStorageStat,runAlchRecipe,runUpgradeRecipe,searchDeadEnemy,searchCrashedCraft,revealNextSpacecraft,ensureCraftSectors,ensureRuinSectors,revealDistantRuinForLog,createRuinAt,scanRuinMonument,activateSpawningPool,interactNearby,unlockBlueprint,unlockLog,exportLore,importLore,unlockedBuildTypes,closeTopPopup,openPicker,closePicker,CINE,CT,CINE_LINES,CINE_MESH,cineAsteroidClearance,shipTex,SMAT,SMAT_NAMES,buildShipTextures,startIntroCutscene,skipIntroCutscene,seekIntroCutscene,get introSeen(){return introSeen;},set introSeen(v){introSeen=!!v;}};
 }
 }
 </script>
