@@ -5399,7 +5399,7 @@ const JET={energy:100,active:false,seaGlide:false,airTime:0,thrust:0,partT:0,coo
 const VITAL={hp:100,maxHp:100,energy:100,maxEnergy:100,dmgFlash:0,regenDelay:0,exhaustT:0,hitHudT:0,nearCampfire:false,nearWorkbench:false,nearBed:false,respawnPos:null};
 const CROUCH={on:false,slideT:0,amount:0,vx:0,vz:0};
 const DASH={t:0,cd:0,vx:0,vz:0};
-const GRAPPLE={active:false,x:0,y:0,z:0,nx:0,ny:1,nz:0,t:0,maxT:3.4,dist:0,kind:'terrain',blurS:0,scout:null,lx:0,ly:0,lz:0,lnx:0,lny:1,lnz:0};
+const GRAPPLE={active:false,x:0,y:0,z:0,nx:0,ny:1,nz:0,t:0,maxT:3.4,dist:0,kind:'terrain',blurS:0,scout:null,enemy:null,lx:0,ly:0,lz:0,lnx:0,lny:1,lnz:0};
 const SCOUT_RIDE={ship:null,mode:'none',lx:0,ly:0,lz:0,lnx:1,lny:0,lnz:0,climbY0:0,climbY1:0,mountCd:0,hintShown:false,armorHintCd:0,homingHintCd:0};
 const CLIMB={
   active:false,nx:0,ny:0,nz:-1,px:0,py:0,pz:0,
@@ -6107,11 +6107,15 @@ function grappleCast(){
     const sh=raycastStructures(ox,oy,oz,dx,dy,dz,Math.min(best,maxD),minT);
     if(sh&&sh.t<best){best=sh.t;kind='struct';hx=sh.x;hy=sh.y;hz=sh.z;nx=sh.nx;ny=sh.ny;nz=sh.nz;}
   }
-  let scoutHit=null;
+  let scoutHit=null,enemyHit=null;
   if(typeof raycastScoutGrapple==='function'){
     const scMaxD=grappleRange()+26+(S.cam3p?Math.max(0,playerProj):0);
     const sc=raycastScoutGrapple(ox,oy,oz,dx,dy,dz,Math.min(best,scMaxD),minT);
     if(sc&&sc.t<best){best=sc.t;kind='scout';hx=sc.x;hy=sc.y;hz=sc.z;nx=sc.nx;ny=sc.ny;nz=sc.nz;scoutHit=sc;}
+  }
+  if(typeof raycastEnemyGrapple==='function'){
+    const eh=raycastEnemyGrapple(ox,oy,oz,dx,dy,dz,Math.min(best,maxD),minT);
+    if(eh&&eh.t<best){best=eh.t;kind=eh.kind;hx=eh.x;hy=eh.y;hz=eh.z;nx=eh.nx;ny=eh.ny;nz=eh.nz;scoutHit=null;enemyHit=eh;}
   }
   const seenC=new Set(),limT=Math.min(best,maxD);
   for(let t=minT;t<=limT;t+=8){
@@ -6122,7 +6126,7 @@ function grappleCast(){
         if(p.type!=='tree'&&p.type!=='coral'&&p.type!=='crystal')continue;
         const [r,h]=propCyl(p),rr=r+0.08,fx=ox-p.x,fz=oz-p.z,A=dx*dx+dz*dz,B=2*(fx*dx+fz*dz),C=fx*fx+fz*fz-rr*rr;
         let pt=-1;if(C<=0)pt=minT;else if(A>1e-9){const D=B*B-4*A*C;if(D>=0)pt=(-B-Math.sqrt(D))/(2*A);}
-        if(pt>=minT&&pt<best){const y=oy+dy*pt;if(y>=p.y-0.25&&y<=p.y+h+0.8){best=pt;kind=p.type;hx=ox+dx*pt;hy=y;hz=oz+dz*pt;nx=-dx;ny=-dy;nz=-dz;scoutHit=null;}}
+        if(pt>=minT&&pt<best){const y=oy+dy*pt;if(y>=p.y-0.25&&y<=p.y+h+0.8){best=pt;kind=p.type;hx=ox+dx*pt;hy=y;hz=oz+dz*pt;nx=-dx;ny=-dy;nz=-dz;scoutHit=null;enemyHit=null;}}
       }
     }
   }
@@ -6133,6 +6137,9 @@ function grappleCast(){
   if(kind==='scout'&&scoutHit){
     return {x:hx,y:hy,z:hz,nx,ny,nz,dist,kind:'scout',scout:scoutHit.scout,lx:scoutHit.lx,ly:scoutHit.ly,lz:scoutHit.lz,lnx:scoutHit.lnx,lny:scoutHit.lny,lnz:scoutHit.lnz};
   }
+  if((kind==='drone'||kind==='humanoid')&&enemyHit){
+    return {x:hx,y:hy,z:hz,nx,ny,nz,dist,kind,enemy:enemyHit.enemy};
+  }
   return {x:hx,y:hy,z:hz,nx,ny,nz,dist,kind};
 }
 function fireGrapple(){
@@ -6141,11 +6148,12 @@ function fireGrapple(){
   const h=grappleCast();
   if(!h){toast(`Grapple: aim within ${grappleRange()} m`);return false;}
   if(P.fly)toggleFly();
-  if(CLIMB.active||CLIMB.mantleT>0)stopClimb(false);
-  if(SCOUT_RIDE.ship&&typeof dismountScout==='function')dismountScout(false);
+  if(h.kind!=='drone'&&(CLIMB.active||CLIMB.mantleT>0))stopClimb(false);
+  if(h.kind!=='drone'&&SCOUT_RIDE.ship&&typeof dismountScout==='function')dismountScout(false);
   CLIMB.jumpArmed=false;
   GRAPPLE.active=true;GRAPPLE.x=h.x;GRAPPLE.y=h.y;GRAPPLE.z=h.z;GRAPPLE.nx=h.nx;GRAPPLE.ny=h.ny;GRAPPLE.nz=h.nz;GRAPPLE.t=0;GRAPPLE.dist=h.dist;GRAPPLE.kind=h.kind;
-  GRAPPLE.scout=h.scout||null;GRAPPLE.lx=h.lx||0;GRAPPLE.ly=h.ly||0;GRAPPLE.lz=h.lz||0;GRAPPLE.lnx=h.lnx||0;GRAPPLE.lny=h.lny!=null?h.lny:1;GRAPPLE.lnz=h.lnz||0;
+  GRAPPLE.scout=h.scout||null;GRAPPLE.enemy=h.enemy||null;GRAPPLE.lx=h.lx||0;GRAPPLE.ly=h.ly||0;GRAPPLE.lz=h.lz||0;GRAPPLE.lnx=h.lnx||0;GRAPPLE.lny=h.lny!=null?h.lny:1;GRAPPLE.lnz=h.lnz||0;
+  if(h.enemy)h.enemy.aggro=true;
   GUN.lastAction='warp';GUN.actionT=0.45;GUN.useT=Math.max(GUN.useT,1.8);GUN.recoil=1.0;
   burst(h.x,h.y,h.z,[96,238,255],14,true);
   sfx('grapple',0);
@@ -6154,7 +6162,7 @@ function fireGrapple(){
 }
 function releaseGrapple(vault){
   if(!GRAPPLE.active)return;
-  GRAPPLE.active=false;GRAPPLE.scout=null;
+  GRAPPLE.active=false;GRAPPLE.scout=null;GRAPPLE.enemy=null;
   updateGunDockUI();
   if(vault){P.vy=Math.max(P.vy+3.8,P.water?5.5:7.6);burst(P.x,P.y+0.5,P.z,[190,115,255],7,true);}
 }
@@ -6272,7 +6280,7 @@ function stepAbilities(dt){
   CROUCH.on=cWant||CROUCH.slideT>0;
   CROUCH.amount+=((CROUCH.on?1:0)-CROUCH.amount)*(1-Math.exp(-dt*14));
   JET.thrust+=((JET.active?1:0)-JET.thrust)*(1-Math.exp(-dt*12));
-  const grapSpd=GRAPPLE.active?clamp(Math.hypot(P.vx,P.vy,P.vz)/16,0.42,1.0):0;
+  const grapSpd=(GRAPPLE.active&&GRAPPLE.kind!=='drone')?clamp(Math.hypot(P.vx,P.vy,P.vz)/16,0.42,1.0):0;
   GRAPPLE.blurS+=(grapSpd-GRAPPLE.blurS)*(1-Math.exp(-dt*(GRAPPLE.active?10:6.5)));
   stepVitals(dt);
   updateJetUI();
@@ -6304,7 +6312,7 @@ function updateCamY(dt,smoothRate=17){
   if(P.fly||SCOUT_RIDE.ship||prevCamTy===null||Math.abs(ty-prevCamTy)>6.0){camYLag=0;prevCamTy=ty;camY=ty;return;}
   const dTy=ty-prevCamTy;
   prevCamTy=ty;
-  if(P.ground||CLIMB.active||CLIMB.mantleT>0||RAGDOLL.active){
+  if(P.ground||P.slopeSlide||CLIMB.active||CLIMB.mantleT>0||RAGDOLL.active){
     camYLag=clamp(camYLag-dTy,-0.65,0.65)*Math.exp(-dt*(RAGDOLL.active?12:smoothRate));
   }else{
     camYLag*=Math.exp(-dt*20);
@@ -6330,11 +6338,44 @@ P.waterDepth=P.water||inShallow?wDepth:0;
 if(SCOUT_RIDE.mountCd>0)SCOUT_RIDE.mountCd=Math.max(0,SCOUT_RIDE.mountCd-dt);
 if(SCOUT_RIDE.armorHintCd>0)SCOUT_RIDE.armorHintCd=Math.max(0,SCOUT_RIDE.armorHintCd-dt);
 if(SCOUT_RIDE.homingHintCd>0)SCOUT_RIDE.homingHintCd=Math.max(0,SCOUT_RIDE.homingHintCd-dt);
-if(P.fly){JET.active=false;JET.seaGlide=false;JET.airTime=0;if(GRAPPLE.active)releaseGrapple(false);if(CLIMB.active||CLIMB.mantleT>0)stopClimb(false);if(RAGDOLL.active)stopRagdoll(false);if(SCOUT_RIDE.ship&&typeof dismountScout==='function')dismountScout(false);CLIMB.jumpArmed=false;CLIMB.wallPushT=0;resetFallState();
+// Active drone grapple drags the drone toward the player while letting the player move/aim freely
+if(GRAPPLE.active&&GRAPPLE.kind==='drone'){
+  const dr=GRAPPLE.enemy;
+  GRAPPLE.t+=dt;
+  if(!dr||dr.dead||GRAPPLE.t>2.6){
+    if(dr&&!dr.dead){dr.vx*=0.25;dr.vy*=0.25;dr.vz*=0.25;dr.stunT=Math.max(dr.stunT||0,1.2);}
+    releaseGrapple(false);
+  }else{
+    const f=camFwd();
+    const tx=P.x+f[0]*2.2,tz=P.z+f[2]*2.2;
+    const gT=Math.max(SEA+0.4,surfaceY(tx,tz));
+    const ty=Math.max(P.y+1.35,gT+0.85);
+    const dx=tx-dr.x,dy=ty-dr.y,dz=tz-dr.z,d=Math.hypot(dx,dy,dz);
+    const dP=Math.hypot(dr.x-P.x,dr.y-(P.y+1.2),dr.z-P.z);
+    GRAPPLE.x=dr.x;GRAPPLE.y=dr.y;GRAPPLE.z=dr.z;GRAPPLE.dist=dP;
+    if(d<1.1||dP<2.55){
+      dr.vx*=0.2;dr.vy*=0.2;dr.vz*=0.2;dr.stunT=Math.max(dr.stunT||0,1.35);dr.hitT=0.2;
+      burst(dr.x,dr.y,dr.z,[96,238,255],10,true);
+      sfx('pick',0);
+      releaseGrapple(false);
+    }else{
+      const pull=22.0+odLevel()*2.2,k=1-Math.exp(-12*dt);
+      dr.vx+=(dx/d*pull-dr.vx)*k;dr.vy+=(dy/d*pull-dr.vy)*k;dr.vz+=(dz/d*pull-dr.vz)*k;
+      const nx=dr.x+dr.vx*dt,ny=dr.y+dr.vy*dt,nz=dr.z+dr.vz*dt;
+      const gD=Math.max(SEA+0.4,surfaceY(nx,nz));
+      if(densAt(nx,ny,nz)<=0){dr.x=nx;dr.y=Math.max(ny,gD+0.65);dr.z=nz;}
+      else{dr.y=Math.max(dr.y+3.5*dt,gD+0.85);}
+      GRAPPLE.x=dr.x;GRAPPLE.y=dr.y;GRAPPLE.z=dr.z;
+      spendEnergy(4.2*dt);
+    }
+  }
+}
+if(P.fly){JET.active=false;JET.seaGlide=false;JET.airTime=0;P.slopeSlide=false;if(GRAPPLE.active)releaseGrapple(false);if(CLIMB.active||CLIMB.mantleT>0)stopClimb(false);if(RAGDOLL.active)stopRagdoll(false);if(SCOUT_RIDE.ship&&typeof dismountScout==='function')dismountScout(false);CLIMB.jumpArmed=false;CLIMB.wallPushT=0;resetFallState();
 regenJet(dt,jetRegen());
 const sp=Math.hypot(joyX,joyY)>0.95?22:13,k=1-Math.exp(-9*dt);
 P.vx+=(wx*sp-P.vx)*k;P.vz+=(wz*sp-P.vz)*k;P.vy+=(((up?1:0)-(down?1:0))*sp*0.75-P.vy)*k;}
 else if(RAGDOLL.active){
+  P.slopeSlide=false;
   if(SCOUT_RIDE.ship&&typeof dismountScout==='function')dismountScout(false);
   JET.active=false;JET.seaGlide=false;JET.airTime=0;
   stepRagdoll(dt,up||jumpQ,wx,wz);
@@ -6344,6 +6385,7 @@ else if(RAGDOLL.active){
   stepAbilities(dt);checkBiomeDiscovery();return;
 }
 else if(SCOUT_RIDE.ship&&typeof stepScoutRide==='function'){
+  P.slopeSlide=false;
   const keepRide=stepScoutRide(dt,kf,ks,wx,wz,wl,sprint,up,jumpQ,dropHeld);
   if(keepRide){
     jumpQ=false;wallLow=wallHigh=false;P.steepSlope=false;P.cliffHit=false;
@@ -6351,7 +6393,8 @@ else if(SCOUT_RIDE.ship&&typeof stepScoutRide==='function'){
     stepAbilities(dt);checkBiomeDiscovery();return;
   }
 }
-else if(GRAPPLE.active){
+else if(GRAPPLE.active&&GRAPPLE.kind!=='drone'){
+  P.slopeSlide=false;
   if(CLIMB.active||CLIMB.mantleT>0)stopClimb(false);
   CLIMB.jumpArmed=false;CLIMB.wallPushT=0;resetFallState();
   JET.active=false;JET.seaGlide=false;
@@ -6384,6 +6427,28 @@ else if(GRAPPLE.active){
         spendEnergy(5.2*dt);
       }
     }
+  }else if(GRAPPLE.kind==='humanoid'){
+    const hu=GRAPPLE.enemy;
+    if(!hu||hu.dead){releaseGrapple(false);}
+    else{
+      GRAPPLE.x=hu.x;GRAPPLE.y=hu.y+1.05;GRAPPLE.z=hu.z;
+      const gx=GRAPPLE.x-P.x,gy=(GRAPPLE.y+0.25)-(P.y+1.0),gz=GRAPPLE.z-P.z,gd=Math.hypot(gx,gy,gz);
+      GRAPPLE.dist=gd;
+      if(jumpQ){releaseGrapple(true);}
+      else if(gd<1.95||GRAPPLE.t>=GRAPPLE.maxT){
+        hu.hitT=0.25;hu.stunT=Math.max(hu.stunT||0,0.95);
+        burst(hu.x,hu.y+1.05,hu.z,[96,238,255],10,true);
+        sfx('step',M_STONE);
+        P.vx*=0.32;P.vz*=0.32;P.vy=Math.max(P.vy,1.8);
+        releaseGrapple(false);
+      }else{
+        const reel=21.5+odLevel()*2.2,k=1-Math.exp(-12*dt);
+        const tx=gx/gd*reel+wx*2.5,ty=gy/gd*reel+2.2,tz=gz/gd*reel+wz*2.5;
+        P.vx+=(tx-P.vx)*k;P.vy+=(ty-P.vy)*k;P.vz+=(tz-P.vz)*k;
+        P.ground=false;
+        spendEnergy(5.5*dt);
+      }
+    }
   }else{
     const gx=GRAPPLE.x-P.x,gy=(GRAPPLE.y+0.6)-(P.y+1.0),gz=GRAPPLE.z-P.z,gd=Math.hypot(gx,gy,gz);
     GRAPPLE.dist=gd;
@@ -6413,6 +6478,7 @@ else if(GRAPPLE.active){
   }
 }
 else if(CLIMB.active||CLIMB.mantleT>0){
+  P.slopeSlide=false;
   JET.active=false;JET.seaGlide=false;JET.airTime=0;resetFallState();
   spendEnergy(6.0*dt);
   stepClimb(dt,kf,ks,sprint,jumpQ,dropHeld);
@@ -6426,7 +6492,47 @@ else if(CLIMB.active||CLIMB.mantleT>0){
   stepAbilities(dt);checkBiomeDiscovery();return;
 }
 else{
-  if(P.ground||P.water){JET.airTime=0;CLIMB.jumpArmed=false;CLIMB.jumpAirT=0;CLIMB.airClearT=0;CLIMB.fallDist=0;if(P.water)resetFallState();else if(!FALL.uncontrolled){FALL.airTime=0;FALL.steepSlideT=0;}}
+  if(P.slopeSlideCd>0)P.slopeSlideCd=Math.max(0,P.slopeSlideCd-dt);
+  // Detect whether player is on a slope and facing outwards (downhill) so they can smoothly slide down!
+  const fpx=-Math.sin(P.yaw),fpz=-Math.cos(P.yaw);
+  let slopeN=null,isSteepFace=false,slopeSurf=null;
+  if(!P.water&&!P.fly&&!JET.active&&CLIMB.topOutT<=0&&!(P.slopeSlideCd>0)){
+    if(P.steepSlope&&P.steepN&&P.steepN[1]>0.20&&P.steepN[1]<=WALK_NY+0.02){
+      slopeN=P.steepN;isSteepFace=true;
+    }else if(P.ground&&P.groundN&&P.groundN[1]<0.935&&P.groundN[1]>0.20){
+      slopeN=P.groundN;
+    }else if(P.vy<=1.2){
+      // Probe directly below and slightly behind the heels so steep slopes don't detach into air on the first outward step
+      const under=probeCliffSurface(P.x,P.y+0.55,P.z,0,-1,0,P.slopeSlide?1.65:1.18)
+        ||probeCliffSurface(P.x,P.y+0.68,P.z,-fpx*0.65,-0.76,-fpz*0.65,P.slopeSlide?1.55:1.15);
+      if(under&&under.ny>0.20&&under.ny<0.935){
+        slopeN=[under.nx,under.ny,under.nz];isSteepFace=under.ny<=WALK_NY+0.02;slopeSurf=under;
+      }
+    }
+  }
+  let facingOutSlope=false,slopeHx=0,slopeHz=0,slopeNy=1;
+  if(slopeN){
+    const hl=Math.hypot(slopeN[0],slopeN[2]);
+    if(hl>0.12){
+      slopeHx=slopeN[0]/hl;slopeHz=slopeN[2]/hl;slopeNy=slopeN[1];
+      facingOutSlope=(fpx*slopeHx+fpz*slopeHz)>0.35;
+    }
+  }
+  const downIn=wx*slopeHx+wz*slopeHz;
+  const wantSlopeSlide=facingOutSlope&&!P.water&&!P.fly&&!JET.active&&(
+    isSteepFace||
+    CROUCH.on||CROUCH.slideT>0||
+    (P.slopeSlide&&downIn>-0.25)||
+    (wl>0.20&&downIn>0.25)
+  );
+  if(wantSlopeSlide){
+    P.slopeSlide=true;P.slopeSlideN=[slopeN[0],slopeN[1],slopeN[2]];
+    resetFallState();
+    CLIMB.airClearT=0;CLIMB.fallDist=0;CLIMB.wallPushT=0;CLIMB.slopePushT=0;
+  }else{
+    P.slopeSlide=false;
+  }
+  if(P.ground||P.water||P.slopeSlide){JET.airTime=0;CLIMB.jumpArmed=false;CLIMB.jumpAirT=0;CLIMB.airClearT=0;CLIMB.fallDist=0;if(P.water||P.slopeSlide)resetFallState();else if(!FALL.uncontrolled){FALL.airTime=0;FALL.steepSlideT=0;}}
   else{
     JET.airTime+=dt;
     if(CLIMB.jumpArmed){
@@ -6440,8 +6546,8 @@ else{
     }else{
       CLIMB.airClearT=0;CLIMB.fallDist=0;
     }
-    // Track uncontrolled fall: falling > 2 seconds OR falling/tumbling down a mountain/cliff
-    if(!JET.active&&!GRAPPLE.active){
+    // Track uncontrolled fall: falling > 2 seconds OR falling/tumbling down a mountain/cliff (never while facing outwards sliding!)
+    if(!JET.active&&!(GRAPPLE.active&&GRAPPLE.kind!=='drone')&&!P.slopeSlide){
       if(P.vy<-0.5)FALL.airTime+=dt;
       else if(P.vy>1.5){FALL.airTime=0;FALL.uncontrolled=false;}
       if(P.steepSlope&&P.vy<-2.0)FALL.steepSlideT+=dt;
@@ -6458,7 +6564,7 @@ else{
   }
   // Track pushing uphill into steep slopes (fast engage: 0.16s) and running into vertical walls (> 2.0s)
   let pushingWall=false,pushingSlope=false;
-  if(!P.water&&!P.fly&&!GRAPPLE.active&&!JET.active&&!CROUCH.on&&!dropHeld&&CLIMB.cd<=0&&JET.energy>=5&&wl>0.30){
+  if(!P.water&&!P.fly&&!(GRAPPLE.active&&GRAPPLE.kind!=='drone')&&!JET.active&&!CROUCH.on&&!P.slopeSlide&&!dropHeld&&CLIMB.cd<=0&&JET.energy>=5&&wl>0.30){
     const dx=wx/wl,dz=wz/wl;
     let intoWall=false,intoSlope=false;
     if(P.steepSlope&&P.steepN){
@@ -6491,11 +6597,11 @@ else{
   if(!pushingWall&&!pushingSlope){
     CLIMB.wallPushT=(wl>0.35&&!P.water&&!P.fly&&!JET.active&&!CROUCH.on&&!dropHeld)?Math.max(0,CLIMB.wallPushT-dt*3):0;
   }
-  // Climbing triggers on pushing uphill into a steep slope, running into a wall > 2s, jumping onto a cliff/slope, or falling onto a climbable face
-  const canSlopeClimb=CLIMB.slopePushT>0.16&&tryStartClimb(wx,wz,'slope');
-  const canJumpClimb=!canSlopeClimb&&CLIMB.jumpArmed&&tryStartClimb(wx,wz,'jump');
-  const canFallClimb=!canSlopeClimb&&!canJumpClimb&&!P.ground&&!P.water&&!dropHeld&&CLIMB.cd<=0&&(!FALL.uncontrolled||wl>0.30)&&(P.cliffHit||P.steepSlope||wl>0.15||Math.hypot(P.vx,P.vz)>0.65)&&tryStartClimb(wx,wz,'fall');
-  const canWallClimb=!canSlopeClimb&&!canJumpClimb&&!canFallClimb&&CLIMB.wallPushT>2.0&&tryStartClimb(wx,wz,'wall');
+  // Climbing triggers on pushing uphill into a steep slope, running into a wall > 2s, jumping onto a cliff/slope, or falling onto a climbable face (never interrupts outward slope sliding!)
+  const canSlopeClimb=!P.slopeSlide&&CLIMB.slopePushT>0.16&&tryStartClimb(wx,wz,'slope');
+  const canJumpClimb=!P.slopeSlide&&!canSlopeClimb&&CLIMB.jumpArmed&&tryStartClimb(wx,wz,'jump');
+  const canFallClimb=!P.slopeSlide&&!facingOutSlope&&!canSlopeClimb&&!canJumpClimb&&!P.ground&&!P.water&&!dropHeld&&CLIMB.cd<=0&&(!FALL.uncontrolled||wl>0.30)&&(P.cliffHit||P.steepSlope||wl>0.15||Math.hypot(P.vx,P.vz)>0.65)&&tryStartClimb(wx,wz,'fall');
+  const canWallClimb=!P.slopeSlide&&!canSlopeClimb&&!canJumpClimb&&!canFallClimb&&CLIMB.wallPushT>2.0&&tryStartClimb(wx,wz,'wall');
   if(canSlopeClimb||canJumpClimb||canFallClimb||canWallClimb){
     jumpQ=false;wallLow=wallHigh=false;
     updateCamY(dt,17);
@@ -6593,9 +6699,22 @@ else{
       P.vy+=(f[1]*spBase-P.vy)*wk;
       P.vz+=(f[2]*spBase+cu[1]*cs-P.vz)*wk;
     }
+    else if(P.slopeSlide&&slopeN){
+      // Controlled outward slope slide: surf downhill along the slope face with smooth lateral carving
+      const sinA=Math.sqrt(Math.max(0.08,1-slopeNy*slopeNy));
+      const rx=-slopeHz,rz=slopeHx;
+      const latIn=wx*rx+wz*rz;
+      const boost=downIn>0.2?1.18:(downIn<-0.2?0.58:1.0);
+      const tgtSpd=clamp((8.2+sinA*8.6)*boost,5.5,16.0);
+      const steer=latIn*5.6;
+      const tvx=slopeHx*tgtSpd+rx*steer,tvz=slopeHz*tgtSpd+rz*steer;
+      const sk=1-Math.exp(-dt*(2.6+sinA*3.0));
+      P.vx+=(tvx-P.vx)*sk;P.vz+=(tvz-P.vz)*sk;
+      if(Math.random()<dt*18)burst(P.x,P.y+0.12,P.z,[175,165,148],1,false);
+    }
     else if(CROUCH.slideT>0){const sk=1-Math.exp(-2.4*dt);P.vx+=(mx*3.2-P.vx)*sk;P.vz+=(mz*3.2-P.vz)*sk;if(P.ground&&Math.random()<dt*16)burst(P.x,P.y+0.12,P.z,[175,165,148],1,false);}
     else{P.vx+=(mx*spBase+cu[0]*cs-P.vx)*k;P.vz+=(mz*spBase+cu[1]*cs-P.vz)*k;}
-    if(onSteep&&P.steepN){
+    if(onSteep&&P.steepN&&!P.slopeSlide){
       // Gravity slide downhill along steep slope tangent (softened when actively grabbing uphill to climb)
       const snx=P.steepN[0],sny=P.steepN[1],snz=P.steepN[2];
       const gripMul=pushingSlope?0.22:1.0;
@@ -6616,14 +6735,25 @@ else{
     }else{
       P.vy-=27*dt;
       if(!P.ground&&up&&!JET.cooldown&&JET.airTime>0.25&&P.vy<-3.8)P.vy+=(-3.8-P.vy)*Math.min(1,7*dt);   // gentle low-energy glide cushion
-      if((up||jumpQ)&&(P.ground||(P.steepSlope&&P.vy<3.0))){
-        P.vy=CROUCH.slideT>0?9.4:P.ground?8.7:8.4;P.ground=false;CROUCH.slideT=0;
+      if((up||jumpQ)&&(P.ground||P.slopeSlide||(P.steepSlope&&P.vy<3.0))){
+        if(P.slopeSlide){P.vx+=slopeHx*2.2;P.vz+=slopeHz*2.2;P.slopeSlideCd=0.35;}
+        P.vy=(CROUCH.slideT>0||P.slopeSlide)?9.4:P.ground?8.7:8.4;P.ground=false;P.slopeSlide=false;CROUCH.slideT=0;
         CLIMB.jumpArmed=true;CLIMB.jumpAirT=0;
         spendEnergy(3.5);
         sfx('step',M_DIRT);
       }
       else if(P.ground&&wl>0.28&&wallLow&&!wallHigh&&!P.steepSlope&&S.autojump){
         P.vy=8.7;P.ground=false;
+      }
+      else if(P.slopeSlide&&P.vy<=0.5){
+        // Keep velocity parallel to the slope surface and gently hug steep faces so boots don't detach into air
+        const sinA=Math.sqrt(Math.max(0.08,1-slopeNy*slopeNy));
+        const spdD=Math.max(0,P.vx*slopeHx+P.vz*slopeHz);
+        const hug=-spdD*(sinA/Math.max(slopeNy,0.34))-2.2;
+        P.vy=Math.min(P.vy,Math.max(hug,-19));
+        if(slopeSurf&&!P.ground&&!P.steepSlope){
+          P.vx-=slopeN[0]*3.8*dt;P.vz-=slopeN[2]*3.8*dt;
+        }
       }
       else if(P.ground&&P.vy<=0)P.vy=-2-Math.hypot(P.vx,P.vz)*1.1;
       if(P.vy<-55)P.vy=-55;
@@ -6648,17 +6778,19 @@ for(let i=0;i<n;i++){
 P.ground=g;P.steepSlope=anySteep&&!g&&CLIMB.topOutT<=0;P.cliffHit=anyCliff;
 P.groundN=bestGN;P.steepN=bestSN;P.cliffN=bestCN;
 // Uncontrolled fall ground / mountain-slope slam -> body-first smart ragdoll impact!
-if(!P.water&&!P.fly&&!GRAPPLE.active&&!JET.active&&FALL.uncontrolled&&(P.ground||(P.steepSlope&&preImpactVy<-4.5))){
+if(!P.water&&!P.fly&&!(GRAPPLE.active&&GRAPPLE.kind!=='drone')&&!JET.active&&!P.slopeSlide&&FALL.uncontrolled&&(P.ground||(P.steepSlope&&preImpactVy<-4.5))){
   startRagdoll(Math.min(preImpactVy,-6.5));
 }
-// Immediate post-collision climb grab: grapple-to-wall/slope, jump-onto-cliff/slope, or fall-onto-wall/slope
-if(!RAGDOLL.active&&!P.water&&!P.fly&&(anyCliff||anySteep)&&CLIMB.cd<=0){
+// Immediate post-collision climb grab: grapple-to-wall/slope, jump-onto-cliff/slope, or fall-onto-wall/slope (never grabs when facing outwards sliding!)
+if(!RAGDOLL.active&&!P.water&&!P.fly&&!P.slopeSlide&&(anyCliff||anySteep)&&CLIMB.cd<=0){
   const cn=anyCliff?bestCN:bestSN;
+  const chl=Math.hypot(cn[0],cn[2])||1;
+  const outF=((-Math.sin(P.yaw))*(cn[0]/chl)+(-Math.cos(P.yaw))*(cn[2]/chl))>0.35;
   if(GRAPPLE.active&&GRAPPLE.t>0.05&&(GRAPPLE.kind==='terrain'||GRAPPLE.kind==='rock'||GRAPPLE.kind==='struct')){
     tryStartClimb(-cn[0],-cn[2],'grapple');
-  }else if(!P.ground&&!GRAPPLE.active&&!JET.active){
+  }else if(!P.ground&&!(GRAPPLE.active&&GRAPPLE.kind!=='drone')&&!JET.active){
     if(CLIMB.jumpArmed)tryStartClimb(wx,wz,'jump');
-    else if(!dropHeld&&(!FALL.uncontrolled||wl>0.30))tryStartClimb(wx,wz,'fall');
+    else if(!outF&&!dropHeld&&(!FALL.uncontrolled||wl>0.30))tryStartClimb(wx,wz,'fall');
   }
 }
 if(!pushing||!P.anc||Math.hypot(P.x-P.anc[0],P.z-P.anc[1])>0.6)P.anc=[P.x,P.z,0];else if((P.anc[2]+=dt)>0.9){P.anc[2]=0;unstick();}
@@ -7513,7 +7645,7 @@ function updateCamera(dt){
   const f=camFwd();
   const rl=Math.hypot(f[0],f[2])||1,rx=-f[2]/rl,rz=f[0]/rl;
   const spdH=Math.hypot(P.vx,P.vz);
-  const fastMove=(playing&&(JET.active||GRAPPLE.active||DASH.t>0||CROUCH.slideT>0||(!P.fly&&spdH>5.4)));
+  const fastMove=(playing&&(JET.active||(GRAPPLE.active&&GRAPPLE.kind!=='drone')||DASH.t>0||CROUCH.slideT>0||P.slopeSlide||(!P.fly&&spdH>5.4)));
   const fovWant=fastMove?(GRAPPLE.active||DASH.t>0?6.0:3.8):0;
   CAM3.fovAdd+=(fovWant-CAM3.fovAdd)*(1-Math.exp(-Math.min(0.1,dt)*7));
   if(!S.cam3p){
@@ -8237,8 +8369,8 @@ function stepCharacterAnim(dt,time){
   const ragdolling=RAGDOLL.active;
   const climbing=CLIMB.active&&CLIMB.mantleT<=0&&!ragdolling;
   const mantling=CLIMB.mantleT>0&&!ragdolling;
-  const onSteepSlope=!!P.steepSlope&&!P.ground&&!P.water&&!P.fly&&!climbing&&!mantling&&!ragdolling&&P.vy>-6.5&&!FALL.uncontrolled;
-  const inAir=!P.ground&&!P.water&&!P.fly&&!climbing&&!mantling&&!onSteepSlope&&!ragdolling;
+  const onSteepSlope=!!P.steepSlope&&!P.ground&&!P.slopeSlide&&!P.water&&!P.fly&&!climbing&&!mantling&&!ragdolling&&P.vy>-6.5&&!FALL.uncontrolled;
+  const inAir=!P.ground&&!P.slopeSlide&&!P.water&&!P.fly&&!climbing&&!mantling&&!onSteepSlope&&!ragdolling;
   const treading=P.water&&!headWater&&!JET.seaGlide&&!GRAPPLE.active&&!ragdolling&&spdH<1.8;
   const swimming=P.water&&!treading&&!GRAPPLE.active&&!ragdolling;
   const uncontrolledFall=!ragdolling&&!climbing&&!mantling&&!P.water&&!P.fly&&!GRAPPLE.active&&!JET.active&&FALL.uncontrolled;
@@ -8252,8 +8384,8 @@ function stepCharacterAnim(dt,time){
   CHAR.grappleS+=((GRAPPLE.active?1:0)-CHAR.grappleS)*(1-Math.exp(-dt*14));
   CHAR.swimS+=((swimming?1:0)-CHAR.swimS)*k;
   CHAR.treadS+=((treading?1:0)-CHAR.treadS)*(1-Math.exp(-dt*9));
-  CHAR.crouchS+=((CROUCH.on&&CROUCH.slideT<=0&&!climbing&&!mantling&&!ragdolling?1:0)-CHAR.crouchS)*k;
-  CHAR.slideS+=((CROUCH.slideT>0&&!climbing&&!ragdolling?1:0)-CHAR.slideS)*k;
+  CHAR.crouchS+=((CROUCH.on&&CROUCH.slideT<=0&&!P.slopeSlide&&!climbing&&!mantling&&!ragdolling?1:0)-CHAR.crouchS)*k;
+  CHAR.slideS+=(((CROUCH.slideT>0||P.slopeSlide)&&!climbing&&!ragdolling?1:0)-CHAR.slideS)*k;
   CHAR.jetS+=(((JET.active||P.fly)&&!climbing&&!ragdolling?1:0)-CHAR.jetS)*k;
   CHAR.climbS+=((climbing?1:0)-CHAR.climbS)*(1-Math.exp(-dt*14));
   CHAR.mantleS+=((mantling?1:0)-CHAR.mantleS)*(1-Math.exp(-dt*(mantling?16:8)));
@@ -8338,7 +8470,7 @@ function stepCharacterAnim(dt,time){
   const bankTarget=(P.ground&&spdH>2.2&&!climbing&&!aiming&&!ragdolling)?clamp(yd*0.32*clamp(spdH/6,0,1),-0.20,0.20):0;
   CHAR.turnRoll+=(bankTarget-CHAR.turnRoll)*(1-Math.exp(-dt*9));
 
-  CHAR.animState=ragdolling?(RAGDOLL.phase==='getup'?'getup':'ragdoll'):mantling?'mantle':climbing?'climb':GRAPPLE.active?'grapple':JET.seaGlide?'sea-glide':JET.active?'jetpack':P.fly?'fly':treading?'tread':P.water?'swim':CROUCH.slideT>0?'slide':uncontrolledFall?'uncontrolled-fall':onSteepSlope?'slide-slope':CROUCH.on?'crouch':controlFall?'control-fall':inAir?(P.vy>0.5?'jump':'control-fall'):spdH>5.2?'sprint':spdH>0.4?'walk':'idle';
+  CHAR.animState=ragdolling?(RAGDOLL.phase==='getup'?'getup':'ragdoll'):mantling?'mantle':climbing?'climb':GRAPPLE.active?'grapple':JET.seaGlide?'sea-glide':JET.active?'jetpack':P.fly?'fly':treading?'tread':P.water?'swim':P.slopeSlide?'slope-slide':CROUCH.slideT>0?'slide':uncontrolledFall?'uncontrolled-fall':onSteepSlope?'slide-slope':CROUCH.on?'crouch':controlFall?'control-fall':inAir?(P.vy>0.5?'jump':'control-fall'):spdH>5.2?'sprint':spdH>0.4?'walk':'idle';
 }
 
 // Periodic biomechanical gait curve (6-keyframe smoothstep spline for hip, knee & ankle angles)
@@ -14560,6 +14692,29 @@ function raycastScoutGrapple(ox,oy,oz,dx,dy,dz,maxD,minT=0.25){
   return hit;
 }
 
+function raycastEnemyGrapple(ox,oy,oz,dx,dy,dz,maxD,minT=0.25){
+  let best=maxD,hit=null;
+  for(const e of ENEMIES){
+    if(e.dead||(e.kind!=='drone'&&e.kind!=='humanoid'))continue;
+    if(e.kind==='drone'){
+      const t=sphHit(ox,oy,oz,dx,dy,dz,e.x,e.y,e.z,1.55);
+      if(t>=minT&&t<best){
+        best=t;
+        hit={enemy:e,kind:'drone',t,x:e.x,y:e.y,z:e.z,nx:-dx,ny:-dy,nz:-dz};
+      }
+    }else{
+      const t1=sphHit(ox,oy,oz,dx,dy,dz,e.x,e.y+1.15,e.z,1.28);
+      const t2=sphHit(ox,oy,oz,dx,dy,dz,e.x,e.y+0.62,e.z,1.28);
+      const t=(t1>=minT&&t2>=minT)?Math.min(t1,t2):(t1>=minT?t1:t2);
+      if(t>=minT&&t<best){
+        best=t;
+        hit={enemy:e,kind:'humanoid',t,x:e.x,y:e.y+1.05,z:e.z,nx:-dx,ny:-dy,nz:-dz};
+      }
+    }
+  }
+  return hit;
+}
+
 function syncPlayerToScout(e,dYaw=0){
   if(!e||SCOUT_RIDE.ship!==e||SCOUT_RIDE.mode==='none')return;
   if(e.dead){dismountScout(true);return;}
@@ -14776,7 +14931,7 @@ function spawnMissile(e,homing=false){
     x:start[0],y:start[1],z:start[2],
     px:start[0],py:start[1],pz:start[2],
     vx:ix*spd,vy:iy*spd,vz:iz*spd,spd,
-    age:0,life:homing?9.8:5.4,armed:false,
+    age:0,life:homing?11.5:5.4,armed:false,
     turnRate:homing?2.45:0,
     craterR:homing?3.4:2.8,
     dmg:homing?28:22,
@@ -14848,12 +15003,8 @@ function stepMissiles(dt,time){
       MISSILES.splice(i,1);continue;
     }
     m.px=m.x;m.py=m.y;m.pz=m.z;
-    // Arm homing missile against scout ships once it clears the launch rack
-    if(m.homing&&!m.armed){
-      const o=m.owner;
-      const dOwn=o?Math.hypot(m.x-o.x,m.y-o.y,m.z-o.z):99;
-      if(m.age>0.55&&(dOwn>6.2||m.age>1.15))m.armed=true;
-    }
+    // Homing missiles cannot hurt any scout ship during the first 2.0 seconds after being fired
+    if(m.homing&&!m.armed&&m.age>=2.0)m.armed=true;
     // Homing steering toward player (finite turn rate so player can weave and guide it back into the scout!)
     if(m.homing&&playing){
       const tx=P.x-m.x,ty=(P.y+1.15)-m.y,tz=P.z-m.z,tl=Math.hypot(tx,ty,tz)||1;
@@ -14871,8 +15022,8 @@ function stepMissiles(dt,time){
     }
     const spd=Math.hypot(m.vx,m.vy,m.vz)||1,stepDist=spd*dt;
     const dx=m.vx/spd,dy=m.vy/spd,dz=m.vz/spd;
-    // 1. Check homing missile hitting ANY live scout ship (including its own launcher!)
-    if(m.homing&&m.armed){
+    // 1. Check homing missile hitting ANY live scout ship (only >= 2.0s after firing!)
+    if(m.homing&&m.armed&&m.age>=2.0){
       let hitSc=null,scT=stepDist+1.5,hx=m.x,hy=m.y,hz=m.z;
       for(const sc of ENEMIES){
         if(sc.kind!=='scout'||sc.dead)continue;
@@ -14902,8 +15053,8 @@ function stepMissiles(dt,time){
     }
     if(hitT<=stepDist+0.12){
       const hx=m.x+dx*hitT,hy=m.y+dy*hitT,hz=m.z+dz*hitT;
-      // If a homing missile hits the player WHILE the player is on a scout, still credit the scout destruction!
-      if(hitP&&m.homing&&m.armed&&SCOUT_RIDE.ship&&!SCOUT_RIDE.ship.dead){
+      // If a homing missile hits the player WHILE the player is on a scout, still credit the scout destruction (only >= 2s after launch)!
+      if(hitP&&m.homing&&m.armed&&m.age>=2.0&&SCOUT_RIDE.ship&&!SCOUT_RIDE.ship.dead){
         detonateMissile(m,hx,hy,hz,SCOUT_RIDE.ship);
       }else{
         detonateMissile(m,hx,hy,hz,null);
@@ -14940,7 +15091,7 @@ function spawnScoutShip(ax,az,seed=null,groupId='g_scout'){
     ax,az,patrolAng:ang,hoverH:16,
     hp:220,maxHp:220,aggro:false,
     aiState:'patrol',stateT:0,evadeAng:ang,evadeDur:3.0,evadeAlt:15,
-    fireCd:0.7,burstLeft:0,burstCd:0,missileCd:1.2,missileSide:1,nextHoming:false,
+    fireCd:0.35,burstLeft:0,burstCd:0,missileCd:0.6,missileSide:1,nextHoming:false,
     hitT:0,smokeT:0,strafeDir:1,strafeT:2
   };
   ENEMIES.push(e);
@@ -15073,7 +15224,7 @@ function stepScoutShip(e,dt,time){
       if(e.burstLeft>0){
         e.burstCd-=dt;
         if(e.burstCd<=0){
-          e.burstCd=0.14;e.burstLeft--;
+          e.burstCd=0.07;e.burstLeft--;
           const side=(e.burstLeft&1)?1:-1;
           const muz=scoutLocalToWorld(e,side*d.wid*0.42,-d.hgt*0.26,-d.len*0.44);
           const lx=P.x+(Math.random()-0.5)*1.4-muz[0],ly=P.y+1.0+(Math.random()-0.5)*0.8-muz[1],lz=P.z+(Math.random()-0.5)*1.4-muz[2],ll=Math.hypot(lx,ly,lz)||1;
@@ -15082,7 +15233,7 @@ function stepScoutShip(e,dt,time){
         }
       }else{
         e.fireCd-=dt;
-        if(e.fireCd<=0){e.fireCd=1.15+Math.random()*0.55;e.burstLeft=3;e.burstCd=0;}
+        if(e.fireCd<=0){e.fireCd=0.57+Math.random()*0.28;e.burstLeft=3;e.burstCd=0;}
       }
     }
     e.missileCd-=dt;
@@ -15090,14 +15241,14 @@ function stepScoutShip(e,dt,time){
       if(ridden){
         // Strictly NO homing missiles while player is on the scout; occasional forward normal rocket aimed downrange
         spawnMissile(e,false);
-        e.missileCd=5.2+Math.random()*1.8;
+        e.missileCd=2.6+Math.random()*0.9;
       }else if(distH>12&&distH<92&&e.aiState==='attack'&&noseDot>0.40){
         const activeHome=MISSILES.filter(m=>m.homing&&m.owner===e).length;
-        const fireHoming=e.nextHoming&&activeHome<2;
+        const fireHoming=e.nextHoming&&activeHome<3;
         e.nextHoming=!e.nextHoming;
         spawnMissile(e,fireHoming);
         if(!fireHoming&&Math.random()<0.45)spawnMissile(e,false);
-        e.missileCd=fireHoming?(3.4+Math.random()*1.0):(2.4+Math.random()*0.9);
+        e.missileCd=fireHoming?(1.7+Math.random()*0.5):(1.2+Math.random()*0.45);
       }
     }
   }
@@ -15276,6 +15427,8 @@ function updateAutoTarget(dt){
         if(SCOUT_RIDE.ship===e&&SCOUT_RIDE.mode==='deck'){closeD=1;closeThreat=e;break;}
         continue;
       }
+      // Keep Warp/Grapple mode selected so player can freely grapple drones or humanoid enemies!
+      if(gunPrefMode==='warp')continue;
       const cy=e.kind==='drone'?e.y:e.y+1.05;
       const dist=Math.hypot(e.x-P.x,cy-(P.y+1.1),e.z-P.z);
       if(dist>AUTO_LASER_RANGE||dist>=closeD)continue;
@@ -15545,6 +15698,7 @@ function stepCombat(dt,time){
   }
   for(const e of ENEMIES){
     if(e.hitT>0)e.hitT=Math.max(0,e.hitT-dt);
+    if(e.stunT>0)e.stunT=Math.max(0,e.stunT-dt);
     if(e.kind==='scout'){stepScoutShip(e,dt,time);continue;}
     if(e.dead){
       e.deadT=Math.min(10,(e.deadT||0)+dt);
@@ -15575,6 +15729,10 @@ function stepCombat(dt,time){
     else if(e.aggro&&dist>62)e.aggro=false;
     e.strafeT-=dt;if(e.strafeT<=0){e.strafeT=1.6+Math.random()*2.2;e.strafeDir=-e.strafeDir;}
     if(e.kind==='humanoid'){
+      if(e.stunT>0){
+        if(GRAPPLE.active&&GRAPPLE.kind==='humanoid'&&GRAPPLE.enemy===e){GRAPPLE.x=e.x;GRAPPLE.y=e.y+1.05;GRAPPLE.z=e.z;}
+        continue;
+      }
       let mvx=0,mvz=0,spd=0;
       if(e.aggro){
         const toYaw=Math.atan2(-dx,-dz);
@@ -15597,6 +15755,7 @@ function stepCombat(dt,time){
         e.x=nx;e.z=nz;e.y+=(gh-e.y)*Math.min(1,dt*10);
         e.walkPhase+=dt*spd*2.2;
       }else{e.strafeDir=-e.strafeDir;}
+      if(GRAPPLE.active&&GRAPPLE.kind==='humanoid'&&GRAPPLE.enemy===e){GRAPPLE.x=e.x;GRAPPLE.y=e.y+1.05;GRAPPLE.z=e.z;}
       // Fire laser rifle at player if aggro & clear LOS
       if(e.aggro&&playing&&dist<44){
         e.fireCd-=dt;
@@ -15612,6 +15771,16 @@ function stepCombat(dt,time){
         }
       }
     }else{
+      // Attack Drone: while grappled by player, tether pulls it in & suppresses flight/fire; brief stun right after pull
+      const beingDragged=GRAPPLE.active&&GRAPPLE.kind==='drone'&&GRAPPLE.enemy===e;
+      if(beingDragged)continue;
+      if(e.stunT>0){
+        const dm=Math.exp(-dt*4.5);e.vx*=dm;e.vy*=dm;e.vz*=dm;
+        const nx=e.x+e.vx*dt,ny=e.y+e.vy*dt,nz=e.z+e.vz*dt;
+        const gH=Math.max(SEA+0.6,surfaceY(nx,nz));
+        if(densAt(nx,ny,nz)<=0){e.x=nx;e.y=Math.max(ny,gH+0.65);e.z=nz;}
+        continue;
+      }
       // Attack Drone: hovers & orbits smoothly overhead, firing twin plasma laser shots
       const toYaw=e.aggro?Math.atan2(-dx,-dz):e.patrolAng;
       e.yaw=wrapAng(e.yaw+wrapAng(toYaw-e.yaw)*Math.min(1,dt*6));
@@ -19420,7 +19589,7 @@ if(/[?&]reset\b/.test(location.search))wipeAll();
 $('bReset').addEventListener('click',()=>{const now=performance.now();if(now-confirmReset>3000){confirmReset=now;$('bReset').textContent='Click again to undo every edit';setTimeout(()=>{$('bReset').textContent='Undo all my edits';},3000);return;}
 confirmReset=0;$('bReset').textContent='Undo all my edits';mods.clear();removed.clear();placed.clear();clearFelled();harvested.clear();LEDGER.clear();FELLED.clear();MARKS.length=0;tmpChunks.clear();ROCKCUT.clear();RDROP.clear();for(const O of RFALL.values())dynFree(O);RFALL.clear();RCHK.length=0;RSET.clear();LEGACYCUT.clear();GIANTC.clear();rockTileQ.clear();W_ACT.clear();for(const t of tiles.values())t.stale=true;resetChunks();saveWorld();toast('World restored to how it was generated');});
 function resetChunks(){for(const c of chunks.values())freeChunk(c);chunks.clear();for(const B of FQ)B.length=0;fqN=0;fqLow=SEA;cacheK=-1;target=null;parts.length=0;splashParts.length=0;splMesh.n=0;footSplashes.length=0;fsplMesh.n=0;}
-function newWorld(seed){setSeed(seed);rebuildFlora();botany={};harvested.clear();LEDGER.clear();FELLED.clear();MARKS.length=0;worldT=0;showSurvey(false);mods.clear();removed.clear();placed.clear();clearFelled();tmpChunks.clear();ROCKCUT.clear();RDROP.clear();for(const O of RFALL.values())dynFree(O);RFALL.clear();RCHK.length=0;RSET.clear();LEGACYCUT.clear();GIANTC.clear();rockTileQ.clear();W_ACT.clear();resetChunks();for(const t of tiles.values())freeTile(t);tiles.clear();lodPlan(true);const s=findSpawn();P.x=s[0];P.z=s[1];P.y=60;P.vx=P.vy=P.vz=0;P.ready=false;P.needY=true;P.fly=false;dayT=0.3;soil=600;crystals=0;waypoint=null;importProg(null);JET.energy=jetMax();JET.cooldown=false;GRAPPLE.active=false;CLIMB.active=false;CLIMB.mantleT=0;CLIMB.mantleProg=0;CLIMB.topOutT=0;CLIMB.jumpArmed=false;CLIMB.wallPushT=0;CLIMB.slopePushT=0;CLIMB.cd=0;introSeen=false;AUTO_TARGET.manualHoldT=0;AUTO_TARGET.autoSelected=false;resetFallState();stopRagdoll(false);GUN.useT=0;GUN.lastAction='';CHAR.gunDrawS=0;CHAR.alpha=1;CHAR.climbRecover=0;SCAN.active=false;SCAN.pings.length=0;for(let i=0;i<N_WAKE;i++){WAKE_BUF[i*4+2]=-99;WAKE_BUF[i*4+3]=0;}WATER_FX.activeS=0;WATER_FX.wasTouch=false;WATER_FX.wasGround=false;WATER_FX.lastWalkStep=-999;WATER_FX.lastKickIdx=-999;STRUCTS.length=0;structDirty=true;LASERS.length=0;MISSILES.length=0;EXPLOSIONS.length=0;for(const e of ENEMIES)if(e.kind==='scout')freeScoutMesh(e);ENEMIES.length=0;ENEMY_SECTORS.clear();if(SCOUT_RIDE.ship)dismountScout(false);GRAPPLE.scout=null;importLore(null);VITAL.hp=VITAL.maxHp;VITAL.energy=VITAL.maxEnergy;VITAL.dmgFlash=0;VITAL.respawnPos=null;updateVitalsUI();updateJetUI();mapCacheReset();updateMapWpUI();updateSoil();$('sSeed').value=seedStr;saveWorld();updatePlayBtn();toast('New world: '+seedStr);}
+function newWorld(seed){setSeed(seed);rebuildFlora();botany={};harvested.clear();LEDGER.clear();FELLED.clear();MARKS.length=0;worldT=0;showSurvey(false);mods.clear();removed.clear();placed.clear();clearFelled();tmpChunks.clear();ROCKCUT.clear();RDROP.clear();for(const O of RFALL.values())dynFree(O);RFALL.clear();RCHK.length=0;RSET.clear();LEGACYCUT.clear();GIANTC.clear();rockTileQ.clear();W_ACT.clear();resetChunks();for(const t of tiles.values())freeTile(t);tiles.clear();lodPlan(true);const s=findSpawn();P.x=s[0];P.z=s[1];P.y=60;P.vx=P.vy=P.vz=0;P.ready=false;P.needY=true;P.fly=false;dayT=0.3;soil=600;crystals=0;waypoint=null;importProg(null);JET.energy=jetMax();JET.cooldown=false;GRAPPLE.active=false;CLIMB.active=false;CLIMB.mantleT=0;CLIMB.mantleProg=0;CLIMB.topOutT=0;CLIMB.jumpArmed=false;CLIMB.wallPushT=0;CLIMB.slopePushT=0;CLIMB.cd=0;introSeen=false;AUTO_TARGET.manualHoldT=0;AUTO_TARGET.autoSelected=false;resetFallState();stopRagdoll(false);GUN.useT=0;GUN.lastAction='';CHAR.gunDrawS=0;CHAR.alpha=1;CHAR.climbRecover=0;SCAN.active=false;SCAN.pings.length=0;for(let i=0;i<N_WAKE;i++){WAKE_BUF[i*4+2]=-99;WAKE_BUF[i*4+3]=0;}WATER_FX.activeS=0;WATER_FX.wasTouch=false;WATER_FX.wasGround=false;WATER_FX.lastWalkStep=-999;WATER_FX.lastKickIdx=-999;STRUCTS.length=0;structDirty=true;LASERS.length=0;MISSILES.length=0;EXPLOSIONS.length=0;for(const e of ENEMIES)if(e.kind==='scout')freeScoutMesh(e);ENEMIES.length=0;ENEMY_SECTORS.clear();if(SCOUT_RIDE.ship)dismountScout(false);GRAPPLE.scout=null;GRAPPLE.enemy=null;P.slopeSlide=false;importLore(null);VITAL.hp=VITAL.maxHp;VITAL.energy=VITAL.maxEnergy;VITAL.dmgFlash=0;VITAL.respawnPos=null;updateVitalsUI();updateJetUI();mapCacheReset();updateMapWpUI();updateSoil();$('sSeed').value=seedStr;saveWorld();updatePlayBtn();toast('New world: '+seedStr);}
 function updatePlayBtn(){$('play').textContent=everPlayed?'Resume':'Play';}
 $('play').addEventListener('click',()=>play());
 if($('bWatchIntro'))$('bWatchIntro').addEventListener('click',()=>startIntroCutscene(true));
@@ -20666,7 +20835,7 @@ $('info').textContent=`X ${P.x.toFixed(1)}  Y ${(P.y-YOFF).toFixed(1)}  Z ${P.z.
 if(!playing){const pct=Math.round(stats.meshedIn/Math.max(1,stats.totalIn)*100);$('progbar').style.width=pct+'%';$('status').textContent=pct<100?`Shaping terrain · ${pct}%`:'World ready';}}
 saveT+=dt;if(saveT>5&&playing&&saveDirty){saveT=0;saveWorld();}else if(saveT>15&&playing){saveT=0;saveWorld();}}
 requestAnimationFrame(frame);
-window.TETRA={coralsIn,buildWater,creekCols,creekRocks,creekAt,CKI,creekPrep,CREEKC,creekWAt,deepGen,YOFF,applyBrush,rockGravityStep,DRS,drsTick,RDROP,RFALL,RSET,RCHK,rockSupported,rocksAround,trueDen,groundBelow,rockShape,get chunks(){return chunks;},climAt,wlAt,ghAt,surfAt,W_ACT,runWaterAt,wStep,newWorld,findSpawn,unstick,giantsIn,rocksIn,ROCKCUT,rockSolid,getChunk,rockF,rockColInfo,rockColF,rockCage,get Lt(){return L;},get atlas(){return atlasCanvas;},starDump(){if(!STB)return null;const f=new Float32Array(STN*28);gl.bindBuffer(gl.ARRAY_BUFFER,STB.b[stFlip]);gl.getBufferSubData(gl.ARRAY_BUFFER,0,f);gl.bindBuffer(gl.ARRAY_BUFFER,null);return Array.from(f);},treesIn,treeTier,wlAt,flowAt,get fallL(){return fallL;},DT,get SPECIES(){return SPECIES;},climAt,get BIO_NAMES(){return BIO_NAMES;},biomeAtXZ:(x,z)=>BIO_NAMES[biomeAt(x,z,terrainAt(x,z))],get parts(){return parts;},get sparkList(){return sparkList;},get sparkN(){return sparkMesh.n;},smoke,sparks,burst,get splashParts(){return splashParts;},get splN(){return splMesh.n;},get footSplashes(){return footSplashes;},get fsplN(){return fsplMesh.n;},addFootSplash,splash,get fqN(){return fqN;},floodStep,floodLevel,waterAt,waterTop,currentAt,maskPick,get MASKV(){return MASKV;},DBG,set impForce(v){impForce=v;},set tlodForce(v){tlodForce=v;},TLOD0,TLOD1,TIMP0,TIMP1,get impMs(){return impMs;},get IMPU(){return IMPU;},bakeImpostors,updateTarget,surfaceY,saveWorld,get TREESP(){return TREESP;},get GUILDS(){return GUILDS;},doSurvey,toggleSurvey,get surveyMode(){return surveyMode;},nodesNear,soilAt,habAt,balanceOf,canRegrow,LEDGER,FELLED,MARKS,get worldT(){return worldT;},set worldT(v){worldT=v;},regrowTick,harvestLeaf,harvestPlant,harvestRadius,scanFloraRadius,WATER_FX,WAKE_BUF,stampWaterWake,stepWaterFx,get joyLocked(){return joyLocked;},unlockJoy,treeAt,plantAt,waterPlantAt,guildAt,patchOf,rebuildFlora,get SPECIES(){return SPECIES;},get botany(){return botany;},harvested,toggleHarvest,openBook,closeBook,get harvestMode(){return harvestMode;},speciesPic,fallen,flying,removedLeaves,treeLeafList,fellTree,snapPiece,propsNear,lodFlush:()=>{lodPlan(true);lodWork(performance.now(),1e9);},get want(){return want;},lodLevels,get lodMs(){return lodMs;},get lodTiles(){return lodTiles;},buildMC,readHDR:(x,y,w,h)=>{gl.bindFramebuffer(gl.FRAMEBUFFER,RT.cFB);const b=new Float32Array(w*h*4);gl.readPixels(x,y,w,h,gl.RGBA,gl.FLOAT,b);gl.bindFramebuffer(gl.FRAMEBUFFER,null);return Array.from(b);},HDR,tilePaintMs,step:stepPlayer,P,S,chunks,tiles,densAt,raycast,applyBrush,useTool,teleportAim,get warpHold(){return warpHold;},terrainAt,biomeAt,genChunk,meshChunk,buildFoliage,buildTreeLOD,treesIn,stats,play,pause,get target(){return target;},get dayT(){return dayT;},setDay:v=>{dayT=v;},get camY(){return camY;},updateCamera,grappleCast,keys,toggleFly,mods,removed,placed,atlasCanvas,lodPlan,setDbg:v=>setDbg(v),get soil(){return soil;},MC_TRI,refreshFlora,applyTexRes,openMap,closeMap,setWaypoint,clearWaypoint,teleportToWaypoint,teleportToXZ,get waypoint(){return waypoint;},get mapOpen(){return mapOpen;},get mapScale(){return mapScale;},set mapScale(v){mapScale=clamp(+v||4,0.5,64);},get mapCX(){return mapCX;},set mapCX(v){mapCX=+v||0;},get mapCZ(){return mapCZ;},set mapCZ(v){mapCZ=+v||0;},mapStats:()=>({tiles:mapTiles.size,gen:mapCacheGen,bpp:mapPickBpp(mapScale),mmPending,mapPending}),gfx(){let leaf=0,card=0,vine=0,tr=0,tl=0,tb=0;for(const c of chunks.values()){if(c.gF)leaf+=c.gF.n;if(c.gPS)card+=c.gPS.n;if(c.gPC)card+=c.gPC.n;if(c.gV)vine+=c.gV.n;if(c.gTr)tr+=c.gTr.n;if(c.gTL)tl+=c.gTL.n;if(c.gTB)tb+=c.gTB.n;}return {leaf,card,vine,tr,tl,tb,tilePx,atlasPx,floraI:S.floraI|0,texI:S.texI|0};},get cam3p(){return S.cam3p;},toggleCamera,camPos,CAM3,CHAR,GUN,GUN_MODES,get gunMode(){return GUN_MODES[GUN.mode];},setGunMode,cycleGunMode,JET,CROUCH,DASH,GRAPPLE,CLIMB,FALL,RAGDOLL,startRagdoll,stopRagdoll,WALK_NY,probeCliffSurface,findMantleSpot,tryStartClimb,stopClimb,evalGaitLeg,SCAN,PROG,odLevel,addXP,fireGrapple,releaseGrapple,triggerScan,triggerDash,startSlide,exportProg,importProg,toolReach,jetMax,grappleRange,scanRadius,charTex,buildCharTextures,renderCharMapsPreview,CMAT,CMAT_NAMES,priWheel,secWheel,syncTouchWheels,get touchMode(){return touchMode;},set touchMode(v){touchMode=!!v;document.body.classList.toggle('touch-ui',touchMode);if(playing)$('touch').hidden=!touchMode;},get joy(){return {x:joyX,y:joyY};},setJoy(x,y){joyX=x;joyY=y;},setTouchInputs(o){if(!o)return;if('jump' in o)touchJump=!!o.jump;if('down' in o)touchDown=!!o.down;if('crouch' in o)touchCrouch=!!o.crouch;if('jumpQ' in o)jumpQ=!!o.jumpQ;},VITAL,spendEnergy,damagePlayer,healPlayer,updateVitalsUI,BUILD,BUILD_TYPES,STRUCTS,setBuildPiece,rotateBuildPiece,toggleBuildDemolish,stepBuildCarousel,computeBuildSnap,placeStructureAtPreview,demolishStructureAtAim,interactStructure,collideStructures,structSolidAt,raycastStructures,get NEAR_INTERACT(){return NEAR_INTERACT;},findNearbyInteractable,updateNearInteract,AUTO_TARGET,AUTO_LASER_RANGE,updateAutoTarget,LASERS,fireLaser,ENEMIES,ENEMY_PARTS,genEnemyGear,biomeGroupCountAt,spawnEnemyGroup,ensureEnemySectors,stepCombat,MISSILES,EXPLOSIONS,SCOUT_RIDE,genScoutDesign,spawnScoutShip,bakeScoutMesh,scoutWeakpointLocal,scoutWeakpointWorld,isPlayerOnScout,raycastScout,raycastScoutWeakpoint,raycastScoutGrapple,mountScoutFromGrapple,dismountScout,spawnMissile,carveMissileCrater,destroyScoutShip,get structMeshN(){return structMesh.n;},get enemyMeshN(){return enemyMesh.n;},get wreckMeshN(){return wreckMesh.n;},get ruinMeshN(){return ruinMesh.n;},LORE,LOG_ENTRIES,PROC_LOG,ANCIENT_WRITINGS,BLUEPRINTS,ALCH_RECIPES,UPGRADE_RECIPES,CRAFTS,CRAFT_PART_COUNTS,genCraftDesign,createCraftAt,RUINS,RUIN_STYLES,RUIN_RARITY,ALL_EL,TERRA_WAVE,openLore,closeLore,openAlch,closeAlch,openProcLog,closeProcLog,wipeAll,getStorageStats,updateStorageStat,runAlchRecipe,runUpgradeRecipe,searchDeadEnemy,searchCrashedCraft,revealNextSpacecraft,ensureCraftSectors,ensureRuinSectors,revealDistantRuinForLog,createRuinAt,scanRuinMonument,activateSpawningPool,interactNearby,unlockBlueprint,unlockLog,exportLore,importLore,unlockedBuildTypes,closeTopPopup,openPicker,closePicker,CINE,CT,CINE_LINES,CINE_MESH,cineAsteroidClearance,shipTex,SMAT,SMAT_NAMES,buildShipTextures,startIntroCutscene,skipIntroCutscene,seekIntroCutscene,get introSeen(){return introSeen;},set introSeen(v){introSeen=!!v;}};
+window.TETRA={coralsIn,buildWater,creekCols,creekRocks,creekAt,CKI,creekPrep,CREEKC,creekWAt,deepGen,YOFF,applyBrush,rockGravityStep,DRS,drsTick,RDROP,RFALL,RSET,RCHK,rockSupported,rocksAround,trueDen,groundBelow,rockShape,get chunks(){return chunks;},climAt,wlAt,ghAt,surfAt,W_ACT,runWaterAt,wStep,newWorld,findSpawn,unstick,giantsIn,rocksIn,ROCKCUT,rockSolid,getChunk,rockF,rockColInfo,rockColF,rockCage,get Lt(){return L;},get atlas(){return atlasCanvas;},starDump(){if(!STB)return null;const f=new Float32Array(STN*28);gl.bindBuffer(gl.ARRAY_BUFFER,STB.b[stFlip]);gl.getBufferSubData(gl.ARRAY_BUFFER,0,f);gl.bindBuffer(gl.ARRAY_BUFFER,null);return Array.from(f);},treesIn,treeTier,wlAt,flowAt,get fallL(){return fallL;},DT,get SPECIES(){return SPECIES;},climAt,get BIO_NAMES(){return BIO_NAMES;},biomeAtXZ:(x,z)=>BIO_NAMES[biomeAt(x,z,terrainAt(x,z))],get parts(){return parts;},get sparkList(){return sparkList;},get sparkN(){return sparkMesh.n;},smoke,sparks,burst,get splashParts(){return splashParts;},get splN(){return splMesh.n;},get footSplashes(){return footSplashes;},get fsplN(){return fsplMesh.n;},addFootSplash,splash,get fqN(){return fqN;},floodStep,floodLevel,waterAt,waterTop,currentAt,maskPick,get MASKV(){return MASKV;},DBG,set impForce(v){impForce=v;},set tlodForce(v){tlodForce=v;},TLOD0,TLOD1,TIMP0,TIMP1,get impMs(){return impMs;},get IMPU(){return IMPU;},bakeImpostors,updateTarget,surfaceY,saveWorld,get TREESP(){return TREESP;},get GUILDS(){return GUILDS;},doSurvey,toggleSurvey,get surveyMode(){return surveyMode;},nodesNear,soilAt,habAt,balanceOf,canRegrow,LEDGER,FELLED,MARKS,get worldT(){return worldT;},set worldT(v){worldT=v;},regrowTick,harvestLeaf,harvestPlant,harvestRadius,scanFloraRadius,WATER_FX,WAKE_BUF,stampWaterWake,stepWaterFx,get joyLocked(){return joyLocked;},unlockJoy,treeAt,plantAt,waterPlantAt,guildAt,patchOf,rebuildFlora,get SPECIES(){return SPECIES;},get botany(){return botany;},harvested,toggleHarvest,openBook,closeBook,get harvestMode(){return harvestMode;},speciesPic,fallen,flying,removedLeaves,treeLeafList,fellTree,snapPiece,propsNear,lodFlush:()=>{lodPlan(true);lodWork(performance.now(),1e9);},get want(){return want;},lodLevels,get lodMs(){return lodMs;},get lodTiles(){return lodTiles;},buildMC,readHDR:(x,y,w,h)=>{gl.bindFramebuffer(gl.FRAMEBUFFER,RT.cFB);const b=new Float32Array(w*h*4);gl.readPixels(x,y,w,h,gl.RGBA,gl.FLOAT,b);gl.bindFramebuffer(gl.FRAMEBUFFER,null);return Array.from(b);},HDR,tilePaintMs,step:stepPlayer,P,S,chunks,tiles,densAt,raycast,applyBrush,useTool,teleportAim,get warpHold(){return warpHold;},terrainAt,biomeAt,genChunk,meshChunk,buildFoliage,buildTreeLOD,treesIn,stats,play,pause,get target(){return target;},get dayT(){return dayT;},setDay:v=>{dayT=v;},get camY(){return camY;},updateCamera,grappleCast,keys,toggleFly,mods,removed,placed,atlasCanvas,lodPlan,setDbg:v=>setDbg(v),get soil(){return soil;},MC_TRI,refreshFlora,applyTexRes,openMap,closeMap,setWaypoint,clearWaypoint,teleportToWaypoint,teleportToXZ,get waypoint(){return waypoint;},get mapOpen(){return mapOpen;},get mapScale(){return mapScale;},set mapScale(v){mapScale=clamp(+v||4,0.5,64);},get mapCX(){return mapCX;},set mapCX(v){mapCX=+v||0;},get mapCZ(){return mapCZ;},set mapCZ(v){mapCZ=+v||0;},mapStats:()=>({tiles:mapTiles.size,gen:mapCacheGen,bpp:mapPickBpp(mapScale),mmPending,mapPending}),gfx(){let leaf=0,card=0,vine=0,tr=0,tl=0,tb=0;for(const c of chunks.values()){if(c.gF)leaf+=c.gF.n;if(c.gPS)card+=c.gPS.n;if(c.gPC)card+=c.gPC.n;if(c.gV)vine+=c.gV.n;if(c.gTr)tr+=c.gTr.n;if(c.gTL)tl+=c.gTL.n;if(c.gTB)tb+=c.gTB.n;}return {leaf,card,vine,tr,tl,tb,tilePx,atlasPx,floraI:S.floraI|0,texI:S.texI|0};},get cam3p(){return S.cam3p;},toggleCamera,camPos,CAM3,CHAR,GUN,GUN_MODES,get gunMode(){return GUN_MODES[GUN.mode];},setGunMode,cycleGunMode,JET,CROUCH,DASH,GRAPPLE,CLIMB,FALL,RAGDOLL,startRagdoll,stopRagdoll,WALK_NY,probeCliffSurface,findMantleSpot,tryStartClimb,stopClimb,evalGaitLeg,SCAN,PROG,odLevel,addXP,fireGrapple,releaseGrapple,triggerScan,triggerDash,startSlide,exportProg,importProg,toolReach,jetMax,grappleRange,scanRadius,charTex,buildCharTextures,renderCharMapsPreview,CMAT,CMAT_NAMES,priWheel,secWheel,syncTouchWheels,get touchMode(){return touchMode;},set touchMode(v){touchMode=!!v;document.body.classList.toggle('touch-ui',touchMode);if(playing)$('touch').hidden=!touchMode;},get joy(){return {x:joyX,y:joyY};},setJoy(x,y){joyX=x;joyY=y;},setTouchInputs(o){if(!o)return;if('jump' in o)touchJump=!!o.jump;if('down' in o)touchDown=!!o.down;if('crouch' in o)touchCrouch=!!o.crouch;if('jumpQ' in o)jumpQ=!!o.jumpQ;},VITAL,spendEnergy,damagePlayer,healPlayer,updateVitalsUI,BUILD,BUILD_TYPES,STRUCTS,setBuildPiece,rotateBuildPiece,toggleBuildDemolish,stepBuildCarousel,computeBuildSnap,placeStructureAtPreview,demolishStructureAtAim,interactStructure,collideStructures,structSolidAt,raycastStructures,get NEAR_INTERACT(){return NEAR_INTERACT;},findNearbyInteractable,updateNearInteract,AUTO_TARGET,AUTO_LASER_RANGE,updateAutoTarget,LASERS,fireLaser,ENEMIES,ENEMY_PARTS,genEnemyGear,biomeGroupCountAt,spawnEnemyGroup,ensureEnemySectors,stepCombat,MISSILES,EXPLOSIONS,SCOUT_RIDE,genScoutDesign,spawnScoutShip,bakeScoutMesh,scoutWeakpointLocal,scoutWeakpointWorld,isPlayerOnScout,raycastScout,raycastScoutWeakpoint,raycastScoutGrapple,raycastEnemyGrapple,mountScoutFromGrapple,dismountScout,spawnMissile,carveMissileCrater,destroyScoutShip,get structMeshN(){return structMesh.n;},get enemyMeshN(){return enemyMesh.n;},get wreckMeshN(){return wreckMesh.n;},get ruinMeshN(){return ruinMesh.n;},LORE,LOG_ENTRIES,PROC_LOG,ANCIENT_WRITINGS,BLUEPRINTS,ALCH_RECIPES,UPGRADE_RECIPES,CRAFTS,CRAFT_PART_COUNTS,genCraftDesign,createCraftAt,RUINS,RUIN_STYLES,RUIN_RARITY,ALL_EL,TERRA_WAVE,openLore,closeLore,openAlch,closeAlch,openProcLog,closeProcLog,wipeAll,getStorageStats,updateStorageStat,runAlchRecipe,runUpgradeRecipe,searchDeadEnemy,searchCrashedCraft,revealNextSpacecraft,ensureCraftSectors,ensureRuinSectors,revealDistantRuinForLog,createRuinAt,scanRuinMonument,activateSpawningPool,interactNearby,unlockBlueprint,unlockLog,exportLore,importLore,unlockedBuildTypes,closeTopPopup,openPicker,closePicker,CINE,CT,CINE_LINES,CINE_MESH,cineAsteroidClearance,shipTex,SMAT,SMAT_NAMES,buildShipTextures,startIntroCutscene,skipIntroCutscene,seekIntroCutscene,get introSeen(){return introSeen;},set introSeen(v){introSeen=!!v;}};
 }
 }
 </script>
