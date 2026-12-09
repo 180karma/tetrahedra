@@ -6496,15 +6496,24 @@ function respawnAfterDeath(){
     }
     for(let a=-1;a<=1;a++)for(let b=-1;b<=1;b++)ensure(cx+a,cz+b);
     for(let a=-1;a<=1;a++)for(let b=-1;b<=1;b++){const c=chunks.get(ck(cx+a,cz+b));if(c&&!c.meshed)meshChunk(c);}
-    P.x=rx;P.y=rp[1]+0.55;P.z=rz;P.vx=P.vy=P.vz=0;
-    if(typeof unstick==='function')unstick();
+    // respawnPos.y is already the mattress (bed.y+0.55). Do not add another lift, and do not let unstick walk the body off the bed.
+    P.x=rx;P.y=rp[1];P.z=rz;P.vx=P.vy=P.vz=0;
     P.ready=true;P.needY=false;P.ground=true;
-  }else if(typeof teleportToXZ==='function'){
-    teleportToXZ(rx,rz);
-    P.ground=true;
   }else{
-    const sy=surfaceY(rx,rz);
-    P.x=rx;P.y=(sy>0?sy:Math.max(SEA+1,terrainAt(rx,rz)))+0.6;P.z=rz;P.vx=P.vy=P.vz=0;P.ready=true;P.needY=false;P.ground=true;
+    const landed=typeof teleportToXZ==='function'&&teleportToXZ(rx,rz,true);
+    if(!landed||Math.hypot(P.x-rx,P.z-rz)>0.35){
+      const cx=Math.floor(rx)>>4,cz=Math.floor(rz)>>4;
+      if(Math.hypot(rx-P.x,rz-P.z)>S.rd*16){
+        const lim=S.rd+3;
+        for(const [k,c] of chunks)if(Math.abs(c.cx-cx)>lim||Math.abs(c.cz-cz)>lim){freeChunk(c);chunks.delete(k);}
+        cacheK=-1;unloadTick=0;
+      }
+      for(let a=-1;a<=1;a++)for(let b=-1;b<=1;b++)ensure(cx+a,cz+b);
+      for(let a=-1;a<=1;a++)for(let b=-1;b<=1;b++){const c=chunks.get(ck(cx+a,cz+b));if(c&&!c.meshed)meshChunk(c);}
+      const sy=surfaceY(rx,rz);
+      P.x=rx;P.y=(sy>0?sy:Math.max(SEA+1,terrainAt(rx,rz))+0.05);P.z=rz;P.vx=P.vy=P.vz=0;P.ready=true;P.needY=false;
+    }
+    P.ground=true;
   }
   VITAL.hp=VITAL.maxHp;VITAL.energy=VITAL.maxEnergy;JET.energy=jetMax();JET.cooldown=false;VITAL.exhaustT=0;VITAL.dmgFlash=0;
   MISSILES.length=0;LASERS.length=0;
@@ -24069,7 +24078,7 @@ function trunkBlocked(x,y,z){
   return false;
 }
 
-function teleportToXZ(tx,tz){
+function teleportToXZ(tx,tz,exact){
   tx=+tx;tz=+tz;if(!isFinite(tx)||!isFinite(tz))return false;
   if(SCOUT_RIDE.ship&&typeof dismountScout==='function')dismountScout(false);
   if(GRAPPLE.active)releaseGrapple(false);
@@ -24109,8 +24118,8 @@ function teleportToXZ(tx,tz){
     }
     return null;
   };
-  let spot=trySpot(tx,tz,0);
-  if(!spot){
+  let spot=exact?trySpot(tx,tz,36):trySpot(tx,tz,0);
+  if(!exact&&!spot){
     outer1:for(const r of [1.5,3,5,8,12]){
       for(let k=0;k<12;k++){
         const a=k*Math.PI/6,cand=trySpot(tx+Math.cos(a)*r,tz+Math.sin(a)*r,0);
@@ -24118,8 +24127,8 @@ function teleportToXZ(tx,tz){
       }
     }
   }
-  if(!spot)spot=trySpot(tx,tz,36);
-  if(!spot){
+  if(!exact&&!spot)spot=trySpot(tx,tz,36);
+  if(!exact&&!spot){
     outer2:for(const r of [2,5,9]){
       for(let k=0;k<12;k++){
         const a=k*Math.PI/6,cand=trySpot(tx+Math.cos(a)*r,tz+Math.sin(a)*r,36);
@@ -24127,7 +24136,7 @@ function teleportToXZ(tx,tz){
       }
     }
   }
-  if(!spot){toast('Could not find a safe landing spot there');return false;}
+  if(!spot){if(!exact)toast('Could not find a safe landing spot there');return false;}
   P.x=spot.x;P.y=spot.y;P.z=spot.z;P.vx=P.vy=P.vz=0;P.anc=null;
   if(!spot.water){
     collide();
@@ -24136,6 +24145,17 @@ function teleportToXZ(tx,tz){
         const y=Math.max(spot.y,spot.surf+0.08)+dy;
         if(!buriedAt(spot.x,y,spot.z)){P.x=spot.x;P.y=y;P.z=spot.z;P.vx=P.vy=P.vz=0;break;}
       }
+    }
+  }
+  if(exact){
+    P.x=tx;P.z=tz;
+    if(buriedAt(tx,P.y,tz)||trunkBlocked(tx,P.y,tz)){
+      let freed=false;
+      for(let dy=0.4;dy<=10;dy+=0.4){
+        const y=P.y+dy;
+        if(!buriedAt(tx,y,tz)&&!trunkBlocked(tx,y,tz)){P.y=y;P.vx=P.vy=P.vz=0;freed=true;break;}
+      }
+      if(!freed)return false;
     }
   }
   P.water=waterAt(P.x,P.y+0.2,P.z)||waterAt(P.x,P.y+0.8,P.z);
