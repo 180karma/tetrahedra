@@ -807,6 +807,7 @@ body.distress-active #cross,body.distress-active #bar,body.distress-active #info
         <label class="full">Time of day <span><input type="range" id="sTime" min="0" max="1" step="0.001"><output id="oTime"></output></span></label>
         <label class="chk"><input type="checkbox" id="sShadow"> Sun shadows</label>
         <label class="chk"><input type="checkbox" id="sPost"> Bloom and light shafts</label>
+        <label class="chk"><input type="checkbox" id="sSSS"> Subsurface scattering</label>
         <label class="chk"><input type="checkbox" id="sGrass"> Grass and flowers</label>
         <label class="chk"><input type="checkbox" id="sOcc"> Occlusion culling</label>
         <label class="full">Screen resolution <span><input type="range" id="sRes" min="0" max="9" step="1"><output id="oRes"></output></span></label>
@@ -4575,7 +4576,7 @@ bool grass=(f&32)!=0;vUV=aUV;vC=aC.rgb*2.0;vAO=grass?aC.a*mix(0.58,1.0,sw):aC.a;
 const FFS=`#version 300 es
 precision highp float;precision highp sampler2DShadow;
 in vec2 vUV;in vec3 vC;in float vAO;in float vSky;in vec3 vW;in vec4 vL;flat in int vF;
-uniform sampler2D uAtlas;uniform vec3 uCam,uSunDir,uSunCol,uSkyCol,uGndCol,uFogCol;uniform vec2 uFog,uFadeLeaf,uFadeTree,uFadeGrass,uFadeOut;uniform int uShadowOn;uniform sampler2DShadow uShadow;uniform float uTexel,uUnder,uTime;
+uniform sampler2D uAtlas;uniform vec3 uCam,uSunDir,uSunCol,uSkyCol,uGndCol,uFogCol;uniform vec2 uFog,uFadeLeaf,uFadeTree,uFadeGrass,uFadeOut;uniform int uShadowOn;uniform sampler2DShadow uShadow;uniform float uTexel,uUnder,uTime,uSSS;
 uniform vec4 uLights[12];uniform vec3 uLCol[12];uniform int uNL;
 out vec4 o;
 ${SHADOWFN}
@@ -4606,7 +4607,7 @@ if((vF&16)!=0){
   float fwdSss=pow(max(dot(V,uSunDir),0.0),2.4)*1.55;
   float wrapSss=(0.38+0.62*smoothstep(-0.35,0.85,dot(dn.xyz,uSunDir)))*(0.35+0.65*(1.0-abs(dot(dn.xyz,V))));
   float sssK=rimMask*(fwdSss+wrapSss*0.64)*(0.32+0.68*sl)*mix(0.30,1.0,shd)*smoothstep(0.08,0.55,sk);
-  col+=sssTint*uSunCol*sssK*0.95;
+  col+=sssTint*uSunCol*sssK*0.95*uSSS;
 }
 if((vF&64)!=0){float pu=0.72+0.28*sin(uTime*1.3+vW.x*0.7+vW.z*0.5);col+=tx.rgb*vC*smoothstep(0.4,0.85,max(tx.r,max(tx.g,tx.b)))*1.5*pu;}   // bioluminescence
 o=vec4(fogApply(col,vW),1.0);}`;
@@ -4635,7 +4636,7 @@ const TLFS=`#version 300 es
 precision highp float;precision highp sampler2DShadow;
 in vec2 vUV;in float vAO;in float vSky;in vec3 vW;in vec4 vL;flat in float vM;
 uniform sampler2D uAtlas;uniform vec3 uCam,uSunDir,uSunCol,uSkyCol,uGndCol,uFogCol;uniform vec2 uFog,uFadeIn,uFadeOut,uChunkOut;
-uniform int uShadowOn,uNL;uniform sampler2DShadow uShadow;uniform float uTexel,uUnder;
+uniform int uShadowOn,uNL;uniform sampler2DShadow uShadow;uniform float uTexel,uUnder,uSSS;
 uniform vec4 uLights[12];uniform vec3 uLCol[12];
 out vec4 o;
 ${SHADOWFN}
@@ -4665,7 +4666,7 @@ vec3 col=baseLeaf*lit;
   float fwdSss=pow(max(dot(V,uSunDir),0.0),2.4)*1.55;
   float wrapSss=(0.38+0.62*smoothstep(-0.35,0.85,dot(dn.xyz,uSunDir)))*(0.35+0.65*(1.0-abs(dot(dn.xyz,V))));
   float sssK=rimMask*(fwdSss+wrapSss*0.64)*(0.32+0.68*sl)*mix(0.30,1.0,shd)*smoothstep(0.08,0.55,sk);
-  col+=sssTint*uSunCol*sssK*0.95;
+  col+=sssTint*uSunCol*sssK*0.95*uSSS;
 }
 o=vec4(fogApply(col,vW),1.0);}`;
 // mid tree LOD trunks: axial (curved for palms) billboard shaded round like the 3D bark cylinder
@@ -4890,7 +4891,7 @@ gl_Position=min(inK,outK)<=0.001?vec4(0.0,0.0,2.0,1.0):uVP*vec4(p,1.0);}`;
 const IFS=`#version 300 es
 precision highp float;
 in vec2 vUV;in vec2 vQ;in vec3 vW;flat in vec4 vCell;flat in vec2 vT;flat in float vIn,vOut,vK;flat in vec3 vR,vU,vD;
-uniform sampler2D uImpTex;uniform vec2 uImpN;uniform vec3 uCam,uSunDir,uSunCol,uSkyCol,uGndCol,uFogCol,uTint;uniform vec2 uFog;uniform float uUnder;
+uniform sampler2D uImpTex;uniform vec2 uImpN;uniform vec3 uCam,uSunDir,uSunCol,uSkyCol,uGndCol,uFogCol,uTint;uniform vec2 uFog;uniform float uUnder,uSSS;
 out vec4 o;
 ${BAYER}
 ${FOGFN}
@@ -4914,14 +4915,14 @@ vec3 col=alb*lit;
   vec3 sssTint=pow(max(alb,vec3(0.02)),vec3(0.75))*vec3(1.18,1.26,0.68)+alb*vec3(0.28,0.34,0.10);
   float fwdSss=pow(max(dot(V,uSunDir),0.0),2.4)*1.35;
   float wrapSss=(0.35+0.65*smoothstep(-0.35,0.85,dot(n,uSunDir)))*(0.35+0.65*(1.0-abs(dot(n,V))));
-  col+=sssTint*uSunCol*crownR*(fwdSss+wrapSss*0.55)*(0.32+0.68*sl)*0.78;
+  col+=sssTint*uSunCol*crownR*(fwdSss+wrapSss*0.55)*(0.32+0.68*sl)*0.78*uSSS;
 }
 o=vec4(fogApply(col*uTint,vW),1.0);}`;
 const KVS=`#version 300 es
 out vec2 vU;void main(){vec2 p=vec2(float((gl_VertexID<<1)&2),float(gl_VertexID&2));vU=p*2.0-1.0;gl_Position=vec4(vU,0.9999,1.0);}`;
 // sky: the sun disc is brighter than white so it blooms; alpha < 0.5 marks sky (clouds gently dim light shafts)
 const KFS=`#version 300 es
-precision highp float;in vec2 vU;uniform mat4 uInv;uniform vec3 uCam,uSun,uZen,uHor,uGlow,uLD,uLC;uniform float uNight,uSunset,uUnder,uTime;uniform vec4 uFogP,uCloud;uniform vec2 uWind;out vec4 o;
+precision highp float;in vec2 vU;uniform mat4 uInv;uniform vec3 uCam,uSun,uZen,uHor,uGlow,uLD,uLC;uniform float uNight,uSunset,uUnder,uTime,uSSS;uniform vec4 uFogP,uCloud;uniform vec2 uWind;out vec4 o;
 ${HAZEFN}
 float hsh(vec3 p){p=fract(p*0.3183099+0.1);p*=17.0;return fract(p.x*p.y*p.z*(p.x+p.y+p.z));}
 float h2c(vec2 p){return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453);}
@@ -5070,6 +5071,15 @@ if(uUnder<0.5&&h>0.01){
       float lc=smoothstep(0.54,0.90,cn2(pBase*0.36+vec2(floor(uTime*0.5))));
       clCol+=vec3(0.68,0.80,1.0)*flsh*lc*2.4;
     }
+    // Subsurface transmission: sunlight bleeding through thin cloud and the silver-lined rim
+    if(uSSS>0.5){
+      float thin=exp(-od*0.58);
+      float fringe=smoothstep(1.12,0.06,thick);
+      float back=pow(max(cosT,0.0),1.45);
+      float wrap=0.20+0.80*smoothstep(-0.55,0.70,cosT);
+      vec3 sssCol=mix(botAmb,dirCol,0.58)*vec3(1.18,1.05,0.72)+glowC*(0.28+underLit*0.85);
+      clCol+=sssCol*(thin*fringe*back*1.35+thin*wrap*0.42)*(0.30+0.70*smoothstep(-0.10,0.30,sy));
+    }
   }
   // Overcast storm ceiling veil between dark thunderhead billows
   float trans=1.0-op;
@@ -5083,6 +5093,7 @@ if(uUnder<0.5&&h>0.01){
   if(cir>0.005){
     // High cirrus glows fiery rose/gold through twilight and golden hour!
     vec3 cirCol=mix(hiTopC,hiGlowC*1.25,smoothstep(0.24,-0.02,sy))*(0.65+0.55*pow(max(dot(d,uSun),0.0),2.0));
+    if(uSSS>0.5)cirCol+=hiGlowC*pow(max(dot(d,uSun),0.0),1.65)*0.7;
     acc+=trans*cirCol*cir;trans*=(1.0-cir*0.65);
   }
   float hFade=smoothstep(0.012,0.16,h);
@@ -5101,7 +5112,7 @@ in vec2 vU;
 uniform mat4 uInv;
 uniform vec3 uCam,uSun,uCamR;
 uniform vec4 uPlanet;
-uniform float uTime,uReentry;
+uniform float uTime,uReentry,uSSS;
 out vec4 o;
 float sh3(vec3 p){p=fract(p*0.3183099+0.13);p*=17.0;return fract(p.x*p.y*p.z*(p.x+p.y+p.z));}
 float vn3(vec3 p){
@@ -5189,6 +5200,10 @@ void main(){
         +pow(nhp,16.0)*0.28*lit;
       vec3 pCol=mix(surf,vec3(0.95,0.97,1.0),cld*0.82);
       pCol=pCol*(vec3(0.018,0.030,0.058)+vec3(1.26,1.12,0.94)*lit)+vec3(1.0,0.48,0.16)*twi*0.38+vec3(1.28,1.14,0.96)*spec*2.35;
+      if(uSSS>0.5){
+        float transmit=exp(-cld*1.35)*smoothstep(-0.42,0.18,ndl)*(0.35+0.65*(1.0-lit));
+        pCol+=mix(vec3(1.22,0.78,0.38),vec3(0.72,0.86,1.05),smoothstep(0.05,0.45,ndl))*transmit*cld*1.25;
+      }
       // Luminous Rayleigh + solar-rim Fresnel scattering wrapping the backlit crescent limb
       float fres=pow(1.0-max(dot(N,-d),0.0),2.7);
       float sunNear=pow(sd,6.0);
@@ -6110,7 +6125,7 @@ function vineBudget(full){const f=floraScale();return f>=1?full:Math.max(4,Math.
 function loadJSON(k){try{const s=localStorage.getItem(k);return s?JSON.parse(s):null;}catch(e){return null;}}
 function saveJSON(k,v){try{localStorage.setItem(k,JSON.stringify(v));return true;}catch(e){return false;}}
 const DEFHOT=[M_GRASS,M_DIRT,M_STONE,M_SAND,M_CLAY,M_SNOW,M_MARBLE,IT_LAMP,IT_CRYSTAL];
-const SETL=loadJSON(SET_KEY),S=Object.assign({rd:isTouch?8:12,fov:75,sens:1,shadows:!isTouch&&!GPU_LOW,cycle:true,dayLen:12,autojump:isTouch,rockHit:false,rockBox:false,sound:true,grass:true,occ:true,post:true,lodIdx:2,lodQ:isTouch||GPU_LOW?0:1,wq:isTouch||GPU_LOW?1:2,aaI:isTouch||GPU_LOW?0:2,gam:2,autoRes:true,resI:0,floraI:0,texI:0,cam3p:true,hot:DEFHOT.slice()},SETL||{});
+const SETL=loadJSON(SET_KEY),S=Object.assign({rd:isTouch?8:12,fov:75,sens:1,shadows:!isTouch&&!GPU_LOW,cycle:true,dayLen:12,autojump:isTouch,rockHit:false,rockBox:false,sound:true,grass:true,occ:true,post:true,sss:true,lodIdx:2,lodQ:isTouch||GPU_LOW?0:1,wq:isTouch||GPU_LOW?1:2,aaI:isTouch||GPU_LOW?0:2,gam:2,autoRes:true,resI:0,floraI:0,texI:0,cam3p:true,hot:DEFHOT.slice()},SETL||{});
 if(S.cam3p==null)S.cam3p=true;S.cam3p=!!S.cam3p;
 // older saves: double the full-detail distance once (and undo an earlier version that doubled it twice for new players)
 if(SETL&&!SETL.x2)S.rd=(S.rd|0)*2;else if(SETL&&!SETL.qt&&S.rd===24)S.rd=12;S.x2=1;S.qt=1;
@@ -20560,12 +20575,13 @@ function setCharU(vp,shadowOn,fogNear,fogFar,time,alpha=1,org=ORG0,ship=false,nF
   gl.activeTexture(at);
 }
 function setOcclU(u){if(u&&u.uOcclPl)gl.uniform4f(u.uOcclPl,P.x,P.y+1.08,P.z,(S.cam3p&&P.ready)?1:0);}
+function setSssU(u){if(u&&u.uSSS)gl.uniform1f(u.uSSS,S.sss?1:0);}
 function setTerrainU(u,vp,lod,shadowOn,fogNear,fogFar,time){gl.uniformMatrix4fv(u.uVP,false,vp);gl.uniformMatrix4fv(u.uLVP,false,LVP);gl.uniform3fv(u.uCam,camPos);gl.uniform3fv(u.uSunDir,L.light);gl.uniform3fv(u.uSunCol,L.sunCol);
 gl.uniform3fv(u.uSkyCol,L.sky);gl.uniform3fv(u.uGndCol,L.gnd);gl.uniform3fv(u.uFogCol,L.fog);gl.uniform2f(u.uFog,fogNear,fogFar);gl.uniform1f(u.uFogK,fogKv);gl.uniform3fv(u.uFogG,fogG);gl.uniform3fv(u.uFogS,L.sun);gl.uniform4fv(u.uFogP,fogP);gl.uniform1i(u.uShadowOn,shadowOn?1:0);
 gl.uniform1f(u.uTexel,1/SM);gl.uniform1f(u.uTime,time);gl.uniform1f(u.uUnder,headWater?1:0);gl.uniform4fv(u.uLights,LU);gl.uniform3fv(u.uLCol,LCu);gl.uniform1i(u.uNL,lod?0:nLights);gl.uniform1f(u.uLift,LIFTV[S.gam]);gl.uniform2f(u.uMaskO,maskOX,maskOZ);gl.uniform3fv(u.uTint,TINT[0]);if(u.uAlphaFade)gl.uniform1i(u.uAlphaFade,0);if(u.uTreeMask)gl.uniform1i(u.uTreeMask,0);setOcclU(u);}
 function setFadeU(u,F,Lv=0){gl.uniform2f(u.uFadeIn,F.i[0],F.i[1]);gl.uniform2f(u.uFadeOut,F.o[0],F.o[1]);gl.uniform1i(u.uInMask,F.m);gl.uniform3fv(u.uTint,TINT[dbgLOD?Math.min(Lv,TINT.length-1):0]);}
 function setImpU(vp,F,fogNear,fogFar,Lv=0){const u=PI.u;gl.useProgram(PI.p);gl.uniformMatrix4fv(u.uVP,false,vp);gl.uniform3fv(u.uCam,camPos);setFadeU(u,F,Lv);gl.uniform2f(u.uMaskO,maskOX,maskOZ);gl.uniform4fv(u.uImp,IMPU);gl.uniform2f(u.uImpN,IMPV*2,impRows);
-gl.uniform3fv(u.uSunDir,L.light);gl.uniform3fv(u.uSunCol,L.sunCol);gl.uniform3fv(u.uSkyCol,L.sky);gl.uniform3fv(u.uGndCol,L.gnd);gl.uniform3fv(u.uFogCol,L.fog);gl.uniform2f(u.uFog,fogNear,fogFar);gl.uniform1f(u.uFogK,fogKv);gl.uniform3fv(u.uFogG,fogG);gl.uniform3fv(u.uFogS,L.sun);gl.uniform4fv(u.uFogP,fogP);gl.uniform1f(u.uUnder,headWater?1:0);}
+gl.uniform3fv(u.uSunDir,L.light);gl.uniform3fv(u.uSunCol,L.sunCol);gl.uniform3fv(u.uSkyCol,L.sky);gl.uniform3fv(u.uGndCol,L.gnd);gl.uniform3fv(u.uFogCol,L.fog);gl.uniform2f(u.uFog,fogNear,fogFar);gl.uniform1f(u.uFogK,fogKv);gl.uniform3fv(u.uFogG,fogG);gl.uniform3fv(u.uFogS,L.sun);gl.uniform4fv(u.uFogP,fogP);gl.uniform1f(u.uUnder,headWater?1:0);setSssU(u);}
 const FLORA_N=6,floraP=new Float32Array(FLORA_N*4),floraV=new Float32Array(FLORA_N*4),floraFade=[];
 let floraTime=0,floraClock=-1;
 function setFloraU(u){if(u&&u.uPush){gl.uniform4fv(u.uPush,floraP);gl.uniform4fv(u.uPushV,floraV);}if(u&&u.uGust)gl.uniform4fv(u.uGust,GUST);}
@@ -20612,7 +20628,7 @@ gl.uniform3fv(u.uSunDir,L.light);gl.uniform3fv(u.uSunCol,L.sunCol);gl.uniform3fv
 function setTreeLodU(vp,right,up,fi,fo,co,shadowOn,fogNear,fogFar,time){const u=PTL.u;gl.useProgram(PTL.p);gl.uniformMatrix4fv(u.uVP,false,vp);gl.uniformMatrix4fv(u.uLVP,false,LVP);gl.uniform3fv(u.uCam,camPos);gl.uniform3fv(u.uRight,right);gl.uniform3fv(u.uUp,up);gl.uniform1f(u.uTime,time);setOcclU(u);
 gl.uniform2f(u.uFadeIn,fi[0],fi[1]);gl.uniform2f(u.uFadeOut,fo[0],fo[1]);gl.uniform2f(u.uChunkOut,co[0],co[1]);
 gl.uniform3fv(u.uSunDir,L.light);gl.uniform3fv(u.uSunCol,L.sunCol);gl.uniform3fv(u.uSkyCol,L.sky);gl.uniform3fv(u.uGndCol,L.gnd);gl.uniform3fv(u.uFogCol,L.fog);gl.uniform2f(u.uFog,fogNear,fogFar);gl.uniform1f(u.uFogK,fogKv);gl.uniform3fv(u.uFogG,fogG);gl.uniform3fv(u.uFogS,L.sun);gl.uniform4fv(u.uFogP,fogP);
-gl.uniform1i(u.uShadowOn,shadowOn?1:0);gl.uniform1f(u.uTexel,1/SM);gl.uniform1f(u.uUnder,headWater?1:0);gl.uniform4fv(u.uLights,LU);gl.uniform3fv(u.uLCol,LCu);gl.uniform1i(u.uNL,nLights);gl.uniform1f(u.uLift,LIFTV[S.gam]);setFloraU(u);}
+gl.uniform1i(u.uShadowOn,shadowOn?1:0);gl.uniform1f(u.uTexel,1/SM);gl.uniform1f(u.uUnder,headWater?1:0);gl.uniform4fv(u.uLights,LU);gl.uniform3fv(u.uLCol,LCu);gl.uniform1i(u.uNL,nLights);gl.uniform1f(u.uLift,LIFTV[S.gam]);setFloraU(u);setSssU(u);}
 function setTrunkU(vp,fi,fo,co,shadowOn,fogNear,fogFar){const u=PTB.u;gl.useProgram(PTB.p);gl.uniformMatrix4fv(u.uVP,false,vp);gl.uniformMatrix4fv(u.uLVP,false,LVP);gl.uniform3fv(u.uCam,camPos);setOcclU(u);
 gl.uniform2f(u.uFadeIn,fi[0],fi[1]);gl.uniform2f(u.uFadeOut,fo[0],fo[1]);gl.uniform2f(u.uChunkOut,co[0],co[1]);
 gl.uniform3fv(u.uSunDir,L.light);gl.uniform3fv(u.uSunCol,L.sunCol);gl.uniform3fv(u.uSkyCol,L.sky);gl.uniform3fv(u.uGndCol,L.gnd);gl.uniform3fv(u.uFogCol,L.fog);gl.uniform2f(u.uFog,fogNear,fogFar);gl.uniform1f(u.uFogK,fogKv);gl.uniform3fv(u.uFogG,fogG);gl.uniform3fv(u.uFogS,L.sun);gl.uniform4fv(u.uFogP,fogP);
@@ -21817,7 +21833,7 @@ function renderCineSpace(time,W,H){
   gl.useProgram(PSPACE.p);
   gl.uniformMatrix4fv(PSPACE.u.uInv,false,IVP);gl.uniform3fv(PSPACE.u.uCam,camPos);gl.uniform3fv(PSPACE.u.uSun,CINE.sunDir);gl.uniform3f(PSPACE.u.uCamR,VM[0],VM[4],VM[8]);
   gl.uniform4f(PSPACE.u.uPlanet,CINE.planetPos[0],CINE.planetPos[1],CINE.planetPos[2],CINE.planetRad);
-  gl.uniform1f(PSPACE.u.uTime,CINE.t);gl.uniform1f(PSPACE.u.uReentry,CINE.reentry);
+  gl.uniform1f(PSPACE.u.uTime,CINE.t);gl.uniform1f(PSPACE.u.uReentry,CINE.reentry);setSssU(PSPACE.u);
   gl.bindVertexArray(emptyVAO);gl.drawArrays(gl.TRIANGLES,0,3);
 
   // 2. the ships, lit by crisp directional sunlight from the sun behind Planet Tetrahedria + cool planetary crescent bounce
@@ -21962,7 +21978,7 @@ gl.bindFramebuffer(gl.FRAMEBUFFER,RT.sFB);gl.viewport(0,0,W,H);gl.clearColor(L.f
 // ---- sky
 gl.disable(gl.DEPTH_TEST);gl.depthMask(false);gl.disable(gl.CULL_FACE);gl.disable(gl.BLEND);gl.useProgram(PK.p);
 gl.uniformMatrix4fv(PK.u.uInv,false,IVP);gl.uniform3fv(PK.u.uCam,camPos);gl.uniform3fv(PK.u.uSun,L.sun);gl.uniform3fv(PK.u.uZen,L.zen);gl.uniform3fv(PK.u.uHor,headWater?L.fog:L.hor);gl.uniform3fv(PK.u.uGlow,L.glow);
-gl.uniform4fv(PK.u.uFogP,fogP);gl.uniform3fv(PK.u.uLD,L.light);gl.uniform3fv(PK.u.uLC,L.sunCol);gl.uniform1f(PK.u.uNight,L.night);gl.uniform1f(PK.u.uSunset,L.sunset);gl.uniform1f(PK.u.uUnder,headWater?1:0);if(PK.u.uTime)gl.uniform1f(PK.u.uTime,time);if(PK.u.uCloud)gl.uniform4f(PK.u.uCloud,WEATHER.cloud,WEATHER.storm,WEATHER.build,WEATHER.flash);if(PK.u.uWind)gl.uniform2f(PK.u.uWind,WEATHER.cloudX,WEATHER.cloudZ);gl.bindVertexArray(emptyVAO);gl.drawArrays(gl.TRIANGLES,0,3);
+gl.uniform4fv(PK.u.uFogP,fogP);gl.uniform3fv(PK.u.uLD,L.light);gl.uniform3fv(PK.u.uLC,L.sunCol);gl.uniform1f(PK.u.uNight,L.night);gl.uniform1f(PK.u.uSunset,L.sunset);gl.uniform1f(PK.u.uUnder,headWater?1:0);setSssU(PK.u);if(PK.u.uTime)gl.uniform1f(PK.u.uTime,time);if(PK.u.uCloud)gl.uniform4f(PK.u.uCloud,WEATHER.cloud,WEATHER.storm,WEATHER.build,WEATHER.flash);if(PK.u.uWind)gl.uniform2f(PK.u.uWind,WEATHER.cloudX,WEATHER.cloudZ);gl.bindVertexArray(emptyVAO);gl.drawArrays(gl.TRIANGLES,0,3);
 // ---- LOD quadtree rings, in their own depth range (near plane pushed out to just inside the first ring); then clear depth for LOD0
 if(lodOn&&!headWater){const lnear=clamp((S.rd*16-48)*0.4,1.5,64),lfar=S.lod*1.35;M4.persp(PML,fov,asp,lnear,lfar);M4.mul(VPL,PML,VM);frustum(VPL);const G=lodGroups(),NL=G.length-1;
 gl.enable(gl.DEPTH_TEST);gl.depthFunc(gl.LEQUAL);gl.depthMask(true);gl.enable(gl.CULL_FACE);gl.cullFace(gl.BACK);gl.useProgram(PTS.p);setTerrainU(PTS.u,VPL,true,false,fogNear,fogFar,time);
@@ -22055,7 +22071,7 @@ if(aF){gl.disable(gl.BLEND);gl.uniform1i(PTS.u.uAlphaFade,0);}
 // ---- billboard foliage (alpha-tested, two-sided)
 gl.disable(gl.CULL_FACE);gl.useProgram(PF.p);{const u=PF.u;gl.uniformMatrix4fv(u.uVP,false,VP);gl.uniformMatrix4fv(u.uLVP,false,LVP);gl.uniform1f(u.uTime,time);gl.uniform3fv(u.uCam,camPos);gl.uniform3fv(u.uSunDir,L.light);gl.uniform3fv(u.uSunCol,L.sunCol);setOcclU(u);
 gl.uniform3fv(u.uSkyCol,L.sky);gl.uniform3fv(u.uGndCol,L.gnd);gl.uniform3fv(u.uFogCol,L.fog);gl.uniform2f(u.uFog,fogNear,fogFar);gl.uniform1f(u.uFogK,fogKv);gl.uniform3fv(u.uFogG,fogG);gl.uniform3fv(u.uFogS,L.sun);gl.uniform4fv(u.uFogP,fogP);gl.uniform2f(u.uFadeLeaf,impForce?-2:FOLD-8,impForce?-1:FOLD);gl.uniform2f(u.uFadeTree,impForce||tlodForce?-2:TLOD0,impForce||tlodForce?-1:TLOD1);gl.uniform2f(u.uFadeGrass,GRASSFADE[0],GRASSFADE[1]);gl.uniform2f(u.uFadeOut,F0.o[0],F0.o[1]);
-gl.uniform1i(u.uShadowOn,shadowOn?1:0);gl.uniform1f(u.uTexel,1/SM);gl.uniform1f(u.uUnder,headWater?1:0);gl.uniform4fv(u.uLights,LU);gl.uniform3fv(u.uLCol,LCu);gl.uniform1i(u.uNL,nLights);gl.uniform1f(u.uLift,LIFTV[S.gam]);setFloraU(u);}
+gl.uniform1i(u.uShadowOn,shadowOn?1:0);gl.uniform1f(u.uTexel,1/SM);gl.uniform1f(u.uUnder,headWater?1:0);gl.uniform4fv(u.uLights,LU);gl.uniform3fv(u.uLCol,LCu);gl.uniform1i(u.uNL,nLights);gl.uniform1f(u.uLift,LIFTV[S.gam]);setFloraU(u);setSssU(u);}
 let lastVao=null;for(const e of secs){if(DBG.noFol||e.sq.occl||!e.c.gF||!e.c.folBuilt)continue;const n=e.c.fCnt[e.s];if(!n||e.hd>(FOLD+2)**2)continue;if(lastVao!==e.c.gF.vao){lastVao=e.c.gF.vao;gl.bindVertexArray(lastVao);}gl.drawArrays(gl.TRIANGLES,e.c.fFst[e.s],n);}
 for(const O of DYN)if(O.gF&&O.gF.n&&boxVis(O.bb[0],O.bb[1],O.bb[2],O.bb[3],O.bb[4],O.bb[5])){gl.bindVertexArray(O.gF.vao);gl.drawArrays(gl.TRIANGLES,0,O.gF.n);}
 // ---- mid tree LOD: billboard trunks + single camera-facing leaf cards (copy of LOD 0), handing off to tree impostors
@@ -23063,7 +23079,7 @@ const timeEl=bindRange('sTime','oTime',()=>dayT,v=>{dayT=v;saveDirty=true;},v=>c
 const PHASES=[[0.25,'Dawn'],[0.5,'Noon'],[0.75,'Dusk'],[1,'Midnight']];
 function skipTime(){const n=PHASES.find(p=>p[0]>dayT+0.005)||PHASES[0];dayT=n[0]%1;saveDirty=true;timeEl.value=dayT;$('oTime').textContent=clock(dayT);toast(n[1]+'  '+clock(dayT));}
 function clock(v){const m=Math.floor(v*1440)%1440;return String(Math.floor(m/60)).padStart(2,'0')+':'+String(m%60).padStart(2,'0');}
-for(const [id,key] of [['sShadow','shadows'],['sCycle','cycle'],['sAuto','autojump'],['sRockHit','rockHit'],['sRockBox','rockBox'],['sSound','sound'],['sGrass','grass'],['sOcc','occ'],['sPost','post'],['sAutoRes','autoRes']]){const el=$(id);el.checked=!!S[key];el.addEventListener('change',()=>{S[key]=el.checked;saveSettings();if(key==='grass')for(const c of chunks.values())c.folBuilt=false;});}
+for(const [id,key] of [['sShadow','shadows'],['sCycle','cycle'],['sAuto','autojump'],['sRockHit','rockHit'],['sRockBox','rockBox'],['sSound','sound'],['sGrass','grass'],['sOcc','occ'],['sPost','post'],['sSSS','sss'],['sAutoRes','autoRes']]){const el=$(id);el.checked=!!S[key];el.addEventListener('change',()=>{S[key]=el.checked;saveSettings();if(key==='grass')for(const c of chunks.values())c.folBuilt=false;});}
 if(!shadowOK){$('sShadow').disabled=true;}
 function setDbg(v){dbgLOD=v;$('sDbg').checked=v;}$('sDbg').addEventListener('change',()=>setDbg($('sDbg').checked));
 $('sSeed').addEventListener('keydown',e=>e.stopPropagation());
