@@ -4950,17 +4950,15 @@ float cbillow(vec2 p){
   }
   return v;
 }
-float cloudH(vec2 xz,float cov,float bld,bool hi,float blurK,float fd){
+float cloudH(vec2 xz,float cov,float bld,bool hi,float blurK){
   // Macro cloud banks + sculpted cauliflower billows + high-frequency wispy curls (attenuated gently toward horizon)
   float base=hi?cfbm4(xz*0.21):cfbm3(xz*0.21);
   float bil=hi?cbillow(xz*0.56):0.5;
   float hiFade=1.0-blurK*0.72;
-  // fd raises only this edge detail when looking up. The big banks stay on the shell scale.
-  // Rotated off the axes so a cell that is still a few pixels reads as a wisp, not a square.
-  float fine=hi?(cn2(CM2*xz*3.2*fd)*0.58+cn2(CM2*xz*(7.4*fd)+vec2(5.1,-3.7))*0.28*hiFade+cn2(CM2*xz*(15.5*fd)-vec2(2.3,8.1))*0.14*hiFade*hiFade):0.5;
+  float fine=hi?(cn2(xz*3.2)*0.58+cn2(xz*7.4+vec2(5.1,-3.7))*0.28*hiFade+cn2(xz*15.5-vec2(2.3,8.1))*0.14*hiFade*hiFade):0.5;
   float raw=base*0.72+bil*mix(0.42,0.30,blurK)+(fine-0.5)*mix(0.22,0.08,blurK);
   float thr=mix(0.76,0.38,cov);
-  float edgeW=mix(0.11,0.075,bld)+0.022+blurK*0.095+(1.0-blurK)*0.045;
+  float edgeW=mix(0.11,0.075,bld)+0.022+blurK*0.095;
   float d=smoothstep(thr,thr+edgeW,raw);
   float dome=clamp((raw-thr)/max(1.0-thr,0.18),0.0,1.0);
   return d*(0.35+0.65*pow(dome,0.72))*mix(0.85,1.45,bld);
@@ -5029,23 +5027,20 @@ if(uUnder<0.5&&h>0.01){
   vec2 camOff=uCam.xz*0.00036+uWind;
   // Subtle cloud blur: tiny atmospheric softness overhead, gradually increasing toward the horizon
   float hBlur=clamp(pow(1.0-smoothstep(0.02,0.62,h),1.75),0.0,1.0);
-  // Edge noise lives on a close shell, so one cell is tens of pixels when looking up.
-  // Speed up only that detail with elevation. The banks stay on the original scale, so they do not streak.
-  float detail=mix(1.0,5.0,smoothstep(0.0,0.95,h));
   // Crisp high wispy cirrus filaments (catch high-altitude sunrise/sunset alpenglow earliest & latest!)
   vec2 cirP=d.xz*(t1*1.45)*0.24+camOff*0.62+vec2(11.3,-4.7);
   float cir=smoothstep(0.58-hBlur*0.04,0.72+hBlur*0.08,cfbm4(cirP*vec2(1.5,0.58)))*(1.0-strm*0.85)*smoothstep(0.02,0.20,h)*0.30;
   // Continuous 2-layer parallax cloud projection + gentle rotated 4-tap spatial micro-blur increasing toward horizon
   vec2 pBase=d.xz*t0+camOff;
   vec2 pUpper=d.xz*mix(t0,t1,0.55)+camOff+vec2(0.35,-0.25);
-  float bRad=0.018+hBlur*0.135+(1.0-hBlur)*0.04;
-  float hC=cloudH(pBase,cov,bld,true,hBlur,detail);
-  float hB1=cloudH(pBase+vec2(bRad,bRad*0.5),cov,bld,true,hBlur,detail);
-  float hB2=cloudH(pBase+vec2(-bRad,-bRad*0.5),cov,bld,true,hBlur,detail);
-  float hB3=cloudH(pBase+vec2(-bRad*0.5,bRad),cov,bld,true,hBlur,detail);
-  float hB4=cloudH(pBase+vec2(bRad*0.5,-bRad),cov,bld,true,hBlur,detail);
+  float bRad=0.018+hBlur*0.135;
+  float hC=cloudH(pBase,cov,bld,true,hBlur);
+  float hB1=cloudH(pBase+vec2(bRad,bRad*0.5),cov,bld,true,hBlur);
+  float hB2=cloudH(pBase+vec2(-bRad,-bRad*0.5),cov,bld,true,hBlur);
+  float hB3=cloudH(pBase+vec2(-bRad*0.5,bRad),cov,bld,true,hBlur);
+  float hB4=cloudH(pBase+vec2(bRad*0.5,-bRad),cov,bld,true,hBlur);
   float hLo=hC*0.44+(hB1+hB2+hB3+hB4)*0.14;
-  float hHi=cloudH(pUpper*1.12+vec2(13.7,-8.2),cov*0.88,bld,true,hBlur,detail);
+  float hHi=cloudH(pUpper*1.12+vec2(13.7,-8.2),cov*0.88,bld,true,hBlur);
   float thick=max(hLo,hHi*mix(0.72,1.05,bld));
   float op=clamp(smoothstep(0.01,0.14+hBlur*0.08,thick)*mix(0.92,0.99,strm),0.0,0.99);
   // Real-life solar stage palettes for base clouds & elevated crowns/cirrus (high clouds see sun ~0.04 rad higher!)
@@ -5060,9 +5055,9 @@ if(uUnder<0.5&&h>0.01){
     vec2 sunDir2=normalize(lightDir.xz+vec2(1e-4,0.0));
     float sunReach=mix(0.28,0.60,bld)/max(abs(lightDir.y)+0.26,0.26);
     // Volumetric optical depth integration along sun ray (3 march taps through cloud volume)
-    float hNear=cloudH(pBase+sunDir2*0.18,cov,bld,true,hBlur,detail);
-    float hMid=cloudH(pBase+sunDir2*sunReach*0.60,cov,bld,false,hBlur,detail);
-    float hFar=cloudH(pBase+sunDir2*sunReach*1.40,cov,bld,false,hBlur,detail);
+    float hNear=cloudH(pBase+sunDir2*0.18,cov,bld,true,hBlur);
+    float hMid=cloudH(pBase+sunDir2*sunReach*0.60,cov,bld,false,hBlur);
+    float hFar=cloudH(pBase+sunDir2*sunReach*1.40,cov,bld,false,hBlur);
     float od=(hNear*0.85+hMid*1.35+hFar*0.95)*mix(1.05,1.95,strm);
     float slopeLit=clamp((hLo-hNear)*3.0+0.52,0.0,1.0);
     float crown=smoothstep(0.22,1.05,max(hHi,hLo));
