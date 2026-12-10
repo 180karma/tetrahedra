@@ -14303,7 +14303,8 @@ const LORE={
   logFilter:'all',
   lastCraftBanner:null,
   eggs:[],
-  fmcs:[]
+  fmcs:[],
+  fmcIntroSeen:false
 };
 const CRAFTS=[];
 const CRAFT_SECTORS=new Map();
@@ -16185,7 +16186,7 @@ function generateFMC(seed,gender,x,z,idHint){
   };
 }
 
-let pendingFmcDispatch=null,fmcJustSentId=null;
+let pendingFmcDispatch=null,fmcJustSentId=null,fmcFirstIntroId=null;
 function relayFMC(fmcId){
   const fmc=LORE.fmcs.find(x=>x.id===fmcId);
   if(!fmc||fmc.relayed)return false;
@@ -16335,6 +16336,9 @@ function searchDeadEnemy(e){
     }
     e.fmcTaken=true;
     if(log)fmc.logId=log.id;
+    const firstSoldierFmc=!LORE.fmcIntroSeen;
+    if(firstSoldierFmc){LORE.fmcIntroSeen=true;fmcFirstIntroId=fmc.id;}
+    else{fmcFirstIntroId=null;}
     if(!LORE.fmcs.some(x=>x.id===fmc.id))LORE.fmcs.push(fmc);
     burst(e.x,e.y+0.45,e.z,[255,206,86],12,true);
     sfx('discover',0);
@@ -16342,8 +16346,10 @@ function searchDeadEnemy(e){
     if(log){
       unlockLog(log.id,true);
       checkStoryMilestones();
+      openLore('logs',log.id);
+    }else{
+      openLore('fmc',fmc.id);
     }
-    openLore('fmc',fmc.id);
   }
   updateNearInteract();
   return true;
@@ -17577,6 +17583,7 @@ function exportLore(){
     })),
     eggs:LORE.eggs.slice(0,48).map(e=>({seed:e.seed>>>0,ruinId:e.ruinId||'',name:e.name,x:+(+e.x||0).toFixed(1),z:+(+e.z||0).toFixed(1)})),
     fmcs:LORE.fmcs.slice(-80).map(f=>({id:f.id,code:f.code,soldierName:f.soldierName,gender:f.gender,unit:f.unit,recipient:f.recipient,tone:f.tone,toneLabel:f.toneLabel,title:f.title,transcript:f.transcript,x:f.x,z:f.z,relayed:!!f.relayed,relayedAt:f.relayedAt||0,logId:f.logId||null})),
+    fmcIntroSeen:!!LORE.fmcIntroSeen,
     corpses:ENEMIES.filter(e=>e.dead).slice(0,40).map(e=>({
       id:e.id,kind:e.kind,gender:e.gender||'male',gear:e.gear||null,x:+e.x.toFixed(2),y:+e.y.toFixed(2),z:+e.z.toFixed(2),yaw:+e.yaw.toFixed(3),
       searched:!!e.searched,scanned:!!e.scanned,fallRoll:+(e.fallRoll||0.3).toFixed(3),fmcTaken:!!e.fmcTaken,fmc:e.fmc||null
@@ -17588,7 +17595,7 @@ function exportLore(){
   };
 }
 function importLore(o){
-  LORE.logs.length=0;LORE.bps.length=0;LORE.writings.length=0;LORE.ruinLinks={};LORE.customProcLogs.length=0;LORE.elem=defaultElem();LORE.eggs.length=0;LORE.fmcs.length=0;pendingFmcDispatch=null;fmcJustSentId=null;
+  LORE.logs.length=0;LORE.bps.length=0;LORE.writings.length=0;LORE.ruinLinks={};LORE.customProcLogs.length=0;LORE.elem=defaultElem();LORE.eggs.length=0;LORE.fmcs.length=0;LORE.fmcIntroSeen=false;pendingFmcDispatch=null;fmcJustSentId=null;fmcFirstIntroId=null;
   LORE.upgrades={hpLv:0,enLv:0,laserLv:0,scanLv:0};LORE.terraformCount=0;LORE.unread=0;LORE.lastCraftBanner=null;LORE.logFilter='all';
   CRAFTS.length=0;CRAFT_SECTORS.clear();wreckDirty=true;
   RUINS.length=0;RUIN_SECTORS.clear();ruinDirty=true;
@@ -17677,6 +17684,7 @@ function importLore(o){
         });
       }
     }
+    if(o.fmcIntroSeen||LORE.fmcs.length>0)LORE.fmcIntroSeen=true;
     if(Array.isArray(o.corpses)){
       for(const de of o.corpses){
         if(!de||!isFinite(+de.x)||!isFinite(+de.z))continue;
@@ -23431,7 +23439,7 @@ function openLore(tab,logId){
 }
 function closeLore(relock){
   closeLoreNav();
-  loreOpen=false;LORE.lastCraftBanner=null;
+  loreOpen=false;LORE.lastCraftBanner=null;fmcFirstIntroId=null;
   $('loreModal').classList.remove('show');
   updateMinimapVis();
   if(pendingFmcDispatch)dispatchPendingFmcResponse();
@@ -23541,6 +23549,14 @@ function renderLore(){
             ruinBox=`<div class="ruinCallout"><div><b>Distant Ruin Referenced · ${linked.name}</b><br><span>X ${Math.round(linked.monX)}, Z ${Math.round(linked.monZ)} · ${fmtDist(d)} ${dir} · ${linked.scanned?'Inscription Decoded':'Inscribed '+(linked.monument==='tomb'?'Tomb':'Pillar')+' awaits Scan'}</span></div><button type="button" class="alchBtn" data-ruin-wp="${linked.id}">Set Waypoint to Ruin</button></div>`;
           }
         }
+        let fmcBox='';
+        const linkedFmc=LORE.fmcs.find(x=>x.logId===entry.id);
+        if(linkedFmc){
+          const introHTML=fmcFirstIntroId===linkedFmc.id
+            ?`<div class="loreHero" style="margin:14px 0 0;border-color:rgba(255,164,104,.55);background:linear-gradient(125deg,rgba(255,152,96,.12),rgba(107,231,255,.08))"><h3>Final Message Chip (FMC) Discovered</h3><p>Every Federation soldier carries a small personal memory card called an <b>FMC (Final Message Chip)</b> — a pre-recorded final message to their loved ones back home in case they don't make it out. It may hold a confession, an apology, or heartfelt last words to help them accept the loss. You can read their recording and choose whether to transmit it over the enemy frequency band for Good Karma, though broadcasting gives away this location to inbound Federation patrols.</p></div>`
+            :'';
+          fmcBox=introHTML+`<div class="fmcCallout${linkedFmc.relayed?' sent':''}"><div><b>Final Message Chip · ${escHTML(linkedFmc.code)} (${linkedFmc.relayed?'Relayed ✓':'Unsent'})</b><br><span>Recorded by ${escHTML(linkedFmc.soldierName)} for ${escHTML(linkedFmc.recipient)}</span></div><button type="button" class="fmcRelayBtn" data-fmc-id="${linkedFmc.id}">Read Soldier's Final Message →</button></div>`;
+        }
         body.innerHTML=banner+`<div class="logReader">`
           +`<button type="button" class="ghost sm" data-lore-act="backLogs">← All Log Books</button>`
           +`<div class="logTag">${entry.code} · ${catLbl}</div>`
@@ -23549,6 +23565,7 @@ function renderLore(){
           +`<div class="logMeta"><span><b>Author:</b> ${escHTML(entry.author)} (${gMeta})</span><span><b>Role:</b> ${escHTML(entry.role)}</span><span><b>Recorded:</b> ${escHTML(entry.date)}</span></div>`
           +`<div class="logText">${formatLogBodyHTML(entry.body)}</div>`
           +ruinBox
+          +fmcBox
           +`</div>`;
         return;
       }
@@ -23584,7 +23601,7 @@ function renderLore(){
       const fmc=LORE.fmcs.find(x=>x.id===loreSel);
       if(fmc){
         const justSent=!!(pendingFmcDispatch&&fmcJustSentId===fmc.id);
-        const logBtn=fmc.logId?`<button type="button" class="ghost sm" data-log-id="${fmc.logId}" style="margin-left:8px">Read Trooper Log Book →</button>`:'';
+        const logBtn=fmc.logId?`<button type="button" class="ghost sm" data-log-id="${fmc.logId}" style="margin-left:8px">← Back to Soldier Log</button>`:'';
         const sentTop=justSent
           ?`<div class="fmcCallout sent" style="margin:0 0 14px"><div><b>✓ Transmitted on Enemy Frequency Band · Delivered to ${escHTML(fmc.recipient)}</b><br><span>+16 Good Karma earned · Signal origin traced — Federation patrols are inbound toward your broadcast area. Slip away to avoid detection.</span></div><button type="button" class="alchBtn" data-lore-act="finishFmcSend">Continue &amp; Evacuate →</button></div>`
           :'';
@@ -23592,7 +23609,7 @@ function renderLore(){
           ?`<div class="fmcCallout sent"><div><b>Broadcast Complete — Relocate Before Patrols Arrive</b><br><span>Close this message to return to the world while enemy patrols are still far out.</span></div><button type="button" class="alchBtn" data-lore-act="finishFmcSend">Continue &amp; Evacuate →</button></div>`
           :fmc.relayed
           ?`<div class="fmcCallout sent"><div><b>✓ Transmitted on Enemy Frequency Band</b><br><span>Final recording delivered to ${escHTML(fmc.recipient)} · +16 Good Karma earned</span></div><button type="button" class="fmcRelayBtn" disabled>Already Relayed</button></div>`
-          :`<div class="fmcCallout"><div><b>Relay Final Message on Enemy Frequency Band?</b><br><span>Delivers ${escHTML(fmc.soldierName)}'s last recording to ${escHTML(fmc.recipient)} (+16 Good Karma). Broadcasting exposes this location on the Federation band—move out before patrols reach the area.</span></div><button type="button" class="fmcRelayBtn" data-fmc-relay="${fmc.id}">Send on Enemy Band (+Karma)</button></div>`;
+          :`<div class="fmcCallout"><div><b>Send Message to Enemy Frequency Band?</b><br><span>Delivers ${escHTML(fmc.soldierName)}'s last recording to ${escHTML(fmc.recipient)} (+16 Good Karma). Broadcasting exposes this location on the Federation band—move out before patrols reach the area.</span></div><button type="button" class="fmcRelayBtn" data-fmc-relay="${fmc.id}">Send Message to Enemy Frequency Band (+Karma)</button></div>`;
         body.innerHTML=banner+sentTop+`<div class="logReader">`
           +`<div style="display:flex;align-items:center;flex-wrap:wrap;gap:6px"><button type="button" class="ghost sm" data-lore-act="backFmc">← All Final Message Chips</button>${logBtn}</div>`
           +`<div class="logTag" style="color:#ffba94">${escHTML(fmc.code)} · FINAL MESSAGE CHIP · ${escHTML(fmc.toneLabel.toUpperCase())}</div>`
@@ -23828,9 +23845,9 @@ $('loreModal').addEventListener('click',e=>{
 $('loreTabs').addEventListener('click',e=>{const b=e.target.closest('.tab');if(!b)return;loreTab=b.dataset.lt;loreSel=null;closeLoreNav();renderLore();});
 $('loreBody').addEventListener('click',e=>{
   const fltB=e.target.closest('[data-log-flt]');if(fltB){LORE.logFilter=fltB.dataset.logFlt;renderLore();return;}
-  const logB=e.target.closest('[data-log-id]');if(logB){loreTab='logs';loreSel=logB.dataset.logId;renderLore();return;}
-  const fmcB=e.target.closest('[data-fmc-id]');if(fmcB){loreTab='fmc';loreSel=fmcB.dataset.fmcId;renderLore();return;}
-  const fmcRelayB=e.target.closest('[data-fmc-relay]');if(fmcRelayB){relayFMC(fmcRelayB.dataset.fmcRelay);return;}
+  const logB=e.target.closest('[data-log-id]');if(logB){loreTab='logs';loreSel=logB.dataset.logId;renderLore();$('loreBody').scrollTop=0;return;}
+  const fmcB=e.target.closest('[data-fmc-id]');if(fmcB){loreTab='fmc';loreSel=fmcB.dataset.fmcId;renderLore();$('loreBody').scrollTop=0;return;}
+  const fmcRelayB=e.target.closest('[data-fmc-relay]');if(fmcRelayB){relayFMC(fmcRelayB.dataset.fmcRelay);$('loreBody').scrollTop=0;return;}
   const writB=e.target.closest('[data-writ-id]');if(writB){loreTab='ruins';loreSel=writB.dataset.writId;renderLore();return;}
   const act=e.target.closest('[data-lore-act]');
   if(act){
