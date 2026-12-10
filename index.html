@@ -569,6 +569,14 @@ body.distress-active #cross,body.distress-active #bar,body.distress-active #info
 .deathCard{position:relative;z-index:2;width:min(440px,100%);display:flex;flex-direction:column;align-items:center;text-align:center;gap:12px;padding:clamp(20px,4vw,30px) clamp(18px,4vw,28px);border-radius:22px;background:rgba(18,7,9,.86);border:1.5px solid rgba(255,78,88,.55);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);box-shadow:0 28px 90px rgba(0,0,0,.74),0 0 42px rgba(255,46,62,.24);opacity:0;transform:translateY(16px) scale(.97);transition:opacity .45s ease,transform .45s ease;pointer-events:none}
 #deathOverlay.reveal{pointer-events:auto}
 #deathOverlay.reveal .deathCard{opacity:1;transform:translateY(0) scale(1);pointer-events:auto}
+#respawnLoad{position:fixed;inset:0;z-index:30;display:none;flex-direction:column;align-items:center;justify-content:center;padding:20px;background:radial-gradient(ellipse at 50% 42%,rgba(14,28,24,.92),rgba(7,12,11,.98));backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px)}
+#respawnLoad.show{display:flex}
+.respawnCard{width:min(400px,90vw);padding:24px 26px;border-radius:20px;background:rgba(12,20,18,.92);border:1px solid rgba(127,232,222,.35);box-shadow:0 20px 60px rgba(0,0,0,.65);text-align:center}
+.respawnTag{font-size:11px;font-weight:700;letter-spacing:.14em;text-transform:uppercase;color:#7fe8de;margin-bottom:6px}
+.respawnCard h3{margin:0 0 8px;font-family:Unbounded,system-ui,sans-serif;font-size:18px;color:#eef6f1}
+#respawnStatus{margin:0 0 14px;font-size:13px;color:var(--mute)}
+.respawnTrack{height:7px;border-radius:999px;background:rgba(255,255,255,.1);overflow:hidden;border:1px solid rgba(255,255,255,.1)}
+#respawnBar{height:100%;width:0%;border-radius:999px;background:linear-gradient(90deg,#7fe8de,#b4e36a);transition:width .12s ease}
 .deathTag{font:700 11px/1.2 ui-monospace,SFMono-Regular,Menlo,monospace;letter-spacing:.18em;text-transform:uppercase;color:#ff8f96;padding:4px 11px;border-radius:999px;background:rgba(255,58,72,.16);border:1px solid rgba(255,84,96,.46)}
 .deathCard h2{margin:0;font-family:Unbounded,system-ui,sans-serif;font-size:clamp(24px,6.5vw,38px);line-height:1.05;letter-spacing:.03em;color:#ff5462;text-shadow:0 0 28px rgba(255,52,68,.55)}
 #deathCause{margin:0;font-size:14px;font-weight:600;color:#ffe2e4}
@@ -765,6 +773,15 @@ body.distress-active #cross,body.distress-active #bar,body.distress-active #info
       <button id="bDeathRetry" class="primary" type="button">Respawn &amp; Retry</button>
       <button id="bDeathTitle" class="ghost" type="button">Start Screen</button>
     </div>
+  </div>
+</div>
+
+<div id="respawnLoad" role="status" aria-live="polite" aria-label="Respawning Unit GEN-07">
+  <div class="respawnCard">
+    <div class="respawnTag">Unit GEN-07 · Reactivation</div>
+    <h3 id="respawnTitle">Loading Respawn Area</h3>
+    <p id="respawnStatus">Streaming terrain and player model…</p>
+    <div class="respawnTrack"><div id="respawnBar"></div></div>
   </div>
 </div>
 
@@ -6713,11 +6730,79 @@ function respawnAfterDeath(){
   updateVitalsUI();updateJetUI();
   return where;
 }
-function retryAfterDeath(){
-  if(!DEATH.active)return;
-  const where=respawnAfterDeath();
+const RESPAWN_LOAD={active:false,where:'Base',t0:0,frames:0,pct:0,rp:null};
+function updateRespawnLoadUI(pct,msg){
+  RESPAWN_LOAD.pct=clamp(Math.round(pct),0,100);
+  const bar=$('respawnBar'),st=$('respawnStatus'),ti=$('respawnTitle');
+  if(bar)bar.style.width=RESPAWN_LOAD.pct+'%';
+  if(st&&msg)st.textContent=msg;
+  if(ti)ti.textContent=`Loading ${RESPAWN_LOAD.where}`;
+}
+function stepRespawnLoad(now){
+  if(!RESPAWN_LOAD.active)return;
+  const cx=Math.floor(P.x)>>4,cz=Math.floor(P.z)>>4;
+  // Work incrementally each frame so the loading overlay stays responsive while all surrounding chunks, foliage, water & GEN-07 load
+  let work=0,terrDone=0,folDone=0;
+  for(let dz=-2;dz<=2;dz++)for(let dx=-2;dx<=2;dx++){
+    const c=chunks.get(ck(cx+dx,cz+dz))||ensure(cx+dx,cz+dz);
+    if(c){
+      if(!c.meshed&&work<3){meshChunk(c);work++;}
+      if(c.meshed)terrDone++;
+      if(Math.abs(dx)<=1&&Math.abs(dz)<=1&&c.meshed){
+        if(!c.folBuilt&&work<4){buildFoliage(c);work++;}
+        if(c.wdirty&&work<5){buildWater(c);work++;}
+        if(c.folBuilt&&!c.wdirty)folDone++;
+      }
+    }
+  }
+  // Keep player cleanly grounded / on mattress with model fully upright and visible while loading
+  P.vx=P.vy=P.vz=0;P.ground=true;CHAR.alpha=1.0;
+  if(RESPAWN_LOAD.rp){P.x=RESPAWN_LOAD.rp[0];P.y=RESPAWN_LOAD.rp[1];P.z=RESPAWN_LOAD.rp[2];}
+  else{const sy=surfaceY(P.x,P.z);if(sy>0)P.y=sy;}
+  camY=P.y+EYE;prevCamTy=camY;camYLag=0;
+  const tSec=(now-time0)/1000;
+  stepCharacterAnim(0.016,tSec);
+  updateCamera(0);
+  if(typeof buildCharacterMeshes==='function')buildCharacterMeshes(tSec);
+  const modelReady=!!(charTex.alb&&charTex.norm&&charTex.orm&&(!S.cam3p||charMesh.n>0));
+  const areaReady=(terrDone>=25&&folDone>=9);
+  if(areaReady&&modelReady)RESPAWN_LOAD.frames++;
+  const pct=Math.min(100,(terrDone/25)*50+(folDone/9)*30+(modelReady?10:0)+(Math.min(RESPAWN_LOAD.frames,2)/2)*10);
+  const msg=terrDone<25?`Loading terrain around ${RESPAWN_LOAD.where}… ${Math.round(pct)}%`:folDone<9?`Loading flora and water… ${Math.round(pct)}%`:!modelReady?`Loading Unit GEN-07 model… ${Math.round(pct)}%`:`Reactivating Unit GEN-07… 100%`;
+  updateRespawnLoadUI(pct,msg);
+  const elapsed=now-RESPAWN_LOAD.t0;
+  if((areaReady&&modelReady&&RESPAWN_LOAD.frames>=2&&elapsed>=380)||elapsed>=8000){
+    finishRespawnLoad();
+  }
+}
+function finishRespawnLoad(){
+  if(!RESPAWN_LOAD.active)return;
+  const where=RESPAWN_LOAD.where;
+  const rp=RESPAWN_LOAD.rp;
+  RESPAWN_LOAD.active=false;
+  const rl=$('respawnLoad');if(rl)rl.classList.remove('show');
+  if(rp){P.x=rp[0];P.y=rp[1];P.z=rp[2];}
+  else{const sy=surfaceY(P.x,P.z);if(sy>0)P.y=sy;}
+  P.vx=P.vy=P.vz=0;P.ground=true;CHAR.alpha=1.0;
+  camY=P.y+EYE;prevCamTy=camY;camYLag=0;
+  updateCamera(0);
+  if(typeof buildCharacterMeshes==='function')buildCharacterMeshes(performance.now()/1000);
   play(true);
   toast(`Unit GEN-07 reactivated at ${where}`);
+}
+function retryAfterDeath(){
+  if(!DEATH.active||RESPAWN_LOAD.active)return;
+  const rp=VITAL.respawnPos?VITAL.respawnPos.slice():null;
+  const where=respawnAfterDeath();
+  playing=false;
+  RESPAWN_LOAD.active=true;
+  RESPAWN_LOAD.where=where;
+  RESPAWN_LOAD.t0=performance.now();
+  RESPAWN_LOAD.frames=0;
+  RESPAWN_LOAD.rp=rp;
+  updateRespawnLoadUI(8,`Loading terrain around ${where}…`);
+  const rl=$('respawnLoad');if(rl)rl.classList.add('show');
+  updateMinimapVis();
 }
 function deathToTitle(){
   if(!DEATH.active)return;
@@ -16089,7 +16174,7 @@ function generateFMC(seed,gender,x,z,idHint){
     }
   ];
   const tpl=pick(tones);
-  const id=idHint||(`fmc_${fmcSeq++}_${Math.floor(R()*1e6).toString(36)}`);
+  const id=idHint||(`fmc_${Date.now().toString(36)}_${fmcSeq++}_${Math.floor(R()*1e6).toString(36)}`);
   return {
     id,code,soldierName,gender:g,unit,recipient,
     tone:tpl.tone,toneLabel:tpl.toneLabel,
@@ -16100,45 +16185,75 @@ function generateFMC(seed,gender,x,z,idHint){
   };
 }
 
+let pendingFmcDispatch=null,fmcJustSentId=null;
 function relayFMC(fmcId){
   const fmc=LORE.fmcs.find(x=>x.id===fmcId);
   if(!fmc||fmc.relayed)return false;
   fmc.relayed=true;
   fmc.relayedAt=Math.round(worldT);
   saveDirty=true;
-  if(loreOpen)closeLore(true);
-  if(invOpen)closeInv(true);
+  if(invOpen)closeInv(false);
+  pendingFmcDispatch={id:fmc.id,x:P.x,z:P.z,recipient:fmc.recipient,soldierName:fmc.soldierName};
+  fmcJustSentId=fmc.id;
   addKarma(16,`Relayed FMC to ${fmc.recipient}`);
   addXP(55,'Final Message Relayed');
-  // Visual + audio transmission pulse exposing GEN-07's position on the Federation band
+  sfx('ping',0);sfx('discover',0);
+  // Show the final message first; enemy forces dispatch toward the broadcast coordinates once the player returns to the world
+  if(!loreOpen)openLore('fmc',fmc.id);
+  else{loreTab='fmc';loreSel=fmc.id;renderLore();}
+  return true;
+}
+function dispatchPendingFmcResponse(){
+  const req=pendingFmcDispatch;
+  if(!req)return null;
+  pendingFmcDispatch=null;
+  fmcJustSentId=null;
   burst(P.x,P.y+1.8,P.z,[107,231,255],20,true,true);
   burst(P.x,P.y+1.6,P.z,[255,196,102],12,true,true);
-  sfx('ping',0);sfx('discover',0);
-  // Summon 3 Federation Scout Airships close to the player radius to hunt the exposed signal!
+  sfx('ping',0);
+  // Dispatch 2 airships and flanking drones far away, heading toward where the signal was sent so the player has time to slip away unseen
   const baseAng=Math.random()*Math.PI*2;
-  const spawned=[];
-  for(let i=0;i<3;i++){
-    const a=baseAng+i*(Math.PI*2/3)+(Math.random()-0.5)*0.32;
-    const rad=42+Math.random()*16;
-    const sx=P.x+Math.cos(a)*rad,sz=P.z+Math.sin(a)*rad;
-    const sc=spawnScoutShip(sx,sz,null,`fmc_hunt_${fmc.id}_${i}`);
+  const scouts=[],drones=[];
+  for(let i=0;i<2;i++){
+    const a=baseAng+(i===0?-0.26:0.26)+(Math.random()-0.5)*0.12;
+    const rad=165+Math.random()*30;
+    const sx=req.x+Math.cos(a)*rad,sz=req.z+Math.sin(a)*rad;
+    const sc=spawnScoutShip(sx,sz,null,`fmc_hunt_${req.id}_s${i}`);
     if(sc){
-      const gh=Math.max(SEA+6,P.y,surfaceY(sx,sz),terrainAt(sx,sz));
-      sc.y=gh+16+i*3;
-      sc.ax=P.x;sc.az=P.z;
-      sc.aggro=true;
-      const dx=P.x-sx,dz=P.z-sz,dl=Math.hypot(dx,dz)||1;
+      const gh=Math.max(SEA+6,terrainAt(sx,sz));
+      sc.y=gh+18+i*4;
+      sc.ax=req.x;sc.az=req.z;
+      sc.aggro=false;
+      sc.fmcDispatch=true;
+      const dx=req.x-sx,dz=req.z-sz,dl=Math.hypot(dx,dz)||1;
       sc.dir=[dx/dl,0,dz/dl];
       sc.vx=sc.dir[0]*15;sc.vz=sc.dir[2]*15;
       sc.yaw=Math.atan2(-sc.dir[0],-sc.dir[2]);
       sc.R=shipFrameFromDir([sc.x,sc.y,sc.z],sc.dir,0,1).R;
-      spawned.push(sc);
+      scouts.push(sc);
     }
   }
-  toast(`FMC relayed on enemy band to ${fmc.recipient} (+16 Karma) · Location exposed — 3 Airships inbound!`);
-  if(loreOpen)renderLore();
-  if(invOpen)renderInv();
-  return spawned;
+  for(let i=0;i<3;i++){
+    const a=baseAng+(i-1)*0.34+(Math.random()-0.5)*0.14;
+    const rad=135+Math.random()*25;
+    const ex=req.x+Math.cos(a)*rad,ez=req.z+Math.sin(a)*rad;
+    const gh=Math.max(SEA+2,terrainAt(ex,ez));
+    const dx=req.x-ex,dz=req.z-ez,dl=Math.hypot(dx,dz)||1;
+    const dr={
+      id:'e'+(enemyNextId++),groupId:`fmc_hunt_${req.id}_d`,kind:'drone',gender:'neutral',
+      gear:genEnemyGear((((Math.floor(ex)*73856093)^(Math.floor(ez)*19349663)^(i+11))>>>0)||37),
+      x:ex,y:gh+6.5+i*1.2,z:ez,
+      vx:(dx/dl)*10.5,vy:0,vz:(dz/dl)*10.5,yaw:Math.atan2(-dx,-dz),
+      ax:req.x,az:req.z,patrolAng:i*2.1,hoverH:5.2+(i%3)*1.1,
+      hp:60,maxHp:60,aggro:false,fmcDispatch:true,
+      fireCd:0.8+Math.random()*0.7,hitT:0,walkPhase:0,
+      strafeDir:(i&1)?1:-1,strafeT:1.8+Math.random()*1.8
+    };
+    ENEMIES.push(dr);
+    drones.push(dr);
+  }
+  toast('Signal traced — Federation forces inbound toward broadcast area. Move out to stay unseen!');
+  return {scouts,drones};
 }
 
 function onEnemyKilled(e,cause){
@@ -16152,8 +16267,8 @@ function onEnemyKilled(e,cause){
   if(AUTO_TARGET.enemy===e){AUTO_TARGET.enemy=null;AUTO_TARGET.locked=false;}
   // Every humanoid soldier leaves behind a Final Message Chip (FMC) for their loved ones
   if(e.kind==='humanoid'){
-    const seed=(((Math.floor(e.x*17)*73856093)^(Math.floor(e.z*17)*19349663)^(e.gear?(e.gear.helm*97+e.gear.pal*31):13)^SEEDN)>>>0)||19;
-    e.fmc=generateFMC(seed,e.gender,e.x,e.z,`fmc_${e.id}`);
+    const seed=(((Math.floor(e.x*17)*73856093)^(Math.floor(e.z*17)*19349663)^(e.gear?(e.gear.helm*97+e.gear.pal*31):13)^SEEDN^(Date.now()&0xffff))>>>0)||19;
+    e.fmc=generateFMC(seed,e.gender,e.x,e.z,null);
     e.fmcTaken=false;
   }
   // Killing enemies always adds bad karma
@@ -16214,8 +16329,8 @@ function searchDeadEnemy(e){
     // Recover the fallen soldier's Final Message Chip (FMC)
     let fmc=e.fmc;
     if(!fmc){
-      const seed=(((Math.floor(e.x*17)*73856093)^(Math.floor(e.z*17)*19349663)^(SEEDN>>>0))>>>0)||29;
-      fmc=generateFMC(seed,g,e.x,e.z,`fmc_${e.id}`);
+      const seed=(((Math.floor(e.x*17)*73856093)^(Math.floor(e.z*17)*19349663)^(SEEDN>>>0)^(Date.now()&0xffff))>>>0)||29;
+      fmc=generateFMC(seed,g,e.x,e.z,null);
       e.fmc=fmc;
     }
     e.fmcTaken=true;
@@ -17473,7 +17588,7 @@ function exportLore(){
   };
 }
 function importLore(o){
-  LORE.logs.length=0;LORE.bps.length=0;LORE.writings.length=0;LORE.ruinLinks={};LORE.customProcLogs.length=0;LORE.elem=defaultElem();LORE.eggs.length=0;LORE.fmcs.length=0;
+  LORE.logs.length=0;LORE.bps.length=0;LORE.writings.length=0;LORE.ruinLinks={};LORE.customProcLogs.length=0;LORE.elem=defaultElem();LORE.eggs.length=0;LORE.fmcs.length=0;pendingFmcDispatch=null;fmcJustSentId=null;
   LORE.upgrades={hpLv:0,enLv:0,laserLv:0,scanLv:0};LORE.terraformCount=0;LORE.unread=0;LORE.lastCraftBanner=null;LORE.logFilter='all';
   CRAFTS.length=0;CRAFT_SECTORS.clear();wreckDirty=true;
   RUINS.length=0;RUIN_SECTORS.clear();ruinDirty=true;
@@ -18958,13 +19073,23 @@ function stepScoutShip(e,dt,time){
   let tx=e.x,ty=e.y,tz=e.z,wantSpd=14.2;
   if(!e.aggro){
     e.aiState='patrol';
-    e.patrolAng+=dt*0.28;
-    const pR=44;
-    tx=e.ax+Math.cos(e.patrolAng)*pR;
-    tz=e.az+Math.sin(e.patrolAng)*pR;
-    const gT=Math.max(SEA+3,terrainAt(tx,tz));
-    ty=gT+17+Math.sin(time*0.7+e.patrolAng)*3.0;
-    wantSpd=13.5;
+    const dSig=Math.hypot(e.ax-e.x,e.az-e.z);
+    if(e.fmcDispatch&&dSig>48){
+      // Inbound from afar toward the FMC broadcast origin before sweeping the area
+      tx=e.ax;tz=e.az;
+      const gT=Math.max(SEA+4,terrainAt(tx,tz));
+      ty=gT+18+Math.sin(time*0.6+e.patrolAng)*2.2;
+      wantSpd=15.0;
+    }else{
+      if(e.fmcDispatch)e.fmcDispatch=false;
+      e.patrolAng+=dt*0.28;
+      const pR=44;
+      tx=e.ax+Math.cos(e.patrolAng)*pR;
+      tz=e.az+Math.sin(e.patrolAng)*pR;
+      const gT=Math.max(SEA+3,terrainAt(tx,tz));
+      ty=gT+17+Math.sin(time*0.7+e.patrolAng)*3.0;
+      wantSpd=13.5;
+    }
   }else{
     if(e.aiState==='patrol'){e.aiState='attack';e.stateT=0;}
     if(e.aiState==='attack'){
@@ -19221,6 +19346,7 @@ function ensureEnemySectors(){
       const e=ENEMIES[i];
       if(e===SCOUT_RIDE.ship||(GRAPPLE.active&&GRAPPLE.scout===e))continue;
       if(e.dead&&!e.searched&&Math.hypot(e.x-P.x,e.z-P.z)<420)continue;
+      if(e.fmcDispatch&&!e.dead&&Math.hypot(e.x-P.x,e.z-P.z)<360)continue;
       if(Math.hypot(e.x-P.x,e.z-P.z)>280){if(e.kind==='scout')freeScoutMesh(e);ENEMIES.splice(i,1);}
     }
   }
@@ -19750,7 +19876,7 @@ function stepCombat(dt,time){
       continue;
     }
     const dx=P.x-e.x,dy=(P.y+1.1)-e.y,dz=P.z-e.z,dist=Math.hypot(dx,dz);
-    if(dist>105)continue;
+    if(dist>(e.fmcDispatch?260:105))continue;
     if(!e.aggro&&dist<38)e.aggro=true;
     else if(e.aggro&&dist>62)e.aggro=false;
     e.strafeT-=dt;if(e.strafeT<=0){e.strafeT=1.6+Math.random()*2.2;e.strafeDir=-e.strafeDir;}
@@ -19809,20 +19935,24 @@ function stepCombat(dt,time){
         if(densAt(nx,ny,nz)<=0){e.x=nx;e.y=Math.max(ny,gH+0.65);e.z=nz;}
         continue;
       }
-      // Attack Drone: hovers & orbits smoothly overhead, firing twin plasma laser shots
-      const toYaw=e.aggro?Math.atan2(-dx,-dz):e.patrolAng;
+      // Attack Drone: hovers & orbits smoothly overhead, or sweeps in from afar toward an FMC signal site
+      const sDist=e.fmcDispatch?Math.hypot(e.ax-e.x,e.az-e.z):0;
+      const inTransit=!!e.fmcDispatch&&!e.aggro&&sDist>14;
+      if(e.fmcDispatch&&!inTransit)e.fmcDispatch=false;
+      const toYaw=e.aggro?Math.atan2(-dx,-dz):inTransit?Math.atan2(-(e.ax-e.x),-(e.az-e.z)):e.patrolAng;
       e.yaw=wrapAng(e.yaw+wrapAng(toYaw-e.yaw)*Math.min(1,dt*6));
-      let tx=e.ax+Math.cos(time*0.55+e.patrolAng)*6.5,tz=e.az+Math.sin(time*0.55+e.patrolAng)*6.5;
+      let tx=inTransit?e.ax:(e.ax+Math.cos(time*0.55+e.patrolAng)*6.5),tz=inTransit?e.az:(e.az+Math.sin(time*0.55+e.patrolAng)*6.5);
       if(e.aggro){
         const orb=time*0.85*e.strafeDir+e.patrolAng;
         const rOrb=clamp(dist,11,20);
         tx=P.x+Math.cos(orb)*rOrb;tz=P.z+Math.sin(orb)*rOrb;
       }
-      const gH=Math.max(SEA+1.2,surfaceY(e.x,e.z));
+      const gH=Math.max(SEA+1.2,inTransit?terrainAt(e.x,e.z):surfaceY(e.x,e.z));
       const ty=gH+e.hoverH+Math.sin(time*2.6+e.patrolAng)*0.55;
       const k=1-Math.exp(-dt*2.4);
       e.vx+=((tx-e.x)*1.4-e.vx)*k;e.vy+=((ty-e.y)*2.8-e.vy)*k;e.vz+=((tz-e.z)*1.4-e.vz)*k;
-      const hs=Math.hypot(e.vx,e.vz);if(hs>6.2){e.vx*=6.2/hs;e.vz*=6.2/hs;}
+      const maxS=inTransit?11.5:6.2;
+      const hs=Math.hypot(e.vx,e.vz);if(hs>maxS){e.vx*=maxS/hs;e.vz*=maxS/hs;}
       e.x+=e.vx*dt;e.y+=e.vy*dt;e.z+=e.vz*dt;
       if(e.aggro&&playing&&dist<46){
         e.fireCd-=dt;
@@ -23304,6 +23434,7 @@ function closeLore(relock){
   loreOpen=false;LORE.lastCraftBanner=null;
   $('loreModal').classList.remove('show');
   updateMinimapVis();
+  if(pendingFmcDispatch)dispatchPendingFmcResponse();
   if(relock&&playing&&!touchMode)lockPointer();
 }
 function escHTML(s){return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');}
@@ -23452,11 +23583,17 @@ function renderLore(){
     if(loreSel){
       const fmc=LORE.fmcs.find(x=>x.id===loreSel);
       if(fmc){
+        const justSent=!!(pendingFmcDispatch&&fmcJustSentId===fmc.id);
         const logBtn=fmc.logId?`<button type="button" class="ghost sm" data-log-id="${fmc.logId}" style="margin-left:8px">Read Trooper Log Book →</button>`:'';
-        const relayBox=fmc.relayed
-          ?`<div class="fmcCallout sent"><div><b>✓ Transmitted on Federation Frequency Band</b><br><span>Final recording delivered to ${escHTML(fmc.recipient)} · +16 Good Karma earned</span></div><button type="button" class="fmcRelayBtn" disabled>Already Relayed</button></div>`
-          :`<div class="fmcCallout"><div><b>Relay Final Message to Enemy Frequency Band?</b><br><span>Delivers ${escHTML(fmc.soldierName)}'s last recording to ${escHTML(fmc.recipient)} (+16 Good Karma), but broadcasting gives up your position and sends <b>3 Federation Airships</b> straight to your radius.</span></div><button type="button" class="fmcRelayBtn" data-fmc-relay="${fmc.id}">Transmit on Enemy Band (+Karma · 3 Airships)</button></div>`;
-        body.innerHTML=banner+`<div class="logReader">`
+        const sentTop=justSent
+          ?`<div class="fmcCallout sent" style="margin:0 0 14px"><div><b>✓ Transmitted on Enemy Frequency Band · Delivered to ${escHTML(fmc.recipient)}</b><br><span>+16 Good Karma earned · Signal origin traced — Federation patrols are inbound toward your broadcast area. Slip away to avoid detection.</span></div><button type="button" class="alchBtn" data-lore-act="finishFmcSend">Continue &amp; Evacuate →</button></div>`
+          :'';
+        const relayBox=justSent
+          ?`<div class="fmcCallout sent"><div><b>Broadcast Complete — Relocate Before Patrols Arrive</b><br><span>Close this message to return to the world while enemy patrols are still far out.</span></div><button type="button" class="alchBtn" data-lore-act="finishFmcSend">Continue &amp; Evacuate →</button></div>`
+          :fmc.relayed
+          ?`<div class="fmcCallout sent"><div><b>✓ Transmitted on Enemy Frequency Band</b><br><span>Final recording delivered to ${escHTML(fmc.recipient)} · +16 Good Karma earned</span></div><button type="button" class="fmcRelayBtn" disabled>Already Relayed</button></div>`
+          :`<div class="fmcCallout"><div><b>Relay Final Message on Enemy Frequency Band?</b><br><span>Delivers ${escHTML(fmc.soldierName)}'s last recording to ${escHTML(fmc.recipient)} (+16 Good Karma). Broadcasting exposes this location on the Federation band—move out before patrols reach the area.</span></div><button type="button" class="fmcRelayBtn" data-fmc-relay="${fmc.id}">Send on Enemy Band (+Karma)</button></div>`;
+        body.innerHTML=banner+sentTop+`<div class="logReader">`
           +`<div style="display:flex;align-items:center;flex-wrap:wrap;gap:6px"><button type="button" class="ghost sm" data-lore-act="backFmc">← All Final Message Chips</button>${logBtn}</div>`
           +`<div class="logTag" style="color:#ffba94">${escHTML(fmc.code)} · FINAL MESSAGE CHIP · ${escHTML(fmc.toneLabel.toUpperCase())}</div>`
           +`<h3>${escHTML(fmc.title)}</h3>`
@@ -23473,7 +23610,7 @@ function renderLore(){
       return;
     }
     body.innerHTML=banner
-      +`<div class="loreHero" style="margin-bottom:12px"><h3>Final Message Chips (${fmcSent} Relayed · ${fmcTot-fmcSent} Unsent)</h3><p>Every Federation soldier carries a personal FMC memory card recorded for the people they love back home. Relaying a chip over the enemy frequency band honors their last wish and earns <b>+16 Good Karma</b>, but exposes your location and brings <b>3 Federation Airships</b> straight into your radius.</p></div>`
+      +`<div class="loreHero" style="margin-bottom:12px"><h3>Final Message Chips (${fmcSent} Relayed · ${fmcTot-fmcSent} Unsent)</h3><p>Every Federation soldier carries a personal FMC memory card recorded for the people they love back home. Relaying a chip over the enemy frequency band honors their last wish and earns <b>+16 Good Karma</b>, but exposes the broadcast location to Federation forces sweeping the area.</p></div>`
       +`<div class="logList">${list.map(f=>`<button type="button" class="logItem cat-life" data-fmc-id="${f.id}"><span class="logTag">${escHTML(f.code)} · ${escHTML(f.soldierName)} → ${escHTML(f.recipient)} <span class="fmcBadge${f.relayed?' sent':''}" style="margin-left:auto">${f.relayed?'Relayed ✓':escHTML(f.toneLabel)}</span></span><b>${escHTML(f.title)}</b><p>${escHTML((f.transcript[0]||'').slice(0,130))}…</p></button>`).join('')}</div>`;
     return;
   }
@@ -23699,6 +23836,7 @@ $('loreBody').addEventListener('click',e=>{
   if(act){
     if(act.dataset.loreAct==='backLogs'){loreSel=null;renderLore();}
     else if(act.dataset.loreAct==='backFmc'){loreTab='fmc';loreSel=null;renderLore();}
+    else if(act.dataset.loreAct==='finishFmcSend'){closeLore(true);}
     else if(act.dataset.loreAct==='goBps'){loreTab='bps';loreSel=null;renderLore();}
     else if(act.dataset.loreAct==='distressWp'){
       if(DISTRESS.active&&!DISTRESS.active.resolved){setWaypoint(DISTRESS.active.x,DISTRESS.active.z);toast(`Waypoint set to ${DISTRESS.active.profile.name}`);closeLore(true);}
@@ -24933,6 +25071,7 @@ camY=P.y+EYE;saveDirty=true;}
 addEventListener('keydown',e=>{if(e.target&&e.target.tagName==='INPUT')return;
 if(mapOpen){if(e.code==='KeyM'||e.code==='Escape'){e.preventDefault();closeMap(true);}else if(e.code==='Equal'||e.code==='NumpadAdd'){e.preventDefault();mapZoomAt(0.65);}else if(e.code==='Minus'||e.code==='NumpadSubtract'){e.preventDefault();mapZoomAt(1.54);}else if(e.code==='KeyC'){e.preventDefault();mapCX=P.x;mapCZ=P.z;mapHasCursor=false;}else if(e.code==='Enter'&&waypoint){e.preventDefault();teleportToWaypoint();}else if((e.code==='Backspace'||e.code==='Delete')&&waypoint){e.preventDefault();clearWaypoint();}return;}
 if(CINE.active){if(e.code==='Escape'||(e.code==='Space'&&CINE.t>0.6)){e.preventDefault();skipIntroCutscene();}return;}
+if(RESPAWN_LOAD.active)return;
 if(DEATH.active){if(DEATH.shown&&(e.code==='Enter'||e.code==='Space')){e.preventDefault();retryAfterDeath();}else if(DEATH.shown&&e.code==='Escape'){e.preventDefault();deathToTitle();}return;}
 if(DISTRESS.scene.on){
   if(e.code==='Space'||e.code==='Enter'||e.code==='KeyE'){e.preventDefault();advanceDistressScene();}
@@ -25478,10 +25617,11 @@ let lastHW=false,bubT=1,ventT=0;
 let last=performance.now(),fpsAcc=0,fpsN=0,hudT=1,saveT=0;
 function frame(now){requestAnimationFrame(frame);if(bookOpen||loreOpen||alchOpen||invOpen||procLogOpen){last=now;return;}if(mapOpen){last=now;mapFrame();return;}   // book, lore, alchemizer, inventory, procLog or map is open: the world holds still behind it
 const rdt=Math.min(0.35,Math.max(0,(now-last)/1000)),dt=Math.min(0.05,rdt);last=now;fpsAcc+=Math.max(rdt,1e-3);fpsN++;if(fpsAcc>0.5){stats.fps=Math.round(fpsN/fpsAcc);fpsAcc=0;fpsN=0;}
-const t0=performance.now(),budget=CINE.active?(CINE.t<CT.W?14:6):playing?(isTouch?5:7):26;stream(t0,budget);foliageWork(t0,budget+1.5);lodPlan(false);rockTilesFlush();lodWork(performance.now(),playing?(isTouch?2:3):8);
+const t0=performance.now(),budget=RESPAWN_LOAD.active?26:CINE.active?(CINE.t<CT.W?14:6):playing?(isTouch?5:7):26;stream(t0,budget);foliageWork(t0,budget+1.5);lodPlan(false);rockTilesFlush();lodWork(performance.now(),(playing&&!RESPAWN_LOAD.active)?(isTouch?2:3):8);
 if(!P.ready){const c=getChunk(Math.floor(P.x)>>4,Math.floor(P.z)>>4);if(c&&c.meshed){if(P.needY){const sp=clearSpot(P.x,P.z);if(sp){P.x=sp[0];P.z=sp[1];P.y=sp[2];P.needY=false;}else{const y=surfaceY(P.x,P.z);if(y>0){P.y=y;P.needY=false;}}}else if(!P.chk){P.chk=true;if(densAt(P.x,P.y+0.9,P.z)>0)P.needY=true;}   // a saved spot the new terrain has buried: climb out to the surface
 if(!P.needY){P.ready=true;camY=P.y+EYE;CHAR.bodyYaw=P.yaw;if(CINE.active)findIntroCrashSpot();setTimeout(prepaintPics,2500);}}}
-if(CINE.active){stepIntroCutscene(dt);}
+if(RESPAWN_LOAD.active){stepRespawnLoad(now);}
+else if(CINE.active){stepIntroCutscene(dt);}
 else if(DEATH.active){stepDeathScene(dt,(now-time0)/1000);}
 else if(DISTRESS.scene.on){stepDistressScene(dt,(now-time0)/1000);}
 else if(playing&&P.ready){
@@ -25508,7 +25648,7 @@ $('info').textContent=`X ${P.x.toFixed(1)}  Y ${(P.y-YOFF).toFixed(1)}  Z ${P.z.
 if(!playing){const pct=Math.round(stats.meshedIn/Math.max(1,stats.totalIn)*100);$('progbar').style.width=pct+'%';const stTxt=pct<100?`Shaping terrain · ${pct}%`:'World ready';$('status').textContent=stTxt;if($('startProgBar'))$('startProgBar').style.width=pct+'%';if($('startStatus'))$('startStatus').textContent=stTxt;}}
 saveT+=dt;if(saveT>5&&playing&&saveDirty){saveT=0;saveWorld();}else if(saveT>15&&playing){saveT=0;saveWorld();}}
 requestAnimationFrame(frame);
-window.TETRA={coralsIn,buildWater,creekCols,creekRocks,creekAt,CKI,creekPrep,CREEKC,creekWAt,deepGen,YOFF,applyBrush,rockGravityStep,DRS,drsTick,RDROP,RFALL,RSET,RCHK,rockSupported,rocksAround,trueDen,groundBelow,rockShape,get chunks(){return chunks;},climAt,wlAt,ghAt,surfAt,W_ACT,runWaterAt,wStep,newWorld,findSpawn,unstick,giantsIn,rocksIn,ROCKCUT,rockSolid,getChunk,rockF,rockColInfo,rockColF,rockCage,get Lt(){return L;},get atlas(){return atlasCanvas;},starDump(){if(!STB)return null;const f=new Float32Array(STN*28);gl.bindBuffer(gl.ARRAY_BUFFER,STB.b[stFlip]);gl.getBufferSubData(gl.ARRAY_BUFFER,0,f);gl.bindBuffer(gl.ARRAY_BUFFER,null);return Array.from(f);},treesIn,treeTier,wlAt,flowAt,get fallL(){return fallL;},DT,get SPECIES(){return SPECIES;},climAt,get BIO_NAMES(){return BIO_NAMES;},biomeAtXZ:(x,z)=>BIO_NAMES[biomeAt(x,z,terrainAt(x,z))],get parts(){return parts;},get sparkList(){return sparkList;},get sparkN(){return sparkMesh.n;},smoke,sparks,burst,get splashParts(){return splashParts;},get splN(){return splMesh.n;},get footSplashes(){return footSplashes;},get fsplN(){return fsplMesh.n;},addFootSplash,splash,get fqN(){return fqN;},floodStep,floodLevel,waterAt,waterTop,currentAt,maskPick,get MASKV(){return MASKV;},DBG,set impForce(v){impForce=v;},set tlodForce(v){tlodForce=v;},TLOD0,TLOD1,TIMP0,TIMP1,get impMs(){return impMs;},get IMPU(){return IMPU;},bakeImpostors,updateTarget,surfaceY,saveWorld,get TREESP(){return TREESP;},get GUILDS(){return GUILDS;},doSurvey,toggleSurvey,get surveyMode(){return surveyMode;},nodesNear,soilAt,habAt,balanceOf,canRegrow,LEDGER,FELLED,MARKS,get worldT(){return worldT;},set worldT(v){worldT=v;},regrowTick,harvestLeaf,harvestPlant,harvestRadius,scanFloraRadius,WATER_FX,WAKE_BUF,stampWaterWake,stepWaterFx,get joyLocked(){return joyLocked;},unlockJoy,treeAt,plantAt,waterPlantAt,guildAt,patchOf,rebuildFlora,get SPECIES(){return SPECIES;},get botany(){return botany;},harvested,toggleHarvest,openBook,closeBook,get harvestMode(){return harvestMode;},speciesPic,fallen,flying,removedLeaves,treeLeafList,fellTree,snapPiece,propsNear,lodFlush:()=>{lodPlan(true);lodWork(performance.now(),1e9);},get want(){return want;},lodLevels,get lodMs(){return lodMs;},get lodTiles(){return lodTiles;},buildMC,readHDR:(x,y,w,h)=>{gl.bindFramebuffer(gl.FRAMEBUFFER,RT.cFB);const b=new Float32Array(w*h*4);gl.readPixels(x,y,w,h,gl.RGBA,gl.FLOAT,b);gl.bindFramebuffer(gl.FRAMEBUFFER,null);return Array.from(b);},HDR,tilePaintMs,step:stepPlayer,P,S,chunks,tiles,densAt,raycast,applyBrush,useTool,teleportAim,get warpHold(){return warpHold;},terrainAt,biomeAt,genChunk,meshChunk,buildFoliage,buildTreeLOD,treesIn,stats,play,pause,get target(){return target;},get dayT(){return dayT;},setDay:v=>{dayT=v;},get camY(){return camY;},updateCamera,grappleCast,keys,toggleFly,mods,removed,placed,atlasCanvas,lodPlan,setDbg:v=>setDbg(v),get soil(){return soil;},MC_TRI,refreshFlora,applyTexRes,openMap,closeMap,setWaypoint,clearWaypoint,teleportToWaypoint,teleportToXZ,get waypoint(){return waypoint;},get mapOpen(){return mapOpen;},get mapScale(){return mapScale;},set mapScale(v){mapScale=clamp(+v||4,0.5,64);},get mapCX(){return mapCX;},set mapCX(v){mapCX=+v||0;},get mapCZ(){return mapCZ;},set mapCZ(v){mapCZ=+v||0;},mapStats:()=>({tiles:mapTiles.size,gen:mapCacheGen,bpp:mapPickBpp(mapScale),mmPending,mapPending}),gfx(){let leaf=0,card=0,vine=0,tr=0,tl=0,tb=0;for(const c of chunks.values()){if(c.gF)leaf+=c.gF.n;if(c.gPS)card+=c.gPS.n;if(c.gPC)card+=c.gPC.n;if(c.gV)vine+=c.gV.n;if(c.gTr)tr+=c.gTr.n;if(c.gTL)tl+=c.gTL.n;if(c.gTB)tb+=c.gTB.n;}return {leaf,card,vine,tr,tl,tb,tilePx,atlasPx,floraI:S.floraI|0,texI:S.texI|0};},get cam3p(){return S.cam3p;},toggleCamera,camPos,CAM3,CHAR,GUN,GUN_MODES,get gunMode(){return GUN_MODES[GUN.mode];},setGunMode,cycleGunMode,JET,CROUCH,DASH,GRAPPLE,CLIMB,FALL,RAGDOLL,startRagdoll,startBlastRagdoll,stopRagdoll,WALK_NY,probeCliffSurface,findMantleSpot,tryStartClimb,stopClimb,evalGaitLeg,SCAN,PROG,odLevel,addXP,karmaInfo,addKarma,updateKarmaUI,generateFMC,relayFMC,onEnemyKilled,fireGrapple,releaseGrapple,triggerScan,triggerDash,startSlide,exportProg,importProg,toolReach,jetMax,grappleRange,scanRadius,charTex,buildCharTextures,renderCharMapsPreview,CMAT,CMAT_NAMES,priWheel,secWheel,syncTouchWheels,get touchMode(){return touchMode;},set touchMode(v){touchMode=!!v;document.body.classList.toggle('touch-ui',touchMode);if(playing)$('touch').hidden=!touchMode;syncMobileLandscapeFS(false);},MOBILE_FS,isMobileLandscape,enterMobileLandscapeFS,exitMobileLandscapeFS,syncMobileLandscapeFS,get joy(){return {x:joyX,y:joyY};},setJoy(x,y){joyX=x;joyY=y;},setTouchInputs(o){if(!o)return;if('jump' in o)touchJump=!!o.jump;if('down' in o)touchDown=!!o.down;if('crouch' in o)touchCrouch=!!o.crouch;if('jumpQ' in o)jumpQ=!!o.jumpQ;},VITAL,DEATH,triggerPlayerDeath,retryAfterDeath,deathToTitle,openStartScreen,closeStartScreen,startNewGame,continueGame,updateStartScreenUI,get startOpen(){return startOpen;},get hasSavedGame(){return hasSavedGame;},openLoreNav,closeLoreNav,get loreNavOpen(){return loreNavOpen;},spendEnergy,damagePlayer,healPlayer,updateVitalsUI,BUILD,BUILD_TYPES,STRUCTS,setBuildPiece,rotateBuildPiece,toggleBuildDemolish,stepBuildCarousel,computeBuildSnap,placeStructureAtPreview,demolishStructureAtAim,interactStructure,collideStructures,structSolidAt,raycastStructures,get NEAR_INTERACT(){return NEAR_INTERACT;},findNearbyInteractable,updateNearInteract,AUTO_TARGET,AUTO_LASER_RANGE,updateAutoTarget,LASERS,fireLaser,ENEMIES,ENEMY_PARTS,genEnemyGear,biomeGroupCountAt,spawnEnemyGroup,ensureEnemySectors,stepCombat,MISSILES,EXPLOSIONS,SCOUT_RIDE,genScoutDesign,spawnScoutShip,bakeScoutMesh,scoutWeakpointLocal,scoutWeakpointWorld,isPlayerOnScout,raycastScout,raycastScoutWeakpoint,raycastScoutGrapple,raycastEnemyGrapple,mountScoutFromGrapple,dismountScout,spawnMissile,carveMissileCrater,destroyScoutShip,get structMeshN(){return structMesh.n;},get enemyMeshN(){return enemyMesh.n;},get wreckMeshN(){return wreckMesh.n;},get ruinMeshN(){return ruinMesh.n;},get distressShipMeshN(){return distressShipMesh.n;},get distressCharMeshN(){return distressCharMesh.n;},DISTRESS,DISTRESS_PROFILES,triggerDistressCall,startDistressScene,advanceDistressScene,chooseDistressOption,closeDistressScene,resolveDistressEncounter,LORE,LOG_ENTRIES,PROC_LOG,ANCIENT_WRITINGS,BLUEPRINTS,ALCH_RECIPES,UPGRADE_RECIPES,CRAFTS,CRAFT_PART_COUNTS,genCraftDesign,createCraftAt,RUINS,RUIN_STYLES,RUIN_RARITY,ALL_EL,TERRA_WAVE,openLore,closeLore,openAlch,closeAlch,openInv,closeInv,get invOpen(){return invOpen;},openProcLog,closeProcLog,pickEnemyAtScreen,tryTapLockEnemy,SDF_SOLDIER_CACHE,getSdfSoldierBody,wipeAll,getStorageStats,updateStorageStat,runAlchRecipe,runUpgradeRecipe,searchDeadEnemy,searchCrashedCraft,revealNextSpacecraft,ensureCraftSectors,ensureRuinSectors,revealDistantRuinForLog,createRuinAt,scanRuinMonument,activateSpawningPool,interactNearby,unlockBlueprint,unlockLog,exportLore,importLore,unlockedBuildTypes,closeTopPopup,openPicker,closePicker,CINE,CT,CINE_LINES,CINE_MESH,cineAsteroidClearance,shipTex,SMAT,SMAT_NAMES,buildShipTextures,startIntroCutscene,skipIntroCutscene,seekIntroCutscene,get introSeen(){return introSeen;},set introSeen(v){introSeen=!!v;},WEATHER,weatherTarget,genArtifactEgg,collectArtifactEgg,eggHeld,get wxN(){return wxMesh.n;},get headWater(){return headWater;}};
+window.TETRA={coralsIn,buildWater,creekCols,creekRocks,creekAt,CKI,creekPrep,CREEKC,creekWAt,deepGen,YOFF,applyBrush,rockGravityStep,DRS,drsTick,RDROP,RFALL,RSET,RCHK,rockSupported,rocksAround,trueDen,groundBelow,rockShape,get chunks(){return chunks;},climAt,wlAt,ghAt,surfAt,W_ACT,runWaterAt,wStep,newWorld,findSpawn,unstick,giantsIn,rocksIn,ROCKCUT,rockSolid,getChunk,rockF,rockColInfo,rockColF,rockCage,get Lt(){return L;},get atlas(){return atlasCanvas;},starDump(){if(!STB)return null;const f=new Float32Array(STN*28);gl.bindBuffer(gl.ARRAY_BUFFER,STB.b[stFlip]);gl.getBufferSubData(gl.ARRAY_BUFFER,0,f);gl.bindBuffer(gl.ARRAY_BUFFER,null);return Array.from(f);},treesIn,treeTier,wlAt,flowAt,get fallL(){return fallL;},DT,get SPECIES(){return SPECIES;},climAt,get BIO_NAMES(){return BIO_NAMES;},biomeAtXZ:(x,z)=>BIO_NAMES[biomeAt(x,z,terrainAt(x,z))],get parts(){return parts;},get sparkList(){return sparkList;},get sparkN(){return sparkMesh.n;},smoke,sparks,burst,get splashParts(){return splashParts;},get splN(){return splMesh.n;},get footSplashes(){return footSplashes;},get fsplN(){return fsplMesh.n;},addFootSplash,splash,get fqN(){return fqN;},floodStep,floodLevel,waterAt,waterTop,currentAt,maskPick,get MASKV(){return MASKV;},DBG,set impForce(v){impForce=v;},set tlodForce(v){tlodForce=v;},TLOD0,TLOD1,TIMP0,TIMP1,get impMs(){return impMs;},get IMPU(){return IMPU;},bakeImpostors,updateTarget,surfaceY,saveWorld,get TREESP(){return TREESP;},get GUILDS(){return GUILDS;},doSurvey,toggleSurvey,get surveyMode(){return surveyMode;},nodesNear,soilAt,habAt,balanceOf,canRegrow,LEDGER,FELLED,MARKS,get worldT(){return worldT;},set worldT(v){worldT=v;},regrowTick,harvestLeaf,harvestPlant,harvestRadius,scanFloraRadius,WATER_FX,WAKE_BUF,stampWaterWake,stepWaterFx,get joyLocked(){return joyLocked;},unlockJoy,treeAt,plantAt,waterPlantAt,guildAt,patchOf,rebuildFlora,get SPECIES(){return SPECIES;},get botany(){return botany;},harvested,toggleHarvest,openBook,closeBook,get harvestMode(){return harvestMode;},speciesPic,fallen,flying,removedLeaves,treeLeafList,fellTree,snapPiece,propsNear,lodFlush:()=>{lodPlan(true);lodWork(performance.now(),1e9);},get want(){return want;},lodLevels,get lodMs(){return lodMs;},get lodTiles(){return lodTiles;},buildMC,readHDR:(x,y,w,h)=>{gl.bindFramebuffer(gl.FRAMEBUFFER,RT.cFB);const b=new Float32Array(w*h*4);gl.readPixels(x,y,w,h,gl.RGBA,gl.FLOAT,b);gl.bindFramebuffer(gl.FRAMEBUFFER,null);return Array.from(b);},HDR,tilePaintMs,step:stepPlayer,P,S,chunks,tiles,densAt,raycast,applyBrush,useTool,teleportAim,get warpHold(){return warpHold;},terrainAt,biomeAt,genChunk,meshChunk,buildFoliage,buildTreeLOD,treesIn,stats,play,pause,get target(){return target;},get dayT(){return dayT;},setDay:v=>{dayT=v;},get camY(){return camY;},updateCamera,grappleCast,keys,toggleFly,mods,removed,placed,atlasCanvas,lodPlan,setDbg:v=>setDbg(v),get soil(){return soil;},MC_TRI,refreshFlora,applyTexRes,openMap,closeMap,setWaypoint,clearWaypoint,teleportToWaypoint,teleportToXZ,get waypoint(){return waypoint;},get mapOpen(){return mapOpen;},get mapScale(){return mapScale;},set mapScale(v){mapScale=clamp(+v||4,0.5,64);},get mapCX(){return mapCX;},set mapCX(v){mapCX=+v||0;},get mapCZ(){return mapCZ;},set mapCZ(v){mapCZ=+v||0;},mapStats:()=>({tiles:mapTiles.size,gen:mapCacheGen,bpp:mapPickBpp(mapScale),mmPending,mapPending}),gfx(){let leaf=0,card=0,vine=0,tr=0,tl=0,tb=0;for(const c of chunks.values()){if(c.gF)leaf+=c.gF.n;if(c.gPS)card+=c.gPS.n;if(c.gPC)card+=c.gPC.n;if(c.gV)vine+=c.gV.n;if(c.gTr)tr+=c.gTr.n;if(c.gTL)tl+=c.gTL.n;if(c.gTB)tb+=c.gTB.n;}return {leaf,card,vine,tr,tl,tb,tilePx,atlasPx,floraI:S.floraI|0,texI:S.texI|0};},get cam3p(){return S.cam3p;},toggleCamera,camPos,CAM3,CHAR,GUN,GUN_MODES,get gunMode(){return GUN_MODES[GUN.mode];},setGunMode,cycleGunMode,JET,CROUCH,DASH,GRAPPLE,CLIMB,FALL,RAGDOLL,startRagdoll,startBlastRagdoll,stopRagdoll,WALK_NY,probeCliffSurface,findMantleSpot,tryStartClimb,stopClimb,evalGaitLeg,SCAN,PROG,odLevel,addXP,karmaInfo,addKarma,updateKarmaUI,generateFMC,relayFMC,dispatchPendingFmcResponse,onEnemyKilled,RESPAWN_LOAD,fireGrapple,releaseGrapple,triggerScan,triggerDash,startSlide,exportProg,importProg,toolReach,jetMax,grappleRange,scanRadius,charTex,buildCharTextures,renderCharMapsPreview,CMAT,CMAT_NAMES,priWheel,secWheel,syncTouchWheels,get touchMode(){return touchMode;},set touchMode(v){touchMode=!!v;document.body.classList.toggle('touch-ui',touchMode);if(playing)$('touch').hidden=!touchMode;syncMobileLandscapeFS(false);},MOBILE_FS,isMobileLandscape,enterMobileLandscapeFS,exitMobileLandscapeFS,syncMobileLandscapeFS,get joy(){return {x:joyX,y:joyY};},setJoy(x,y){joyX=x;joyY=y;},setTouchInputs(o){if(!o)return;if('jump' in o)touchJump=!!o.jump;if('down' in o)touchDown=!!o.down;if('crouch' in o)touchCrouch=!!o.crouch;if('jumpQ' in o)jumpQ=!!o.jumpQ;},VITAL,DEATH,triggerPlayerDeath,retryAfterDeath,deathToTitle,openStartScreen,closeStartScreen,startNewGame,continueGame,updateStartScreenUI,get startOpen(){return startOpen;},get hasSavedGame(){return hasSavedGame;},openLoreNav,closeLoreNav,get loreNavOpen(){return loreNavOpen;},spendEnergy,damagePlayer,healPlayer,updateVitalsUI,BUILD,BUILD_TYPES,STRUCTS,setBuildPiece,rotateBuildPiece,toggleBuildDemolish,stepBuildCarousel,computeBuildSnap,placeStructureAtPreview,demolishStructureAtAim,interactStructure,collideStructures,structSolidAt,raycastStructures,get NEAR_INTERACT(){return NEAR_INTERACT;},findNearbyInteractable,updateNearInteract,AUTO_TARGET,AUTO_LASER_RANGE,updateAutoTarget,LASERS,fireLaser,ENEMIES,ENEMY_PARTS,genEnemyGear,biomeGroupCountAt,spawnEnemyGroup,ensureEnemySectors,stepCombat,MISSILES,EXPLOSIONS,SCOUT_RIDE,genScoutDesign,spawnScoutShip,bakeScoutMesh,scoutWeakpointLocal,scoutWeakpointWorld,isPlayerOnScout,raycastScout,raycastScoutWeakpoint,raycastScoutGrapple,raycastEnemyGrapple,mountScoutFromGrapple,dismountScout,spawnMissile,carveMissileCrater,destroyScoutShip,get structMeshN(){return structMesh.n;},get enemyMeshN(){return enemyMesh.n;},get wreckMeshN(){return wreckMesh.n;},get ruinMeshN(){return ruinMesh.n;},get distressShipMeshN(){return distressShipMesh.n;},get distressCharMeshN(){return distressCharMesh.n;},DISTRESS,DISTRESS_PROFILES,triggerDistressCall,startDistressScene,advanceDistressScene,chooseDistressOption,closeDistressScene,resolveDistressEncounter,LORE,LOG_ENTRIES,PROC_LOG,ANCIENT_WRITINGS,BLUEPRINTS,ALCH_RECIPES,UPGRADE_RECIPES,CRAFTS,CRAFT_PART_COUNTS,genCraftDesign,createCraftAt,RUINS,RUIN_STYLES,RUIN_RARITY,ALL_EL,TERRA_WAVE,openLore,closeLore,openAlch,closeAlch,openInv,closeInv,get invOpen(){return invOpen;},openProcLog,closeProcLog,pickEnemyAtScreen,tryTapLockEnemy,SDF_SOLDIER_CACHE,getSdfSoldierBody,wipeAll,getStorageStats,updateStorageStat,runAlchRecipe,runUpgradeRecipe,searchDeadEnemy,searchCrashedCraft,revealNextSpacecraft,ensureCraftSectors,ensureRuinSectors,revealDistantRuinForLog,createRuinAt,scanRuinMonument,activateSpawningPool,interactNearby,unlockBlueprint,unlockLog,exportLore,importLore,unlockedBuildTypes,closeTopPopup,openPicker,closePicker,CINE,CT,CINE_LINES,CINE_MESH,cineAsteroidClearance,shipTex,SMAT,SMAT_NAMES,buildShipTextures,startIntroCutscene,skipIntroCutscene,seekIntroCutscene,get introSeen(){return introSeen;},set introSeen(v){introSeen=!!v;},WEATHER,weatherTarget,genArtifactEgg,collectArtifactEgg,eggHeld,get wxN(){return wxMesh.n;},get headWater(){return headWater;}};
 }
 }
 </script>
