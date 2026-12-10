@@ -4296,14 +4296,14 @@ precision highp float;
 in vec3 vW;centroid in float vD;in float vM;in float vT;in float vK;in vec2 vFd;in float vFo;in float vH;in vec3 vN0;in vec4 vL;in float vCov;in float vOcean;
 uniform highp sampler2DShadow uShadow;uniform int uShadowOn;uniform float uTexel;
 uniform vec3 uCam,uSunDir,uSunCol,uSkyCol,uGndCol,uFogCol,uZen,uHor,uGlow,uTint;uniform vec2 uFog,uFadeIn,uFadeOut,uRes,uNF;uniform int uInMask,uHasScene;
-uniform float uTime,uUnder,uNight,uSunset,uLift;uniform sampler2D uScene,uDepth;uniform mat4 uVP;uniform int uWQ;
+uniform float uTime,uUnder,uNight,uSunset,uLift;uniform sampler2D uScene,uDepth,uWMap;uniform mat4 uVP;uniform int uWQ;
 uniform vec4 uWake[16];uniform vec4 uPWake;uniform vec4 uPWakeDir;
 ${MASKFN}
 ${BAYER}
 ${FOGFN}
 ${H21}
 out vec4 o;
-vec2 wv(vec2 p,vec2 d,float f,float a,float s){float ph=dot(p,d)*f+uTime*s;return d*(a*f*cos(ph));}
+vec2 wv(vec2 p,vec2 d,float f,float a,float s){float ph=dot(p,d)*f+uTime*s;return d*(a*f*cos(ph)*(1.0+0.36*sin(ph)));}
 float linZ(float z){float n=uNF.x,f=uNF.y;return 2.0*n*f/(f+n-(z*2.0-1.0)*(f-n));}
 ${SHADOWFN}
 vec3 skyC(vec3 d){float h=max(d.y,0.0);vec3 c=mix(uHor,uZen,pow(h,0.55));float sd=max(dot(d,uSunDir),0.0);c+=uGlow*pow(sd,5.0)*uSunset*(1.0-clamp(h*1.5,0.0,1.0));
@@ -4335,25 +4335,99 @@ if(uHasScene==1){vec2 uv=gl_FragCoord.xy/uRes+vec2((a2-0.5)*0.02,(a1-0.5)*0.03);
 o=vec4(fogApply(mix(behind,vec3(0.86,0.9,0.92)*Lc,wh)*uTint,vW),1.0);return;}
 vec3 V=normalize(uCam-vW);float dist=length(uCam-vW),fade=1.0-smoothstep(25.0,150.0,dist);
 vec2 p=vW.xz,g=vec2(0.0);
-float fl=1.0-smoothstep(50.0,240.0,dist)*0.8;g+=wv(p,vec2(0.958,0.287),0.55,0.06*fl,1.3);g+=wv(p,vec2(-0.371,0.928),0.75,0.045*fl,1.1);g+=vec2(vnz(p*0.9+uTime*0.2)-0.5,vnz(p.yx*0.9-uTime*0.17)-0.5)*0.05*fade;g+=wv(p,vec2(0.707,-0.707),1.6,0.018*fade+0.004,2.2);
-g+=wv(p,vec2(-0.949,-0.316),2.7,0.010*fade,2.9);g+=wv(p,vec2(0.206,0.979),4.3,0.006*fade,3.7);g+=wv(p,vec2(0.995,0.1),6.9,0.0035*fade,4.6);
-if(vOcean<0.5)g=vec2(0.0);   // ponds, creeks, pits and narrow pools stay flat; only open ocean swells
-// rivers: ripples carried downstream instead of the sea's rolling swell
 float rk=clamp(vK,0.0,1.0);vec2 fd=normalize(vFd+vec2(1e-4)),sdv=vec2(-fd.y,fd.x);float rfs=0.5;
-vec3 N0=normalize(vN0);float bk=smoothstep(0.03,0.3,1.0-N0.y);   // the brink: the surface curving over the edge of a fall
+// Sea/pond vertices pack the shore depth gradient into vN0.xz; only rivers/creeks tilt the base surface normal.
+vec3 N0=rk>0.0?normalize(vN0):vec3(0.0,1.0,0.0);float bk=rk>0.0?smoothstep(0.03,0.3,1.0-N0.y):0.0;
+bool below=uCam.y<vW.y&&(vK<0.5||uUnder>0.5);
+float dS=max(vD,0.0);   // the mesh's own water depth: smooth, and free of the plants and coral that clutter the depth buffer
+// ---- multi-layer Phillips/Gerstner normal map + steep parallax occlusion mapping (POM) ----
+// Precompute screen-space UV gradients in uniform control flow so mipmaps & anisotropy stay seamless across POM steps.
+const mat2 W_R2=mat2(0.7880,0.6157,-0.6157,0.7880);
+const mat2 W_R3=mat2(-0.3746,0.9272,-0.9272,-0.3746);
+const mat2 W_R4=mat2(-0.8480,-0.5299,0.5299,-0.8480);
+vec2 wDrift1=vec2(0.022,-0.015)*uTime;
+vec2 wDrift2=vec2(-0.031,0.024)*uTime+vec2(0.37,0.61);
+vec2 wDrift3=vec2(0.052,0.044)*uTime+vec2(0.73,0.19);
+vec2 wDrift4=vec2(-0.078,0.064)*uTime+vec2(0.19,0.83);
+vec2 uv1Base=p*0.092+wDrift1,uv2Base=(W_R2*p)*0.165+wDrift2;
+vec2 uv3Base=(W_R3*p)*0.42+wDrift3,uv4Base=(W_R4*p)*1.05+wDrift4;
+vec2 dx1=dFdx(uv1Base),dy1=dFdy(uv1Base),dx2=dFdx(uv2Base),dy2=dFdy(uv2Base);
+vec2 dx3=dFdx(uv3Base),dy3=dFdy(uv3Base),dx4=dFdx(uv4Base),dy4=dFdy(uv4Base);
+float pomFade=(1.0-smoothstep(18.0,95.0,dist))*smoothstep(0.03,0.22,max(V.y,0.0));
+float pomShore=smoothstep(0.0,0.40,max(dS,rk*0.5));
+float pomDepth=mix(0.06,0.34,vOcean)*mix(1.0,0.45*(1.0-0.7*bk),rk)*pomShore*pomFade;
+vec2 pPom=p;float hPom=0.5;
+if(!below&&pomDepth>0.004){
+  vec2 pStepMax=(-V.xz/(max(V.y,0.0)+0.28))*pomDepth;
+  if(uWQ==0){
+    float h0=textureGrad(uWMap,uv1Base,dx1,dy1).b*0.60+textureGrad(uWMap,uv2Base,dx2,dy2).b*0.40;
+    pPom=p+pStepMax*(1.0-h0)*0.78;hPom=h0;
+  }else{
+    int steps=uWQ>1?int(mix(16.0,8.0,clamp(V.y,0.0,1.0))):int(mix(9.0,5.0,clamp(V.y,0.0,1.0)));
+    float dL=1.0/float(steps);vec2 dP=pStepMax*dL;
+    float layer=dL*th*0.35;
+    vec2 curP=p+dP*(layer/dL);
+    float curH=textureGrad(uWMap,curP*0.092+wDrift1,dx1,dy1).b*0.60+textureGrad(uWMap,(W_R2*curP)*0.165+wDrift2,dx2,dy2).b*0.40;
+    float curD=1.0-curH,prevD=curD,prevL=layer;vec2 prevP=curP;
+    for(int i=0;i<16;i++){
+      if(i>=steps||layer>=curD)break;
+      prevP=curP;prevD=curD;prevL=layer;
+      curP+=dP;layer+=dL;
+      curH=textureGrad(uWMap,curP*0.092+wDrift1,dx1,dy1).b*0.60+textureGrad(uWMap,(W_R2*curP)*0.165+wDrift2,dx2,dy2).b*0.40;
+      curD=1.0-curH;
+    }
+    float afterDiff=curD-layer,beforeDiff=prevD-prevL;
+    float w=clamp(afterDiff/min(afterDiff-beforeDiff,-1e-5),0.0,1.0);
+    pPom=mix(curP,prevP,w);
+    hPom=1.0-mix(curD,prevD,w);
+  }
+}
+vec4 wm1=textureGrad(uWMap,pPom*0.092+wDrift1,dx1,dy1);
+vec4 wm2=textureGrad(uWMap,(W_R2*pPom)*0.165+wDrift2,dx2,dy2);
+vec4 wm3=textureGrad(uWMap,(W_R3*pPom)*0.42+wDrift3,dx3,dy3);
+vec4 wm4=dist<26.0?textureGrad(uWMap,(W_R4*pPom)*1.05+wDrift4,dx4,dy4):vec4(0.5,0.5,0.5,0.5);
+// Rotate each layer's tangent-space slope back into world XZ (exact transpose multiply: g * R)
+vec2 wn1=wm1.rg*2.0-1.0;
+vec2 wn2=(wm2.rg*2.0-1.0)*W_R2;
+vec2 wn3=(wm3.rg*2.0-1.0)*W_R3;
+vec2 wn4=(wm4.rg*2.0-1.0)*W_R4;
+float microK=1.0-smoothstep(8.0,26.0,dist);
+float farK=1.0-smoothstep(55.0,280.0,dist)*0.52;
+float calm=(1.0-vOcean)*(1.0-smoothstep(80.0,140.0,dist));
+float wAmp=mix(1.0,0.30,calm)*mix(1.0,0.35,rk);
+vec2 wNorm=(wn1*0.54+wn2*0.44+wn3*0.30*fade+wn4*0.20*microK)*farK*wAmp;
+float crestK=clamp((wm1.a*0.58+wm2.a*0.42)*0.62+hPom*0.38,0.0,1.0);
+// Directional wave self-shadowing + trough micro-occlusion from the parallax heightfield
+float wSunSh=1.0;
+if(!below&&uWQ>0&&pomDepth>0.01&&uSunDir.y>0.03){
+  vec2 sunStep=uSunDir.xz/(uSunDir.y+0.35)*pomDepth*0.72;
+  vec2 pS=pPom+sunStep;
+  float hS=textureGrad(uWMap,pS*0.092+wDrift1,dx1,dy1).b*0.60+textureGrad(uWMap,(W_R2*pS)*0.165+wDrift2,dx2,dy2).b*0.40;
+  wSunSh=1.0-clamp((hS-hPom)*3.0,0.0,0.52)*smoothstep(0.03,0.22,uSunDir.y);
+}
+float waveAO=mix(1.0-0.26*wAmp*pomFade,1.0,smoothstep(0.14,0.78,hPom));
+// Macro rolling trochoidal swells on large open oceans only
+float fl=1.0-smoothstep(50.0,240.0,dist)*0.8;
+g+=wv(pPom,vec2(0.958,0.287),0.55,0.062*fl,1.3);g+=wv(pPom,vec2(-0.371,0.928),0.75,0.048*fl,1.1);
+g+=wv(pPom,vec2(0.707,-0.707),1.45,0.022*fade+0.004,2.1);g+=wv(pPom,vec2(-0.949,-0.316),2.35,0.011*fade,2.8);
+if(vOcean<0.5)g=vec2(0.0);   // ponds, creeks, pits and narrow pools stay flat; only open ocean swells
+vec2 q1=dFdx(vW.xz),q2=dFdy(vW.xz);
+// rivers: ripples carried downstream instead of the sea's rolling swell
 // the current's texture is tiled flow: turning world coordinates (thousands of metres out) by a direction that varies from
 // vertex to vertex shears the noise into hairlines along the triangle edges, so each tile corner turns only the few metres
 // around it, and the four corners' textures are blended (variance-kept, so the blend does not wash out the contrast)
-if(rk>0.0){float sp=uTime*(1.7+2.6*bk),sx=1.0-0.55*bk;vec2 tb=floor(p*0.25),tf=p*0.25-tb;vec3 rn=vec3(0.0);float fa=0.0,ww=0.0;
-for(int j=0;j<4;j++){vec2 o=vec2(float(j&1),float(j>>1)),w2=mix(1.0-tf,tf,o),r=p-(tb+o)*4.0,of=vec2(h21(tb+o),h21(tb+o+vec2(19.1,7.3)))*97.0;
+if(rk>0.0){float sp=uTime*(1.7+2.6*bk),sx=1.0-0.55*bk;vec2 tb=floor(pPom*0.25),tf=pPom*0.25-tb;vec2 rn=vec2(0.0);float fa=0.0,ww=0.0;
+vec2 dqx=vec2(dot(q1,fd)*sx,dot(q1,sdv)),dqy=vec2(dot(q2,fd)*sx,dot(q2,sdv));
+for(int j=0;j<4;j++){vec2 o=vec2(float(j&1),float(j>>1)),w2=mix(1.0-tf,tf,o),r=pPom-(tb+o)*4.0,of=vec2(h21(tb+o),h21(tb+o+vec2(19.1,7.3)))*97.0;
  float w=w2.x*w2.y;vec2 q=vec2(dot(r,fd)*sx,dot(r,sdv))+of;ww+=w*w;
- rn+=w*(vec3(vnz(vec2(q.x*0.9-sp,q.y*1.9)),vnz(vec2(q.x*1.6-sp*1.3+7.1,q.y*1.2-2.3)),vnz(vec2(q.x*3.1-sp*1.8,q.y*4.0)))-0.5);
+ vec2 fl1=textureGrad(uWMap,vec2(q.x*0.16-sp*0.09,q.y*0.26),dqx*vec2(0.16,0.26),dqy*vec2(0.16,0.26)).rg*2.0-1.0;
+ vec2 fl2=textureGrad(uWMap,vec2(q.x*0.36-sp*0.17+0.31,q.y*0.56-0.17),dqx*vec2(0.36,0.56),dqy*vec2(0.36,0.56)).rg*2.0-1.0;
+ rn+=w*(fl1*0.65+fl2*0.35*fade);
  fa+=w*(vnz(vec2(q.x*0.35-uTime*1.1,q.y*3.4))*0.6+vnz(vec2(q.x*1.4-uTime*1.9,q.y*7.5))*0.4-0.5);}
 float nk=inversesqrt(max(ww,1e-4));rn*=nk;rfs=0.5+fa*nk;
-vec2 gr=fd*rn.x*0.15+sdv*rn.y*0.1+fd*rn.z*0.05*fade;g=mix(g,g*0.35+gr,rk);}
+vec2 gr=fd*rn.x*0.36+sdv*rn.y*0.30;g=mix(g,g*0.35+gr,rk);}
 // ---- dedicated shoreline layer: SDF animated wave trains + analytical wave normals + trough & foam occlusion mapping
-float dS=max(vD,0.0);   // the mesh's own water depth: smooth, and free of the plants and coral that clutter the depth buffer
-vec2 q1=dFdx(vW.xz),q2=dFdy(vW.xz);float dt=q1.x*q2.y-q1.y*q2.x,dgx=dFdx(dS),dgy=dFdy(dS);
+float dt=q1.x*q2.y-q1.y*q2.x,dgx=dFdx(dS),dgy=dFdy(dS);
 vec2 sgD=abs(dt)>1e-7?vec2(dgx*q2.y-q1.y*dgy,q1.x*dgy-q2.x*dgx)/dt:vec2(0.0,0.0);
 vec2 sgV=vN0.xz*3.2;float sgrV=length(sgV);
 vec2 sg=sgrV>0.012?sgV:sgD;float sgr=length(sg),sgl=sgrV>0.012?clamp(sgr,0.04,1.25):clamp(sgr,0.22,1.25),coh=sgrV>0.012?1.0:(1.0-smoothstep(0.85,1.65,sgr));
@@ -4436,14 +4510,10 @@ if(uPWake.w>0.001){
   }
 }
 g+=wg*0.62*fade;
-// Scrolling detail normal from the old analytic bump. It lights the surface; it does not place foam or raise a wave.
-vec3 bn1=vnzd(p*3.2+vec2(uTime*0.32,-uTime*0.22)),bn2=vnzd(p*7.8-vec2(0.0,uTime*0.55));
-float nk1=1.0-smoothstep(0.07,0.18,fpx),nk2=1.0-smoothstep(0.03,0.08,fpx);
-vec2 lg=bn1.yz*(3.2*0.62*nk1)+bn2.yz*(7.8*0.38*nk2);
-vec3 n=normalize(N0+vec3(-g.x-lg.x*0.34,0.0,-g.y-lg.y*0.34)*(1.0-0.65*bk)+(vec3(sdir.x,0.0,sdir.y)*swD*0.58+vec3(stan.x,0.0,stan.y)*swT*0.32)*fade);bool below=uCam.y<vW.y&&(vK<0.5||uUnder>0.5);
+vec3 n=normalize(N0+vec3(-g.x-wNorm.x,0.0,-g.y-wNorm.y)*(1.0-0.65*bk)+(vec3(sdir.x,0.0,sdir.y)*swD*0.58+vec3(stan.x,0.0,stan.y)*swT*0.32)*fade);
 float ndv=max(dot(n,V),0.0),F=0.02+0.98*pow(1.0-ndv,5.0);
 vec3 R=reflect(-V,n);R.y=abs(R.y);vec3 refl=skyC(R);
-float sd=max(dot(R,uSunDir),0.0),shW=uShadowOn==1?shadowF(vL):1.0;vec3 glint=uSunCol*(pow(sd,900.0)*40.0+pow(sd,90.0)*0.5)*(1.0-uNight*0.5)*shW;
+float sd=max(dot(R,uSunDir),0.0),shW=uShadowOn==1?shadowF(vL):1.0;vec3 glint=uSunCol*(pow(sd,950.0)*44.0+pow(sd,95.0)*0.62+pow(sd,24.0)*0.05)*(1.0-uNight*0.5)*shW*wSunSh;
 // sea colour by climate (vT: 0 polar, 0.5 temperate, 1 tropical): tropical seas clear turquoise, polar seas dark blue
 vec3 dC=vT<0.5?mix(vec3(0.016,0.06,0.15),vec3(0.02,0.11,0.16),vT*2.0):mix(vec3(0.02,0.11,0.16),vec3(0.01,0.19,0.19),vT*2.0-1.0);
 vec3 deep=dC*(uSkyCol*1.5+uSunCol*0.55)+vec3(0.0,0.008,0.012);
@@ -4453,7 +4523,7 @@ deep=mix(deep,vec3(0.06,0.08,0.035)*(uSkyCol*1.5+uSunCol*0.55),vM);
 refl*=1.0-0.9*vCov;glint*=1.0-vCov;deep*=1.0-0.72*vCov;
 float depthV=max(vD,0.0),thick=depthV/max(V.y,0.08);vec3 under,tr;float a=1.0;
 if(uHasScene==1){vec2 uv=gl_FragCoord.xy/uRes;float wz=linZ(gl_FragCoord.z);thick=max(linZ(texture(uDepth,uv).r)-wz,0.0);
-vec2 uv2=uv+n.xz*0.04*clamp(thick*0.35,0.0,1.0)*fade;float z2=linZ(texture(uDepth,uv2).r);if(z2<wz)uv2=uv;else thick=max(z2-wz,0.0);
+vec2 uv2=uv+n.xz*(0.044*(1.0+(hPom-0.5)*0.45*pomFade))*clamp(thick*0.35,0.0,1.0)*fade;float z2=linZ(texture(uDepth,uv2).r);if(z2<wz)uv2=uv;else thick=max(z2-wz,0.0);
 depthV=thick*max(V.y,0.0);tr=exp(-thick*ABS);under=texture(uScene,uv2).rgb*tr+deep*(1.0-tr);
 // screen-space occlusion of the bed: taps that sit nearer the camera than the bed point shade it (crevices, rock feet, bank toes)
 if(uWQ>0&&depthV<3.0&&dist<(uWQ>1?45.0:22.0)){int nT=uWQ>1?8:4;float zs=wz+thick,rr=0.55*uVP[1][1]/max(zs,0.5)*0.5,occ=0.0;for(int i=0;i<8;i++){if(i>=nT)break;float aa=float(i)*(uWQ>1?2.39996:1.5708),rd=rr*(0.3+0.7*float(i)/float(nT-1));
@@ -4463,14 +4533,19 @@ under*=1.0-0.3*clamp(occ/float(nT)*1.5,0.0,1.0)*fade*smoothstep(0.15,0.6,depthV)
 float shoreAO=1.0-clamp(swOcc*0.42+clamp(swL*0.55+swF*0.35,0.0,1.0)*0.26+(1.0-smoothstep(0.0,0.65,sS))*0.20*swK,0.0,0.58);
 under*=shoreAO;}
 else{tr=exp(-thick*ABS);under=deep*(1.0-tr)+vec3(0.5,0.56,0.42)*(uSkyCol+uSunCol)*0.32*tr;a=clamp(1.0-tr.g*0.65+F*0.3,0.35,0.97);}
-vec3 col=min(mix(under,refl,F)+glint,vec3(30.0));
+// Translucent backlit subsurface scatter through sharp ocean wave crests
+float sssView=pow(clamp(dot(V,normalize(-uSunDir+n*0.42)),0.0,1.0),3.5);
+float sssGraz=pow(1.0-ndv,2.2);
+float sssMask=smoothstep(0.48,0.92,crestK)*vOcean*(1.0-rk)*(1.0-vM*0.85)*(1.0-vCov)*(1.0-uNight*0.9)*shW*wSunSh*smoothstep(0.25,1.2,dS);
+vec3 sssCol=mix(vec3(0.02,0.24,0.34),vec3(0.04,0.46,0.42),vT)*uSunCol*(0.24+1.05*sssView+0.42*sssGraz)*sssMask*fade;
+vec3 col=min(mix(under*waveAO,refl*(0.88+0.12*wSunSh),F)+sssCol+glint,vec3(30.0));
 // Shoreline foam is the SDF crest and swash only. No noise foam map.
 float fn=vnz(p*2.3+vec2(uTime*0.25,uTime*0.18))*0.6+vnz(p*5.1-vec2(uTime*0.4,0.0))*0.4;
 float edge=coh*(1.0-rk)*(1.0-smoothstep(0.0,0.85,sS))*(1.0-smoothstep(0.55,1.55,dS))*vOcean;
 float cov=clamp(swF*1.35+swL*0.72+edge*0.22,0.0,1.5),foam=0.0;vec3 foamC=(uSkyCol*0.9+uSunCol*0.85)*0.96;
 if(cov>0.004){
   foam=clamp(swF*1.2+swL*0.55,0.0,1.0)*smoothstep(0.02,0.18,cov);
-  vec3 fN=normalize(vec3(-lg.x*0.34+sdir.x*swD*0.26,1.0,-lg.y*0.34+sdir.y*swD*0.26));
+  vec3 fN=normalize(vec3(-wNorm.x*0.85+sdir.x*swD*0.26,1.0,-wNorm.y*0.85+sdir.y*swD*0.26));
   float fLit=0.66+0.44*clamp(dot(fN,uSunDir),0.0,1.0)*(1.0-uNight*0.55);
   float fSpec=pow(max(dot(reflect(-V,fN),uSunDir),0.0),36.0)*0.35*(1.0-uNight*0.7);
   float fOcc=1.0-0.22*clamp(swOcc,0.0,1.0);
@@ -4490,7 +4565,7 @@ float fr=rk*(smoothstep(0.7,0.86,fs)*0.3+vFo*smoothstep(0.2,0.55,fs*0.6+vFo*0.55
 // a cone of about 97 degrees overhead; past its rim (the critical angle, 48.6 degrees) nothing gets out and the
 // underside becomes a mirror of the depths (total internal reflection). Each colour bends slightly differently, so the
 // rim is fringed; Fresnel brightens the mirror as the rim nears; ripples make the window wobble and sparkle.
-if(below){vec3 I=-V,nd=-normalize(vec3((-g.x-lg.x*0.34)*2.2,1.0,(-g.y-lg.y*0.34)*2.2)),nu=-nd;
+if(below){vec3 I=-V,nd=-normalize(vec3((-g.x-wNorm.x)*2.2,1.0,(-g.y-wNorm.y)*2.2)),nu=-nd;
 vec3 Tg=refract(I,nd,1.333),Tr=refract(I,nd,1.329),Tb=refract(I,nd,1.341),Rd=reflect(I,nd);
 bool win=dot(Tg,Tg)>0.5;vec3 trans=vec3(0.0),refl=uwCol(Rd)*vec3(0.85,1.0,1.02)*1.15;
 if(win){float sdt=max(dot(Tg,uSunDir),0.0);trans=skyC(Tg)*1.08+uSunCol*(pow(sdt,700.0)*55.0+pow(sdt,28.0)*0.9+pow(sdt,4.0)*0.12)*(1.0-uNight*0.6);
@@ -6152,7 +6227,7 @@ gl.activeTexture(gl.TEXTURE2);const maskTex=gl.createTexture();gl.bindTexture(gl
 gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.NEAREST);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.NEAREST);
 try{const raw=localStorage.getItem('tetrahedria.settings.v2');if(raw){const o=JSON.parse(raw);if(o&&o.texI!=null)texINow=clamp(o.texI|0,0,2);}}catch(e){}
 const atlasCanvas=paintAtlas();const _tp0=performance.now();let tileMapCanvas=paintTiles();const tilePaintMs=performance.now()-_tp0;
-for(const [P_,names] of [[PI,['uMask',2,'uImpTex',10]],[PT,['uShadow',1,'uMask',2,'uTex',4,'uDet',12]],[PTS,['uShadow',1,'uMask',2,'uTex',4,'uDet',12]],[PF,['uShadow',1,'uAtlas',3,'uAtN',13]],[PTL,['uShadow',1,'uAtlas',3,'uAtN',13]],[PTB,['uShadow',1,'uTex',4,'uDet',12]],[PSF,['uAtlas',3]],[PG,['uMask',2]],[PCD,['uMask',2,'uAtlas',3,'uAtN',13]],[PVB,['uAtlas',3,'uAtN',13,'uVL',14]],[PVD,['uMask',2,'uVL',14]],[PWAT,['uMask',2,'uScene',5,'uDepth',6,'uShadow',1]],[PCHAR,['uShadow',1,'uCharAlb',0,'uCharNorm',7,'uCharORM',15]],[PCO,['uScene',5,'uShaft',8,'uBloom',9,'uDep',6]],[PMI,['uDep',6]],[PSP,['uDep',6]],[PUW,['uDepth',6,'uShadow',1]],[PSTU,['uDep',6,'uLevT',11,'uShadow',1]]]){gl.useProgram(P_.p);for(let i=0;i<names.length;i+=2)gl.uniform1i(P_.u[names[i]],names[i+1]);}
+for(const [P_,names] of [[PI,['uMask',2,'uImpTex',10]],[PT,['uShadow',1,'uMask',2,'uTex',4,'uDet',12]],[PTS,['uShadow',1,'uMask',2,'uTex',4,'uDet',12]],[PF,['uShadow',1,'uAtlas',3,'uAtN',13]],[PTL,['uShadow',1,'uAtlas',3,'uAtN',13]],[PTB,['uShadow',1,'uTex',4,'uDet',12]],[PSF,['uAtlas',3]],[PG,['uMask',2]],[PCD,['uMask',2,'uAtlas',3,'uAtN',13]],[PVB,['uAtlas',3,'uAtN',13,'uVL',14]],[PVD,['uMask',2,'uVL',14]],[PWAT,['uMask',2,'uScene',5,'uDepth',6,'uShadow',1,'uWMap',7]],[PCHAR,['uShadow',1,'uCharAlb',0,'uCharNorm',7,'uCharORM',15]],[PCO,['uScene',5,'uShaft',8,'uBloom',9,'uDep',6]],[PMI,['uDep',6]],[PSP,['uDep',6]],[PUW,['uDepth',6,'uShadow',1]],[PSTU,['uDep',6,'uLevT',11,'uShadow',1]]]){gl.useProgram(P_.p);for(let i=0;i<names.length;i+=2)gl.uniform1i(P_.u[names[i]],names[i+1]);}
 
 // ================= matrices =================
 const M4={
@@ -20934,7 +21009,136 @@ function stepWaterFx(dt,time){
   WATER_FX.activeS+=((touching?1:0)-WATER_FX.activeS)*(1-Math.exp(-dt*(touching?10:2.2)));
   WATER_FX.spdS+=(clamp(spdH/5.5,0,1.35)-WATER_FX.spdS)*(1-Math.exp(-dt*8));
 }
-function setWaterU(vp,hasScene,F,Lv,fogNear,fogFar,time,nf){const u=PWAT.u;gl.useProgram(PWAT.p);gl.uniformMatrix4fv(u.uVP,false,vp);gl.uniform3fv(u.uCam,camPos);gl.uniform1f(u.uTime,time);
+// Tileable Phillips-spectrum Gerstner-choppy water normal (RG), parallax height (B), and crest/cavity (A) map
+let waterMapTex=null;
+function buildWaterMap(){
+  const N=(isTouch||texINow>=2)?256:512,NN=N*N,M=N-1,half=N>>1,bits=Math.round(Math.log2(N));
+  const bitRev=new Uint32Array(N);
+  for(let i=0;i<N;i++){let x=i,r=0;for(let b=0;b<bits;b++){r=(r<<1)|(x&1);x>>=1;}bitRev[i]=r;}
+  const cosT=new Float32Array(half),sinT=new Float32Array(half);
+  for(let i=0;i<half;i++){const a=2*Math.PI*i/N;cosT[i]=Math.cos(a);sinT[i]=Math.sin(a);}
+  const ifftRows=(re,im)=>{
+    for(let y=0;y<N;y++){
+      const off=y*N;
+      for(let i=0;i<N;i++){const j=bitRev[i];if(j>i){const a=off+i,b=off+j;let t=re[a];re[a]=re[b];re[b]=t;t=im[a];im[a]=im[b];im[b]=t;}}
+      for(let len=2;len<=N;len<<=1){
+        const h=len>>1,step=N/len;
+        for(let i=0;i<N;i+=len){
+          let u=off+i,v=u+h;
+          for(let j=0,w=0;j<h;j++,w+=step,u++,v++){
+            const wr=cosT[w],wi=sinT[w],rv=re[v],iv=im[v];
+            const tr=rv*wr-iv*wi,ti=rv*wi+iv*wr;
+            re[v]=re[u]-tr;im[v]=im[u]-ti;re[u]+=tr;im[u]+=ti;
+          }
+        }
+      }
+    }
+  };
+  const transpose=(re,im)=>{
+    for(let y=0;y<N;y++)for(let x=y+1;x<N;x++){const a=y*N+x,b=x*N+y;let t=re[a];re[a]=re[b];re[b]=t;t=im[a];im[a]=im[b];im[b]=t;}
+  };
+  const ifft2d=(re,im)=>{ifftRows(re,im);transpose(re,im);ifftRows(re,im);transpose(re,im);};
+  let seed=0x6d2b79f5;
+  const rnd=()=>{seed=(seed+0x6d2b79f5)|0;let t=Math.imul(seed^(seed>>>15),1|seed);t^=t+Math.imul(t^(t>>>7),61|t);return ((t^(t>>>14))>>>0)/4294967296;};
+  const fAR=new Float32Array(NN),fAI=new Float32Array(NN),fBR=new Float32Array(NN),fBI=new Float32Array(NN);
+  const hRe=new Float32Array(NN),hIm=new Float32Array(NN),dRe=new Float32Array(NN),dIm=new Float32Array(NN);
+  const L=16.0,wx=Math.cos(0.42),wz=Math.sin(0.42),Lw=9.0*9.0/9.81,kScale=2*Math.PI/L;
+  for(let iz=0;iz<N;iz++){
+    const kz=iz<=half?iz:iz-N,niz=(-iz)&M;
+    for(let ix=0;ix<N;ix++){
+      const nix=(-ix)&M,i0=iz*N+ix,i1=niz*N+nix;
+      if(i1<i0)continue;
+      const kx=ix<=half?ix:ix-N,k2=kx*kx+kz*kz;
+      if(k2===0)continue;
+      const km=Math.sqrt(k2),k=km*kScale,knx=kx/km,knz=kz/km,kw=knx*wx+knz*wz,kL=k*Lw;
+      const ph=Math.exp(-1/(kL*kL))/(k*k*k*k)*(0.26+0.74*kw*kw)*Math.exp(-k*k*0.0040);
+      const a0=Math.sqrt(ph*0.5);
+      const cap=Math.exp(-(2.4/k)*(2.4/k))*Math.exp(-k*k*0.00055)/Math.pow(k,2.5);
+      const a1=Math.sqrt(cap*(0.52+0.48*kw*kw)*0.5);
+      const u1=Math.max(1e-7,rnd()),v1=6.2831853*rnd(),r1=Math.sqrt(-2*Math.log(u1));
+      const g0=r1*Math.cos(v1),g1=r1*Math.sin(v1);
+      const u2=Math.max(1e-7,rnd()),v2=6.2831853*rnd(),r2=Math.sqrt(-2*Math.log(u2));
+      const g2=r2*Math.cos(v2),g3=r2*Math.sin(v2);
+      if(i0===i1){fAR[i0]=g0*a0;fBR[i0]=g2*a1;}
+      else{fAR[i0]=g0*a0;fAI[i0]=g1*a0;fAR[i1]=g0*a0;fAI[i1]=-g1*a0;fBR[i0]=g2*a1;fBI[i0]=g3*a1;fBR[i1]=g2*a1;fBI[i1]=-g3*a1;}
+    }
+  }
+  // Pack 4 real fields into 2 complex IFFTs: (H0 + i*Hcap) and (Dx + i*Dz)
+  for(let iz=0;iz<N;iz++){
+    const kz=iz<=half?iz:iz-N,row=iz*N;
+    for(let ix=0;ix<N;ix++){
+      const kx=ix<=half?ix:ix-N,i=row+ix;
+      hRe[i]=fAR[i]-fBI[i];hIm[i]=fAI[i]+fBR[i];
+      const km=Math.hypot(kx,kz);
+      if(km>0){const mr=kz/km,mi=-kx/km;dRe[i]=mr*fAR[i]-mi*fAI[i];dIm[i]=mr*fAI[i]+mi*fAR[i];}
+    }
+  }
+  ifft2d(hRe,hIm);ifft2d(dRe,dIm);
+  let sH=0,sC=0,sD=0;
+  for(let i=0;i<NN;i++){sH+=hRe[i]*hRe[i];sC+=hIm[i]*hIm[i];sD+=dRe[i]*dRe[i]+dIm[i]*dIm[i];}
+  const invH=1/(Math.sqrt(sH/NN)||1),invC=1/(Math.sqrt(sC/NN)||1),invD=1/(Math.sqrt(sD/(2*NN))||1);
+  for(let i=0;i<NN;i++){hRe[i]*=invH;hIm[i]*=invC;dRe[i]*=invD;dIm[i]*=invD;}
+  // 3-step Gerstner choppiness warp: pinches wave crests sharply and widens troughs seamlessly
+  const H=new Float32Array(NN),lam=N*0.022;
+  for(let y=0;y<N;y++){
+    const row=y*N;
+    for(let x=0;x<N;x++){
+      let sx=x,sy=y;
+      for(let it=0;it<3;it++){
+        const xi=Math.floor(sx),yi=Math.floor(sy),tx=sx-xi,ty=sy-yi;
+        const x0=xi&M,x1=(x0+1)&M,y0=(yi&M)*N,y1=((yi+1)&M)*N;
+        const w00=(1-tx)*(1-ty),w10=tx*(1-ty),w01=(1-tx)*ty,w11=tx*ty;
+        sx=x+lam*(dRe[y0+x0]*w00+dRe[y0+x1]*w10+dRe[y1+x0]*w01+dRe[y1+x1]*w11);
+        sy=y+lam*(dIm[y0+x0]*w00+dIm[y0+x1]*w10+dIm[y1+x0]*w01+dIm[y1+x1]*w11);
+      }
+      const xi=Math.floor(sx),yi=Math.floor(sy),tx=sx-xi,ty=sy-yi;
+      const x0=xi&M,x1=(x0+1)&M,y0=(yi&M)*N,y1=((yi+1)&M)*N;
+      const w00=(1-tx)*(1-ty),w10=tx*(1-ty),w01=(1-tx)*ty,w11=tx*ty;
+      H[row+x]=(hRe[y0+x0]*w00+hRe[y0+x1]*w10+hRe[y1+x0]*w01+hRe[y1+x1]*w11)+0.24*(hIm[y0+x0]*w00+hIm[y0+x1]*w10+hIm[y1+x0]*w01+hIm[y1+x1]*w11);
+    }
+  }
+  let mean=0,v2=0;for(let i=0;i<NN;i++)mean+=H[i];mean/=NN;
+  for(let i=0;i<NN;i++){const d=H[i]-mean;v2+=d*d;}
+  const std=Math.sqrt(v2/NN)||1;
+  // Scharr periodic derivatives & crest curvature normalized by RMS so 256 and 512 match identically
+  const gxA=new Float32Array(NN),gzA=new Float32Array(NN),lapA=new Float32Array(NN);
+  let sg2=0,sl2=0;
+  for(let y=0;y<N;y++){
+    const ym=((y-1)&M)*N,y0=y*N,yp=((y+1)&M)*N;
+    for(let x=0;x<N;x++){
+      const xm=(x-1)&M,xp=(x+1)&M,i=y0+x;
+      const gx=3*H[ym+xp]+10*H[y0+xp]+3*H[yp+xp]-(3*H[ym+xm]+10*H[y0+xm]+3*H[yp+xm]);
+      const gz=3*H[yp+xm]+10*H[yp+x]+3*H[yp+xp]-(3*H[ym+xm]+10*H[ym+x]+3*H[ym+xp]);
+      const lp=(H[ym+x]+H[yp+x]+H[y0+xm]+H[y0+xp])*0.25-H[i];
+      gxA[i]=gx;gzA[i]=gz;lapA[i]=lp;sg2+=gx*gx+gz*gz;sl2+=lp*lp;
+    }
+  }
+  const invG=1/(3.2*(Math.sqrt(sg2/(2*NN))||1)),invL=1/(Math.sqrt(sl2/NN)||1);
+  const out=new Uint8Array(NN*4);
+  for(let i=0;i<NN;i++){
+    const nx=clamp(gxA[i]*invG,-1,1),nz=clamp(gzA[i]*invG,-1,1);
+    const h01=0.5+0.5*Math.tanh((H[i]-mean)/(std*2.15));
+    const cr01=clamp(0.5+0.30*(H[i]-mean)/std-0.28*lapA[i]*invL,0,1);
+    const o=i*4;
+    out[o]=Math.round((nx*0.5+0.5)*255);
+    out[o+1]=Math.round((nz*0.5+0.5)*255);
+    out[o+2]=Math.round(h01*255);
+    out[o+3]=Math.round(cr01*255);
+  }
+  const at=gl.getParameter(gl.ACTIVE_TEXTURE);
+  if(waterMapTex)gl.deleteTexture(waterMapTex);
+  waterMapTex=gl.createTexture();
+  gl.activeTexture(gl.TEXTURE7);gl.bindTexture(gl.TEXTURE_2D,waterMapTex);
+  gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,N,N,0,gl.RGBA,gl.UNSIGNED_BYTE,out);
+  gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.REPEAT);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.REPEAT);
+  gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR_MIPMAP_LINEAR);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.LINEAR);
+  gl.generateMipmap(gl.TEXTURE_2D);
+  const an=gl.getExtension('EXT_texture_filter_anisotropic');
+  if(an)gl.texParameterf(gl.TEXTURE_2D,an.TEXTURE_MAX_ANISOTROPY_EXT,Math.min(8,gl.getParameter(an.MAX_TEXTURE_MAX_ANISOTROPY_EXT)));
+  gl.activeTexture(at);
+}
+buildWaterMap();
+function setWaterU(vp,hasScene,F,Lv,fogNear,fogFar,time,nf){const u=PWAT.u;gl.useProgram(PWAT.p);const at=gl.getParameter(gl.ACTIVE_TEXTURE);gl.activeTexture(gl.TEXTURE7);gl.bindTexture(gl.TEXTURE_2D,waterMapTex);gl.activeTexture(at);gl.uniformMatrix4fv(u.uVP,false,vp);gl.uniform3fv(u.uCam,camPos);gl.uniform1f(u.uTime,time);
 gl.uniform3fv(u.uSunDir,L.light);gl.uniform3fv(u.uSunCol,L.sunCol);gl.uniform3fv(u.uSkyCol,L.sky);gl.uniform3fv(u.uFogCol,L.fog);gl.uniform2f(u.uFog,fogNear,fogFar);gl.uniform1f(u.uFogK,fogKv);gl.uniform3fv(u.uFogG,fogG);gl.uniform3fv(u.uFogS,L.sun);gl.uniform4fv(u.uFogP,fogP);gl.uniform1f(u.uUnder,headWater?1:0);
 gl.uniform3fv(u.uZen,L.zen);gl.uniform3fv(u.uHor,L.hor);gl.uniform3fv(u.uGlow,L.glow);gl.uniform1f(u.uNight,L.night);gl.uniform1f(u.uSunset,L.sunset);gl.uniform2f(u.uMaskO,maskOX,maskOZ);
 gl.uniform1i(u.uHasScene,hasScene?1:0);gl.uniform1i(u.uWQ,S.wq);gl.uniform1f(u.uLift,LIFTV[S.gam]);gl.uniform2f(u.uRes,RT.w,RT.h);gl.uniform2f(u.uNF,nf[0],nf[1]);gl.uniformMatrix4fv(u.uLVP,false,LVP);gl.uniform1i(u.uShadowOn,lastShadow?1:0);gl.uniform1f(u.uTexel,1/SM);
@@ -23224,7 +23428,7 @@ bindRange('sAA','oAA',()=>S.aaI,v=>{S.aaI=v|0;applyAA();},v=>AAN[v]+([0,2,4][v]>
 $('gpuNote').textContent=isTouch?'':GPU_LOW?'Lighter defaults for this laptop or integrated GPU'+(GPU_NAME?' ('+GPU_NAME.replace(/^ANGLE \(|\)$/g,'').slice(0,60)+')':''):'';
 function refreshFlora(){for(const c of chunks.values())if(c.meshed&&c.grass){linkFloraCards(c);c.folBuilt=false;c.tlBuilt=false;}
 for(const F of fallen.values()){F.lf=buildLeaves(F,F.pc);dynUpload(F);}for(const t of tiles.values())t.stale=true;lodPlan(true);}
-function applyTexRes(){texINow=clamp(S.texI|0,0,2);tileMapCanvas=paintTiles();uploadAtlas(atlasCanvas);buildCharTextures();buildShipTextures();drawTileMap();for(const id of PLACE)ICON[id]=makeIcon(id);if($('hotbar').children.length)renderHotbar();for(const t of tiles.values())t.stale=true;lodPlan(true);}
+function applyTexRes(){texINow=clamp(S.texI|0,0,2);tileMapCanvas=paintTiles();uploadAtlas(atlasCanvas);buildCharTextures();buildShipTextures();buildWaterMap();drawTileMap();for(const id of PLACE)ICON[id]=makeIcon(id);if($('hotbar').children.length)renderHotbar();for(const t of tiles.values())t.stale=true;lodPlan(true);}
 const floraEl=bindRange('sFlora','oFlora',()=>S.floraI,v=>{S.floraI=v|0;},v=>FLORAN[v]);floraEl.max=FLORAN.length-1;floraEl.addEventListener('change',()=>refreshFlora());
 const texEl=bindRange('sTex','oTex',()=>S.texI,v=>{S.texI=v|0;},v=>texName(v));texEl.max=2;texEl.addEventListener('change',()=>applyTexRes());
 const timeEl=bindRange('sTime','oTime',()=>dayT,v=>{dayT=v;saveDirty=true;},v=>clock(v));
