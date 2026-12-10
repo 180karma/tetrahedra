@@ -7264,15 +7264,32 @@ function showScanHud(msg){
   el.textContent=msg;el.classList.add('on');
   clearTimeout(scanHudT);scanHudT=setTimeout(()=>el.classList.remove('on'),4200);
 }
+// Mobile stick, when nothing else owns facing: the stick picks a camera-relative heading.
+// The player turns toward it and walks that way. Strafe and reverse stay on desktop, lock-on, and walls.
+function mobileStickDir(){
+  if(!touchMode||joyLocked||RAGDOLL.active)return null;
+  if(AUTO_TARGET&&AUTO_TARGET.locked)return null;
+  if(CLIMB.active||CLIMB.mantleT>0)return null;
+  if(SCOUT_RIDE.ship&&SCOUT_RIDE.mode==='climb')return null;
+  const mag=Math.hypot(joyX,joyY);
+  if(mag<0.14)return null;
+  const face=Math.atan2(joyX,joyY);
+  return {yaw:wrapAng(P.yaw+face),mag:Math.min(1,mag),face};
+}
 function triggerDash(){
   if(!playing||!P.ready||P.fly)return false;
   if(DASH.cd>0||JET.energy<14)return false;
   if(CLIMB.active||CLIMB.mantleT>0)stopClimb(false);
-  const kf=(keys.KeyW||keys.ArrowUp?1:0)-(keys.KeyS||keys.ArrowDown?1:0)+joyY;
-  const ks=(keys.KeyD||keys.ArrowRight?1:0)-(keys.KeyA||keys.ArrowLeft?1:0)+joyX;
-  let dx=-Math.sin(P.yaw)*kf+Math.cos(P.yaw)*ks,dz=-Math.cos(P.yaw)*kf-Math.sin(P.yaw)*ks;
-  const dl=Math.hypot(dx,dz);
-  if(dl<0.1){dx=-Math.sin(P.yaw);dz=-Math.cos(P.yaw);}else{dx/=dl;dz/=dl;}
+  const md=mobileStickDir();
+  let dx,dz;
+  if(md){dx=-Math.sin(md.yaw);dz=-Math.cos(md.yaw);}
+  else{
+    const kf=(keys.KeyW||keys.ArrowUp?1:0)-(keys.KeyS||keys.ArrowDown?1:0)+joyY;
+    const ks=(keys.KeyD||keys.ArrowRight?1:0)-(keys.KeyA||keys.ArrowLeft?1:0)+joyX;
+    dx=-Math.sin(P.yaw)*kf+Math.cos(P.yaw)*ks;dz=-Math.cos(P.yaw)*kf-Math.sin(P.yaw)*ks;
+    const dl=Math.hypot(dx,dz);
+    if(dl<0.1){dx=-Math.sin(P.yaw);dz=-Math.cos(P.yaw);}else{dx/=dl;dz/=dl;}
+  }
   const spd=P.water?12.5:16.8+odLevel()*1.1;
   DASH.vx=dx*spd;DASH.vz=dz*spd;DASH.t=0.22;DASH.cd=0.68;
   JET.energy=Math.max(0,JET.energy-16);
@@ -7537,8 +7554,23 @@ function regenJet(dt,rate){
   if(JET.cooldown&&JET.energy>=mx-0.01){JET.energy=mx;JET.cooldown=false;}
 }
 function stepPlayer(dt){
-const kf=(keys.KeyW||keys.ArrowUp?1:0)-(keys.KeyS||keys.ArrowDown?1:0)+joyY,ks=(keys.KeyD||keys.ArrowRight?1:0)-(keys.KeyA||keys.ArrowLeft?1:0)+joyX;
-let wx=-Math.sin(P.yaw)*kf+Math.cos(P.yaw)*ks,wz=-Math.cos(P.yaw)*kf-Math.sin(P.yaw)*ks;const wl=Math.hypot(wx,wz);if(wl>1){wx/=wl;wz/=wl;}
+const keyF=(keys.KeyW||keys.ArrowUp?1:0)-(keys.KeyS||keys.ArrowDown?1:0);
+const keyS=(keys.KeyD||keys.ArrowRight?1:0)-(keys.KeyA||keys.ArrowLeft?1:0);
+const md=mobileStickDir();
+let kf,ks,wx,wz;
+if(md){
+  steerYaw=md.yaw;
+  wx=-Math.sin(md.yaw)*md.mag-Math.sin(P.yaw)*keyF+Math.cos(P.yaw)*keyS;
+  wz=-Math.cos(md.yaw)*md.mag-Math.cos(P.yaw)*keyF-Math.sin(P.yaw)*keyS;
+  kf=keyF;ks=keyS;
+  const by=wrapAng(md.yaw-CHAR.bodyYaw);
+  CHAR.bodyYaw=wrapAng(CHAR.bodyYaw+by*(1-Math.exp(-dt*12)));
+}else{
+  steerYaw=null;
+  kf=keyF+joyY;ks=keyS+joyX;
+  wx=-Math.sin(P.yaw)*kf+Math.cos(P.yaw)*ks;wz=-Math.cos(P.yaw)*kf-Math.sin(P.yaw)*ks;
+}
+const wl=Math.hypot(wx,wz);if(wl>1){wx/=wl;wz/=wl;}
 const up=keys.Space||touchJump,down=keys.ShiftLeft||keys.ShiftRight||touchDown||touchDive;
 const dropHeld=!!keys.KeyC||touchDown;
 const sprint=(!P.fly&&!CROUCH.on&&(keys.ShiftLeft||keys.ShiftRight))||Math.hypot(joyX,joyY)>0.95;
@@ -9108,9 +9140,15 @@ L.fog=headWater?mix3(mix3(uwA,uwC,uk),mix3(uwB,uwD,uk),day).map(v=>v*(0.45-0.22*
 const camPos=[0,0,0];let attractYaw=0;
 const camFwd=()=>{if(CAM3.photo&&CAM3.photo.fwd)return CAM3.photo.fwd;const att=!everPlayed||(typeof startOpen!=='undefined'&&startOpen);const yaw=P.yaw+(att?attractYaw:0),pitch=att?-0.26:P.pitch;return [-Math.sin(yaw)*Math.cos(pitch),Math.sin(pitch),-Math.cos(yaw)*Math.cos(pitch)];};
 const CAM3={dist:3.9,fovAdd:0,piv:[0,0,0],targetDist:3.9,photo:null};
+let steerYaw=null;
 
 function updateCamera(dt){
   if(CAM3.photo&&CAM3.photo.pos){camPos[0]=CAM3.photo.pos[0];camPos[1]=CAM3.photo.pos[1];camPos[2]=CAM3.photo.pos[2];return;}
+  // Mobile free move: the view eases behind the body. A stick pulled toward the camera does not spin the view.
+  if(playing&&dt>0&&touchMode&&lookId==null&&!joyLocked&&!RAGDOLL.active&&!(AUTO_TARGET&&AUTO_TARGET.locked)&&!CLIMB.active&&CLIMB.mantleT<=0&&(steerYaw==null||Math.abs(wrapAng(steerYaw-P.yaw))<2.05)){
+    const follow=wrapAng(CHAR.bodyYaw-P.yaw);
+    if(Math.abs(follow)>0.004)P.yaw=wrapAng(P.yaw+follow*(1-Math.exp(-Math.min(0.05,dt)*2.4)));
+  }
   const f=camFwd();
   const rl=Math.hypot(f[0],f[2])||1,rx=-f[2]/rl,rz=f[0]/rl;
   const spdH=Math.hypot(P.vx,P.vz);
@@ -9950,8 +9988,9 @@ function stepCharacterAnim(dt,time){
     // Strafe/backpedal keeps upper body facing forward smoothly
     targetYaw=Math.abs(diff)<1.82?moveYaw:P.yaw;
   }
+  if(steerYaw!=null&&!ragdolling&&!climbing&&!mantling)targetYaw=steerYaw;
   const yd=wrapAng(targetYaw-CHAR.bodyYaw);
-  const yawRate=climbing||mantling?16:aiming?14:10;
+  const yawRate=(steerYaw!=null&&!climbing&&!mantling)?14:(climbing||mantling?16:aiming?14:10);
   CHAR.bodyYaw=wrapAng(CHAR.bodyYaw+yd*(1-Math.exp(-dt*yawRate)));
 
   // Natural turn banking when curving at running/sprinting speed
