@@ -888,7 +888,7 @@ body.distress-active #cross,body.distress-active #bar,body.distress-active #info
     <details id="tmap">
       <summary>Texture tile map</summary>
       <canvas id="tmapc" width="1024" height="560" aria-label="The texture tile map: every terrain, mineral and bark texture"></canvas>
-      <p class="note">Every texture is painted in code as the world loads, then mapped onto the terrain from three directions at once, so cliffs, overhangs and dug tunnels never stretch. Stone picks among eight rock looks and grass among four, and the other surfaces each have two extra mottled looks. Corner materials blend by height, so pebbles and rock break through soil. Parallax maps can be turned off above.</p>
+      <p class="note">Every texture is painted in code as the world loads, then mapped onto the terrain from three directions at once, so cliffs, overhangs and dug tunnels never stretch. Mountains use schist, rocky ground blends rock, schist, gravel and basalt gradually with Perlin noise, and grass transitions smoothly across meadow tones. Parallax maps can be turned off above.</p>
     </details>
     <div class="keys" id="keysDesk">
       <kbd>W A S D</kbd><span>Move</span><kbd>Mouse</kbd><span>Look</span>
@@ -4340,11 +4340,68 @@ float texPom(int m,bool up){
   if(m==${M_METAL})return 0.022;
   return 0.018;
 }
-int pickLay(int lay){
-  if(lay==${TX.GRASS}){float h=h21(floor(TW.xz*0.08));int i=int(h*4.0);if(i==1)return ${TX.DRYGRASS};if(i==2)return ${TX.LUSHGRASS};if(i==3)return ${TX.TUFT};return lay;}
-  ivec2 v=VAR[lay];int n=v.y+1;if(n<=1)return lay;
-  float h=h21(floor(TW.xz*0.055)+vec2(floor(TW.y*0.035),0.0));
-  int i=int(h*float(n));if(i<=0)return lay;return v.x+i-1;
+vec2 pHash2(vec2 p){
+  float a=fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453)*6.2831853;
+  return vec2(cos(a),sin(a));
+}
+float perlin2(vec2 p){
+  vec2 i=floor(p),f=fract(p);
+  vec2 u=f*f*f*(f*(f*6.0-15.0)+10.0);
+  float a=dot(pHash2(i),f);
+  float b=dot(pHash2(i+vec2(1.0,0.0)),f-vec2(1.0,0.0));
+  float c=dot(pHash2(i+vec2(0.0,1.0)),f-vec2(0.0,1.0));
+  float d=dot(pHash2(i+vec2(1.0,1.0)),f-vec2(1.0,1.0));
+  return mix(mix(a,b,u.x),mix(c,d,u.x),u.y)*0.7071+0.5;
+}
+float fbmP2(vec2 p){
+  return clamp(perlin2(p)*0.62+perlin2(p*2.03+vec2(17.3,9.1))*0.28+perlin2(p*4.07+vec2(-5.7,23.4))*0.10,0.0,1.0);
+}
+void mixLay(int lay,out int lA,out int lB,out float t){
+  lA=lay;lB=lay;t=0.0;
+  if(lay==${TX.GRASS}){
+    // Broad cohesive meadow grass with gradual Perlin transitions to neighboring grass tones
+    float g=clamp((fbmP2(TW.xz*0.016+vec2(3.1,7.4))-0.5)*1.45+0.5,0.0,1.0);
+    if(g<0.34){lA=${TX.DRYGRASS};lB=${TX.GRASS};t=smoothstep(0.18,0.34,g);}
+    else if(g<0.64){lA=${TX.GRASS};lB=${TX.GRASS};t=0.0;}
+    else if(g<0.80){lA=${TX.GRASS};lB=${TX.TUFT};t=smoothstep(0.64,0.78,g);}
+    else{lA=${TX.TUFT};lB=${TX.LUSHGRASS};t=smoothstep(0.80,0.92,g);}
+    return;
+  }
+  if(lay==${TX.ROCK}){
+    // Mountains use schist; lower rocky ground gradually blends normal rock with schist, gravel, and basalt via Perlin noise
+    float elevN=fbmP2(TW.xz*0.014+vec2(41.2,-19.7));
+    float mtn=smoothstep(${SEA+24}.0,${SEA+34}.0,TW.y+(elevN-0.5)*10.0);
+    float r=clamp((fbmP2(TW.xz*0.019+vec2(TW.y*0.008,-TW.y*0.006)+vec2(11.3,-27.9))-0.5)*1.48+0.5,0.0,1.0);
+    float u=mix(r,0.70,mtn);
+    if(u<0.24){lA=${TX.BASALT};lB=${TX.BASALT};t=0.0;}
+    else if(u<0.36){lA=${TX.BASALT};lB=${TX.ROCK};t=smoothstep(0.24,0.36,u);}
+    else if(u<0.54){lA=${TX.ROCK};lB=${TX.ROCK};t=0.0;}
+    else if(u<0.66){lA=${TX.ROCK};lB=${TX.SCHIST};t=smoothstep(0.54,0.66,u);}
+    else if(u<0.74){lA=${TX.SCHIST};lB=${TX.SCHIST};t=0.0;}
+    else if(u<0.84){lA=${TX.SCHIST};lB=${TX.GRAVEL};t=smoothstep(0.74,0.84,u);}
+    else{lA=${TX.GRAVEL};lB=${TX.GRAVEL};t=0.0;}
+    return;
+  }
+  ivec2 v=VAR[lay];
+  if(v.y>=2){
+    float p=clamp((fbmP2(TW.xz*0.020+vec2(TW.y*0.008,0.0)+vec2(float(lay)*3.7,float(lay)*1.9))-0.5)*1.4+0.5,0.0,1.0);
+    if(p<0.34){lA=v.x;lB=lay;t=smoothstep(0.18,0.34,p);}
+    else if(p<0.66){lA=lay;lB=lay;t=0.0;}
+    else{lA=lay;lB=v.x+1;t=smoothstep(0.66,0.82,p);}
+  }
+}
+int pickLay(int lay){int a,b;float t;mixLay(lay,a,b,t);return t>0.5?b:a;}
+vec4 texMix(vec2 uv,vec2 gx,vec2 gy,int lay){
+  int a,b;float t;mixLay(lay,a,b,t);
+  vec4 sA=textureGrad(uTex,vec3(uv,float(a)),gx,gy);
+  if(a==b||t<=0.005)return sA;
+  return mix(sA,textureGrad(uTex,vec3(uv,float(b)),gx,gy),t);
+}
+vec4 detMix(vec2 uv,vec2 gx,vec2 gy,int lay){
+  int a,b;float t;mixLay(lay,a,b,t);
+  vec4 dA=textureGrad(uDet,vec3(uv,float(a)),gx,gy);
+  if(a==b||t<=0.005)return dA;
+  return mix(dA,textureGrad(uDet,vec3(uv,float(b)),gx,gy),t);
 }
 ivec2 pomLay(int m){ivec2 L=ML[m];
   if(m>=${M_BARK0}&&m<${M_BARK0+NBARK}){vec4 b=uBark[m-${M_BARK0}];int f=int(b.w+0.5);bool cac=f>=64;L=ivec2(cac?f-64:${TX.ENDGRAIN},cac?f-64:f);}
@@ -4369,21 +4426,19 @@ vec2 pomPlane(vec2 uv,vec2 duv,vec2 ddx,vec2 ddy,float lay,int steps,out float h
 }
 vec4 tri(int m,vec3 w,bool up){ivec2 L=ML[m];vec4 ts=vec4(1.0),tt=vec4(1.0);
 if(m>=${M_BARK0}&&m<${M_BARK0+NBARK}){vec4 b=uBark[m-${M_BARK0}];int f=int(b.w+0.5);bool cac=f>=64;L=ivec2(cac?f-64:${TX.ENDGRAIN},cac?f-64:f);ts=vec4(b.rgb,1.0);tt=cac?ts:vec4(1.55,1.18,0.78,1.0);}
-L=ivec2(pickLay(L.x),pickLay(L.y));
 vec4 s=vec4(0.0);
-if(w.x>0.01)s+=textureGrad(uTex,vec3(uvX,float(L.y)),gxX,gyX)*ts*w.x;
-if(w.z>0.01)s+=textureGrad(uTex,vec3(uvZ,float(L.y)),gxZ,gyZ)*ts*w.z;
-if(w.y>0.01)s+=textureGrad(uTex,vec3(uvY,float(up?L.x:L.y)),gxY,gyY)*(up?tt:ts)*w.y;return s;}
+if(w.x>0.01)s+=texMix(uvX,gxX,gyX,L.y)*ts*w.x;
+if(w.z>0.01)s+=texMix(uvZ,gxZ,gyZ,L.y)*ts*w.z;
+if(w.y>0.01)s+=texMix(uvY,gxY,gyY,up?L.x:L.y)*(up?tt:ts)*w.y;return s;}
 // the dominant material's normal and occlusion maps, triplanar: each projection's tangent-space normal is blended onto
 // the surface normal with the whiteout blend (so relief follows the surface on every face); k scales the relief
 float dAO=1.0;
 vec3 triN(int m,vec3 N,vec3 w,bool up,float k){ivec2 L=ML[m];
 if(m>=${M_BARK0}&&m<${M_BARK0+NBARK}){vec4 b=uBark[m-${M_BARK0}];int f=int(b.w+0.5);bool cac=f>=64;L=ivec2(cac?f-64:${TX.ENDGRAIN},cac?f-64:f);}
-L=ivec2(pickLay(L.x),pickLay(L.y));
 vec3 r=vec3(0.0);float ao=0.0;
-if(w.x>0.01){vec4 d=textureGrad(uDet,vec3(uvX,float(L.y)),gxX,gyX);vec2 t=(d.rg*2.0-1.0)*k;vec3 q=vec3(t+N.zy,sqrt(max(1.0-dot(t,t),0.0))*N.x);r+=q.zyx*w.x;ao+=d.a*w.x;}
-if(w.z>0.01){vec4 d=textureGrad(uDet,vec3(uvZ,float(L.y)),gxZ,gyZ);vec2 t=(d.rg*2.0-1.0)*k;vec3 q=vec3(t+N.xy,sqrt(max(1.0-dot(t,t),0.0))*N.z);r+=q*w.z;ao+=d.a*w.z;}
-if(w.y>0.01){vec4 d=textureGrad(uDet,vec3(uvY,float(up?L.x:L.y)),gxY,gyY);vec2 t=(d.rg*2.0-1.0)*k;vec3 q=vec3(t+N.xz,sqrt(max(1.0-dot(t,t),0.0))*N.y);r+=q.xzy*w.y;ao+=d.a*w.y;}
+if(w.x>0.01){vec4 d=detMix(uvX,gxX,gyX,L.y);vec2 t=(d.rg*2.0-1.0)*k;vec3 q=vec3(t+N.zy,sqrt(max(1.0-dot(t,t),0.0))*N.x);r+=q.zyx*w.x;ao+=d.a*w.x;}
+if(w.z>0.01){vec4 d=detMix(uvZ,gxZ,gyZ,L.y);vec2 t=(d.rg*2.0-1.0)*k;vec3 q=vec3(t+N.xy,sqrt(max(1.0-dot(t,t),0.0))*N.z);r+=q*w.z;ao+=d.a*w.z;}
+if(w.y>0.01){vec4 d=detMix(uvY,gxY,gyY,up?L.x:L.y);vec2 t=(d.rg*2.0-1.0)*k;vec3 q=vec3(t+N.xz,sqrt(max(1.0-dot(t,t),0.0))*N.y);r+=q.xzy*w.y;ao+=d.a*w.y;}
 dAO=ao;return normalize(r);}
 float lum(vec3 c){return dot(c,vec3(0.3,0.59,0.11));}
 // bump mapping without tangents: perturb the normal by the screen-space gradient of the texture height
@@ -4422,8 +4477,10 @@ if(pk0>0.002){
   if(wAcc>0.01){pomH=hAcc/wAcc;pomSh=1.0-shAcc/wAcc;pomOn=pomFade;}
 }
 vec4 s0=tri(vM.x,w,up);vec4 s1=vM.y==vM.x?s0:tri(vM.y,w,up);vec4 s2=vM.z==vM.x?s0:(vM.z==vM.y?s1:tri(vM.z,w,up));
-// height blend between the triangle's corner materials: rocks and pebbles poke through soil instead of a soft smear
-vec3 b=vec3(clamp(vB,0.0,1.0),max(1.0-vB.x-vB.y,0.0)),h=vec3(lum(s0.rgb),lum(s1.rgb),lum(s2.rgb)),hb=b+h*0.45;float mx=max(hb.x,max(hb.y,hb.z))-0.18;
+// gradual Perlin-softened height blend between the triangle's corner materials so rock and grass transition smoothly
+vec3 b=vec3(clamp(vB,0.0,1.0),max(1.0-vB.x-vB.y,0.0)),h=vec3(lum(s0.rgb),lum(s1.rgb),lum(s2.rgb));
+float pEdge=(fbmP2(TW.xz*0.16+vec2(TW.y*0.08,-TW.y*0.06))-0.5)*0.45;
+vec3 hb=b+(h*0.30+vec3(pEdge,-pEdge,pEdge*0.5))*smoothstep(0.0,0.18,b);float mx=max(hb.x,max(hb.y,hb.z))-0.36;
 vec3 wt=max(hb-mx,0.0);wt/=wt.x+wt.y+wt.z+1e-5;
 md=wt.x>=wt.y&&wt.x>=wt.z?vM.x:(wt.y>=wt.z?vM.y:vM.z);
 if(!singleM&&pomFade>0.002){
