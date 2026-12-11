@@ -2137,11 +2137,16 @@ let f=rockFRaw(S_,seed,px,py,pz);
 // dug hollows: the field is the lesser of the rock and each cut sphere's outside (only worked out where it can win)
 const K=S_.cuts;if(K)for(let i=0;i<K.length;i+=4){const ex=px-K[i],ey=py-K[i+1],ez=pz-K[i+2],lim=K[i+3]+f*ra;if(lim<=0)continue;const d2=ex*ex+ey*ey+ez*ez;if(d2<lim*lim)f=(Math.sqrt(d2)-K[i+3])/ra;}
 return f;}
+// World AABB of a rock's noisy ellipsoid. The skin stays inside about 1.42× each principal
+// axis (two noise octaves plus bedding), so a flat or tall rock no longer carries a cube
+// the size of its longest axis.
+function rockAabb(S_,m=1.42){const E=S_.E,A=S_.ax,c=S_.c,ext=axis=>{let s=0;for(let k=0;k<3;k++){const t=E[k][axis]*A[k];s+=t*t;}return Math.max(0.05,Math.sqrt(s)*m);};
+const hx=ext(0),hy=ext(1),hz=ext(2);return {minX:c[0]-hx,maxX:c[0]+hx,minY:c[1]-hy,maxY:c[1]+hy,minZ:c[2]-hz,maxZ:c[2]+hz};}
 // Cached dug fraction & tight collapsed collision bounds: collapses as rock is dug, turns collision off at >= 65% dug
 function rockColInfo(r){const S_=r.shape,K=S_.cuts,nC=K?K.length:0,drop=(RDROP.get(r.id)||0).toFixed(2),key=nC+'|'+drop;
 if(S_.colInfo&&S_.colInfo.key===key)return S_.colInfo;
 const c=S_.c,E=S_.E,A=S_.ax,ra=S_.ra||(S_.ra=Math.max(A[0],A[1],A[2]));
-if(!nC)return S_.colInfo={key,dugFrac:0,colOff:false,shrink:0,minX:c[0]-ra*1.4,minY:c[1]-ra*1.4,minZ:c[2]-ra*1.4,maxX:c[0]+ra*1.4,maxY:c[1]+ra*1.4,maxZ:c[2]+ra*1.4,cx:c[0],cy:c[1],cz:c[2]};
+if(!nC){const b=rockAabb(S_);return S_.colInfo={key,dugFrac:0,colOff:false,shrink:0,minX:b.minX,minY:b.minY,minZ:b.minZ,maxX:b.maxX,maxY:b.maxY,maxZ:b.maxZ,cx:c[0],cy:c[1],cz:c[2]};}
 const G=9;let tot=0,rem=0,minX=1e9,minY=1e9,minZ=1e9,maxX=-1e9,maxY=-1e9,maxZ=-1e9,sx=0,sy=0,sz=0;
 for(let iz=0;iz<G;iz++){const w=-1.22+2.44*iz/(G-1);
 for(let iy=0;iy<G;iy++){const v=-1.22+2.44*iy/(G-1);
@@ -2198,7 +2203,7 @@ const [mat,ao,jv]=rockFace(r,nx,ny,mx,my,mz);putO(ax,ay,az,bx,by,bz,qx,qy,qz,mx-
 // which rock round it (if any) a point is inside: visual aim uses rockF; collision/climb/camera pass forCol=true to use collapsed collision box (off at >= 65% dug)
 function rockSolid(x,y,z,skip,forCol=false){const c=getChunk(Math.floor(x)>>4,Math.floor(z)>>4);if(!c||!c.rk)return null;for(const r of c.rk){if(r.id===skip||(RFALL.size&&RFALL.has(r.id)))continue;const S_=r.shape,ra=S_.ra||Math.max(...S_.ax);
 if(forCol){const info=rockColInfo(r);if(info.colOff||x<info.minX||x>info.maxX||y<info.minY||y>info.maxY||z<info.minZ||z>info.maxZ)continue;if(rockColF(r,x,y,z)>0)return r;}
-else{if(Math.abs(x-S_.c[0])>ra*1.4||Math.abs(y-S_.c[1])>ra*1.4||Math.abs(z-S_.c[2])>ra*1.4)continue;if(rockF(S_,r.seed,x,y,z)>0)return r;}}return null;}
+else{const b=rockAabb(S_);if(x<b.minX||x>b.maxX||y<b.minY||y>b.maxY||z<b.minZ||z>b.maxZ)continue;if(rockF(S_,r.seed,x,y,z)>0)return r;}}return null;}
 // a rock's outward normal at a point (against its field's slope)
 function rockNormal(r,x,y,z){const S_=r.shape,e=0.06,F=(a,b,c)=>rockF(S_,r.seed,a,b,c),gx=F(x-e,y,z)-F(x+e,y,z),gy=F(x,y-e,z)-F(x,y+e,z),gz=F(x,y,z-e)-F(x,y,z+e),l=Math.hypot(gx,gy,gz)||1;return [gx/l,gy/l,gz/l];}
 // ---------- shrubs: a sparse jittered grid, thickest where the noise gathers them into thickets, never in trees or rocks ----------
@@ -4297,6 +4302,24 @@ float rockPom(int m,bool up){
   if(!up&&(m==${M_MOSS}||m==${M_SNOW}||m==${M_ALGAE}))return 0.070;
   return 0.0;
 }
+// Every terrain texture's detail map stores height in B. Stone uses the depths above; soil, sand,
+// snow, grass and wood get a shallower offset so the same parallax map reads on the ground too.
+float texPom(int m,bool up){
+  float r=rockPom(m,up);if(r>0.0)return r;
+  if(m==${M_GRASS}||m==${M_LUSHGRASS}||m==${M_DRYGRASS}||(up&&(m==${M_MOSS}||m==${M_ALGAE})))return 0.026;
+  if(m==${M_DIRT}||m==${M_PODZOL}||m==${M_LITTER}||m==${M_MYCEL}||m==${M_MUD})return 0.032;
+  if(m==${M_SAND}||m==${M_REDSAND})return 0.028;
+  if(m==${M_SNOW})return 0.020;
+  if(m==${M_ICE})return 0.016;
+  if(m>=${M_BARK0}&&m<${M_BARK0+NBARK})return 0.050;
+  if(m>=${M_W_OAK}&&m<=${M_W_CACTUS})return 0.044;
+  if(m==${M_STEM})return 0.036;
+  return 0.0;
+}
+ivec2 pomLay(int m){ivec2 L=ML[m];
+  if(m>=${M_BARK0}&&m<${M_BARK0+NBARK}){vec4 b=uBark[m-${M_BARK0}];int f=int(b.w+0.5);bool cac=f>=64;L=ivec2(cac?f-64:${TX.ENDGRAIN},cac?f-64:f);}
+  return L;
+}
 // Steep Parallax Occlusion Mapping with linear refinement on one triplanar projection plane
 vec2 pomPlane(vec2 uv,vec2 duv,vec2 ddx,vec2 ddy,float lay,int steps,out float hitH){
   float dL=1.0/float(steps);
@@ -4354,11 +4377,13 @@ uvX=TW.zy*TSC;uvZ=TW.xy*TSC;uvY=TW.xz*TSC;
 gxX=dFdx(uvX);gyX=dFdy(uvX);gxZ=dFdx(uvZ);gyZ=dFdy(uvZ);gxY=dFdx(uvY);gyY=dFdy(uvY);
 float pomFade=1.0-smoothstep(14.0,40.0,dist);
 bool singleM=(vM.y==vM.x&&vM.z==vM.x);
-float pk0=singleM?rockPom(vM.x,up)*pomFade:0.0;
+float pk0=singleM?texPom(vM.x,up)*pomFade:0.0;
 if(pk0>0.002){
-  // Pure rock / rocky terrain triangle: run triplanar steep POM once before sampling albedo & detail
-  ivec2 L=ML[vM.x];float hAcc=0.0,wAcc=0.0,shAcc=0.0;
-  int steps=int(mix(${isTouch?'9.0':'14.0'},${isTouch?'5.0':'7.0'},clamp(abs(dot(nT,vT)),0.0,1.0)));
+  // One material up close: steep parallax on its height map before albedo and normals are sampled
+  ivec2 L=pomLay(vM.x);float hAcc=0.0,wAcc=0.0,shAcc=0.0;
+  float stepHi=pk0<0.045?${isTouch?'5.0':'7.0'}:${isTouch?'9.0':'14.0'};
+  float stepLo=pk0<0.045?${isTouch?'3.0':'4.0'}:${isTouch?'5.0':'7.0'};
+  int steps=int(mix(stepHi,stepLo,clamp(abs(dot(nT,vT)),0.0,1.0)));
   if(w.x>0.08){float sx=nT.x>=0.0?1.0:-1.0,hh=0.5;vec2 du=(-vT.zy/(max(vT.x*sx,0.0)+0.35))*pk0;uvX=pomPlane(uvX,du,gxX,gyX,float(L.y),steps,hh);hAcc+=hh*w.x;wAcc+=w.x;if(lT.x*sx>0.05){vec2 su=uvX+(lT.zy/(lT.x*sx+0.35))*pk0*0.72;float hs=textureGrad(uDet,vec3(su,float(L.y)),gxX,gyX).b;shAcc+=clamp((hs-hh)*2.2,0.0,0.56)*w.x;}}
   if(w.z>0.08){float sz=nT.z>=0.0?1.0:-1.0,hh=0.5;vec2 du=(-vT.xy/(max(vT.z*sz,0.0)+0.35))*pk0;uvZ=pomPlane(uvZ,du,gxZ,gyZ,float(L.y),steps,hh);hAcc+=hh*w.z;wAcc+=w.z;if(lT.z*sz>0.05){vec2 su=uvZ+(lT.xy/(lT.z*sz+0.35))*pk0*0.72;float hs=textureGrad(uDet,vec3(su,float(L.y)),gxZ,gyZ).b;shAcc+=clamp((hs-hh)*2.2,0.0,0.56)*w.z;}}
   if(w.y>0.08){float sy=nT.y>=0.0?1.0:-1.0,hh=0.5,ly=float(up?L.x:L.y);vec2 du=(-vT.xz/(max(vT.y*sy,0.0)+0.35))*pk0;uvY=pomPlane(uvY,du,gxY,gyY,ly,steps,hh);hAcc+=hh*w.y;wAcc+=w.y;if(lT.y*sy>0.05){vec2 su=uvY+(lT.xz/(lT.y*sy+0.35))*pk0*0.72;float hs=textureGrad(uDet,vec3(su,ly),gxY,gyY).b;shAcc+=clamp((hs-hh)*2.2,0.0,0.56)*w.y;}}
@@ -4370,18 +4395,20 @@ vec3 b=vec3(clamp(vB,0.0,1.0),max(1.0-vB.x-vB.y,0.0)),h=vec3(lum(s0.rgb),lum(s1.
 vec3 wt=max(hb-mx,0.0);wt/=wt.x+wt.y+wt.z+1e-5;
 md=wt.x>=wt.y&&wt.x>=wt.z?vM.x:(wt.y>=wt.z?vM.y:vM.z);
 if(!singleM&&pomFade>0.002){
-  float rockW=(rockPom(vM.x,up)>0.0?wt.x:0.0)+(rockPom(vM.y,up)>0.0?wt.y:0.0)+(rockPom(vM.z,up)>0.0?wt.z:0.0);
-  float pk=rockPom(md,up)*pomFade*rockW;
+  float rockW=(texPom(vM.x,up)>0.0?wt.x:0.0)+(texPom(vM.y,up)>0.0?wt.y:0.0)+(texPom(vM.z,up)>0.0?wt.z:0.0);
+  float pk=texPom(md,up)*pomFade*rockW;
   if(pk>0.003){
-    ivec2 L=ML[md];float hAcc=0.0,wAcc=0.0,shAcc=0.0;
-    int steps=int(mix(${isTouch?'8.0':'11.0'},${isTouch?'4.0':'6.0'},clamp(abs(dot(nT,vT)),0.0,1.0)));
+    ivec2 L=pomLay(md);float hAcc=0.0,wAcc=0.0,shAcc=0.0;
+    float stepHi=pk<0.045?${isTouch?'4.0':'6.0'}:${isTouch?'8.0':'11.0'};
+    float stepLo=pk<0.045?${isTouch?'3.0':'4.0'}:${isTouch?'4.0':'6.0'};
+    int steps=int(mix(stepHi,stepLo,clamp(abs(dot(nT,vT)),0.0,1.0)));
     if(w.x>0.08){float sx=nT.x>=0.0?1.0:-1.0,hh=0.5;vec2 du=(-vT.zy/(max(vT.x*sx,0.0)+0.35))*pk;uvX=pomPlane(uvX,du,gxX,gyX,float(L.y),steps,hh);hAcc+=hh*w.x;wAcc+=w.x;if(lT.x*sx>0.05){vec2 su=uvX+(lT.zy/(lT.x*sx+0.35))*pk*0.72;float hs=textureGrad(uDet,vec3(su,float(L.y)),gxX,gyX).b;shAcc+=clamp((hs-hh)*2.2,0.0,0.56)*w.x;}}
     if(w.z>0.08){float sz=nT.z>=0.0?1.0:-1.0,hh=0.5;vec2 du=(-vT.xy/(max(vT.z*sz,0.0)+0.35))*pk;uvZ=pomPlane(uvZ,du,gxZ,gyZ,float(L.y),steps,hh);hAcc+=hh*w.z;wAcc+=w.z;if(lT.z*sz>0.05){vec2 su=uvZ+(lT.xy/(lT.z*sz+0.35))*pk*0.72;float hs=textureGrad(uDet,vec3(su,float(L.y)),gxZ,gyZ).b;shAcc+=clamp((hs-hh)*2.2,0.0,0.56)*w.z;}}
     if(w.y>0.08){float sy=nT.y>=0.0?1.0:-1.0,hh=0.5,ly=float(up?L.x:L.y);vec2 du=(-vT.xz/(max(vT.y*sy,0.0)+0.35))*pk;uvY=pomPlane(uvY,du,gxY,gyY,ly,steps,hh);hAcc+=hh*w.y;wAcc+=w.y;if(lT.y*sy>0.05){vec2 su=uvY+(lT.xz/(lT.y*sy+0.35))*pk*0.72;float hs=textureGrad(uDet,vec3(su,ly),gxY,gyY).b;shAcc+=clamp((hs-hh)*2.2,0.0,0.56)*w.y;}}
     if(wAcc>0.01){pomH=hAcc/wAcc;pomSh=1.0-shAcc/wAcc;pomOn=pomFade*rockW;}
-    if(rockPom(vM.x,up)>0.0)s0=tri(vM.x,w,up);
-    if(vM.y==vM.x)s1=s0;else if(rockPom(vM.y,up)>0.0)s1=tri(vM.y,w,up);
-    if(vM.z==vM.x)s2=s0;else if(vM.z==vM.y)s2=s1;else if(rockPom(vM.z,up)>0.0)s2=tri(vM.z,w,up);
+    if(texPom(vM.x,up)>0.0)s0=tri(vM.x,w,up);
+    if(vM.y==vM.x)s1=s0;else if(texPom(vM.y,up)>0.0)s1=tri(vM.y,w,up);
+    if(vM.z==vM.x)s2=s0;else if(vM.z==vM.y)s2=s1;else if(texPom(vM.z,up)>0.0)s2=tri(vM.z,w,up);
   }
 }
 alb=s0.rgb*wt.x+s1.rgb*wt.y+s2.rgb*wt.z;float sm=s0.a*wt.x+s1.a*wt.y+s2.a*wt.z,hgt=dot(h,wt);
@@ -4990,9 +5017,16 @@ float s=clamp(vS,-1.0,1.0),cz=sqrt(max(1.0-s*s,0.0));vec3 R=normalize(vR),F=norm
 vec3 N0=normalize(R*s+F*cz),T=normalize(R*cz-F*s),wp=vW+F*(cz*vRad);
 vec4 bk=uBark[vK];int f=int(bk.w+0.5);int lay=f>=64?f-64:f;
 vec2 uv=vec2((asin(s)*vRad+vSeed*6.28)*0.3,vLen*0.3);
-vec4 tx=texture(uTex,vec3(uv,float(lay)));float mac=texture(uTex,vec3(wp.xz*0.021,${TX.MACRO}.0)).r;
+vec2 ddx=dFdx(uv),ddy=dFdy(uv);
+vec3 Vb=normalize(uCam-wp);float dist0=length(wp-uCam),pomF=1.0-smoothstep(6.0,22.0,dist0);
+if(pomF>0.03){float vd=dot(Vb,N0);vec2 vu=vec2(dot(Vb,T),dot(Vb,B));
+vec2 du=(-vu/(max(vd,0.0)+0.35))*0.046*pomF;float dL=0.2;vec2 dP=du*dL,cur=uv;float layerH=0.0;
+float curD=1.0-textureGrad(uDet,vec3(cur,float(lay)),ddx,ddy).b;
+for(int i=0;i<5;i++){if(layerH>=curD)break;cur+=dP;layerH+=dL;curD=1.0-textureGrad(uDet,vec3(cur,float(lay)),ddx,ddy).b;}
+uv=cur;}
+vec4 tx=textureGrad(uTex,vec3(uv,float(lay)),ddx,ddy);float mac=texture(uTex,vec3(wp.xz*0.021,${TX.MACRO}.0)).r;
 vec3 alb=tx.rgb*bk.rgb*(0.84+0.32*mac);float dist=length(wp-uCam),fd=1.0-smoothstep(28.0,90.0,dist);
-vec4 dt=texture(uDet,vec3(uv,float(lay)));vec2 nt=(dt.rg*2.0-1.0)*(1.2*fd);
+vec4 dt=textureGrad(uDet,vec3(uv,float(lay)),ddx,ddy);vec2 nt=(dt.rg*2.0-1.0)*(1.2*fd);
 vec3 n=normalize(N0+T*nt.x+B*nt.y);float dAO=mix(1.0,dt.a,0.85*(0.35+0.65*fd)),vAO=0.882,sk=vSky;
 float ndl=max(dot(n,uSunDir),0.0),shd=(uShadowOn==1&&ndl>0.0)?shadowF(uLVP*vec4(wp+n*0.09,1.0)):1.0;
 vec3 amb=mix(uGndCol,uSkyCol,n.y*0.5+0.5);
@@ -8473,8 +8507,8 @@ const rockTileQ=new Set();let rockCutT=0,rockTick=0;
 function shareCuts(id,K){for(const c of chunks.values())if(c.rockNear)for(const r of c.rockNear)if(r.id===id){r.shape.cuts=K;r.shape.colInfo=null;}for(const L of GIANTC.values())for(const r of L)if(r.id===id&&r.shape){r.shape.cuts=K;r.shape.colInfo=null;}}
 function cutRocks(cx,cy,cz,R){let vol=0;const seen=new Set();
 for(let gz=Math.floor(cz-R)>>4;gz<=Math.floor(cz+R)>>4;gz++)for(let gx=Math.floor(cx-R)>>4;gx<=Math.floor(cx+R)>>4;gx++){const c=getChunk(gx,gz);if(!c||!c.rk)continue;
-for(const r of c.rk){if(seen.has(r.id)||RFALL.has(r.id))continue;seen.add(r.id);const S_=r.shape,ra=S_.ra||(S_.ra=Math.max(...S_.ax)),e=ra*1.45+R;
-if(Math.abs(cx-S_.c[0])>e||Math.abs(cy-S_.c[1])>e||Math.abs(cz-S_.c[2])>e)continue;
+for(const r of c.rk){if(seen.has(r.id)||RFALL.has(r.id))continue;seen.add(r.id);const S_=r.shape,ra=S_.ra||(S_.ra=Math.max(...S_.ax)),b=rockAabb(S_);
+if(cx<b.minX-R||cx>b.maxX+R||cy<b.minY-R||cy>b.maxY+R||cz<b.minZ-R||cz>b.maxZ+R)continue;
 // the stone inside the bite, counted on a small lattice (what earlier bites took is already gone from the field)
 const st=clamp(R/5,0.1,0.5);let n=0;for(let z=-R;z<=R;z+=st)for(let y=-R;y<=R;y+=st)for(let x=-R;x<=R;x+=st)if(x*x+y*y+z*z<=R*R&&rockF(S_,r.seed,cx+x,cy+y,cz+z)>0)n++;
 if(!n)continue;vol+=n*st*st*st;
@@ -8746,7 +8780,7 @@ function rockSupported(r){const S_=r.shape,ra=S_.ra||(S_.ra=Math.max(...S_.ax)),
 for(const p of rockPts(S_.c,S_.E,S_.ax,0.9)){if(rockF(S_,r.seed,p[0],p[1],p[2])<-0.15)continue;valid++;
 if(densAt(p[0],p[1]-dn,p[2])>0||rockSolid(p[0],p[1]-dn,p[2],r.id))return true;}return false;}
 function rocksAround(x,y,z,R){const out=[],seen=new Set();for(let gz=Math.floor(z-R-30)>>4;gz<=Math.floor(z+R+30)>>4;gz++)for(let gx=Math.floor(x-R-30)>>4;gx<=Math.floor(x+R+30)>>4;gx++){const c=getChunk(gx,gz);if(!c||!c.rk)continue;
-for(const r of c.rk){if(seen.has(r.id)||RFALL.has(r.id))continue;seen.add(r.id);const S_=r.shape,e=(S_.ra||(S_.ra=Math.max(...S_.ax)))*1.3+R;if(Math.abs(S_.c[0]-x)<e&&Math.abs(S_.c[1]-y)<e&&Math.abs(S_.c[2]-z)<e)out.push(r);}}return out;}
+for(const r of c.rk){if(seen.has(r.id)||RFALL.has(r.id))continue;seen.add(r.id);const b=rockAabb(r.shape);if(x>b.minX-R&&x<b.maxX+R&&y>b.minY-R&&y<b.maxY+R&&z>b.minZ-R&&z<b.maxZ+R)out.push(r);}}return out;}
 function rockChunksDirty(S_,ra){const e=ra*1.3+2;for(let qz=Math.floor(S_.c[2]-e)>>4;qz<=Math.floor(S_.c[2]+e)>>4;qz++)for(let qx=Math.floor(S_.c[0]-e)>>4;qx<=Math.floor(S_.c[0]+e)>>4;qx++)markDirty(qx,qz);}
 function rockTilesDirty(r,S_,ra){if(r.id[0]!=='g')return;const e=ra*1.3;for(const sp of [1,2,4,8]){const TS=TN*sp;for(const [px,pz] of [[S_.c[0]-e,S_.c[2]-e],[S_.c[0]+e,S_.c[2]-e],[S_.c[0]-e,S_.c[2]+e],[S_.c[0]+e,S_.c[2]+e]])rockTileQ.add('c'+sp+'|'+Math.floor(px/TS)*TS+'|'+Math.floor(pz/TS)*TS);}rockCutT=performance.now();}
 // every copy of a rock (chunks build their own copies of the small ones) takes its new place
@@ -15652,13 +15686,25 @@ function findDryRuinSpot(ox,oz,minR,maxR,seedBase){
   return best;
 }
 
+// Terrace height follows the high ground under the court, so a hillside doesn't bury the monument.
+// The plinth still drops 1.55 m and fills the downhill side.
+function ruinSiteY(x,z){
+  let hi=-1e9,surf=false;
+  for(let dz=-1;dz<=1;dz++)for(let dx=-1;dx<=1;dx++){
+    const sx=x+dx*3.4,sz=z+dz*3.4,h=surfaceY(sx,sz);
+    if(h>0)surf=true;
+    const t=h>0?h:terrainAt(sx,sz);
+    if(t>hi)hi=t;
+  }
+  return {y:hi,settled:surf};
+}
 function createRuinAt(x,z,seed,styleId,writingId,discovered=false,mentionedBy=null){
   const st=RUIN_STYLE_MAP[styleId]||RUIN_STYLES[Math.abs(seed)%RUIN_STYLES.length];
   const R=mulberry32((seed^0x9e3779b9)>>>0);
   const yaw=R()*Math.PI*2;
   const plan=genRuinPlan(seed,st);
-  const sy0=surfaceY(x,z);
-  const y=sy0>0?sy0:Math.max(SEA+2.0,terrainAt(x,z));
+  const site=ruinSiteY(x,z);
+  const y=site.settled?site.y:Math.max(SEA+2.0,site.y);
   const wObj=ANCIENT_WRITINGS.find(w=>w.id===writingId)||ANCIENT_WRITINGS[Math.abs(seed)%ANCIENT_WRITINGS.length];
   const monument=st.monument||wObj.monument||'pillar';
   const ruin={
@@ -15672,7 +15718,7 @@ function createRuinAt(x,z,seed,styleId,writingId,discovered=false,mentionedBy=nu
     discovered:!!discovered,scanned:false,pendant:!!discovered,
     eggTaken:LORE.eggs.some(e=>(e.seed>>>0)===(seed>>>0)),
     mentionedBy:mentionedBy||null,
-    plan,boxes:[],settled:sy0>0
+    plan,boxes:[],settled:site.settled
   };
   RUINS.push(ruin);
   ruinDirty=true;
@@ -15703,7 +15749,8 @@ function ensureRuinSectors(){
   for(const r of RUINS){
     if(r.settled)continue;
     if(Math.hypot(r.x-P.x,r.z-P.z)>190)continue;
-    const sy=surfaceY(r.x,r.z);
+    if(surfaceY(r.x,r.z)<=0)continue;
+    const sy=ruinSiteY(r.x,r.z).y;
     if(sy>0){r.y=+sy.toFixed(2);r.monY=+(sy+0.28).toFixed(2);r.settled=true;ruinDirty=true;}
   }
 }
@@ -15755,6 +15802,8 @@ function emitRuinColumn(F,order,x,y0,z,h,rad,col,trim,sky){
   if(order==='doric'){
     const cap=Math.min(0.42,h*0.25),sh=Math.max(0.25,h-cap);
     emitLathe(F,x,y0,z,[[0,rad*1.04,rad*1.04,190],[sh,rad*0.92,rad*0.92,238]],10,'y',M.ARMOR,col,sky);
+    if(sh>1.15)for(let fi=0;fi<6;fi++){const a=fi/6*Math.PI*2+0.35;const ff=childFrame(F,x+Math.cos(a)*rad*1.03,y0+sh*0.5,z+Math.sin(a)*rad*1.03,0,a,0);
+      emitChamferBox(ff,0,0,0,0.03,0.05,0.022,0.04,sh*0.88,0.004,M.ARMOR,col,214,255,sky);}
     if(h>2.2){
       emitLathe(F,x,y0+sh,z,[[0,rad*0.94,rad*0.94,215],[cap*0.65,rad*1.36,rad*1.36,248]],10,'y',M.ARMOR,col,sky);
       emitChamferBox(F,x,y0+h-cap*0.18,z,rad*1.42,rad*1.42,rad*1.42,rad*1.42,cap*0.36,0.03,M.ARMOR,col,215,252,sky);
@@ -15987,10 +16036,17 @@ function buildRuinMesh(){
     const F={p:[r.x,r.y,r.z],R:m3Y(r.yaw)};
     r.boxes.length=0;
     const halfX=NX*CW*0.5,halfZ=NZ*CW*0.5;
-    // Deep masonry stylobate / terrace plinth anchored underground so hillside ruins never float
-    emitChamferBox(F,0,-1.55,0,halfX+0.8,halfZ+0.8,halfX+0.6,halfZ+0.6,3.35,0.14,M.ARMOR,st.base,165,232,sky);
-    emitChamferBox(F,0,0.14,0,halfX+0.25,halfZ+0.25,halfX+0.18,halfZ+0.18,0.24,0.05,M.ARMOR,st.stone,195,248,sky);
-    r.boxes.push({cx:0,cy:0.12,cz:0,hx:halfX+0.25,hy:0.14,hz:halfZ+0.25,top:true});
+    // Buried plinth (solid, so a slope doesn't let you walk through the stone under the terrace)
+    // then three shallow courses you can walk up onto the court
+    emitChamferBox(F,0,-1.55,0,halfX+1.52,halfZ+1.52,halfX+1.32,halfZ+1.32,3.10,0.12,M.ARMOR,st.base,165,232,sky);
+    r.boxes.push({cx:0,cy:-1.55,cz:0,hx:halfX+1.48,hy:1.55,hz:halfZ+1.48});
+    const courses=[[halfX+1.45,0.0,0.10],[halfX+0.82,0.08,0.12],[halfX+0.18,0.20,0.16]];
+    for(let ci=0;ci<courses.length;ci++){const [e,y,h]=courses[ci],colr=ci===2?st.stone:st.base;
+      emitChamferBox(F,0,y+h*0.5,0,e,e,e-0.05,e-0.05,h,0.03,M.ARMOR,colr,170+ci*12,236,sky);
+      r.boxes.push({cx:0,cy:y+h*0.5,cz:0,hx:e,hy:h*0.5,hz:e,top:ci===2});}
+    // Flagstones on the court, joints showing the course beneath. The monument occupies the middle.
+    for(let iz=-2;iz<=2;iz++)for(let ix=-2;ix<=2;ix++){if(!ix&&!iz)continue;const jx=ix*1.05,jz=iz*1.05;if(Math.abs(jx)>2.3||Math.abs(jz)>2.3||Math.hypot(jx,jz)<1.55)continue;
+      emitChamferBox(F,jx,0.385,jz,0.44,0.44,0.42,0.42,0.05,0.01,M.ARMOR,(ix+iz)&1?st.stone:st.trim,198,250,sky);}
 
     // Helper: emit a Qasr Forge broken stepped wall run with jagged rProfile & doorway gap
     const emitBrokenWall=(x0,z0,x1,z1,th,hasDoor)=>{
@@ -16027,6 +16083,7 @@ function buildRuinMesh(){
             }else{
               const bw=0.28+rng()*0.25,bh=0.18+rng()*0.16,bd=0.22+rng()*0.22;
               emitChamferBox(dF,0,bh*0.5,0,bw,bd,bw*0.95,bd*0.95,bh,0.03,M.ARMOR,st.stone,180,240,sky);
+              r.boxes.push({cx:bx,cy:0.24+bh*0.5,cz:bz,hx:Math.max(bw,bd),hy:bh*0.5+0.04,hz:Math.max(bw,bd)});
             }
           }
         }
@@ -16065,31 +16122,43 @@ function buildRuinMesh(){
           r.boxes.push({cx:px,cy:0.22+ch*0.5,cz:pz,hx:0.34,hy:ch*0.5,hz:0.34});
           // Fallen fluted drum resting on ground beside broken columns
           if(ch<H-0.6&&cfg.drum>0&&rng()<0.65){
-            const drF=childFrame(F,px+(rng()-0.5)*1.4,0.52,pz+(rng()-0.5)*1.4,0,rng()*6.28,Math.PI*0.5);
+            const ox=px+(rng()-0.5)*1.4,oz=pz+(rng()-0.5)*1.4;
+            const drF=childFrame(F,ox,0.52,oz,0,rng()*6.28,Math.PI*0.5);
             emitLathe(drF,0,-0.45,0,[[0,0.29,0.29,185],[0.9,0.29,0.29,235]],9,'y',M.ARMOR,st.stone,sky);
+            r.boxes.push({cx:ox,cy:0.46,cz:oz,hx:0.62,hy:0.32,hz:0.62});
           }
         }
         // Surviving architrave beam spanning full-height column pairs
         if(hs[0]>=H-0.1&&hs[1]>=H-0.1){
           emitChamferBox(F,cx,0.22+H+0.26,cz-hC*0.68,hC*0.88,0.34,hC*0.88,0.34,0.52,0.04,M.TRIM,st.stone,205,252,sky);
+          r.boxes.push({cx,cy:0.22+H+0.26,cz:cz-hC*0.68,hx:hC*0.88,hy:0.26,hz:0.38});
         }
         if(hs[2]>=H-0.1&&hs[3]>=H-0.1){
           emitChamferBox(F,cx,0.22+H+0.26,cz+hC*0.68,hC*0.88,0.34,hC*0.88,0.34,0.52,0.04,M.TRIM,st.stone,205,252,sky);
+          r.boxes.push({cx,cy:0.22+H+0.26,cz:cz+hC*0.68,hx:hC*0.88,hy:0.26,hz:0.38});
         }
       }else if(t===5){
         // Entrance Gate: twin broken gate piers framing an open walkable entry into the central court
+        const pier=[];
         for(const sx of [-1,1]){
           const gx=cx+sx*1.65,gz=cz+hC*0.4;
           const gh=clamp(env(gx,gz),1.4,H);
           emitChamferBox(F,gx,0.22+gh*0.5,gz,0.55,0.62,0.50,0.58,gh,0.06,M.ARMOR,st.stone,190,248,sky);
           r.boxes.push({cx:gx,cy:0.22+gh*0.5,cz:gz,hx:0.55,hy:gh*0.5,hz:0.62});
+          pier.push(gh);
         }
+        if(pier[0]>2.15&&pier[1]>2.15){const lh=Math.min(pier[0],pier[1]),gz=cz+hC*0.4;
+          emitChamferBox(F,cx,0.22+lh+0.2,gz,1.72,0.58,1.66,0.52,0.4,0.045,M.TRIM,st.stone,208,254,sky);
+          r.boxes.push({cx,cy:0.22+lh+0.2,cz:gz,hx:1.72,hy:0.2,hz:0.58});}
       }
     }
     // Central Scannable Ancient Inscribed Pillar or Tomb in the Courtyard!
     emitRuinMonument(F,r,st,sky);
-    if(!eggHeld(r))emitArtifactEgg(F,r._egg||(r._egg=genArtifactEgg(r.seed)),1.42,0.30,0.18,sky);
-    r.boxes.push({cx:0,cy:0.85,cz:0,hx:r.monument==='tomb'?0.98:0.52,hy:0.85,hz:r.monument==='tomb'?0.58:0.52});
+    if(!eggHeld(r))emitArtifactEgg(F,r._egg||(r._egg=genArtifactEgg(r.seed)),1.42,0.36,0.18,sky);
+    // Dais under the monument, then the shaft or sarcophagus at its real height (the old box stopped at chest level)
+    r.boxes.push({cx:0,cy:0.28,cz:0,hx:1.68,hy:0.28,hz:1.68});
+    if(r.monument==='tomb')r.boxes.push({cx:0,cy:1.15,cz:0,hx:1.05,hy:0.85,hz:0.68});
+    else r.boxes.push({cx:0,cy:2.2,cz:0,hx:0.5,hy:2.15,hz:0.5});
   }
   CBORG[0]=CBORG[1]=CBORG[2]=0;
   ruinMesh.org[0]=ruinOrgX;ruinMesh.org[1]=P.y;ruinMesh.org[2]=ruinOrgZ;
@@ -20948,6 +21017,10 @@ for(let t=0;t<raw.length;t+=12){const nx=raw[t+9],ny=raw[t+10],nz=raw[t+11];idx.
 for(let i=0;i<nrm.length;i+=3){const nx=nrm[i],ny=nrm[i+1],nz=nrm[i+2],l=Math.hypot(nx,ny,nz)||1;pos[i]+=nx/l*o;pos[i+1]+=ny/l*o;pos[i+2]+=nz/l*o;}
 const out=[];for(let t=0;t<idx.length;t+=3){const A=idx[t],B=idx[t+1],C=idx[t+2];if(A===B||B===C||C===A)continue;
 out.push(pos[A*3],pos[A*3+1],pos[A*3+2],pos[B*3],pos[B*3+1],pos[B*3+2],pos[B*3],pos[B*3+1],pos[B*3+2],pos[C*3],pos[C*3+1],pos[C*3+2],pos[C*3],pos[C*3+1],pos[C*3+2],pos[A*3],pos[A*3+1],pos[A*3+2]);}
+const x0=info.minX,x1=info.maxX,y0=info.minY,y1=info.maxY,z0=info.minZ,z1=info.maxZ,edge=(ax,ay,az,bx,by,bz)=>out.push(ax,ay,az,bx,by,bz);
+edge(x0,y0,z0,x1,y0,z0);edge(x1,y0,z0,x1,y0,z1);edge(x1,y0,z1,x0,y0,z1);edge(x0,y0,z1,x0,y0,z0);
+edge(x0,y1,z0,x1,y1,z0);edge(x1,y1,z0,x1,y1,z1);edge(x1,y1,z1,x0,y1,z1);edge(x0,y1,z1,x0,y1,z0);
+edge(x0,y0,z0,x0,y1,z0);edge(x1,y0,z0,x1,y1,z0);edge(x1,y0,z1,x1,y1,z1);edge(x0,y0,z1,x0,y1,z1);
 return new Float32Array(out);}
 // the rocks within about 36 m (a few new cages a frame, so walking into a crag field doesn't stall)
 function rockBoxUpdate(){const now=performance.now();if(now-rboxT<400)return;rboxT=now;const pcx=Math.floor(P.x)>>4,pcz=Math.floor(P.z)>>4,L=new Map();
@@ -26182,7 +26255,7 @@ $('info').textContent=`X ${P.x.toFixed(1)}  Y ${(P.y-YOFF).toFixed(1)}  Z ${P.z.
 if(!playing){const pct=Math.round(stats.meshedIn/Math.max(1,stats.totalIn)*100);$('progbar').style.width=pct+'%';const stTxt=pct<100?`Shaping terrain · ${pct}%`:'World ready';$('status').textContent=stTxt;if($('startProgBar'))$('startProgBar').style.width=pct+'%';if($('startStatus'))$('startStatus').textContent=stTxt;}}
 saveT+=dt;if(saveT>5&&playing&&saveDirty){saveT=0;saveWorld();}else if(saveT>15&&playing){saveT=0;saveWorld();}}
 requestAnimationFrame(frame);
-window.TETRA={coralsIn,buildWater,creekCols,creekRocks,creekAt,CKI,creekPrep,CREEKC,creekWAt,deepGen,YOFF,applyBrush,rockGravityStep,DRS,drsTick,RDROP,RFALL,RSET,RCHK,rockSupported,rocksAround,trueDen,groundBelow,rockShape,get chunks(){return chunks;},climAt,wlAt,ghAt,surfAt,W_ACT,runWaterAt,wStep,newWorld,findSpawn,unstick,giantsIn,rocksIn,ROCKCUT,rockSolid,getChunk,rockF,rockColInfo,rockColF,rockCage,get Lt(){return L;},get atlas(){return atlasCanvas;},starDump(){if(!STB)return null;const f=new Float32Array(STN*28);gl.bindBuffer(gl.ARRAY_BUFFER,STB.b[stFlip]);gl.getBufferSubData(gl.ARRAY_BUFFER,0,f);gl.bindBuffer(gl.ARRAY_BUFFER,null);return Array.from(f);},treesIn,treeTier,wlAt,flowAt,get fallL(){return fallL;},DT,get SPECIES(){return SPECIES;},climAt,get BIO_NAMES(){return BIO_NAMES;},biomeAtXZ:(x,z)=>BIO_NAMES[biomeAt(x,z,terrainAt(x,z))],get parts(){return parts;},get sparkList(){return sparkList;},get sparkN(){return sparkMesh.n;},smoke,sparks,burst,get splashParts(){return splashParts;},get splN(){return splMesh.n;},get footSplashes(){return footSplashes;},get fsplN(){return fsplMesh.n;},addFootSplash,splash,get fqN(){return fqN;},floodStep,floodLevel,waterAt,waterTop,currentAt,maskPick,get MASKV(){return MASKV;},DBG,set impForce(v){impForce=v;},set tlodForce(v){tlodForce=v;},TLOD0,TLOD1,TIMP0,TIMP1,get impMs(){return impMs;},get IMPU(){return IMPU;},bakeImpostors,updateTarget,surfaceY,saveWorld,get TREESP(){return TREESP;},get GUILDS(){return GUILDS;},doSurvey,toggleSurvey,get surveyMode(){return surveyMode;},nodesNear,soilAt,habAt,balanceOf,canRegrow,LEDGER,FELLED,MARKS,get worldT(){return worldT;},set worldT(v){worldT=v;},regrowTick,harvestLeaf,harvestPlant,harvestRadius,scanFloraRadius,WATER_FX,WAKE_BUF,stampWaterWake,stepWaterFx,get joyLocked(){return joyLocked;},unlockJoy,treeAt,plantAt,waterPlantAt,guildAt,patchOf,rebuildFlora,get SPECIES(){return SPECIES;},get botany(){return botany;},harvested,toggleHarvest,openBook,closeBook,get harvestMode(){return harvestMode;},speciesPic,fallen,flying,removedLeaves,treeLeafList,fellTree,snapPiece,propsNear,lodFlush:()=>{lodPlan(true);lodWork(performance.now(),1e9);},get want(){return want;},lodLevels,get lodMs(){return lodMs;},get lodTiles(){return lodTiles;},buildMC,readHDR:(x,y,w,h)=>{gl.bindFramebuffer(gl.FRAMEBUFFER,RT.cFB);const b=new Float32Array(w*h*4);gl.readPixels(x,y,w,h,gl.RGBA,gl.FLOAT,b);gl.bindFramebuffer(gl.FRAMEBUFFER,null);return Array.from(b);},HDR,tilePaintMs,step:stepPlayer,P,S,chunks,tiles,densAt,raycast,applyBrush,useTool,teleportAim,get warpHold(){return warpHold;},terrainAt,biomeAt,genChunk,meshChunk,buildFoliage,buildTreeLOD,treesIn,stats,play,pause,get target(){return target;},get dayT(){return dayT;},setDay:v=>{dayT=v;},get camY(){return camY;},updateCamera,grappleCast,keys,toggleFly,mods,removed,placed,atlasCanvas,lodPlan,setDbg:v=>setDbg(v),get soil(){return soil;},MC_TRI,refreshFlora,applyTexRes,openMap,closeMap,setWaypoint,clearWaypoint,teleportToWaypoint,teleportToXZ,get waypoint(){return waypoint;},get mapOpen(){return mapOpen;},get mapScale(){return mapScale;},set mapScale(v){mapScale=clamp(+v||4,0.5,64);},get mapCX(){return mapCX;},set mapCX(v){mapCX=+v||0;},get mapCZ(){return mapCZ;},set mapCZ(v){mapCZ=+v||0;},mapStats:()=>({tiles:mapTiles.size,gen:mapCacheGen,bpp:mapPickBpp(mapScale),mmPending,mapPending}),gfx(){let leaf=0,card=0,vine=0,tr=0,tl=0,tb=0;for(const c of chunks.values()){if(c.gF)leaf+=c.gF.n;if(c.gPS)card+=c.gPS.n;if(c.gPC)card+=c.gPC.n;if(c.gV)vine+=c.gV.n;if(c.gTr)tr+=c.gTr.n;if(c.gTL)tl+=c.gTL.n;if(c.gTB)tb+=c.gTB.n;}return {leaf,card,vine,tr,tl,tb,tilePx,atlasPx,floraI:S.floraI|0,texI:S.texI|0};},get cam3p(){return S.cam3p;},toggleCamera,camPos,CAM3,CHAR,GUN,GUN_MODES,get gunMode(){return GUN_MODES[GUN.mode];},setGunMode,cycleGunMode,JET,CROUCH,DASH,GRAPPLE,CLIMB,FALL,RAGDOLL,startRagdoll,startBlastRagdoll,stopRagdoll,WALK_NY,probeCliffSurface,findMantleSpot,tryStartClimb,stopClimb,evalGaitLeg,SCAN,PROG,odLevel,addXP,karmaInfo,addKarma,updateKarmaUI,generateFMC,relayFMC,dispatchPendingFmcResponse,onEnemyKilled,RESPAWN_LOAD,fireGrapple,releaseGrapple,triggerScan,triggerDash,startSlide,exportProg,importProg,toolReach,jetMax,grappleRange,scanRadius,charTex,buildCharTextures,renderCharMapsPreview,CMAT,CMAT_NAMES,priWheel,secWheel,syncTouchWheels,get touchMode(){return touchMode;},set touchMode(v){touchMode=!!v;document.body.classList.toggle('touch-ui',touchMode);if(playing)$('touch').hidden=!touchMode;syncMobileLandscapeFS(false);},MOBILE_FS,isMobileLandscape,enterMobileLandscapeFS,exitMobileLandscapeFS,syncMobileLandscapeFS,get joy(){return {x:joyX,y:joyY};},setJoy(x,y){joyX=x;joyY=y;},setTouchInputs(o){if(!o)return;if('jump' in o)touchJump=!!o.jump;if('down' in o)touchDown=!!o.down;if('crouch' in o)touchCrouch=!!o.crouch;if('jumpQ' in o)jumpQ=!!o.jumpQ;},VITAL,DEATH,triggerPlayerDeath,retryAfterDeath,deathToTitle,openStartScreen,closeStartScreen,startNewGame,continueGame,updateStartScreenUI,get startOpen(){return startOpen;},get hasSavedGame(){return hasSavedGame;},openLoreNav,closeLoreNav,get loreNavOpen(){return loreNavOpen;},spendEnergy,damagePlayer,healPlayer,fireMelee,chargeFromElements,shieldMax,updateVitalsUI,BUILD,BUILD_TYPES,STRUCTS,setBuildPiece,rotateBuildPiece,toggleBuildDemolish,stepBuildCarousel,computeBuildSnap,placeStructureAtPreview,demolishStructureAtAim,interactStructure,collideStructures,structSolidAt,raycastStructures,get NEAR_INTERACT(){return NEAR_INTERACT;},findNearbyInteractable,updateNearInteract,AUTO_TARGET,AUTO_LASER_RANGE,updateAutoTarget,findNearestLockEnemy,toggleAutoLock,syncLockBtn,checkSectorCleared,seaBody,LASERS,fireLaser,ENEMIES,ENEMY_PARTS,genEnemyGear,biomeGroupCountAt,spawnEnemyGroup,ensureEnemySectors,stepCombat,MISSILES,EXPLOSIONS,SCOUT_RIDE,genScoutDesign,spawnScoutShip,bakeScoutMesh,scoutWeakpointLocal,scoutWeakpointWorld,isPlayerOnScout,raycastScout,raycastScoutWeakpoint,raycastScoutGrapple,raycastEnemyGrapple,mountScoutFromGrapple,dismountScout,spawnMissile,carveMissileCrater,destroyScoutShip,get structMeshN(){return structMesh.n;},get enemyMeshN(){return enemyMesh.n;},get wreckMeshN(){return wreckMesh.n;},get ruinMeshN(){return ruinMesh.n;},get distressShipMeshN(){return distressShipMesh.n;},get distressCharMeshN(){return distressCharMesh.n;},DISTRESS,DISTRESS_PROFILES,triggerDistressCall,startDistressScene,advanceDistressScene,chooseDistressOption,closeDistressScene,resolveDistressEncounter,LORE,LOG_ENTRIES,PROC_LOG,ANCIENT_WRITINGS,BLUEPRINTS,ALCH_RECIPES,UPGRADE_RECIPES,CRAFTS,CRAFT_PART_COUNTS,genCraftDesign,createCraftAt,RUINS,RUIN_STYLES,RUIN_RARITY,ALL_EL,TERRA_WAVE,openLore,closeLore,openAlch,closeAlch,openInv,closeInv,get invOpen(){return invOpen;},openProcLog,closeProcLog,pickEnemyAtScreen,tryTapLockEnemy,SDF_SOLDIER_CACHE,getSdfSoldierBody,wipeAll,getStorageStats,updateStorageStat,runAlchRecipe,runUpgradeRecipe,searchDeadEnemy,searchCrashedCraft,revealNextSpacecraft,ensureCraftSectors,ensureRuinSectors,revealDistantRuinForLog,createRuinAt,scanRuinMonument,activateSpawningPool,interactNearby,unlockBlueprint,unlockLog,exportLore,importLore,unlockedBuildTypes,closeTopPopup,openPicker,closePicker,CINE,CT,CINE_LINES,CINE_MESH,cineAsteroidClearance,shipTex,SMAT,SMAT_NAMES,buildShipTextures,startIntroCutscene,skipIntroCutscene,seekIntroCutscene,get introSeen(){return introSeen;},set introSeen(v){introSeen=!!v;},WEATHER,weatherTarget,genArtifactEgg,collectArtifactEgg,eggHeld,get wxN(){return wxMesh.n;},get headWater(){return headWater;}};
+window.TETRA={coralsIn,buildWater,creekCols,creekRocks,creekAt,CKI,creekPrep,CREEKC,creekWAt,deepGen,YOFF,applyBrush,rockGravityStep,DRS,drsTick,RDROP,RFALL,RSET,RCHK,rockSupported,rocksAround,trueDen,groundBelow,rockShape,get chunks(){return chunks;},climAt,wlAt,ghAt,surfAt,W_ACT,runWaterAt,wStep,newWorld,findSpawn,unstick,giantsIn,rocksIn,ROCKCUT,rockSolid,getChunk,rockF,rockColInfo,rockColF,rockAabb,rockCage,RUINS,createRuinAt,buildRuinMesh,get Lt(){return L;},get atlas(){return atlasCanvas;},starDump(){if(!STB)return null;const f=new Float32Array(STN*28);gl.bindBuffer(gl.ARRAY_BUFFER,STB.b[stFlip]);gl.getBufferSubData(gl.ARRAY_BUFFER,0,f);gl.bindBuffer(gl.ARRAY_BUFFER,null);return Array.from(f);},treesIn,treeTier,wlAt,flowAt,get fallL(){return fallL;},DT,get SPECIES(){return SPECIES;},climAt,get BIO_NAMES(){return BIO_NAMES;},biomeAtXZ:(x,z)=>BIO_NAMES[biomeAt(x,z,terrainAt(x,z))],get parts(){return parts;},get sparkList(){return sparkList;},get sparkN(){return sparkMesh.n;},smoke,sparks,burst,get splashParts(){return splashParts;},get splN(){return splMesh.n;},get footSplashes(){return footSplashes;},get fsplN(){return fsplMesh.n;},addFootSplash,splash,get fqN(){return fqN;},floodStep,floodLevel,waterAt,waterTop,currentAt,maskPick,get MASKV(){return MASKV;},DBG,set impForce(v){impForce=v;},set tlodForce(v){tlodForce=v;},TLOD0,TLOD1,TIMP0,TIMP1,get impMs(){return impMs;},get IMPU(){return IMPU;},bakeImpostors,updateTarget,surfaceY,saveWorld,get TREESP(){return TREESP;},get GUILDS(){return GUILDS;},doSurvey,toggleSurvey,get surveyMode(){return surveyMode;},nodesNear,soilAt,habAt,balanceOf,canRegrow,LEDGER,FELLED,MARKS,get worldT(){return worldT;},set worldT(v){worldT=v;},regrowTick,harvestLeaf,harvestPlant,harvestRadius,scanFloraRadius,WATER_FX,WAKE_BUF,stampWaterWake,stepWaterFx,get joyLocked(){return joyLocked;},unlockJoy,treeAt,plantAt,waterPlantAt,guildAt,patchOf,rebuildFlora,get SPECIES(){return SPECIES;},get botany(){return botany;},harvested,toggleHarvest,openBook,closeBook,get harvestMode(){return harvestMode;},speciesPic,fallen,flying,removedLeaves,treeLeafList,fellTree,snapPiece,propsNear,lodFlush:()=>{lodPlan(true);lodWork(performance.now(),1e9);},get want(){return want;},lodLevels,get lodMs(){return lodMs;},get lodTiles(){return lodTiles;},buildMC,readHDR:(x,y,w,h)=>{gl.bindFramebuffer(gl.FRAMEBUFFER,RT.cFB);const b=new Float32Array(w*h*4);gl.readPixels(x,y,w,h,gl.RGBA,gl.FLOAT,b);gl.bindFramebuffer(gl.FRAMEBUFFER,null);return Array.from(b);},HDR,tilePaintMs,step:stepPlayer,P,S,chunks,tiles,densAt,raycast,applyBrush,useTool,teleportAim,get warpHold(){return warpHold;},terrainAt,biomeAt,genChunk,meshChunk,buildFoliage,buildTreeLOD,treesIn,stats,play,pause,get target(){return target;},get dayT(){return dayT;},setDay:v=>{dayT=v;},get camY(){return camY;},updateCamera,grappleCast,keys,toggleFly,mods,removed,placed,atlasCanvas,lodPlan,setDbg:v=>setDbg(v),get soil(){return soil;},MC_TRI,refreshFlora,applyTexRes,openMap,closeMap,setWaypoint,clearWaypoint,teleportToWaypoint,teleportToXZ,get waypoint(){return waypoint;},get mapOpen(){return mapOpen;},get mapScale(){return mapScale;},set mapScale(v){mapScale=clamp(+v||4,0.5,64);},get mapCX(){return mapCX;},set mapCX(v){mapCX=+v||0;},get mapCZ(){return mapCZ;},set mapCZ(v){mapCZ=+v||0;},mapStats:()=>({tiles:mapTiles.size,gen:mapCacheGen,bpp:mapPickBpp(mapScale),mmPending,mapPending}),gfx(){let leaf=0,card=0,vine=0,tr=0,tl=0,tb=0;for(const c of chunks.values()){if(c.gF)leaf+=c.gF.n;if(c.gPS)card+=c.gPS.n;if(c.gPC)card+=c.gPC.n;if(c.gV)vine+=c.gV.n;if(c.gTr)tr+=c.gTr.n;if(c.gTL)tl+=c.gTL.n;if(c.gTB)tb+=c.gTB.n;}return {leaf,card,vine,tr,tl,tb,tilePx,atlasPx,floraI:S.floraI|0,texI:S.texI|0};},get cam3p(){return S.cam3p;},toggleCamera,camPos,CAM3,CHAR,GUN,GUN_MODES,get gunMode(){return GUN_MODES[GUN.mode];},setGunMode,cycleGunMode,JET,CROUCH,DASH,GRAPPLE,CLIMB,FALL,RAGDOLL,startRagdoll,startBlastRagdoll,stopRagdoll,WALK_NY,probeCliffSurface,findMantleSpot,tryStartClimb,stopClimb,evalGaitLeg,SCAN,PROG,odLevel,addXP,karmaInfo,addKarma,updateKarmaUI,generateFMC,relayFMC,dispatchPendingFmcResponse,onEnemyKilled,RESPAWN_LOAD,fireGrapple,releaseGrapple,triggerScan,triggerDash,startSlide,exportProg,importProg,toolReach,jetMax,grappleRange,scanRadius,charTex,buildCharTextures,renderCharMapsPreview,CMAT,CMAT_NAMES,priWheel,secWheel,syncTouchWheels,get touchMode(){return touchMode;},set touchMode(v){touchMode=!!v;document.body.classList.toggle('touch-ui',touchMode);if(playing)$('touch').hidden=!touchMode;syncMobileLandscapeFS(false);},MOBILE_FS,isMobileLandscape,enterMobileLandscapeFS,exitMobileLandscapeFS,syncMobileLandscapeFS,get joy(){return {x:joyX,y:joyY};},setJoy(x,y){joyX=x;joyY=y;},setTouchInputs(o){if(!o)return;if('jump' in o)touchJump=!!o.jump;if('down' in o)touchDown=!!o.down;if('crouch' in o)touchCrouch=!!o.crouch;if('jumpQ' in o)jumpQ=!!o.jumpQ;},VITAL,DEATH,triggerPlayerDeath,retryAfterDeath,deathToTitle,openStartScreen,closeStartScreen,startNewGame,continueGame,updateStartScreenUI,get startOpen(){return startOpen;},get hasSavedGame(){return hasSavedGame;},openLoreNav,closeLoreNav,get loreNavOpen(){return loreNavOpen;},spendEnergy,damagePlayer,healPlayer,fireMelee,chargeFromElements,shieldMax,updateVitalsUI,BUILD,BUILD_TYPES,STRUCTS,setBuildPiece,rotateBuildPiece,toggleBuildDemolish,stepBuildCarousel,computeBuildSnap,placeStructureAtPreview,demolishStructureAtAim,interactStructure,collideStructures,structSolidAt,raycastStructures,get NEAR_INTERACT(){return NEAR_INTERACT;},findNearbyInteractable,updateNearInteract,AUTO_TARGET,AUTO_LASER_RANGE,updateAutoTarget,findNearestLockEnemy,toggleAutoLock,syncLockBtn,checkSectorCleared,seaBody,LASERS,fireLaser,ENEMIES,ENEMY_PARTS,genEnemyGear,biomeGroupCountAt,spawnEnemyGroup,ensureEnemySectors,stepCombat,MISSILES,EXPLOSIONS,SCOUT_RIDE,genScoutDesign,spawnScoutShip,bakeScoutMesh,scoutWeakpointLocal,scoutWeakpointWorld,isPlayerOnScout,raycastScout,raycastScoutWeakpoint,raycastScoutGrapple,raycastEnemyGrapple,mountScoutFromGrapple,dismountScout,spawnMissile,carveMissileCrater,destroyScoutShip,get structMeshN(){return structMesh.n;},get enemyMeshN(){return enemyMesh.n;},get wreckMeshN(){return wreckMesh.n;},get ruinMeshN(){return ruinMesh.n;},get distressShipMeshN(){return distressShipMesh.n;},get distressCharMeshN(){return distressCharMesh.n;},DISTRESS,DISTRESS_PROFILES,triggerDistressCall,startDistressScene,advanceDistressScene,chooseDistressOption,closeDistressScene,resolveDistressEncounter,LORE,LOG_ENTRIES,PROC_LOG,ANCIENT_WRITINGS,BLUEPRINTS,ALCH_RECIPES,UPGRADE_RECIPES,CRAFTS,CRAFT_PART_COUNTS,genCraftDesign,createCraftAt,RUINS,RUIN_STYLES,RUIN_RARITY,ALL_EL,TERRA_WAVE,openLore,closeLore,openAlch,closeAlch,openInv,closeInv,get invOpen(){return invOpen;},openProcLog,closeProcLog,pickEnemyAtScreen,tryTapLockEnemy,SDF_SOLDIER_CACHE,getSdfSoldierBody,wipeAll,getStorageStats,updateStorageStat,runAlchRecipe,runUpgradeRecipe,searchDeadEnemy,searchCrashedCraft,revealNextSpacecraft,ensureCraftSectors,ensureRuinSectors,revealDistantRuinForLog,createRuinAt,scanRuinMonument,activateSpawningPool,interactNearby,unlockBlueprint,unlockLog,exportLore,importLore,unlockedBuildTypes,closeTopPopup,openPicker,closePicker,CINE,CT,CINE_LINES,CINE_MESH,cineAsteroidClearance,shipTex,SMAT,SMAT_NAMES,buildShipTextures,startIntroCutscene,skipIntroCutscene,seekIntroCutscene,get introSeen(){return introSeen;},set introSeen(v){introSeen=!!v;},WEATHER,weatherTarget,genArtifactEgg,collectArtifactEgg,eggHeld,get wxN(){return wxMesh.n;},get headWater(){return headWater;}};
 }
 }
 </script>
