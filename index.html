@@ -4452,26 +4452,18 @@ void main(){vec3 p=aP;float ty=aC.b,an=aC.r*6.2832;vK=ty<0.2?2.0:ty<0.6?1.0:0.0;
 if(vK>1.5){float su=dot(p.xz,vec2(-vFd.y,vFd.x));p.xz+=vFd*sin(uTime*3.1+p.y*1.9+su*2.3)*0.035*aC.a;}   // (a falling sheet sways a little)
 float k=(1.0-smoothstep(40.0,160.0,length(p.xz-uCam.xz)))*(vK<0.5&&vOcean>0.5?1.0:0.0);
 p.y+=-0.12+(sin(p.x*0.55+uTime*1.3)*0.05+sin(p.z*0.7-uTime*1.1)*0.04+sin((p.x+p.z)*1.3+uTime*2.1)*0.02)*k;
+// The rings themselves are a normal-map animation in the fragment shader. The mesh only
+// dimples under the body and lifts a low bow, so a 1 m grid does not try to draw the ripples.
 if(vK<1.5&&uPWake.w>0.001){
   vec2 dpv=p.xz-uPWake.xy;float dp=length(dpv);
-  if(dp<16.0&&abs(p.y-uPWake.z)<2.2){
-    float wDisp=-0.032*exp(-dp*dp*3.0)*uPWake.w;
-    vec2 wd=uPWakeDir.xy,wp=vec2(-wd.y,wd.x);float spK=uPWakeDir.z*uPWakeDir.w;
+  if(dp<3.4&&abs(p.y-uPWake.z)<2.2){
+    float wDisp=-0.018*exp(-dp*dp*2.2)*uPWake.w;
+    vec2 wd=uPWakeDir.xy;float spK=uPWakeDir.z*uPWakeDir.w;
     if(spK>0.02){
-      float along=dot(dpv,wd),across=dot(dpv,wp);
-      wDisp+=0.048*exp(-pow(dp-0.54,2.0)*5.2)*smoothstep(-0.15,0.75,along/max(dp,0.05))*spK;
-      float beh=-along;
-      if(beh>0.1&&beh<10.5){float arm=0.26+beh*0.40,da=abs(across)-arm;wDisp+=0.044*exp(-da*da/(0.14+beh*0.032))*exp(-beh*0.26)*cos(beh*4.8-uTime*6.4)*spK;}
+      float along=dot(dpv,wd);
+      wDisp+=0.014*exp(-pow(dp-0.48,2.0)*6.5)*smoothstep(-0.1,0.7,along/max(dp,0.05))*spK;
     }
-    for(int i=0;i<16;i++){
-      vec4 w=uWake[i];float age=uTime-w.z;
-      if(w.w>0.01&&age>0.0&&age<3.6){
-        float r=length(p.xz-w.xy),fr=age*2.55+0.15,dr=r-fr;
-        float env=exp(-dr*dr/(0.16+age*0.13))*exp(-age*0.85)*w.w;
-        wDisp+=sin(dr*6.6)*env*0.052;
-      }
-    }
-    p.y+=clamp(wDisp,-0.13,0.15);
+    p.y+=wDisp;
   }
 }
 vCov=clamp(aN.w,0.0,1.0);vW=p;vD=aC.a*10.0;vM=vK>0.5?0.0:smoothstep(0.25,0.75,aC.r);vT=aC.g;vN0=aN.xyz;vL=uLVP*vec4(aP,1.0);gl_Position=uVP*vec4(p,1.0);}`;
@@ -4480,7 +4472,7 @@ precision highp float;
 in vec3 vW;centroid in float vD;in float vM;in float vT;in float vK;in vec2 vFd;in float vFo;in float vH;in vec3 vN0;in vec4 vL;in float vCov;in float vOcean;
 uniform highp sampler2DShadow uShadow;uniform int uShadowOn;uniform float uTexel;
 uniform vec3 uCam,uSunDir,uSunCol,uSkyCol,uGndCol,uFogCol,uZen,uHor,uGlow,uTint;uniform vec2 uFog,uFadeIn,uFadeOut,uRes,uNF;uniform int uInMask,uHasScene;
-uniform float uTime,uUnder,uNight,uSunset,uLift;uniform sampler2D uScene,uDepth,uWMap;uniform mat4 uVP;uniform int uWQ;
+uniform float uTime,uUnder,uNight,uSunset,uLift;uniform sampler2D uScene,uDepth,uWMap,uRipN;uniform mat4 uVP;uniform int uWQ;
 uniform vec4 uWake[16];uniform vec4 uPWake;uniform vec4 uPWakeDir;
 ${MASKFN}
 ${BAYER}
@@ -4496,6 +4488,13 @@ float vnz(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*(3.0-2.0*f);return mix(mix(h2
 // value noise with its analytic gradient (x: value, yz: d/dp), so one lookup gives a height and the normal to light it
 vec3 vnzd(vec2 p){vec2 i=floor(p),f=fract(p),u=f*f*(3.0-2.0*f),du=6.0*f*(1.0-f);float a=h21(i),b=h21(i+vec2(1,0)),c=h21(i+vec2(0,1)),d=h21(i+vec2(1,1)),k=a-b-c+d;
 return vec3(a+(b-a)*u.x+(c-a)*u.y+k*u.x*u.y,du*(vec2(b-a,c-a)+k*u.yx));}
+// Ripple normal map in a frame whose U axis is axU and V axis is axV. su/sv are UV per metre.
+// Returns the world XZ slope in xy and the crest mask in z. Explicit grads so the lookup stays valid inside branches.
+vec3 ripN(vec2 uv,vec2 axU,vec2 axV,vec2 ddx,vec2 ddy,float su,float sv){
+  vec2 dx=vec2(dot(ddx,axU)*su,dot(ddx,axV)*sv),dy=vec2(dot(ddy,axU)*su,dot(ddy,axV)*sv);
+  vec4 t=textureGrad(uRipN,uv,dx,dy);vec2 s=t.rg*2.0-1.0;
+  return vec3(axU*s.x+axV*s.y,t.a);
+}
 void main(){
 float hd=length(vW.xz-uCam.xz),th=bayer8(gl_FragCoord.xy);float inK=smoothstep(uFadeIn.x,uFadeIn.y,hd);if(uInMask==1&&!inFull(vW.xz))inK=1.0;
 if(th>=1.0-smoothstep(uFadeOut.x,uFadeOut.y,hd)||th<1.0-inK)discard;
@@ -4649,51 +4648,62 @@ if(uWQ>0&&swK>0.003){
     swL+=env*step(-0.18,dl)*exp(-max(dl,0.0)*0.68)*(1.0-0.45*back);
   }
 }
-// ---- interactive player water layer: thinner white ripples, bow wave, V-shaped Kelvin wake normals & 40%-transparent foam
-vec2 wg=vec2(0.0);float wFoam=0.0;
+// ---- player ripples: a scrolling ripple normal map. Rings, the collar, the bow and the
+// Kelvin arms all sample uRipN. The ocean chop is quieted under the wake so the ripple
+// is the surface the light, the reflection and the refraction follow.
+vec2 wg=vec2(0.0);float wakeM=0.0;
 if(uPWake.w>0.001){
   vec2 dpv=p-uPWake.xy;float dp=length(dpv);
   if(dp<18.0&&abs(vW.y-uPWake.z)<2.2){
     vec2 wd=uPWakeDir.xy,wp=vec2(-wd.y,wd.x);float spK=uPWakeDir.z*uPWakeDir.w;
-    // Live thinner collar ripples & bow-wave crest around the moving/wading/treading player
-    if(dp<2.2){
-      vec2 rdir=dpv/max(dp,0.005);
-      float cRing=exp(-pow((dp-0.44)/0.24,2.0))*uPWake.w;
-      wg+=rdir*sin((dp-0.44)*10.5-uTime*5.8)*cRing*0.44;
-      wFoam+=exp(-pow((dp-0.38)/0.17,2.0))*uPWake.w*(0.40+0.55*spK);
-    }
+    vec2 rdir=dp>0.02?dpv/dp:wd,tdir=vec2(-rdir.y,rdir.x);
+    float ang=atan(dpv.y,dpv.x);
+    float collar=exp(-pow((dp-0.58)/0.34,2.0))*uPWake.w;
+    float pool=exp(-dp*dp*0.85)*uPWake.w;
+    // One wavelength of the ripple map sits inside the collar, so the band is a crest and a trough.
+    vec3 cn=ripN(vec2(dp*2.8-uTime*1.7,ang*0.15915+0.5),rdir,tdir,q1,q2,2.8,0.16/max(dp,0.35));
+    vec3 pn=ripN(vec2(dp*3.4-uTime*1.3,ang*0.3183),rdir,tdir,q1,q2,3.4,0.22/max(dp,0.3));
+    wg+=cn.xy*collar*1.35+pn.xy*pool*0.42;
+    wakeM=max(wakeM,collar);
     if(spK>0.02){
       float along=dot(dpv,wd),across=dot(dpv,wp);
-      // Slim bow wave ahead of player
-      float bowEnv=exp(-pow((dp-0.56)/0.22,2.0))*smoothstep(-0.1,0.82,along/max(dp,0.05))*spK;
-      wg+=(dpv/max(dp,0.005))*(-((dp-0.56)/0.10)*bowEnv*0.48);
-      wFoam+=bowEnv*0.82;
-      // Twin thinner diverging Kelvin V-wake arms behind player
+      float bowEnv=exp(-pow((dp-0.64)/0.28,2.0))*smoothstep(-0.05,0.7,along/max(dp,0.05))*spK;
+      vec3 bn=ripN(vec2(along*2.4-uTime*1.8,across*1.6),wd,wp,q1,q2,2.4,1.6);
+      wg+=bn.xy*bowEnv*1.25;
+      wakeM=max(wakeM,bowEnv*0.85);
       float beh=-along;
-      if(beh>0.08&&beh<11.0){
-        float arm=0.26+beh*0.40,sSide=across>=0.0?1.0:-1.0,da=abs(across)-arm;
-        float armW=0.095+beh*0.028,aEnv=exp(-da*da/armW)*exp(-beh*0.26)*spK;
-        float trRip=cos(beh*5.8-uTime*7.4);
-        wg+=wp*(sSide*(-da/armW)*aEnv*0.56)+wd*(sin(beh*5.8-uTime*7.4)*aEnv*0.28);
-        wFoam+=aEnv*(0.52+0.48*smoothstep(-0.15,0.85,trRip));
+      if(beh>0.2&&beh<14.0){
+        float arm=0.30+beh*0.34,armW=0.11+beh*0.03;
+        for(int s=0;s<2;s++){
+          float sSide=s==0?1.0:-1.0,da=across*sSide-arm;
+          float aEnv=exp(-da*da/armW)*exp(-beh*0.14)*spK;
+          vec2 armDir=normalize(-wd+wp*sSide*0.42),armSide=vec2(-armDir.y,armDir.x);
+          vec3 an=ripN(vec2(beh*1.7-uTime*1.2,da*2.4),armDir,armSide,q1,q2,1.7,2.4);
+          wg+=an.xy*aEnv*1.3;
+          wakeM=max(wakeM,aEnv*0.8);
+        }
       }
     }
-    // 16 thinner expanding concentric ripple rings stamped by footsteps, treading, swimming & splashes
     for(int i=0;i<16;i++){
       vec4 w=uWake[i];float age=uTime-w.z;
-      if(w.w>0.01&&age>0.0&&age<3.8){
-        vec2 dv=p-w.xy;float r=length(dv),fr=age*2.55+0.16,dr=r-fr;
-        float spread=0.26+age*0.18,env=exp(-dr*dr/(spread*spread))*exp(-age*0.84)*w.w*smoothstep(0.0,0.10,r);
-        if(env>0.004){
-          vec2 rd=dv/max(r,0.005);float ph=dr*8.4;
-          wg+=rd*((cos(ph)*0.45+cos(ph*1.85+1.1)*0.18)*env);
-          wFoam+=env*max(0.0,1.0-age*0.95)*(0.40+0.60*smoothstep(0.22,0.92,sin(ph)));
-        }
+      if(w.w>0.01&&age>0.0&&age<4.2){
+        vec2 dv=p-w.xy;float r=length(dv),fr=age*2.05+0.28,dr=r-fr;
+        float spread=0.34+age*0.12;
+        float env=exp(-dr*dr/(spread*spread))*exp(-age*0.48)*w.w*smoothstep(0.0,0.1,r);
+        vec2 rd=r>0.04?dv/r:vec2(0.0,1.0),td=vec2(-rd.y,rd.x);
+        float aang=atan(dv.y,dv.x);
+        float su=1.15/spread;
+        vec3 rn=ripN(vec2(dr*su-age*1.35,aang*0.15915+0.5),rd,td,q1,q2,su,0.16/max(r,0.35));
+        wg+=rn.xy*env*1.45;
+        wakeM=max(wakeM,env);
       }
     }
   }
 }
-g+=wg*0.62*fade;
+float calmW=clamp(wakeM,0.0,1.0);
+wNorm*=1.0-calmW*0.72;
+g*=1.0-calmW*0.45;
+g+=wg*fade;
 vec3 n=normalize(N0+vec3(-g.x-wNorm.x,0.0,-g.y-wNorm.y)*(1.0-0.65*bk)+(vec3(sdir.x,0.0,sdir.y)*swD*0.58+vec3(stan.x,0.0,stan.y)*swT*0.32)*fade);
 float ndv=max(dot(n,V),0.0),F=0.02+0.98*pow(1.0-ndv,5.0);
 vec3 R=reflect(-V,n);R.y=abs(R.y);vec3 refl=skyC(R);
@@ -4736,12 +4746,6 @@ if(cov>0.004){
   foamC=foamC*fLit*fOcc+uSunCol*fSpec;
   foam*=(1.0-vM*0.82)*(1.0-rk*0.45);}
 col=mix(col,foamC*(1.0-0.75*vCov),foam*0.92*fade);a=max(a,foam);
-// Player wake/ripple foam: crisp white, slightly thinner, 40% transparent (60% max opacity)
-if(wFoam>0.012){
-  float wf=clamp(wFoam*1.15,0.0,1.0);
-  vec3 wfCol=vec3(0.97,0.99,1.0)*clamp(uSkyCol*0.55+uSunCol*0.82+vec3(0.38*(1.0-uNight*0.75)),vec3(0.24),vec3(1.18))*(1.0-0.75*vCov);
-  col=mix(col,wfCol,wf*0.60*fade);a=max(a,wf*0.60);
-}
 // whitewater streaks on the current, and a churned pool under a fall
 if(rk>0.0){float fs=rfs;
 float fr=rk*(smoothstep(0.7,0.86,fs)*0.3+vFo*smoothstep(0.2,0.55,fs*0.6+vFo*0.55));col=mix(col,(uSkyCol*0.9+uSunCol*0.8)*0.95*(1.0-0.75*vCov),fr*0.8*(0.4+0.6*fade));a=max(a,fr);}
@@ -6451,7 +6455,7 @@ gl.activeTexture(gl.TEXTURE2);const maskTex=gl.createTexture();gl.bindTexture(gl
 gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.NEAREST);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.NEAREST);
 try{const raw=localStorage.getItem('tetrahedria.settings.v2');if(raw){const o=JSON.parse(raw);if(o&&o.texI!=null)texINow=clamp(o.texI|0,0,2);}}catch(e){}
 const atlasCanvas=paintAtlas();const _tp0=performance.now();let tileMapCanvas=paintTiles();const tilePaintMs=performance.now()-_tp0;
-for(const [P_,names] of [[PI,['uMask',2,'uImpTex',10]],[PT,['uShadow',1,'uMask',2,'uTex',4,'uDet',12]],[PTS,['uShadow',1,'uMask',2,'uTex',4,'uDet',12]],[PF,['uShadow',1,'uAtlas',3,'uAtN',13]],[PTL,['uShadow',1,'uAtlas',3,'uAtN',13]],[PTB,['uShadow',1,'uTex',4,'uDet',12]],[PSF,['uAtlas',3]],[PG,['uMask',2]],[PCD,['uMask',2,'uAtlas',3,'uAtN',13]],[PVB,['uAtlas',3,'uAtN',13,'uVL',14]],[PVD,['uMask',2,'uVL',14]],[PWAT,['uMask',2,'uScene',5,'uDepth',6,'uShadow',1,'uWMap',7]],[PCHAR,['uShadow',1,'uCharAlb',0,'uCharNorm',7,'uCharORM',15]],[PCO,['uScene',5,'uShaft',8,'uBloom',9,'uDep',6]],[PMI,['uDep',6]],[PSP,['uDep',6]],[PUW,['uDepth',6,'uShadow',1]],[PSTU,['uDep',6,'uLevT',11,'uShadow',1]]]){gl.useProgram(P_.p);for(let i=0;i<names.length;i+=2)gl.uniform1i(P_.u[names[i]],names[i+1]);}
+for(const [P_,names] of [[PI,['uMask',2,'uImpTex',10]],[PT,['uShadow',1,'uMask',2,'uTex',4,'uDet',12]],[PTS,['uShadow',1,'uMask',2,'uTex',4,'uDet',12]],[PF,['uShadow',1,'uAtlas',3,'uAtN',13]],[PTL,['uShadow',1,'uAtlas',3,'uAtN',13]],[PTB,['uShadow',1,'uTex',4,'uDet',12]],[PSF,['uAtlas',3]],[PG,['uMask',2]],[PCD,['uMask',2,'uAtlas',3,'uAtN',13]],[PVB,['uAtlas',3,'uAtN',13,'uVL',14]],[PVD,['uMask',2,'uVL',14]],[PWAT,['uMask',2,'uScene',5,'uDepth',6,'uShadow',1,'uWMap',7,'uRipN',4]],[PCHAR,['uShadow',1,'uCharAlb',0,'uCharNorm',7,'uCharORM',15]],[PCO,['uScene',5,'uShaft',8,'uBloom',9,'uDep',6]],[PMI,['uDep',6]],[PSP,['uDep',6]],[PUW,['uDepth',6,'uShadow',1]],[PSTU,['uDep',6,'uLevT',11,'uShadow',1]]]){gl.useProgram(P_.p);for(let i=0;i<names.length;i+=2)gl.uniform1i(P_.u[names[i]],names[i+1]);}
 
 // ================= matrices =================
 const M4={
@@ -21843,7 +21847,7 @@ function setCharU(vp,shadowOn,fogNear,fogFar,time,alpha=1,org=ORG0,ship=false,nF
 }
 function setOcclU(u){if(u&&u.uOcclPl)gl.uniform4f(u.uOcclPl,P.x,P.y+1.08,P.z,(S.cam3p&&P.ready)?1:0);}
 function setSssU(u){if(u&&u.uSSS)gl.uniform1f(u.uSSS,S.sss?1:0);}
-function setTerrainU(u,vp,lod,shadowOn,fogNear,fogFar,time){gl.uniformMatrix4fv(u.uVP,false,vp);gl.uniformMatrix4fv(u.uLVP,false,LVP);gl.uniform3fv(u.uCam,camPos);gl.uniform3fv(u.uSunDir,L.light);gl.uniform3fv(u.uSunCol,L.sunCol);
+function setTerrainU(u,vp,lod,shadowOn,fogNear,fogFar,time){const ta=gl.getParameter(gl.ACTIVE_TEXTURE);gl.activeTexture(gl.TEXTURE4);gl.bindTexture(gl.TEXTURE_2D_ARRAY,tileTex);gl.activeTexture(ta);gl.uniformMatrix4fv(u.uVP,false,vp);gl.uniformMatrix4fv(u.uLVP,false,LVP);gl.uniform3fv(u.uCam,camPos);gl.uniform3fv(u.uSunDir,L.light);gl.uniform3fv(u.uSunCol,L.sunCol);
 gl.uniform3fv(u.uSkyCol,L.sky);gl.uniform3fv(u.uGndCol,L.gnd);gl.uniform3fv(u.uFogCol,L.fog);gl.uniform2f(u.uFog,fogNear,fogFar);gl.uniform1f(u.uFogK,fogKv);gl.uniform3fv(u.uFogG,fogG);gl.uniform3fv(u.uFogS,L.sun);gl.uniform4fv(u.uFogP,fogP);gl.uniform1i(u.uShadowOn,shadowOn?1:0);
 gl.uniform1f(u.uTexel,1/SM);gl.uniform1f(u.uTime,time);gl.uniform1f(u.uUnder,headWater?1:0);gl.uniform4fv(u.uLights,LU);gl.uniform3fv(u.uLCol,LCu);gl.uniform1i(u.uNL,lod?0:nLights);gl.uniform1f(u.uLift,LIFTV[S.gam]);gl.uniform2f(u.uMaskO,maskOX,maskOZ);gl.uniform3fv(u.uTint,TINT[0]);if(u.uAlphaFade)gl.uniform1i(u.uAlphaFade,0);if(u.uTreeMask)gl.uniform1i(u.uTreeMask,0);setOcclU(u);}
 function setFadeU(u,F,Lv=0){gl.uniform2f(u.uFadeIn,F.i[0],F.i[1]);gl.uniform2f(u.uFadeOut,F.o[0],F.o[1]);gl.uniform1i(u.uInMask,F.m);gl.uniform3fv(u.uTint,TINT[dbgLOD?Math.min(Lv,TINT.length-1):0]);}
@@ -21896,7 +21900,7 @@ function setTreeLodU(vp,right,up,fi,fo,co,shadowOn,fogNear,fogFar,time){const u=
 gl.uniform2f(u.uFadeIn,fi[0],fi[1]);gl.uniform2f(u.uFadeOut,fo[0],fo[1]);gl.uniform2f(u.uChunkOut,co[0],co[1]);
 gl.uniform3fv(u.uSunDir,L.light);gl.uniform3fv(u.uSunCol,L.sunCol);gl.uniform3fv(u.uSkyCol,L.sky);gl.uniform3fv(u.uGndCol,L.gnd);gl.uniform3fv(u.uFogCol,L.fog);gl.uniform2f(u.uFog,fogNear,fogFar);gl.uniform1f(u.uFogK,fogKv);gl.uniform3fv(u.uFogG,fogG);gl.uniform3fv(u.uFogS,L.sun);gl.uniform4fv(u.uFogP,fogP);
 gl.uniform1i(u.uShadowOn,shadowOn?1:0);gl.uniform1f(u.uTexel,1/SM);gl.uniform1f(u.uUnder,headWater?1:0);gl.uniform4fv(u.uLights,LU);gl.uniform3fv(u.uLCol,LCu);gl.uniform1i(u.uNL,nLights);gl.uniform1f(u.uLift,LIFTV[S.gam]);setFloraU(u);setSssU(u);}
-function setTrunkU(vp,fi,fo,co,shadowOn,fogNear,fogFar){const u=PTB.u;gl.useProgram(PTB.p);gl.uniformMatrix4fv(u.uVP,false,vp);gl.uniformMatrix4fv(u.uLVP,false,LVP);gl.uniform3fv(u.uCam,camPos);setOcclU(u);
+function setTrunkU(vp,fi,fo,co,shadowOn,fogNear,fogFar){const u=PTB.u;gl.useProgram(PTB.p);const ta=gl.getParameter(gl.ACTIVE_TEXTURE);gl.activeTexture(gl.TEXTURE4);gl.bindTexture(gl.TEXTURE_2D_ARRAY,tileTex);gl.activeTexture(ta);gl.uniformMatrix4fv(u.uVP,false,vp);gl.uniformMatrix4fv(u.uLVP,false,LVP);gl.uniform3fv(u.uCam,camPos);setOcclU(u);
 gl.uniform2f(u.uFadeIn,fi[0],fi[1]);gl.uniform2f(u.uFadeOut,fo[0],fo[1]);gl.uniform2f(u.uChunkOut,co[0],co[1]);
 gl.uniform3fv(u.uSunDir,L.light);gl.uniform3fv(u.uSunCol,L.sunCol);gl.uniform3fv(u.uSkyCol,L.sky);gl.uniform3fv(u.uGndCol,L.gnd);gl.uniform3fv(u.uFogCol,L.fog);gl.uniform2f(u.uFog,fogNear,fogFar);gl.uniform1f(u.uFogK,fogKv);gl.uniform3fv(u.uFogG,fogG);gl.uniform3fv(u.uFogS,L.sun);gl.uniform4fv(u.uFogP,fogP);
 gl.uniform1i(u.uShadowOn,shadowOn?1:0);gl.uniform1f(u.uTexel,1/SM);gl.uniform1f(u.uUnder,headWater?1:0);gl.uniform4fv(u.uLights,LU);gl.uniform3fv(u.uLCol,LCu);gl.uniform1i(u.uNL,nLights);gl.uniform1f(u.uLift,LIFTV[S.gam]);}
@@ -22183,7 +22187,39 @@ function buildWaterMap(){
   gl.activeTexture(at);
 }
 buildWaterMap();
-function setWaterU(vp,hasScene,F,Lv,fogNear,fogFar,time,nf){const u=PWAT.u;gl.useProgram(PWAT.p);const at=gl.getParameter(gl.ACTIVE_TEXTURE);gl.activeTexture(gl.TEXTURE7);gl.bindTexture(gl.TEXTURE_2D,waterMapTex);gl.activeTexture(at);gl.uniformMatrix4fv(u.uVP,false,vp);gl.uniform3fv(u.uCam,camPos);gl.uniform1f(u.uTime,time);
+// Tileable ripple normal. U is one wavelength of the ring, V walks around it.
+// RG is the slope (radial, tangential), A is the crest. The water shader slides U with time.
+let rippleMapTex=null;
+function buildRippleNormal(){
+  const W=256,H=64,out=new Uint8Array(W*H*4);
+  for(let y=0;y<H;y++){
+    const v=y/H,ang=v*6.2831853;
+    for(let x=0;x<W;x++){
+      const u=x/W,ph=u*6.2831853;
+      const h=Math.sin(ph)*0.70+Math.sin(ph*2+0.6)*0.22+Math.sin(ph+ang)*0.10;
+      const dhu=Math.cos(ph)*0.70*6.2831853+Math.cos(ph*2+0.6)*0.22*12.56637+Math.cos(ph+ang)*0.10*6.2831853;
+      const dhv=Math.cos(ph+ang)*0.10*6.2831853;
+      const nx=clamp(dhu*0.11,-1,1),ny=clamp(dhv*0.28,-1,1);
+      const i=(y*W+x)*4;
+      out[i]=Math.round((nx*0.5+0.5)*255);
+      out[i+1]=Math.round((ny*0.5+0.5)*255);
+      out[i+2]=Math.round((0.5+0.5*Math.tanh(h*1.6))*255);
+      out[i+3]=Math.round(clamp(0.5+h*0.95,0,1)*255);
+    }
+  }
+  const at=gl.getParameter(gl.ACTIVE_TEXTURE);
+  if(rippleMapTex)gl.deleteTexture(rippleMapTex);
+  rippleMapTex=gl.createTexture();
+  gl.activeTexture(gl.TEXTURE4);gl.bindTexture(gl.TEXTURE_2D,rippleMapTex);
+  gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,W,H,0,gl.RGBA,gl.UNSIGNED_BYTE,out);
+  gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.REPEAT);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.REPEAT);
+  gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR_MIPMAP_LINEAR);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.LINEAR);
+  gl.generateMipmap(gl.TEXTURE_2D);
+  gl.activeTexture(gl.TEXTURE4);gl.bindTexture(gl.TEXTURE_2D_ARRAY,tileTex);
+  gl.activeTexture(at);
+}
+buildRippleNormal();
+function setWaterU(vp,hasScene,F,Lv,fogNear,fogFar,time,nf){const u=PWAT.u;gl.useProgram(PWAT.p);const at=gl.getParameter(gl.ACTIVE_TEXTURE);gl.activeTexture(gl.TEXTURE7);gl.bindTexture(gl.TEXTURE_2D,waterMapTex);gl.activeTexture(gl.TEXTURE4);gl.bindTexture(gl.TEXTURE_2D,rippleMapTex);gl.activeTexture(at);gl.uniformMatrix4fv(u.uVP,false,vp);gl.uniform3fv(u.uCam,camPos);gl.uniform1f(u.uTime,time);
 gl.uniform3fv(u.uSunDir,L.light);gl.uniform3fv(u.uSunCol,L.sunCol);gl.uniform3fv(u.uSkyCol,L.sky);gl.uniform3fv(u.uFogCol,L.fog);gl.uniform2f(u.uFog,fogNear,fogFar);gl.uniform1f(u.uFogK,fogKv);gl.uniform3fv(u.uFogG,fogG);gl.uniform3fv(u.uFogS,L.sun);gl.uniform4fv(u.uFogP,fogP);gl.uniform1f(u.uUnder,headWater?1:0);
 gl.uniform3fv(u.uZen,L.zen);gl.uniform3fv(u.uHor,L.hor);gl.uniform3fv(u.uGlow,L.glow);gl.uniform1f(u.uNight,L.night);gl.uniform1f(u.uSunset,L.sunset);gl.uniform2f(u.uMaskO,maskOX,maskOZ);
 gl.uniform1i(u.uHasScene,hasScene?1:0);gl.uniform1i(u.uWQ,S.wq);gl.uniform1f(u.uLift,LIFTV[S.gam]);gl.uniform2f(u.uRes,RT.w,RT.h);gl.uniform2f(u.uNF,nf[0],nf[1]);gl.uniformMatrix4fv(u.uLVP,false,LVP);gl.uniform1i(u.uShadowOn,lastShadow?1:0);gl.uniform1f(u.uTexel,1/SM);
