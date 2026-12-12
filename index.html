@@ -4332,7 +4332,7 @@ ${stip?'#define STIPPLE 1':''}
 precision highp float;precision highp sampler2DShadow;precision highp sampler2DArray;
 in vec3 vN;in vec3 vC;centroid in vec2 vB;in float vAO;in float vSky;in vec3 vW;in vec4 vL;flat in vec3 vNF;flat in int vF;flat in ivec3 vM;
 uniform vec3 uCam,uSunDir,uSunCol,uSkyCol,uGndCol,uFogCol;uniform vec2 uFog;uniform int uShadowOn,uInMask,uAlphaFade;uniform vec2 uFadeIn,uFadeOut;uniform vec3 uTint;uniform sampler2DShadow uShadow;uniform float uTexel,uTime,uUnder;
-uniform vec4 uLights[12];uniform vec3 uLCol[12];uniform int uNL;uniform sampler2DArray uTex,uDet;uniform int uObj,uTreeMask;uniform mat3 uOR;uniform vec4 uOT;uniform vec3 uOO;uniform vec4 uBark[${NBARK}];uniform vec4 uFoot[8];
+uniform vec4 uLights[12];uniform vec3 uLCol[12];uniform int uNL;uniform sampler2DArray uTex,uDet;uniform int uObj,uTreeMask;uniform mat3 uOR;uniform vec4 uOT;uniform vec3 uOO;uniform vec4 uBark[${NBARK}];uniform vec4 uFoot[8];uniform float uFootOn;
 ${MASKFN}
 out vec4 o;
 ${SHADOWFN}
@@ -4442,12 +4442,15 @@ ivec2 pomLay(int m){ivec2 L=ML[m];
   if(m>=${M_BARK0}&&m<${M_BARK0+NBARK}){vec4 b=uBark[m-${M_BARK0}];int f=int(b.w+0.5);bool cac=f>=64;L=ivec2(cac?f-64:${TX.ENDGRAIN},cac?f-64:f);}
   return ivec2(pickLay(L.x),pickLay(L.y));
 }
-// Boot print in world XZ: a shallow oval sole with a small heel, used as extra parallax depth on snow, mud and sand.
+// Boot print in world XZ: a shallow oval sole with a small heel. Computed once per fragment, then subtracted
+// from the up-face height so the existing parallax march indents the print. It is not called from inside the march.
 float gFoot=0.0;
+float gDent=0.0;
 float footDent(vec2 xz){
+  if(uFootOn<0.5)return 0.0;
   float dent=0.0;
   for(int i=0;i<8;i++){
-    float life=uFoot[i].w;if(life<0.03)continue;
+    float life=uFoot[i].w;
     float yaw=uFoot[i].z,cy=cos(yaw),sy=sin(yaw);
     vec2 p=xz-uFoot[i].xy;
     vec2 right=vec2(cy,-sy),fwd=vec2(-sy,-cy);
@@ -4456,13 +4459,13 @@ float footDent(vec2 xz){
     float sole=smoothstep(1.18,0.62,ell);
     float heel=smoothstep(0.62,0.12,length((l-vec2(0.0,-0.09))/vec2(0.05,0.038)));
     float lip=smoothstep(1.45,1.05,ell)*smoothstep(0.78,1.08,ell);
-    dent=max(dent,(sole*0.58+heel*0.2-lip*0.16)*life);
+    dent=max(dent,(sole*0.58+heel*0.2-lip*0.16)*life*step(0.03,life));
   }
   return dent;
 }
 float detH(vec2 uv,vec2 ddx,vec2 ddy,float lay){
   float h=textureGrad(uDet,vec3(uv,lay),ddx,ddy).b;
-  if(gFoot>0.5)h=clamp(h-footDent(uv/TSC),0.0,1.0);
+  if(gFoot>0.5)h=clamp(h-gDent,0.0,1.0);
   return h;
 }
 // Steep Parallax Occlusion Mapping with linear refinement on one triplanar projection plane
@@ -4531,7 +4534,8 @@ if(pk0>0.002){
   int steps=int(mix(stepHi,stepLo,clamp(abs(dot(nT,vT)),0.0,1.0)));
   if(w.x>0.08){float sx=nT.x>=0.0?1.0:-1.0,hh=0.5;vec2 du=(-vT.zy/(max(vT.x*sx,0.0)+0.35))*pk0;uvX=pomPlane(uvX,du,gxX,gyX,float(L.y),steps,hh);hAcc+=hh*w.x;wAcc+=w.x;if(lT.x*sx>0.05){vec2 su=uvX+(lT.zy/(lT.x*sx+0.35))*pk0*0.72;float hs=textureGrad(uDet,vec3(su,float(L.y)),gxX,gyX).b;shAcc+=clamp((hs-hh)*2.2,0.0,0.56)*w.x;}}
   if(w.z>0.08){float sz=nT.z>=0.0?1.0:-1.0,hh=0.5;vec2 du=(-vT.xy/(max(vT.z*sz,0.0)+0.35))*pk0;uvZ=pomPlane(uvZ,du,gxZ,gyZ,float(L.y),steps,hh);hAcc+=hh*w.z;wAcc+=w.z;if(lT.z*sz>0.05){vec2 su=uvZ+(lT.xy/(lT.z*sz+0.35))*pk0*0.72;float hs=textureGrad(uDet,vec3(su,float(L.y)),gxZ,gyZ).b;shAcc+=clamp((hs-hh)*2.2,0.0,0.56)*w.z;}}
-  gFoot=float(up&&uObj==0&&(vM.x==${M_SNOW}||vM.x==${M_MUD}||vM.x==${M_SAND}||vM.x==${M_REDSAND}));
+  gFoot=float(up&&uObj==0&&uFootOn>0.5&&(vM.x==${M_SNOW}||vM.x==${M_MUD}||vM.x==${M_SAND}||vM.x==${M_REDSAND}));
+  gDent=gFoot>0.5?footDent(vW.xz):0.0;
   if(w.y>0.08){float sy=nT.y>=0.0?1.0:-1.0,hh=0.5,ly=float(up?L.x:L.y);vec2 du=(-vT.xz/(max(vT.y*sy,0.0)+0.35))*pk0;uvY=pomPlane(uvY,du,gxY,gyY,ly,steps,hh);hAcc+=hh*w.y;wAcc+=w.y;if(lT.y*sy>0.05){vec2 su=uvY+(lT.xz/(lT.y*sy+0.35))*pk0*0.72;float hs=detH(su,gxY,gyY,ly);shAcc+=clamp((hs-hh)*2.2,0.0,0.56)*w.y;}}
   gFoot=0.0;
   if(wAcc>0.01){pomH=hAcc/wAcc;pomSh=1.0-shAcc/wAcc;pomOn=pomFade;}
@@ -4553,7 +4557,8 @@ if(!singleM&&pomFade>0.002){
     int steps=int(mix(stepHi,stepLo,clamp(abs(dot(nT,vT)),0.0,1.0)));
     if(w.x>0.08){float sx=nT.x>=0.0?1.0:-1.0,hh=0.5;vec2 du=(-vT.zy/(max(vT.x*sx,0.0)+0.35))*pk;uvX=pomPlane(uvX,du,gxX,gyX,float(L.y),steps,hh);hAcc+=hh*w.x;wAcc+=w.x;if(lT.x*sx>0.05){vec2 su=uvX+(lT.zy/(lT.x*sx+0.35))*pk*0.72;float hs=textureGrad(uDet,vec3(su,float(L.y)),gxX,gyX).b;shAcc+=clamp((hs-hh)*2.2,0.0,0.56)*w.x;}}
     if(w.z>0.08){float sz=nT.z>=0.0?1.0:-1.0,hh=0.5;vec2 du=(-vT.xy/(max(vT.z*sz,0.0)+0.35))*pk;uvZ=pomPlane(uvZ,du,gxZ,gyZ,float(L.y),steps,hh);hAcc+=hh*w.z;wAcc+=w.z;if(lT.z*sz>0.05){vec2 su=uvZ+(lT.xy/(lT.z*sz+0.35))*pk*0.72;float hs=textureGrad(uDet,vec3(su,float(L.y)),gxZ,gyZ).b;shAcc+=clamp((hs-hh)*2.2,0.0,0.56)*w.z;}}
-    gFoot=float(up&&uObj==0&&(md==${M_SNOW}||md==${M_MUD}||md==${M_SAND}||md==${M_REDSAND}));
+    gFoot=float(up&&uObj==0&&uFootOn>0.5&&(md==${M_SNOW}||md==${M_MUD}||md==${M_SAND}||md==${M_REDSAND}));
+    if(gFoot>0.5&&gDent<=0.0)gDent=footDent(vW.xz);
     if(w.y>0.08){float sy=nT.y>=0.0?1.0:-1.0,hh=0.5,ly=float(up?L.x:L.y);vec2 du=(-vT.xz/(max(vT.y*sy,0.0)+0.35))*pk;uvY=pomPlane(uvY,du,gxY,gyY,ly,steps,hh);hAcc+=hh*w.y;wAcc+=w.y;if(lT.y*sy>0.05){vec2 su=uvY+(lT.xz/(lT.y*sy+0.35))*pk*0.72;float hs=detH(su,gxY,gyY,ly);shAcc+=clamp((hs-hh)*2.2,0.0,0.56)*w.y;}}
     gFoot=0.0;
     if(wAcc>0.01){pomH=hAcc/wAcc;pomSh=1.0-shAcc/wAcc;pomOn=pomFade*rockW;}
@@ -4567,7 +4572,9 @@ vec4 mp=MP[md];spec=mp.x*sm;spw=mp.y;metal=mp.z;
 float mac=texture(uTex,vec3(TW.xz*0.021,${TX.MACRO}.0)).r;alb*=(0.84+0.32*mac)*vC.r*2.0;
 // normal and occlusion maps: full relief close by, easing off with distance (the mipmaps flatten it further out)
 {float fd=1.0-smoothstep(28.0,90.0,dist),k=clamp(mp.w*16.0,0.25,1.35)*fd*(1.0+0.25*pomOn);vec3 nm=triN(md,nT,w,up,k);n=uObj==1?normalize(uOR*nm):nm;dAO=mix(1.0,dAO,0.85*(0.35+0.65*fd))*mix(1.0,mix(0.74,1.08,pomH),pomOn);
-float boot=footDent(vW.xz)*float(uObj==0&&up&&(md==${M_SNOW}||md==${M_MUD}||md==${M_SAND}||md==${M_REDSAND}));
+float soft=float(uObj==0&&up&&uFootOn>0.5&&(md==${M_SNOW}||md==${M_MUD}||md==${M_SAND}||md==${M_REDSAND}));
+if(soft>0.5&&gDent<=0.0)gDent=footDent(vW.xz);
+float boot=gDent*soft;
 n=bumpN(n,-boot,0.55);
 if(boot>0.02){alb*=1.0-boot*(md==${M_SNOW}?0.30:0.18);if(md==${M_SNOW})alb=mix(alb,alb*vec3(0.80,0.88,0.98),boot*0.7);else if(md==${M_MUD})alb=mix(alb,alb*vec3(0.72,0.68,0.6),boot*0.45);}
 }
@@ -22732,7 +22739,7 @@ function setOcclU(u){if(u&&u.uOcclPl)gl.uniform4f(u.uOcclPl,P.x,P.y+1.08,P.z,(S.
 function setSssU(u){if(u&&u.uSSS)gl.uniform1f(u.uSSS,S.sss?1:0);}
 function setTerrainU(u,vp,lod,shadowOn,fogNear,fogFar,time){const ta=gl.getParameter(gl.ACTIVE_TEXTURE);gl.activeTexture(gl.TEXTURE4);gl.bindTexture(gl.TEXTURE_2D_ARRAY,tileTex);gl.activeTexture(ta);gl.uniformMatrix4fv(u.uVP,false,vp);gl.uniformMatrix4fv(u.uLVP,false,LVP);gl.uniform3fv(u.uCam,camPos);gl.uniform3fv(u.uSunDir,L.light);gl.uniform3fv(u.uSunCol,L.sunCol);
 gl.uniform3fv(u.uSkyCol,L.sky);gl.uniform3fv(u.uGndCol,L.gnd);gl.uniform3fv(u.uFogCol,L.fog);gl.uniform2f(u.uFog,fogNear,fogFar);gl.uniform1f(u.uFogK,fogKv);gl.uniform3fv(u.uFogG,fogG);gl.uniform3fv(u.uFogS,L.sun);gl.uniform4fv(u.uFogP,fogP);gl.uniform1i(u.uShadowOn,shadowOn?1:0);
-gl.uniform1f(u.uTexel,1/SM);gl.uniform1f(u.uTime,time);gl.uniform1f(u.uUnder,headWater?1:0);gl.uniform4fv(u.uLights,LU);gl.uniform3fv(u.uLCol,LCu);gl.uniform1i(u.uNL,lod?0:nLights);gl.uniform1f(u.uLift,LIFTV[S.gam]);gl.uniform2f(u.uMaskO,maskOX,maskOZ);gl.uniform3fv(u.uTint,TINT[0]);if(u.uPom)gl.uniform1f(u.uPom,S.pom?1:0);if(u.uFoot)gl.uniform4fv(u.uFoot,FOOT_U);if(u.uAlphaFade)gl.uniform1i(u.uAlphaFade,0);if(u.uTreeMask)gl.uniform1i(u.uTreeMask,0);setOcclU(u);}
+gl.uniform1f(u.uTexel,1/SM);gl.uniform1f(u.uTime,time);gl.uniform1f(u.uUnder,headWater?1:0);gl.uniform4fv(u.uLights,LU);gl.uniform3fv(u.uLCol,LCu);gl.uniform1i(u.uNL,lod?0:nLights);gl.uniform1f(u.uLift,LIFTV[S.gam]);gl.uniform2f(u.uMaskO,maskOX,maskOZ);gl.uniform3fv(u.uTint,TINT[0]);if(u.uPom)gl.uniform1f(u.uPom,S.pom?1:0);if(u.uFoot){let footOn=0;for(let fi=0;fi<8;fi++)if(FOOT_U[fi*4+3]>0.03)footOn=1;gl.uniform4fv(u.uFoot,FOOT_U);if(u.uFootOn)gl.uniform1f(u.uFootOn,footOn);}if(u.uAlphaFade)gl.uniform1i(u.uAlphaFade,0);if(u.uTreeMask)gl.uniform1i(u.uTreeMask,0);setOcclU(u);}
 function setFadeU(u,F,Lv=0){gl.uniform2f(u.uFadeIn,F.i[0],F.i[1]);gl.uniform2f(u.uFadeOut,F.o[0],F.o[1]);gl.uniform1i(u.uInMask,F.m);gl.uniform3fv(u.uTint,TINT[dbgLOD?Math.min(Lv,TINT.length-1):0]);}
 function setImpU(vp,F,fogNear,fogFar,Lv=0){const u=PI.u;gl.useProgram(PI.p);gl.uniformMatrix4fv(u.uVP,false,vp);gl.uniform3fv(u.uCam,camPos);setFadeU(u,F,Lv);gl.uniform2f(u.uMaskO,maskOX,maskOZ);gl.uniform4fv(u.uImp,IMPU);gl.uniform2f(u.uImpN,IMPV*2,impRows);
 gl.uniform3fv(u.uSunDir,L.light);gl.uniform3fv(u.uSunCol,L.sunCol);gl.uniform3fv(u.uSkyCol,L.sky);gl.uniform3fv(u.uGndCol,L.gnd);gl.uniform3fv(u.uFogCol,L.fog);gl.uniform2f(u.uFog,fogNear,fogFar);gl.uniform1f(u.uFogK,fogKv);gl.uniform3fv(u.uFogG,fogG);gl.uniform3fv(u.uFogS,L.sun);gl.uniform4fv(u.uFogP,fogP);gl.uniform1f(u.uUnder,headWater?1:0);setSssU(u);}
