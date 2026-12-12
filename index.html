@@ -26908,9 +26908,20 @@ function gltfJSON(imgUris){const H=headExport(),hd=split13(H.d),hr=split13(hairD
   textures:names.map((n,i)=>({source:i,sampler:0,name:n})),images:imgUris.map((u,i)=>({uri:u,name:names[i]})),samplers:smp,
   buffers:[{byteLength:bin.length,uri:'data:application/octet-stream;base64,'+b64(bin)}],bufferViews:views,accessors:acc},null,1);}
 function mapCanvases(){composeSmall();return [CV.A,readNormalCanvas(),CV.H,CV.B,CV.M,CV.P];}
-function download(name,blob){const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=name;document.body.appendChild(a);a.click();setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove();},4000);}
+// inside the Claude artifact viewer files go through its downloads capability (the viewer confirms each save; .gltf is
+// not a type it accepts, so the glTF goes in a zip there); anywhere else, a plain browser download
+let DLNS;
+function dlReady(){if(DLNS!==undefined)return Promise.resolve(DLNS);const c=window.claude;if(!c||typeof c.use!=='function'){DLNS=null;return Promise.resolve(null);}
+ return Promise.race([Promise.resolve(c.use('downloads')).catch(()=>null),new Promise(r=>setTimeout(()=>r(undefined),5000))]).then(n=>{if(n!==undefined)DLNS=n||null;return n||null;});}
+async function download(name,blob){const ns=await dlReady();
+ if(ns){try{await ns.save({filename:name,data:blob});return 'saved';}catch(e){const c=e&&e.code;return c==='declined'?'declined':c==='host_unavailable'?'host':c==='rate_limited'?'busy':'fail';}}
+ const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=name;document.body.appendChild(a);a.click();setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove();},4000);return 'saved';}
+const saveMsg=(r,name,kb)=>r==='saved'?`Saved ${name} (${kb} KB).`:r==='declined'?'Save cancelled.':r==='host'?'This app cannot save files: open the game in a browser or on a computer to export.':r==='busy'?'A save is already waiting for an answer; try again in a moment.':'The file could not be saved here.';
 function expMsg(t){const m=$('flExpMsg');if(m)m.textContent=t;}
-function exportGLTF(){try{const uris=mapCanvases().map(c=>c.toDataURL('image/png'));const j=gltfJSON(uris);download(`face_${S.seed}.gltf`,new Blob([j],{type:'model/gltf+json'}));expMsg(`Saved face_${S.seed}.gltf (${Math.round(j.length/1024)} KB).`);return j.length;}catch(e){expMsg('Export failed: '+e.message);return 0;}}
+async function exportGLTF(){try{expMsg('Packing…');const uris=mapCanvases().map(c=>c.toDataURL('image/png'));const j=gltfJSON(uris),ns=await dlReady();
+ let name=`face_${S.seed}.gltf`,blob=new Blob([j],{type:'model/gltf+json'});
+ if(ns){name=`face_${S.seed}_gltf.zip`;blob=zipStore([{name:`face_${S.seed}.gltf`,data:new TextEncoder().encode(j)}]);}
+ const r=await download(name,blob);expMsg(saveMsg(r,name,Math.round(blob.size/1024)));return r==='saved'?blob.size:0;}catch(e){expMsg('Export failed: '+e.message);return 0;}}
 function objText(){const H=split13(expand(B0.pool,PT)),R=split13(hairData);let s='# Tetrahedria Face Generator\nmtllib face.mtl\n',base=1;
  const part=(name,m,mtl)=>{s+=`o ${name}\n`;for(let i=0;i<m.n;i++)s+=`v ${m.P[i*3].toFixed(5)} ${m.P[i*3+1].toFixed(5)} ${m.P[i*3+2].toFixed(5)}\n`;
   for(let i=0;i<m.n;i++)s+=`vt ${m.U[i*2].toFixed(5)} ${(1-m.U[i*2+1]).toFixed(5)}\n`;for(let i=0;i<m.n;i++)s+=`vn ${m.N[i*3].toFixed(4)} ${m.N[i*3+1].toFixed(4)} ${m.N[i*3+2].toFixed(4)}\n`;
@@ -26930,13 +26941,14 @@ const pngBytes=c=>new Promise(res=>c.toBlob(b=>b.arrayBuffer().then(a=>res(new U
 async function exportZip(){try{expMsg('Packing…');const cvz=mapCanvases(),names=['face_albedo.png','face_normal.png','face_height.png','face_bump.png','face_shadowmask.png','face_spec.png'],enc=new TextEncoder(),files=[];
  for(let i=0;i<6;i++)files.push({name:names[i],data:await pngBytes(cvz[i])});
  files.push({name:'face.obj',data:enc.encode(objText())},{name:'face.mtl',data:enc.encode(MTL)},{name:'face.gltf',data:enc.encode(gltfJSON(names))});
- const z=zipStore(files);download(`face_${S.seed}_pack.zip`,z);expMsg(`Saved face_${S.seed}_pack.zip (${Math.round(z.size/1024)} KB).`);return z.size;}catch(e){expMsg('Export failed: '+e.message);return 0;}}
+ const z=zipStore(files),name=`face_${S.seed}_pack.zip`,r=await download(name,z);expMsg(saveMsg(r,name,Math.round(z.size/1024)));return r==='saved'?z.size:0;}catch(e){expMsg('Export failed: '+e.message);return 0;}}
 // ---------- open / close (from the menu) ----------
 function openLab(){buildUI();if(faceLabOpen)return;$('faceLab').classList.add('show');faceLabOpen=true;
  try{for(const k in keys)keys[k]=false;hold.l=hold.r=false;}catch(_){}
  if(document.pointerLockElement)document.exitPointerLock();
  if(!ensureGL()){expMsg('WebGL2 is not available here.');return;}
  if(!gizVAO)initGiz();
+ dlReady();
  if(!B0){randomize(S.seed);rebuildAll();}
  syncUI();$('flView').classList.toggle('split',!!S.maps);frameCam(S.frame);kick();
  try{pushBackState('facelab');}catch(_){}
