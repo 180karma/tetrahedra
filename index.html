@@ -865,6 +865,7 @@ body.distress-active #cross,body.distress-active #bar,body.distress-active #info
         <label class="chk"><input type="checkbox" id="sPost"> Bloom and light shafts</label>
         <label class="chk"><input type="checkbox" id="sSSS"> Subsurface scattering</label>
         <label class="chk"><input type="checkbox" id="sPom"> Parallax maps</label>
+        <label class="chk"><input type="checkbox" id="sFoot"> Footprints</label>
         <label class="chk"><input type="checkbox" id="sGrass"> Grass and flowers</label>
         <label class="chk"><input type="checkbox" id="sOcc"> Occlusion culling</label>
         <label class="full">Screen resolution <span><input type="range" id="sRes" min="0" max="9" step="1"><output id="oRes"></output></span></label>
@@ -4481,12 +4482,13 @@ float trailMask(vec2 xz){
   int res=int(uTrailC.w+0.5);
   ivec2 tc=clamp(ivec2(floor(fract(tuv)*uTrailC.w)),ivec2(0),ivec2(res-1));
   float aRaw=texelFetch(uTrail,tc,0).a;
-  if(aRaw>0.002){
-    float ty=((aRaw*255.0-1.0)/254.0)*64.0;
-    float dy=abs(fract((gFootY-ty)/64.0+0.5)-0.5)*64.0;
-    if(dy>2.8)return 0.0;
-    edge*=1.0-smoothstep(1.8,2.8,dy);
-  }
+  // Alpha is written only where a print exists. Empty ground used to fall through and
+  // still take the five lighting samples, which is what dropped the frame rate.
+  if(aRaw<=0.002)return 0.0;
+  float ty=((aRaw*255.0-1.0)/254.0)*64.0;
+  float dy=abs(fract((gFootY-ty)/64.0+0.5)-0.5)*64.0;
+  if(dy>2.8)return 0.0;
+  edge*=1.0-smoothstep(1.8,2.8,dy);
   return edge*gFoot;
 }
 vec3 trailAt(vec2 xz){
@@ -6815,7 +6817,7 @@ function vineBudget(full){const f=floraScale();return f>=1?full:Math.max(4,Math.
 function loadJSON(k){try{const s=localStorage.getItem(k);return s?JSON.parse(s):null;}catch(e){return null;}}
 function saveJSON(k,v){try{localStorage.setItem(k,JSON.stringify(v));return true;}catch(e){return false;}}
 const DEFHOT=[M_GRASS,M_DIRT,M_STONE,M_SAND,M_CLAY,M_SNOW,M_MARBLE,IT_LAMP,IT_CRYSTAL];
-const SETL=loadJSON(SET_KEY),S=Object.assign({rd:isTouch?8:12,fov:75,sens:1,shadows:!isTouch&&!GPU_LOW,cycle:true,dayLen:12,autojump:isTouch,rockHit:false,rockBox:false,sound:true,grass:true,occ:true,post:true,sss:true,pom:true,lodIdx:2,lodQ:isTouch||GPU_LOW?0:1,wq:isTouch||GPU_LOW?1:2,aaI:isTouch||GPU_LOW?0:2,gam:2,autoRes:true,resI:0,floraI:0,texI:0,cam3p:true,hot:DEFHOT.slice()},SETL||{});
+const SETL=loadJSON(SET_KEY),S=Object.assign({rd:isTouch?8:12,fov:75,sens:1,shadows:!isTouch&&!GPU_LOW,cycle:true,dayLen:12,autojump:isTouch,rockHit:false,rockBox:false,sound:true,grass:true,occ:true,post:true,sss:true,pom:true,foot:true,lodIdx:2,lodQ:isTouch||GPU_LOW?0:1,wq:isTouch||GPU_LOW?1:2,aaI:isTouch||GPU_LOW?0:2,gam:2,autoRes:true,resI:0,floraI:0,texI:0,cam3p:true,hot:DEFHOT.slice()},SETL||{});
 if(S.cam3p==null)S.cam3p=true;S.cam3p=!!S.cam3p;
 // older saves: double the full-detail distance once (and undo an earlier version that doubled it twice for new players)
 if(SETL&&!SETL.x2)S.rd=(S.rd|0)*2;else if(SETL&&!SETL.qt&&S.rd===24)S.rd=12;S.x2=1;S.qt=1;
@@ -7214,6 +7216,7 @@ function stampLandingImpact(wx,wy,wz,yaw,impactK,mat){
 }
 function stampFootprints(dt){
   if(!P.ready)return;
+  if(!S.foot){TRAIL.prevVx=P.vx;TRAIL.prevVy=P.vy;TRAIL.prevVz=P.vz;TRAIL.wasGround=!!P.ground;return;}
   const spdH=Math.hypot(P.vx,P.vz);
   // Trail window center lags smoothly behind velocity so the player sees ~34m of unbroken trail behind them.
   const bMax=TRAIL_W*0.17;
@@ -23233,7 +23236,7 @@ function setOcclU(u){if(u&&u.uOcclPl)gl.uniform4f(u.uOcclPl,P.x,P.y+1.08,P.z,(S.
 function setSssU(u){if(u&&u.uSSS)gl.uniform1f(u.uSSS,S.sss?1:0);}
 function setTerrainU(u,vp,lod,shadowOn,fogNear,fogFar,time){const ta=gl.getParameter(gl.ACTIVE_TEXTURE);gl.activeTexture(gl.TEXTURE4);gl.bindTexture(gl.TEXTURE_2D_ARRAY,tileTex);gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,trailTex);gl.activeTexture(ta);gl.uniformMatrix4fv(u.uVP,false,vp);gl.uniformMatrix4fv(u.uLVP,false,LVP);gl.uniform3fv(u.uCam,camPos);gl.uniform3fv(u.uSunDir,L.light);gl.uniform3fv(u.uSunCol,L.sunCol);
 gl.uniform3fv(u.uSkyCol,L.sky);gl.uniform3fv(u.uGndCol,L.gnd);gl.uniform3fv(u.uFogCol,L.fog);gl.uniform2f(u.uFog,fogNear,fogFar);gl.uniform1f(u.uFogK,fogKv);gl.uniform3fv(u.uFogG,fogG);gl.uniform3fv(u.uFogS,L.sun);gl.uniform4fv(u.uFogP,fogP);gl.uniform1i(u.uShadowOn,shadowOn?1:0);
-gl.uniform1f(u.uTexel,1/SM);gl.uniform1f(u.uTime,time);gl.uniform1f(u.uUnder,headWater?1:0);gl.uniform4fv(u.uLights,LU);gl.uniform3fv(u.uLCol,LCu);gl.uniform1i(u.uNL,lod?0:nLights);gl.uniform1f(u.uLift,LIFTV[S.gam]);gl.uniform2f(u.uMaskO,maskOX,maskOZ);gl.uniform3fv(u.uTint,TINT[0]);if(u.uPom)gl.uniform1f(u.uPom,(S.pom&&!lod)?1:0);if(u.uTrailC)gl.uniform4f(u.uTrailC,TRAIL.cx/TRAIL_PPM,TRAIL.cz/TRAIL_PPM,TRAIL_W,(TRAIL.active&&!lod)?TRAIL_N:0);if(u.uAlphaFade)gl.uniform1i(u.uAlphaFade,0);if(u.uTreeMask)gl.uniform1i(u.uTreeMask,0);setOcclU(u);}
+gl.uniform1f(u.uTexel,1/SM);gl.uniform1f(u.uTime,time);gl.uniform1f(u.uUnder,headWater?1:0);gl.uniform4fv(u.uLights,LU);gl.uniform3fv(u.uLCol,LCu);gl.uniform1i(u.uNL,lod?0:nLights);gl.uniform1f(u.uLift,LIFTV[S.gam]);gl.uniform2f(u.uMaskO,maskOX,maskOZ);gl.uniform3fv(u.uTint,TINT[0]);if(u.uPom)gl.uniform1f(u.uPom,(S.pom&&!lod)?1:0);if(u.uTrailC)gl.uniform4f(u.uTrailC,TRAIL.cx/TRAIL_PPM,TRAIL.cz/TRAIL_PPM,TRAIL_W,(S.foot&&TRAIL.active&&!lod)?TRAIL_N:0);if(u.uAlphaFade)gl.uniform1i(u.uAlphaFade,0);if(u.uTreeMask)gl.uniform1i(u.uTreeMask,0);setOcclU(u);}
 function setFadeU(u,F,Lv=0){gl.uniform2f(u.uFadeIn,F.i[0],F.i[1]);gl.uniform2f(u.uFadeOut,F.o[0],F.o[1]);gl.uniform1i(u.uInMask,F.m);gl.uniform3fv(u.uTint,TINT[dbgLOD?Math.min(Lv,TINT.length-1):0]);}
 function setImpU(vp,F,fogNear,fogFar,Lv=0){const u=PI.u;gl.useProgram(PI.p);gl.uniformMatrix4fv(u.uVP,false,vp);gl.uniform3fv(u.uCam,camPos);setFadeU(u,F,Lv);gl.uniform2f(u.uMaskO,maskOX,maskOZ);gl.uniform4fv(u.uImp,IMPU);gl.uniform2f(u.uImpN,IMPV*2,impRows);
 gl.uniform3fv(u.uSunDir,L.light);gl.uniform3fv(u.uSunCol,L.sunCol);gl.uniform3fv(u.uSkyCol,L.sky);gl.uniform3fv(u.uGndCol,L.gnd);gl.uniform3fv(u.uFogCol,L.fog);gl.uniform2f(u.uFog,fogNear,fogFar);gl.uniform1f(u.uFogK,fogKv);gl.uniform3fv(u.uFogG,fogG);gl.uniform3fv(u.uFogS,L.sun);gl.uniform4fv(u.uFogP,fogP);gl.uniform1f(u.uUnder,headWater?1:0);setSssU(u);}
@@ -26008,7 +26011,7 @@ const timeEl=bindRange('sTime','oTime',()=>dayT,v=>{dayT=v;saveDirty=true;},v=>c
 const PHASES=[[0.25,'Dawn'],[0.5,'Noon'],[0.75,'Dusk'],[1,'Midnight']];
 function skipTime(){const n=PHASES.find(p=>p[0]>dayT+0.005)||PHASES[0];dayT=n[0]%1;saveDirty=true;timeEl.value=dayT;$('oTime').textContent=clock(dayT);toast(n[1]+'  '+clock(dayT));}
 function clock(v){const m=Math.floor(v*1440)%1440;return String(Math.floor(m/60)).padStart(2,'0')+':'+String(m%60).padStart(2,'0');}
-for(const [id,key] of [['sShadow','shadows'],['sCycle','cycle'],['sAuto','autojump'],['sRockHit','rockHit'],['sRockBox','rockBox'],['sSound','sound'],['sGrass','grass'],['sOcc','occ'],['sPost','post'],['sSSS','sss'],['sPom','pom'],['sAutoRes','autoRes']]){const el=$(id);el.checked=!!S[key];el.addEventListener('change',()=>{S[key]=el.checked;saveSettings();if(key==='grass')for(const c of chunks.values())c.folBuilt=false;});}
+for(const [id,key] of [['sShadow','shadows'],['sCycle','cycle'],['sAuto','autojump'],['sRockHit','rockHit'],['sRockBox','rockBox'],['sSound','sound'],['sGrass','grass'],['sOcc','occ'],['sPost','post'],['sSSS','sss'],['sPom','pom'],['sFoot','foot'],['sAutoRes','autoRes']]){const el=$(id);el.checked=!!S[key];el.addEventListener('change',()=>{S[key]=el.checked;saveSettings();if(key==='grass')for(const c of chunks.values())c.folBuilt=false;});}
 if(!shadowOK){$('sShadow').disabled=true;}
 function setDbg(v){dbgLOD=v;$('sDbg').checked=v;}$('sDbg').addEventListener('change',()=>setDbg($('sDbg').checked));
 $('sSeed').addEventListener('keydown',e=>e.stopPropagation());
