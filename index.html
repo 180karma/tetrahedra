@@ -4340,11 +4340,12 @@ uniform mat4 uVP;uniform mat4 uLVP;
 out vec3 vN;out vec3 vC;centroid out vec2 vB;out float vAO;out float vSky;out vec3 vW;out vec4 vL;flat out vec3 vNF;flat out int vF;flat out ivec3 vM;
 void main(){vF=int(aE.y*255.0+0.5);vM=ivec3(int(aN.w*127.0+0.5),int(aE.z*255.0+0.5),int(aE.w*255.0+0.5));
 vN=aN.xyz;vNF=aN.xyz;vC=aC.rgb;vB=aC.gb;vAO=aC.a;vSky=aE.x;vW=aP;vL=uLVP*vec4(aP+aN.xyz*0.09,1.0);gl_Position=uVP*vec4(aP,1.0);}`;
-const mkTFS=stip=>`#version 300 es
-${stip?'#define STIPPLE 1':''}
+// One terrain program. A second full copy (the old stippled PTS) was large enough that linking it
+// lost the WebGL context on load. Distance fade is the same shader, switched with uStipple.
+const mkTFS=()=>`#version 300 es
 precision highp float;precision highp sampler2DShadow;precision highp sampler2DArray;
 in vec3 vN;in vec3 vC;centroid in vec2 vB;in float vAO;in float vSky;in vec3 vW;in vec4 vL;flat in vec3 vNF;flat in int vF;flat in ivec3 vM;
-uniform vec3 uCam,uSunDir,uSunCol,uSkyCol,uGndCol,uFogCol;uniform vec2 uFog;uniform int uShadowOn,uInMask,uAlphaFade;uniform vec2 uFadeIn,uFadeOut;uniform vec3 uTint;uniform sampler2DShadow uShadow;uniform float uTexel,uTime,uUnder;
+uniform vec3 uCam,uSunDir,uSunCol,uSkyCol,uGndCol,uFogCol;uniform vec2 uFog;uniform int uShadowOn,uInMask,uAlphaFade,uStipple;uniform vec2 uFadeIn,uFadeOut;uniform vec3 uTint;uniform sampler2DShadow uShadow;uniform float uTexel,uTime,uUnder;
 uniform vec4 uLights[12];uniform vec3 uLCol[12];uniform int uNL;uniform sampler2DArray uTex,uDet;uniform int uObj,uTreeMask;uniform mat3 uOR;uniform vec4 uOT;uniform vec3 uOO;uniform vec4 uBark[${NBARK}];uniform sampler2D uTrail;uniform vec4 uTrailC;
 ${MASKFN}
 out vec4 o;
@@ -4550,13 +4551,14 @@ float caust(vec2 p,float t){vec2 i=p;float c=1.0;for(int n=0;n<4;n++){float tt=t
 float sx=sin(i.x+tt),sy=cos(i.y+tt);sx=abs(sx)<1e-4?1e-4:sx;sy=abs(sy)<1e-4?1e-4:sy;c+=1.0/max(length(vec2(p.x/(sx/0.005),p.y/(sy/0.005))),1e-4);}c/=4.0;c=1.17-pow(max(c,0.0),1.4);return clamp(pow(abs(c),8.0),0.0,1.5);}
 void main(){float keepA=1.0;
 if(uTreeMask==1&&occlCamPlayer(vW))discard;
-#ifdef STIPPLE
 // fading out: a stipple, or (uAlphaFade, the near terrain over the first far ring drawn solid beneath it) a true
-// transparency, so the hand-over is a smooth blend with no holes where the two versions of a slope don't line up
+// transparency, so the hand-over is a smooth blend with no holes where the two versions of a slope don't line up.
+// uStipple is 0 on the solid near mesh, 1 on the far rings and the near band that fades into them.
+if(uStipple==1){
 float hd=length(vW.xz-uCam.xz),th=bayer8(gl_FragCoord.xy);float inK=smoothstep(uFadeIn.x,uFadeIn.y,hd);if(uInMask==1&&!inFull(vW.xz))inK=1.0;
 float outK=1.0-smoothstep(uFadeOut.x,uFadeOut.y,hd);if(uAlphaFade==1){keepA=outK*outK*(3.0-2.0*outK);if(keepA<0.004)discard;}else if(th>=outK)discard;
 if(th<1.0-inK)discard;
-#endif
+}
 bool emi=(vF&1)!=0;vec3 V=normalize(uCam-vW);float dist=length(vW-uCam);
 vec3 n,alb;float spec=0.0,spw=16.0,metal=0.0,pomSh=1.0,pomH=0.5,pomOn=0.0,trCav=0.0,trComp=0.0;int md=0;
 if(vM.x>0){n=normalize(vNF);TW=vW;vec3 nT=n;bool up=n.y>0.0;vec3 vT=V,lT=uSunDir;if(uObj==1){mat3 Rt=transpose(uOR);TW=Rt*(vW-uOT.xyz)/uOT.w+uOO;nT=Rt*n;vT=normalize(Rt*V);lT=normalize(Rt*uSunDir);up=true;}
@@ -6698,7 +6700,7 @@ out vec4 o;
 void main(){vec4 tx=texture(uAtlas,vUV);if(tx.a<0.5)discard;
 float sk=vSky,ambK=(0.15+0.85*sk)*sk+0.06*(1.0-sk);
 o=vec4(tx.rgb*vC*vAO*(vec3(ambK)+vec3(0.021,0.0245,0.0315)),1.0);}`;
-const PMI=prog(MIVS,MIFS),PDR=prog(DRVS,DRFS),PSP=prog(SPVS,SPFS),PSPL=prog(SPLVS,SPLFS),PFSPL=prog(FSPLVS,FSPLFS),PPART=prog(PARTVS,PARTFS),PSPARK=prog(SPARKVS,SPARKFS),PT=prog(TVS,mkTFS(false)),PTS=prog(TVS,mkTFS(true)),PWAT=prog(WVS,WFS),PF=prog(FVS,FFS),PTL=prog(TLVS,TLFS),PTB=prog(TBVS,TBFS),PS=prog(SVS,SFS),PSF=prog(SFVS,SFFS),PG=prog(GVS,GFS),PCD=prog(CVS,CFS),PVB=prog(VBVS,VBFS),PVD=prog(VDVS,VDFS),PI=prog(IVS,IFS),PK=prog(KVS,KFS),PSPACE=prog(KVS,SPACEFS),PL=prog(LVS,LFS),PFX=prog(FXVS,FXFS),PCHAR=prog(CHARVS,CHARFS),PB=prog(BVS,SFS),PIBT=prog(TVS,IBTFS),PIBF=prog(FVS,IBFFS);
+const PMI=prog(MIVS,MIFS),PDR=prog(DRVS,DRFS),PSP=prog(SPVS,SPFS),PSPL=prog(SPLVS,SPLFS),PFSPL=prog(FSPLVS,FSPLFS),PPART=prog(PARTVS,PARTFS),PSPARK=prog(SPARKVS,SPARKFS),PT=prog(TVS,mkTFS()),PTS=PT,PWAT=prog(WVS,WFS),PF=prog(FVS,FFS),PTL=prog(TLVS,TLFS),PTB=prog(TBVS,TBFS),PS=prog(SVS,SFS),PSF=prog(SFVS,SFFS),PG=prog(GVS,GFS),PCD=prog(CVS,CFS),PVB=prog(VBVS,VBFS),PVD=prog(VDVS,VDFS),PI=prog(IVS,IFS),PK=prog(KVS,KFS),PSPACE=prog(KVS,SPACEFS),PL=prog(LVS,LFS),PFX=prog(FXVS,FXFS),PCHAR=prog(CHARVS,CHARFS),PB=prog(BVS,SFS),PIBT=prog(TVS,IBTFS),PIBF=prog(FVS,IBFFS);
 const PST=prog(STVS,STFS),PSTU=progTF(STUVS,STUFS,['oA','oB','oC','oD','oE','oF','oG']),PDN=prog(QVS,DNFS),PUP=prog(QVS,UPFS),PSH=prog(QVS,SHFS),PCO=prog(QVS,COFS),PUW=prog(QVS,UWFS),PMP=prog(MPVS,MPFS);
 function makeMesh(){const vao=gl.createVertexArray(),vbo=gl.createBuffer();gl.bindVertexArray(vao);gl.bindBuffer(gl.ARRAY_BUFFER,vbo);
 gl.enableVertexAttribArray(0);gl.vertexAttribPointer(0,3,gl.FLOAT,false,24,0);
@@ -23234,9 +23236,9 @@ function setCharU(vp,shadowOn,fogNear,fogFar,time,alpha=1,org=ORG0,ship=false,nF
 }
 function setOcclU(u){if(u&&u.uOcclPl)gl.uniform4f(u.uOcclPl,P.x,P.y+1.08,P.z,(S.cam3p&&P.ready)?1:0);}
 function setSssU(u){if(u&&u.uSSS)gl.uniform1f(u.uSSS,S.sss?1:0);}
-function setTerrainU(u,vp,lod,shadowOn,fogNear,fogFar,time){const ta=gl.getParameter(gl.ACTIVE_TEXTURE);gl.activeTexture(gl.TEXTURE4);gl.bindTexture(gl.TEXTURE_2D_ARRAY,tileTex);gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,trailTex);gl.activeTexture(ta);gl.uniformMatrix4fv(u.uVP,false,vp);gl.uniformMatrix4fv(u.uLVP,false,LVP);gl.uniform3fv(u.uCam,camPos);gl.uniform3fv(u.uSunDir,L.light);gl.uniform3fv(u.uSunCol,L.sunCol);
+function setTerrainU(u,vp,lod,shadowOn,fogNear,fogFar,time,stipple){const ta=gl.getParameter(gl.ACTIVE_TEXTURE);gl.activeTexture(gl.TEXTURE4);gl.bindTexture(gl.TEXTURE_2D_ARRAY,tileTex);gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,trailTex);gl.activeTexture(ta);gl.uniformMatrix4fv(u.uVP,false,vp);gl.uniformMatrix4fv(u.uLVP,false,LVP);gl.uniform3fv(u.uCam,camPos);gl.uniform3fv(u.uSunDir,L.light);gl.uniform3fv(u.uSunCol,L.sunCol);
 gl.uniform3fv(u.uSkyCol,L.sky);gl.uniform3fv(u.uGndCol,L.gnd);gl.uniform3fv(u.uFogCol,L.fog);gl.uniform2f(u.uFog,fogNear,fogFar);gl.uniform1f(u.uFogK,fogKv);gl.uniform3fv(u.uFogG,fogG);gl.uniform3fv(u.uFogS,L.sun);gl.uniform4fv(u.uFogP,fogP);gl.uniform1i(u.uShadowOn,shadowOn?1:0);
-gl.uniform1f(u.uTexel,1/SM);gl.uniform1f(u.uTime,time);gl.uniform1f(u.uUnder,headWater?1:0);gl.uniform4fv(u.uLights,LU);gl.uniform3fv(u.uLCol,LCu);gl.uniform1i(u.uNL,lod?0:nLights);gl.uniform1f(u.uLift,LIFTV[S.gam]);gl.uniform2f(u.uMaskO,maskOX,maskOZ);gl.uniform3fv(u.uTint,TINT[0]);if(u.uPom)gl.uniform1f(u.uPom,(S.pom&&!lod)?1:0);if(u.uTrailC)gl.uniform4f(u.uTrailC,TRAIL.cx/TRAIL_PPM,TRAIL.cz/TRAIL_PPM,TRAIL_W,(S.foot&&TRAIL.active&&!lod)?TRAIL_N:0);if(u.uAlphaFade)gl.uniform1i(u.uAlphaFade,0);if(u.uTreeMask)gl.uniform1i(u.uTreeMask,0);setOcclU(u);}
+gl.uniform1f(u.uTexel,1/SM);gl.uniform1f(u.uTime,time);gl.uniform1f(u.uUnder,headWater?1:0);gl.uniform4fv(u.uLights,LU);gl.uniform3fv(u.uLCol,LCu);gl.uniform1i(u.uNL,lod?0:nLights);gl.uniform1f(u.uLift,LIFTV[S.gam]);gl.uniform2f(u.uMaskO,maskOX,maskOZ);gl.uniform3fv(u.uTint,TINT[0]);if(u.uPom)gl.uniform1f(u.uPom,(S.pom&&!lod)?1:0);if(u.uTrailC)gl.uniform4f(u.uTrailC,TRAIL.cx/TRAIL_PPM,TRAIL.cz/TRAIL_PPM,TRAIL_W,(S.foot&&TRAIL.active&&!lod)?TRAIL_N:0);if(u.uAlphaFade)gl.uniform1i(u.uAlphaFade,0);if(u.uStipple)gl.uniform1i(u.uStipple,stipple?1:0);if(u.uTreeMask)gl.uniform1i(u.uTreeMask,0);setOcclU(u);}
 function setFadeU(u,F,Lv=0){gl.uniform2f(u.uFadeIn,F.i[0],F.i[1]);gl.uniform2f(u.uFadeOut,F.o[0],F.o[1]);gl.uniform1i(u.uInMask,F.m);gl.uniform3fv(u.uTint,TINT[dbgLOD?Math.min(Lv,TINT.length-1):0]);}
 function setImpU(vp,F,fogNear,fogFar,Lv=0){const u=PI.u;gl.useProgram(PI.p);gl.uniformMatrix4fv(u.uVP,false,vp);gl.uniform3fv(u.uCam,camPos);setFadeU(u,F,Lv);gl.uniform2f(u.uMaskO,maskOX,maskOZ);gl.uniform4fv(u.uImp,IMPU);gl.uniform2f(u.uImpN,IMPV*2,impRows);
 gl.uniform3fv(u.uSunDir,L.light);gl.uniform3fv(u.uSunCol,L.sunCol);gl.uniform3fv(u.uSkyCol,L.sky);gl.uniform3fv(u.uGndCol,L.gnd);gl.uniform3fv(u.uFogCol,L.fog);gl.uniform2f(u.uFog,fogNear,fogFar);gl.uniform1f(u.uFogK,fogKv);gl.uniform3fv(u.uFogG,fogG);gl.uniform3fv(u.uFogS,L.sun);gl.uniform4fv(u.uFogP,fogP);gl.uniform1f(u.uUnder,headWater?1:0);setSssU(u);}
@@ -24802,7 +24804,7 @@ gl.uniformMatrix4fv(PK.u.uInv,false,ISKY);gl.uniform3fv(PK.u.uCam,camPos);gl.uni
 gl.uniform4fv(PK.u.uFogP,fogP);gl.uniform3fv(PK.u.uLD,L.light);gl.uniform3fv(PK.u.uLC,L.sunCol);gl.uniform1f(PK.u.uNight,L.night);gl.uniform1f(PK.u.uSunset,L.sunset);gl.uniform1f(PK.u.uUnder,headWater?1:0);setSssU(PK.u);if(PK.u.uTime)gl.uniform1f(PK.u.uTime,time);if(PK.u.uCloud)gl.uniform4f(PK.u.uCloud,WEATHER.cloud,WEATHER.storm,WEATHER.build,WEATHER.flash);if(PK.u.uWind)gl.uniform2f(PK.u.uWind,WEATHER.cloudX,WEATHER.cloudZ);gl.bindVertexArray(emptyVAO);gl.drawArrays(gl.TRIANGLES,0,3);
 // ---- LOD quadtree rings, in their own depth range (near plane pushed out to just inside the first ring); then clear depth for LOD0
 if(lodOn&&!headWater){const lnear=clamp((S.rd*16-48)*0.4,1.5,64),lfar=S.lod*1.35;M4.persp(PML,fov,asp,lnear,lfar);M4.mul(VPL,PML,VM);frustum(VPL);const G=lodGroups(),NL=G.length-1;
-gl.enable(gl.DEPTH_TEST);gl.depthFunc(gl.LEQUAL);gl.depthMask(true);gl.enable(gl.CULL_FACE);gl.cullFace(gl.BACK);gl.useProgram(PTS.p);setTerrainU(PTS.u,VPL,true,false,fogNear,fogFar,time);
+gl.enable(gl.DEPTH_TEST);gl.depthFunc(gl.LEQUAL);gl.depthMask(true);gl.enable(gl.CULL_FACE);gl.cullFace(gl.BACK);gl.useProgram(PTS.p);setTerrainU(PTS.u,VPL,true,false,fogNear,fogFar,time,true);
 for(let Lv=1;Lv<=NL;Lv++){if(!G[Lv].length)continue;setFadeU(PTS.u,fadeFor(Lv),Lv);for(const t of G[Lv]){gl.bindVertexArray(t.gO.vao);gl.drawArrays(gl.TRIANGLES,0,t.gO.n);stats.lod++;}}
 gl.disable(gl.CULL_FACE);for(let Lv=1;Lv<=NL;Lv++){const ts=G[Lv].filter(t=>t.gS);if(!ts.length)continue;setImpU(VPL,fadeFor(Lv),fogNear,fogFar,Lv);for(const t of ts){gl.bindVertexArray(t.gS.vao);gl.drawArraysInstanced(gl.TRIANGLE_STRIP,0,6,t.gS.n);stats.splats+=t.gS.n;}}
 if(S.grass&&!DBG.noPS)for(let Lv=1;Lv<=NL;Lv++){const ts=G[Lv].filter(t=>t.gP&&t.gP.n);if(!ts.length)continue;setCardU(VPL,fadeFor(Lv),fogNear,fogFar);for(const t of ts){gl.bindVertexArray(t.gP.vao);gl.drawArraysInstanced(gl.TRIANGLE_STRIP,0,4,t.gP.n);stats.splats+=t.gP.n;}}
@@ -24881,7 +24883,7 @@ if(structMesh.n||enemyMesh.n||wreckMesh.n||ruinMesh.n||distressShipMesh.n||distr
 }
 // 3rd-person PBR explorer character & transforming multi-tool (opaque when camera is clear; deferred to smooth depth-prepass blend when camera pulls close)
 if(charMesh.n&&CHAR.alpha>=0.99){gl.disable(gl.CULL_FACE);setCharU(VP,shadowOn,fogNear,fogFar,time,1.0,charMesh.org);gl.bindVertexArray(charMesh.vao);gl.drawArrays(gl.TRIANGLES,0,charMesh.n);gl.enable(gl.CULL_FACE);}
-gl.useProgram(PTS.p);setTerrainU(PTS.u,VP,false,shadowOn,fogNear,fogFar,time);
+gl.useProgram(PTS.p);setTerrainU(PTS.u,VP,false,shadowOn,fogNear,fogFar,time,true);
 if(!impForce&&!tlodForce){let trSet=false;if(PTS.u.uTreeMask)gl.uniform1i(PTS.u.uTreeMask,1);for(const c of visC){if(!c.gTr||!c.gTr.n||!c.folBuilt||c.allOccl)continue;const dc=cd(c);if(dc+14>=trOut[0]&&dc-14<=trOut[1]){if(!trSet){setFadeU(PTS.u,{i:OFFI,o:trOut,m:0});trSet=true;}gl.bindVertexArray(c.gTr.vao);gl.drawArrays(gl.TRIANGLES,0,c.gTr.n);}}if(PTS.u.uTreeMask)gl.uniform1i(PTS.u.uTreeMask,0);}
 setFadeU(PTS.u,F0);
 // the outer band of near terrain fades out as a true transparency over the first far ring, which is drawn solid beneath it
