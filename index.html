@@ -4469,7 +4469,7 @@ float softGround(int m){
   return 0.0;
 }
 // Rolling world-space ground displacement map (R: signed height dH, G: compaction, B: slide glaze, A: wrapped Y gate).
-float gFoot=0.0,gFootY=0.0;
+float gFoot=0.0,gFootY=0.0,gTrailH=0.0,gTrailComp=0.0;
 float trailMask(vec2 xz){
   if(uTrailC.w<0.5||gFoot<0.01)return 0.0;
   vec2 box=abs(xz-uTrailC.xy)/(uTrailC.z*0.5);
@@ -4497,10 +4497,11 @@ vec3 trailAt(vec2 xz){
 float detH(vec2 uv,vec2 ddx,vec2 ddy,int lA,int lB,float lT){
   float h=textureGrad(uDet,vec3(uv,float(lA)),ddx,ddy).b;
   if(lA!=lB&&lT>0.005)h=mix(h,textureGrad(uDet,vec3(uv,float(lB)),ddx,ddy).b,lT);
-  if(gFoot>0.01){
-    vec3 tr=trailAt(uv/TSC);
-    float hBase=mix(h,0.72,clamp(tr.y*0.65,0.0,0.75));
-    h=clamp(hBase+tr.x*0.72,0.0,1.0);
+  // Trail height is sampled once per fragment. Calling trailAt here would fetch the
+  // displacement map on every parallax step and stall shader compile and the first frames.
+  if(gTrailComp>0.001||abs(gTrailH)>0.001){
+    float hBase=mix(h,0.72,clamp(gTrailComp*0.65,0.0,0.75));
+    h=clamp(hBase+gTrailH*0.72,0.0,1.0);
   }
   return h;
 }
@@ -4571,8 +4572,10 @@ if(pk0>0.002){
   if(w.x>0.08){float sx=nT.x>=0.0?1.0:-1.0,hh=0.5;vec2 du=(-vT.zy/(max(vT.x*sx,0.0)+0.35))*pk0;uvX=pomPlane(uvX,du,gxX,gyX,L.y,L.y,0.0,steps,hh);hAcc+=hh*w.x;wAcc+=w.x;if(lT.x*sx>0.05){vec2 su=uvX+(lT.zy/(lT.x*sx+0.35))*pk0*0.72;float hs=textureGrad(uDet,vec3(su,float(L.y)),gxX,gyX).b;shAcc+=clamp((hs-hh)*2.2,0.0,0.56)*w.x;}}
   if(w.z>0.08){float sz=nT.z>=0.0?1.0:-1.0,hh=0.5;vec2 du=(-vT.xy/(max(vT.z*sz,0.0)+0.35))*pk0;uvZ=pomPlane(uvZ,du,gxZ,gyZ,L.y,L.y,0.0,steps,hh);hAcc+=hh*w.z;wAcc+=w.z;if(lT.z*sz>0.05){vec2 su=uvZ+(lT.xy/(lT.z*sz+0.35))*pk0*0.72;float hs=textureGrad(uDet,vec3(su,float(L.y)),gxZ,gyZ).b;shAcc+=clamp((hs-hh)*2.2,0.0,0.56)*w.z;}}
   gFoot=float(up&&uObj==0)*softGround(vM.x);gFootY=vW.y;
+  gTrailH=0.0;gTrailComp=0.0;
+  if(uTrailC.w>0.5){if(gFoot>0.01){vec3 tr=trailAt(uvY/TSC);gTrailH=tr.x;gTrailComp=tr.y;}}
   if(w.y>0.08){float sy=nT.y>=0.0?1.0:-1.0,hh=0.5;int pyA,pyB;float pyT;mixLay(up?Lr.x:Lr.y,pyA,pyB,pyT);vec2 du=(-vT.xz/(max(vT.y*sy,0.0)+0.35))*pk0;uvY=pomPlane(uvY,du,gxY,gyY,pyA,pyB,pyT,steps,hh);hAcc+=hh*w.y;wAcc+=w.y;if(lT.y*sy>0.05){vec2 sunDirUV=(lT.xz/(lT.y*sy+0.35))*pk0;float hs1=detH(uvY+sunDirUV*0.58,gxY,gyY,pyA,pyB,pyT);float hs=hs1;if(gFoot>0.01)hs=max(hs1,detH(uvY+sunDirUV*1.02,gxY,gyY,pyA,pyB,pyT));shAcc+=clamp((hs-hh)*2.2,0.0,0.56)*w.y;}}
-  gFoot=0.0;
+  gFoot=0.0;gTrailH=0.0;gTrailComp=0.0;
   if(wAcc>0.01){pomH=hAcc/wAcc;pomSh=1.0-shAcc/wAcc;pomOn=pomFade;}
 }
 vec4 s0=tri(vM.x,w,up);vec4 s1=vM.y==vM.x?s0:tri(vM.y,w,up);vec4 s2=vM.z==vM.x?s0:(vM.z==vM.y?s1:tri(vM.z,w,up));
@@ -4593,8 +4596,10 @@ if(!singleM&&pomFade>0.002){
     if(w.x>0.08){float sx=nT.x>=0.0?1.0:-1.0,hh=0.5;vec2 du=(-vT.zy/(max(vT.x*sx,0.0)+0.35))*pk;uvX=pomPlane(uvX,du,gxX,gyX,L.y,L.y,0.0,steps,hh);hAcc+=hh*w.x;wAcc+=w.x;if(lT.x*sx>0.05){vec2 su=uvX+(lT.zy/(lT.x*sx+0.35))*pk*0.72;float hs=textureGrad(uDet,vec3(su,float(L.y)),gxX,gyX).b;shAcc+=clamp((hs-hh)*2.2,0.0,0.56)*w.x;}}
     if(w.z>0.08){float sz=nT.z>=0.0?1.0:-1.0,hh=0.5;vec2 du=(-vT.xy/(max(vT.z*sz,0.0)+0.35))*pk;uvZ=pomPlane(uvZ,du,gxZ,gyZ,L.y,L.y,0.0,steps,hh);hAcc+=hh*w.z;wAcc+=w.z;if(lT.z*sz>0.05){vec2 su=uvZ+(lT.xy/(lT.z*sz+0.35))*pk*0.72;float hs=textureGrad(uDet,vec3(su,float(L.y)),gxZ,gyZ).b;shAcc+=clamp((hs-hh)*2.2,0.0,0.56)*w.z;}}
     gFoot=float(up&&uObj==0)*softGround(md);gFootY=vW.y;
+    gTrailH=0.0;gTrailComp=0.0;
+    if(uTrailC.w>0.5){if(gFoot>0.01){vec3 tr=trailAt(uvY/TSC);gTrailH=tr.x;gTrailComp=tr.y;}}
     if(w.y>0.08){float sy=nT.y>=0.0?1.0:-1.0,hh=0.5;int pyA,pyB;float pyT;mixLay(up?Lr.x:Lr.y,pyA,pyB,pyT);vec2 du=(-vT.xz/(max(vT.y*sy,0.0)+0.35))*pk;uvY=pomPlane(uvY,du,gxY,gyY,pyA,pyB,pyT,steps,hh);hAcc+=hh*w.y;wAcc+=w.y;if(lT.y*sy>0.05){vec2 sunDirUV=(lT.xz/(lT.y*sy+0.35))*pk;float hs1=detH(uvY+sunDirUV*0.58,gxY,gyY,pyA,pyB,pyT);float hs=hs1;if(gFoot>0.01)hs=max(hs1,detH(uvY+sunDirUV*1.02,gxY,gyY,pyA,pyB,pyT));shAcc+=clamp((hs-hh)*2.2,0.0,0.56)*w.y;}}
-    gFoot=0.0;
+    gFoot=0.0;gTrailH=0.0;gTrailComp=0.0;
     if(wAcc>0.01){pomH=hAcc/wAcc;pomSh=1.0-shAcc/wAcc;pomOn=pomFade*rockW;}
     if(texPom(vM.x,up)>0.0)s0=tri(vM.x,w,up);
     if(vM.y==vM.x)s1=s0;else if(texPom(vM.y,up)>0.0)s1=tri(vM.y,w,up);
