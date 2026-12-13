@@ -866,6 +866,7 @@ body.distress-active #cross,body.distress-active #bar,body.distress-active #info
         <label class="chk"><input type="checkbox" id="sPost"> Bloom and light shafts</label>
         <label class="chk"><input type="checkbox" id="sSSS"> Subsurface scattering</label>
         <label class="chk"><input type="checkbox" id="sPom"> Parallax maps</label>
+        <label class="chk"><input type="checkbox" id="sFaces"> Generated soldier faces</label>
         <label class="chk"><input type="checkbox" id="sFoot"> Footprints</label>
         <label class="chk"><input type="checkbox" id="sGrass"> Grass and flowers</label>
         <label class="chk"><input type="checkbox" id="sOcc"> Occlusion culling</label>
@@ -6820,7 +6821,7 @@ function vineBudget(full){const f=floraScale();return f>=1?full:Math.max(4,Math.
 function loadJSON(k){try{const s=localStorage.getItem(k);return s?JSON.parse(s):null;}catch(e){return null;}}
 function saveJSON(k,v){try{localStorage.setItem(k,JSON.stringify(v));return true;}catch(e){return false;}}
 const DEFHOT=[M_GRASS,M_DIRT,M_STONE,M_SAND,M_CLAY,M_SNOW,M_MARBLE,IT_LAMP,IT_CRYSTAL];
-const SETL=loadJSON(SET_KEY),S=Object.assign({rd:isTouch?8:12,fov:75,sens:1,shadows:!isTouch&&!GPU_LOW,cycle:true,dayLen:12,autojump:isTouch,rockHit:false,rockBox:false,sound:true,grass:true,occ:true,post:true,sss:true,pom:true,foot:false,lodIdx:2,lodQ:isTouch||GPU_LOW?0:1,wq:isTouch||GPU_LOW?1:2,aaI:isTouch||GPU_LOW?0:2,gam:2,autoRes:true,resI:0,floraI:0,texI:0,cam3p:true,hot:DEFHOT.slice()},SETL||{});
+const SETL=loadJSON(SET_KEY),S=Object.assign({rd:isTouch?8:12,fov:75,sens:1,shadows:!isTouch&&!GPU_LOW,cycle:true,dayLen:12,autojump:isTouch,rockHit:false,rockBox:false,sound:true,grass:true,occ:true,post:true,sss:true,pom:true,faceHeads:true,foot:false,lodIdx:2,lodQ:isTouch||GPU_LOW?0:1,wq:isTouch||GPU_LOW?1:2,aaI:isTouch||GPU_LOW?0:2,gam:2,autoRes:true,resI:0,floraI:0,texI:0,cam3p:true,hot:DEFHOT.slice()},SETL||{});
 if(S.cam3p==null)S.cam3p=true;S.cam3p=!!S.cam3p;
 // older saves: double the full-detail distance once (and undo an earlier version that doubled it twice for new players)
 if(SETL&&!SETL.x2)S.rd=(S.rd|0)*2;else if(SETL&&!SETL.qt&&S.rd===24)S.rd=12;S.x2=1;S.qt=1;
@@ -21917,7 +21918,7 @@ function buildEnemyMesh(time,list){
   // list: an outside set of enemies (the face generator's lab soldier) built at the origin and left in CB, not uploaded
   const ext=!!list;list=list||ENEMIES;
   if(!list.length){if(!ext)enemyMesh.n=0;return;}
-  cbo=0;if(ext){CBORG[0]=CBORG[1]=CBORG[2]=0;}else{CBORG[0]=P.x;CBORG[1]=P.y;CBORG[2]=P.z;}
+  cbo=0;if(ext){CBORG[0]=CBORG[1]=CBORG[2]=0;}else{CBORG[0]=P.x;CBORG[1]=P.y;CBORG[2]=P.z;FH.buildT=(FH.buildT+1)%1e9;}
   const M=CMAT,gunm=[94,102,114],visorDef=[255,68,54],flash=[255,235,235],metalCol=[148,158,168];
   const dim=(c,k)=>[Math.round(c[0]*k),Math.round(c[1]*k),Math.round(c[2]*k)];
   for(const e of list){
@@ -22019,7 +22020,7 @@ function buildEnemyMesh(time,list){
       emitLathe(neckF,0,-0.01,0,[[0,0.064,0.064,175],[0.095*hSc,0.056,0.056,210]],8,'y',M.CARBON,colFab,sky);
       const headF=childFrame(neckF,0,0.145*hSc,0,hdPitch*0.65,hdYaw*0.65,hdRoll*0.65);
       // an unmasked soldier leaves the helmet off; the head joint is kept for a generated face (see FACELAB)
-      e._hf=headF;if(!e.unmasked)emitSoldierHead(headF,G,H40,colPri,colAcc,colFab,colVis,colMet,sky,dead,time);
+      e._hf=headF;e._hfT=FH.buildT;if(!e.unmasked&&(ext||!fhUse(e)))emitSoldierHead(headF,G,H40,colPri,colAcc,colFab,colVis,colMet,sky,dead,time);
 
       // 4. Biomechanical Articulated Legs: Pelvis -> Hip -> Knee -> Ankle -> Multi-Part Boot (40 Pants Designs)
       for(const s of [-1,1]){
@@ -23260,6 +23261,115 @@ function relVP(org){
   for(let r=0;r<3;r++)RVM[12+r]=-(VM[r]*e0+VM[4+r]*e1+VM[8+r]*e2);
   return M4.mul(RVP,PM,RVM);
 }
+// ---------- generated soldier heads: every humanoid soldier gets a head from the face generator (face, hair, helmet), drawn by its own
+// lit pass; eyes close when the soldier is dead or knocked out, and blink now and then while awake. Heads are generated one at a time
+// for soldiers within FH_DIST, cached by seed (least recently used dropped past FH_MAX); until a head is ready the old helmet is drawn.
+const FH_DIST=70,FH_MAX=14,FH={cache:new Map(),prog:null,strand:null,busy:false,lastGen:0,buildT:-1,fail:new Set()};
+function fhSeed(e){const G=e.gear||{},s=String(e.id)+'|'+[G.pal,G.helm,G.torso,G.armor].join(',')+'|'+(e.gender||'');let h=2166136261;for(let i=0;i<s.length;i++){h^=s.charCodeAt(i);h=Math.imul(h,16777619);}return h>>>0;}
+function fhModel(e){if(!e._fhSeed)e._fhSeed=fhSeed(e);const m=FH.cache.get(e._fhSeed);return m&&m.vao?m:null;}
+function fhUse(e){return !!(S.faceHeads!==false&&fhModel(e)&&Math.hypot(e.x-P.x,e.z-P.z)<FH_DIST);}
+function fhProg(){if(FH.prog)return FH.prog;let shared='';try{shared=FACELAB.glsl();}catch(_){return null;}
+ const VS=`#version 300 es
+precision highp float;
+layout(location=0) in vec3 aP;layout(location=1) in vec3 aN;layout(location=2) in vec2 aUV;layout(location=3) in vec4 aT;layout(location=4) in float aM;layout(location=5) in vec3 aD;
+uniform mat4 uVP,uM,uLVP;uniform vec3 uOrg;uniform float uBlink,uShellD;
+out vec3 vW,vN,vP;out vec2 vUV;out vec4 vT,vL;out float vE,vS;flat out int vM;
+void main(){vM=int(aM+0.5);vE=clamp((aM-float(vM))/0.45,0.0,1.0);vec3 p=aP;vS=0.0;
+ if(aD.y<-0.5){vS=aD.x;p-=aN*aD.x*uShellD;}else p+=aD*uBlink;
+ vec4 w=uM*vec4(p,1.0);vec3 n=normalize(mat3(uM)*aN);vW=w.xyz+uOrg;vN=n;vP=p;vUV=aUV;vT=vec4(normalize(mat3(uM)*aT.xyz+1e-6),aT.w);
+ vL=uLVP*vec4(vW+n*0.03,1.0);gl_Position=uVP*w;}`;
+ const FS=`#version 300 es
+precision highp float;precision highp sampler2DShadow;
+in vec3 vW,vN,vP;in vec2 vUV;in vec4 vT,vL;in float vE,vS;flat in int vM;
+uniform vec3 uCam,uSunDir,uSunCol,uSkyCol,uGndCol,uFogCol,uZen,uHor,uGlow;uniform vec2 uFog;
+uniform int uShadowOn,uNL;uniform sampler2DShadow uShadow;uniform float uTexel,uTime,uUnder,uNight,uSunset;
+uniform vec4 uLights[12];uniform vec3 uLCol[12];
+uniform sampler2D tA,tHA,tD1,tD2;uniform vec3 uHair1,uHair2,uHelmA,uHelmB,uFur[8];uniform float uHasUnder,uFlash;
+out vec4 o;
+${SHADOWFN}
+${LIGHTSFN}
+${LIFTFN}
+${FOGFN}
+${shared}
+float dith(){return fract(sin(dot(gl_FragCoord.xy,vec2(12.9898,78.233)))*43758.5453);}
+vec3 V;float SH;
+vec3 lit(vec3 al,vec3 n,float ao,float spec,float pw){float ndl=max(dot(n,uSunDir),0.0),wr=max(dot(n,uSunDir)*0.5+0.5,0.0);
+ vec3 amb=mix(uGndCol*1.12,uSkyCol*1.18,n.y*0.5+0.5);vec3 c=al*(uSunCol*mix(ndl,wr*wr,0.35)*SH+amb*0.85)*ao;
+ vec3 H=normalize(uSunDir+V);c+=uSunCol*pow(max(dot(n,H),0.0),pw)*spec*ndl*SH*ao;
+ c+=mix(uSkyCol,uSunCol,0.6)*pow(1.0-max(dot(n,V),0.0),3.0)*0.12*ao;
+ vec3 pl=pointLights(vW,n,0.08)*ao;c+=al*pl;return liftDark(c,1.0,pl);}
+vec3 strandLit(vec3 al,vec3 n,vec3 sd,float ao,float id,float rt){vec3 c=lit(al,n,ao,0.0,8.0);vec3 H=normalize(uSunDir+V);float ndl=max(dot(n,uSunDir)*0.5+0.5,0.0);
+ float t1=dot(normalize(sd+n*(0.06+0.16*id)),H),t2=dot(normalize(sd-n*(0.1+0.22*rt)),H);
+ c+=(uSunCol*pow(sqrt(max(0.0,1.0-t1*t1)),mix(90.0,230.0,id))*0.18+al*uSunCol*pow(sqrt(max(0.0,1.0-t2*t2)),30.0)*0.28)*ndl*SH*ao;return c;}
+void main(){V=normalize(uCam-vW);SH=uShadowOn==1?shadowF(vL):1.0;
+ vec3 N=normalize(vN);if(!gl_FrontFacing)N=-N;
+ vec3 T=vT.xyz-N*dot(N,vT.xyz);T=length(T)>1e-4?normalize(T):vec3(1.0,0.0,0.0);vec3 B=cross(N,T)*vT.w;
+ vec3 col;
+ if(vM==3||vM==8){vec4 A=texture(tHA,vUV,-0.5);if(A.a<(vM==8?0.3:0.42)+(dith()-0.5)*0.3)discard;
+  if(vM==8)col=lit(A.rgb*0.7,N,1.0,0.0,8.0);
+  else{vec4 D1=texture(tD1,vec2(vUV.x,vUV.y*1.33333),-0.5);vec2 fl=D1.rg*2.0-1.0;vec3 sd=T*fl.x+B*fl.y;sd=length(sd)>0.2?normalize(sd):B;
+   vec3 hc=A.rgb*mix(0.8,1.0,smoothstep(0.0,0.3,D1.a));col=strandLit(hc,N,sd,1.0-vE*0.5,D1.b,D1.a);}}
+ else if(vM==16){vec2 fl;float fd,frt,fid,fcx;vec4 F=furTex(vUV,fl,fd,frt,fid,fcx);if(F.a<0.42+(dith()-0.5)*0.3)discard;
+  vec3 sd=T*fl.x+B*fl.y;sd=length(sd)>0.2?normalize(sd):B;col=strandLit(F.rgb*mix(0.8,1.0,smoothstep(0.0,0.4,frt))*(0.88+0.24*fid),N,sd,(1.0-vE*0.3)*mix(0.86,1.0,fd),fid,frt);}
+ else if(vM==10||vM==11||vM==13){vec2 o0=vM==10?vec2(0.75,0.5):vM==11?vec2(0.875,0.5):vec2(0.0,0.75),tw=vec2(0.125,0.25);
+  vec2 g1=dFdx(vUV)*tw,g2=dFdy(vUV)*tw;vec4 A=textureGrad(tHA,o0+fract(vUV)*tw,g1,g2);col=strandLit(A.rgb,N,B,1.0-vE*0.4,0.5,0.5);}
+ else if(vM==9){vec3 q=vP*68.0;float n=vn3(q)*0.55+vn3(q*2.17+11.3)*0.3+vn3(q*4.3+3.1)*0.15;float k=vS;if(k<0.98&&n<mix(0.74,0.05,k*k))discard;
+  col=lit(mix(uHair1,uHair2,clamp(n*1.3-0.25,0.0,1.0))*mix(1.0,0.4,k),N,1.0,0.0,8.0);}
+ else if(vM==15){float pi=floor(vUV.x+0.5);bool glass=pi>2.5&&pi<3.5;vec3 al=pi<0.5?uHelmA:pi<1.5?uHelmB:pi<2.5?vec3(0.15,0.16,0.18):glass?vec3(0.04,0.09,0.13):vec3(1.0,0.93,0.62);
+  col=lit(al,N,1.0,glass?0.9:pi>1.5?0.5:0.3,glass?220.0:40.0);if(glass)col+=vec3(0.1,0.28,0.4)*pow(1.0-max(dot(N,V),0.0),2.0)*0.6;if(pi>3.5)col=al;}
+ else if(vM==4){col=lit(vec3(0.3,0.32,0.34),N,1.0,0.3,30.0);}
+ else{vec4 A=texture(tA,vUV);vec3 al=A.rgb;bool skin=vM==0||vM==5||vM==14;
+  if(skin&&uHasUnder>0.5&&!(vUV.x>0.75&&vUV.y>0.626)){vec4 s0=textureLod(tHA,scalpUV(vP),0.0);vec3 pn=vP;if(vUV.x<0.75)pn=vec3((0.5-vUV.x/0.75)*1.10,1.05-vUV.y*1.5,vP.z);
+   float wb=(vP.z<0.12&&pn.y<0.475&&pn.y>-0.075&&abs(pn.x)<0.395)?1.0:0.0;vec4 b0=wb>0.0?textureLod(tHA,beardUV(pn),0.0):vec4(0.0);vec4 U=b0.a>s0.a?b0:s0;al=mix(al,U.rgb,U.a);}
+  if(vM==1)col=al*mix(0.55,1.0,max(dot(N,uSunDir)*0.5+0.5,0.0))*(0.6+0.4*SH)+uSunCol*pow(max(dot(reflect(-V,N),uSunDir),0.0),60.0)*0.5*SH;
+  else if(vM==2)col=lit(al*0.7,N,0.6,0.0,8.0);
+  else col=lit(al,N,1.0,0.12,24.0);}
+ col=mix(col,vec3(1.0,0.86,0.86),uFlash*0.55);
+ o=vec4(fogApply(col,vW),1.0);}`;
+ try{FH.prog=prog(VS,FS);}catch(err){console.warn('soldier head shader',err);FH.prog=false;return null;}
+ const u=FH.prog.u;gl.useProgram(FH.prog.p);for(const [k,t] of [['uShadow',1],['tA',20],['tHA',21],['tD1',22],['tD2',23]])if(u[k])gl.uniform1i(u[k],t);return FH.prog;}
+function fhTex(src,mip){const t=gl.createTexture();gl.bindTexture(gl.TEXTURE_2D,t);gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL,false);gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL,false);
+ if(src.w)gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA8,src.w,src.h,0,gl.RGBA,gl.UNSIGNED_BYTE,src.data);else gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA8,gl.RGBA,gl.UNSIGNED_BYTE,src);
+ gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);
+ gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR_MIPMAP_LINEAR);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.LINEAR);gl.generateMipmap(gl.TEXTURE_2D);return t;}
+// GPU upload of a generated head (inside the draw, on unit 20 so no other pass's bindings are touched)
+function fhUpload(m){const at=gl.getParameter(gl.ACTIVE_TEXTURE);gl.activeTexture(gl.TEXTURE20);
+ m.tF=fhTex(m.raw.face);m.tH=m.raw.hairTex?fhTex(m.raw.hairTex):null;
+ if(m.raw.furOn&&!FH.strand){const sm=FACELAB.strandMaps();FH.strand=[fhTex({w:sm.w,h:sm.h,data:sm.a}),fhTex({w:sm.w,h:sm.h,data:sm.b})];}
+ gl.activeTexture(at);
+ m.vao=gl.createVertexArray();gl.bindVertexArray(m.vao);m.vbo=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,m.vbo);gl.bufferData(gl.ARRAY_BUFFER,m.raw.d,gl.STATIC_DRAW);
+ const st=64;for(const [l,n,off] of [[0,3,0],[1,3,12],[2,2,24],[3,4,32],[4,1,48],[5,3,52]]){gl.enableVertexAttribArray(l);gl.vertexAttribPointer(l,n,gl.FLOAT,false,st,off);}
+ gl.bindVertexArray(null);m.n=m.raw.n;const r=m.raw;m.info={hs:r.hs,anch:r.anch,under:r.under,shellD:r.shellD,hair1:r.hair1,hair2:r.hair2,helmA:r.helmA,helmB:r.helmB,fur:r.fur};m.raw=null;}
+function fhDrop(seed){const m=FH.cache.get(seed);if(!m)return;if(m.vao){gl.deleteVertexArray(m.vao);gl.deleteBuffer(m.vbo);gl.deleteTexture(m.tF);if(m.tH)gl.deleteTexture(m.tH);}FH.cache.delete(seed);}
+// one head at a time, off the render pass: the nearest soldier in range that has none yet
+function fhSchedule(now){if(FH.busy||now-FH.lastGen<350||faceLabOpen||S.faceHeads===false)return;let best=null,bd=FH_DIST;
+ for(const e of ENEMIES){if(e.kind!=='humanoid')continue;const d=Math.hypot(e.x-P.x,e.z-P.z);if(d>=bd)continue;if(!e._fhSeed)e._fhSeed=fhSeed(e);if(FH.cache.has(e._fhSeed)||FH.fail.has(e._fhSeed))continue;best=e;bd=d;}
+ if(!best)return;FH.busy=true;const seed=best._fhSeed,fem=best.gender==='female';
+ setTimeout(()=>{try{const raw=FACELAB.soldierModel(seed,fem);FH.cache.set(seed,{raw,used:performance.now()});
+   if(FH.cache.size>FH_MAX){const old=[...FH.cache.entries()].filter(([k,v])=>v.vao||v.raw).sort((a,b)=>a[1].used-b[1].used);for(let i=0;i<old.length&&FH.cache.size>FH_MAX;i++)fhDrop(old[i][0]);}}
+  catch(err){console.warn('soldier head',err);FH.fail.add(seed);}finally{FH.busy=false;FH.lastGen=performance.now();}},0);}
+const FH_M=new Float32Array(16);
+function drawFaceHeads(VP,shadowOn,fogNear,fogFar,time){if(S.faceHeads===false)return;const now=performance.now();fhSchedule(now);
+ if(FH.prog===false)return;let pr=null,any=false;
+ for(const e of ENEMIES){if(e.kind!=='humanoid'||!e._hf||e._hfT!==FH.buildT)continue;if(!e._fhSeed)e._fhSeed=fhSeed(e);const m=FH.cache.get(e._fhSeed);if(!m||Math.hypot(e.x-P.x,e.z-P.z)>=FH_DIST)continue;
+  if(!pr){pr=fhProg();if(!pr)return;gl.useProgram(pr.p);const u=pr.u;
+   gl.uniformMatrix4fv(u.uLVP,false,LVP);gl.uniform3fv(u.uCam,camPos);gl.uniform3fv(u.uSunDir,L.light);gl.uniform3fv(u.uSunCol,L.sunCol);gl.uniform3fv(u.uSkyCol,L.sky);gl.uniform3fv(u.uGndCol,L.gnd);gl.uniform3fv(u.uFogCol,L.fog);
+   gl.uniform3fv(u.uZen,L.zen);gl.uniform3fv(u.uHor,L.hor);gl.uniform3fv(u.uGlow,L.glow);gl.uniform2f(u.uFog,fogNear,fogFar);gl.uniform1f(u.uFogK,fogKv);gl.uniform3fv(u.uFogG,fogG);gl.uniform3fv(u.uFogS,L.sun);gl.uniform4fv(u.uFogP,fogP);
+   gl.uniform1i(u.uShadowOn,shadowOn?1:0);gl.uniform1f(u.uTexel,1/SM);gl.uniform1f(u.uTime,time);gl.uniform1f(u.uUnder,headWater?1:0);if(u.uNight)gl.uniform1f(u.uNight,L.night);if(u.uSunset)gl.uniform1f(u.uSunset,L.sunset);
+   gl.uniform4fv(u.uLights,LU);gl.uniform3fv(u.uLCol,LCu);gl.uniform1i(u.uNL,nLights);gl.uniform1f(u.uLift,LIFTV[S.gam]);}
+  if(m.raw)fhUpload(m);m.used=now;const I=m.info,u=pr.u,R=e._hf.R,hs=I.hs,a=I.anch;
+  for(let c=0;c<3;c++){for(let r=0;r<3;r++)FH_M[c*4+r]=R[r*3+c]*hs;FH_M[c*4+3]=0;}
+  for(let r=0;r<3;r++)FH_M[12+r]=-(R[r*3]*a[0]+R[r*3+1]*a[1]+R[r*3+2]*a[2])*hs;FH_M[15]=1;
+  // eyes shut when dead or knocked out (eased), a blink every few seconds while awake
+  const down=!!(e.dead||e.neutralised),ph=(now*0.001+(e._fhSeed%997)*0.37)%4.2,bl=ph<0.16?Math.sin(ph/0.16*Math.PI):0;
+  e._fhBlink=down?Math.min(1,(e._fhBlink||0)+0.06):bl;
+  gl.uniformMatrix4fv(u.uVP,false,relVP(e._hf.p));gl.uniform3fv(u.uOrg,e._hf.p);gl.uniformMatrix4fv(u.uM,false,FH_M);
+  gl.uniform1f(u.uBlink,e._fhBlink);gl.uniform1f(u.uShellD,I.shellD);gl.uniform1f(u.uHasUnder,I.under);gl.uniform1f(u.uFlash,e.hitT>0&&!e.dead?1:0);
+  gl.uniform3fv(u.uHair1,I.hair1);gl.uniform3fv(u.uHair2,I.hair2);gl.uniform3fv(u.uHelmA,I.helmA);gl.uniform3fv(u.uHelmB,I.helmB);gl.uniform3fv(u.uFur,I.fur);
+  gl.activeTexture(gl.TEXTURE20);gl.bindTexture(gl.TEXTURE_2D,m.tF);gl.activeTexture(gl.TEXTURE21);gl.bindTexture(gl.TEXTURE_2D,m.tH||m.tF);
+  if(FH.strand){gl.activeTexture(gl.TEXTURE22);gl.bindTexture(gl.TEXTURE_2D,FH.strand[0]);gl.activeTexture(gl.TEXTURE23);gl.bindTexture(gl.TEXTURE_2D,FH.strand[1]);}
+  gl.activeTexture(gl.TEXTURE0);gl.bindVertexArray(m.vao);gl.drawArrays(gl.TRIANGLES,0,m.n);any=true;}
+ if(any)gl.bindVertexArray(null);}
 const MDL_ID=new Float32Array([1,0,0,0,1,0,0,0,1]),MDL_T=new Float32Array(9);
 // Rotate (and scale) the mesh about its origin: R is a row-major 3×3 such as a frame's F.R. null puts the identity back.
 function setCharModel(R){
@@ -24906,7 +25016,7 @@ const hasScoutOrMsl=ENEMIES.some(e=>e.kind==='scout'&&e.mesh&&e.mesh.n)||MISSILE
 if(structMesh.n||enemyMesh.n||wreckMesh.n||ruinMesh.n||distressShipMesh.n||distressCharMesh.n||hasScoutOrMsl||(cineWorld&&(cineMesh.n||CINE.draws.length))){
   gl.disable(gl.CULL_FACE);
   if(structMesh.n){setCharU(VP,shadowOn,fogNear,fogFar,time,1.0);gl.bindVertexArray(structMesh.vao);gl.drawArrays(gl.TRIANGLES,0,structMesh.n);}
-  if(enemyMesh.n){setCharU(VP,shadowOn,fogNear,fogFar,time,1.0,enemyMesh.org);gl.bindVertexArray(enemyMesh.vao);gl.drawArrays(gl.TRIANGLES,0,enemyMesh.n);}
+  if(enemyMesh.n){setCharU(VP,shadowOn,fogNear,fogFar,time,1.0,enemyMesh.org);gl.bindVertexArray(enemyMesh.vao);gl.drawArrays(gl.TRIANGLES,0,enemyMesh.n);try{drawFaceHeads(VP,shadowOn,fogNear,fogFar,time);}catch(err){if(!FH.warned){FH.warned=1;console.warn('soldier heads',err);}}}
   if(wreckMesh.n){setCharU(VP,shadowOn,fogNear,fogFar,time,1.0,wreckMesh.org,true,180);gl.bindVertexArray(wreckMesh.vao);gl.drawArrays(gl.TRIANGLES,0,wreckMesh.n);}
   if(distressShipMesh.n){setCharU(VP,shadowOn,fogNear,fogFar,time,1.0,distressShipMesh.org,true,180);gl.bindVertexArray(distressShipMesh.vao);gl.drawArrays(gl.TRIANGLES,0,distressShipMesh.n);}
   if(distressCharMesh.n){setCharU(VP,shadowOn,fogNear,fogFar,time,1.0,distressCharMesh.org);gl.bindVertexArray(distressCharMesh.vao);gl.drawArrays(gl.TRIANGLES,0,distressCharMesh.n);}
@@ -26065,7 +26175,7 @@ const timeEl=bindRange('sTime','oTime',()=>dayT,v=>{dayT=v;saveDirty=true;},v=>c
 const PHASES=[[0.25,'Dawn'],[0.5,'Noon'],[0.75,'Dusk'],[1,'Midnight']];
 function skipTime(){const n=PHASES.find(p=>p[0]>dayT+0.005)||PHASES[0];dayT=n[0]%1;saveDirty=true;timeEl.value=dayT;$('oTime').textContent=clock(dayT);toast(n[1]+'  '+clock(dayT));}
 function clock(v){const m=Math.floor(v*1440)%1440;return String(Math.floor(m/60)).padStart(2,'0')+':'+String(m%60).padStart(2,'0');}
-for(const [id,key] of [['sShadow','shadows'],['sCycle','cycle'],['sAuto','autojump'],['sRockHit','rockHit'],['sRockBox','rockBox'],['sSound','sound'],['sGrass','grass'],['sOcc','occ'],['sPost','post'],['sSSS','sss'],['sPom','pom'],['sFoot','foot'],['sAutoRes','autoRes']]){const el=$(id);el.checked=!!S[key];el.addEventListener('change',()=>{S[key]=el.checked;saveSettings();if(key==='grass')for(const c of chunks.values())c.folBuilt=false;});}
+for(const [id,key] of [['sShadow','shadows'],['sCycle','cycle'],['sAuto','autojump'],['sRockHit','rockHit'],['sRockBox','rockBox'],['sSound','sound'],['sGrass','grass'],['sOcc','occ'],['sPost','post'],['sSSS','sss'],['sPom','pom'],['sFaces','faceHeads'],['sFoot','foot'],['sAutoRes','autoRes']]){const el=$(id);el.checked=!!S[key];el.addEventListener('change',()=>{S[key]=el.checked;saveSettings();if(key==='grass')for(const c of chunks.values())c.folBuilt=false;});}
 if(!shadowOK){$('sShadow').disabled=true;}
 function setDbg(v){dbgLOD=v;$('sDbg').checked=v;}$('sDbg').addEventListener('change',()=>setDbg($('sDbg').checked));
 $('sSeed').addEventListener('keydown',e=>e.stopPropagation());
@@ -28373,6 +28483,45 @@ function buildLines(pool){const L=[];const push=(p,c)=>L.push(p[0],p[1],p[2],c[0
  if(S.nrmLines&&headData){const seen=new Set();for(let i=0;i<headData.length;i+=13){const k=Math.round(headData[i]*500)+','+Math.round(headData[i+1]*500)+','+Math.round(headData[i+2]*500);if(seen.has(k))continue;seen.add(k);
   const p=[headData[i],headData[i+1],headData[i+2]],n=[headData[i+3],headData[i+4],headData[i+5]];push(p,[1,0.35,0.5]);push(V3.add(p,V3.sc(n,0.05)),[1,0.9,0.4]);}}
  lineN=L.length/6;g2.bindBuffer(g2.ARRAY_BUFFER,lineBuf);g2.bufferData(g2.ARRAY_BUFFER,new Float32Array(L.length?L:[0,0,0,0,0,0]),g2.DYNAMIC_DRAW);}
+
+// ---------- in-game soldiers: a whole generated head (face, hair, helmet) packed for the game's own renderer ----------
+// Runs the generator on its own (no lab GL needed) from a seed and a sex, then puts the lab's state back. Vertices are 16 floats:
+// the lab's 13 (position, normal, uv, tangent, material) plus how far the vertex moves when the eyes close (zero for hair).
+// Afro shells are baked as 6 offset layers whose depth goes in that slot instead. Textures: face albedo 512, hair albedo 1024.
+let labStale=false;const SCR={};
+function soldierModel(seed,fem,opt){opt=opt||{};
+ const keepS=JSON.parse(JSON.stringify(S)),keep={Qd,Ld,B0,DL,PT,EDG,LODH,HAIR,hairKey,HAIRN0,HEDG};
+ const W0={};for(const k of WK)W0[k]=DEFW[k]||0;
+ try{
+  S.fem=fem?1:0;S.species=0;S.species2=0;S.chim=0;S.variant=0;S.variant2=0;S.mix=0.5;S.lod=0;S.showHair=1;
+  const R=mulberry32(((seed>>>0)^0x6d2b79f5)>>>0),alien=R()<(opt.alien!=null?opt.alien:0.35),helm=R()<(opt.helmet!=null?opt.helmet:0.55);
+  randomize(seed>>>0,{shape:1,feat:1,color:1,hair:1,body:0,species:alien?1:0,helmet:helm?1:0});if(!helm)S.helmet=0;
+  if(!alien){S.species=0;S.species2=0;S.chim=0;applySpecies(seed>>>0);}
+  S.fem=fem?1:0;
+  const T0=performance.now(),TP=PROF.sm={};Qd=derive();Ld=layout(Qd);B0=buildHead(Qd,Ld,{});DL={};PT=prepTris(B0.pool,B0.tris,B0.eyes);LODH=null;TP.head=performance.now()-T0;
+  const head=expand(B0.pool,PT),shut=expand(B0.pool.map((p,i)=>V3.add(p,getDL('blink')[i])),PT);
+  TP.blink=performance.now()-T0;const hon=hairOn();let hair=null,shell=null,shellD=0;
+  if(hon){LODA=LODB=opt.lod!=null?opt.lod:0.6;CURVE=false;try{HAIR=buildHair(Qd,Ld,B0);}finally{LODA=LODB=1;CURVE=false;}
+   hair=HAIR.data;if(HAIR.shell){shell=HAIR.shell.data;shellD=HAIR.shell.depth||0;}}
+  // only the albedo maps are used in game: the height, bump, mask, spec and glow maps (and the hair height) go to scratch canvases meanwhile
+  TP.hair=performance.now()-T0;const tiny=SCR.t||(SCR.t=mkCv(4,4)),kc={H:CV.H,B:CV.B,M:CV.M,P:CV.P,G:CV.G},khh=HAT.H;
+  for(const k in kc)CV[k]=tiny;if(HAT.H)HAT.H=tiny;
+  try{paintAll(Qd,B0,hon?HAIR:{data:new Float32Array(0),nTris:0,pool:[],edges:[]},W0);}finally{Object.assign(CV,kc);if(khh)HAT.H=khh;else if(HAT.A)HAT.H=mkCv(HS,HS);}
+  TP.paint=performance.now()-T0;const NL=6,nv=head.length/13+(hair?hair.length/13:0)+(shell?shell.length/13*NL:0),d=new Float32Array(nv*16);let o=0;
+  for(let i=0;i<head.length;i+=13){d.set(head.subarray(i,i+13),o);d[o+13]=shut[i]-head[i];d[o+14]=shut[i+1]-head[i+1];d[o+15]=shut[i+2]-head[i+2];o+=16;}
+  if(hair)for(let i=0;i<hair.length;i+=13){d.set(hair.subarray(i,i+13),o);o+=16;}
+  if(shell)for(let k=0;k<NL;k++)for(let i=0;i<shell.length;i+=13){d.set(shell.subarray(i,i+13),o);d[o+13]=1-k/(NL-1);d[o+14]=-1;o+=16;}
+  const down=(src,n)=>{const c=mkCv(n,n),x=c.getContext('2d');x.imageSmoothingQuality='high';x.drawImage(src,0,0,n,n);return c;};
+  const hx=c=>{const v=hex(c);return [v[0]/255,v[1]/255,v[2]/255];};
+  const sk=skinEff()[0],pc=hex(S.patCol),ac=hex(S.accCol),pal=[sk,pc,ac,mixc(sk,[246,240,226],0.7),mixc(pc,[0,0,0],0.55),[246,244,238],mixc(sk,pc,0.4),mixc(sk,[255,250,240],0.35)],fur=new Float32Array(24);
+  pal.forEach((c,i)=>{fur[i*3]=c[0]/255;fur[i*3+1]=c[1]/255;fur[i*3+2]=c[2]/255;});
+  const furOn=hair?Array.prototype.some.call(hair,(v,i)=>i%13===12&&Math.round(v)===16):false;
+  if(furOn)bakeStrands();
+  return {d,n:o/16,hs:Qd.hs,anch:Qd.anch.slice(),face:down(CV.A,512),hairTex:hon?down(HAT.A,1024):null,under:hon?1:0,shellD,
+   hair1:hx(S.hair1),hair2:hx(S.hair2),helmA:hx(S.helmCol),helmB:hx(S.helmAcc),fur,furOn,species:S.species,helmet:S.helmet,hairStyle:S.hairStyle};}
+ finally{Object.assign(S,keepS);({Qd,Ld,B0,DL,PT,EDG,LODH,HAIR,hairKey,HAIRN0,HEDG}=keep);hairKey='';HAT.key='';eyeKey='';labStale=true;}}
+// the strand maps (shared by every soldier's fur cards), for the game's renderer
+function strandMaps(){bakeStrands();return {w:DW,h:DH,a:DT.a,b:DT.b};}
 // ---------- viewport: orbit camera, movable light, drawing ----------
 const CAM={yaw:0.32,pitch:0.08,dist:2.7,t:[0,0.47,0.02]},LT={yaw:-0.62,pitch:0.55};
 let dirty=true,raf=0,VPm=new Float32Array(16),camP=[0,0,0],sunScr=null;
@@ -28766,12 +28915,13 @@ function openLab(){buildUI();if(faceLabOpen)return;$('faceLab').classList.add('s
  if(!ensureGL()){expMsg('WebGL2 is not available here.');return;}
  if(!gizVAO)initGiz();
  dlReady();
- if(!B0){randomize(S.seed);rebuildAll();}
+ if(!B0){randomize(S.seed);rebuildAll();}else if(labStale){labStale=false;rebuildAll();}
  syncUI();$('flView').classList.toggle('split',!!S.maps);frameCam(S.frame);kick();
  try{pushBackState('facelab');}catch(_){}
  try{updateMinimapVis();}catch(_){}}
 function closeLab(){if(!faceLabOpen)return;faceLabOpen=false;$('faceLab').classList.remove('show');if(raf){cancelAnimationFrame(raf);raf=0;}try{updateMinimapVis();}catch(_){}}
-return {anatomySkin,open:openLab,close:closeLab,S,setSpecies:(k,seed,v)=>{S.species=k;S.variant=v|0;applySpecies(seed==null?S.seed:seed);syncUI();rebuildAll();kick();},randomize:(s,sec)=>{randomize(s,sec);syncUI();rebuildAll();kick();},seedFromStr,RZ,HELMETS,_camGaze:camGaze,_gaze:gazeTo,rebuild:()=>{rebuildAll();kick();},exportLODs,_lod:()=>({lod:S.lod,head:LODH?LODH.n:PT.length,hair:HAIR.nTris+(HAIR.shell?HAIR.shell.n:0),suit:SUIT?SUIT.data.length/39:0,gear:VA.body.n/3}),setExpr,setViseme,speak,stopSpeak,textToVis,_W:()=>W,frameCam,exportGLTF,exportZip,
+const pickGLSL=()=>{const out=[];for(const [a,b] of [['float h31','\n'],['float vn3','\n'],['vec2 scalpUV','\n'],['vec2 beardUV','\n'],['float hsh(','\n'],['vec4 furTex','return vec4(col,d2.r);}']]){const i=FLFS.indexOf(a),j=FLFS.indexOf(b,i)+(b==='\n'?0:b.length);out.push(FLFS.slice(i,j));}return out.join('\n');};
+return {anatomySkin,soldierModel,strandMaps,glsl:pickGLSL,_prof:()=>PROF,open:openLab,close:closeLab,S,setSpecies:(k,seed,v)=>{S.species=k;S.variant=v|0;applySpecies(seed==null?S.seed:seed);syncUI();rebuildAll();kick();},randomize:(s,sec)=>{randomize(s,sec);syncUI();rebuildAll();kick();},seedFromStr,RZ,HELMETS,_camGaze:camGaze,_gaze:gazeTo,rebuild:()=>{rebuildAll();kick();},exportLODs,_lod:()=>({lod:S.lod,head:LODH?LODH.n:PT.length,hair:HAIR.nTris+(HAIR.shell?HAIR.shell.n:0),suit:SUIT?SUIT.data.length/39:0,gear:VA.body.n/3}),setExpr,setViseme,speak,stopSpeak,textToVis,_W:()=>W,frameCam,exportGLTF,exportZip,
  _dbg:()=>({prof:PROF,headTris:PT?PT.length:0,hairTris:HAIR?HAIR.nTris:0,hairCards:HAIR?HAIR.nCards:0,hairTubes:HAIR?HAIR.nTube:0,shellTris:HAIR&&HAIR.shell?HAIR.shell.n:0,style:HAIR?HAIR.style:'',body:VA.body.n/3,edges:EDG.length}),_hat:()=>HAT.A.toDataURL('image/png'),_hath:()=>HAT.H.toDataURL('image/png'),_gltf:()=>gltfJSON(['a.png','n.png','h.png','b.png','m.png','p.png','ha.png','hn.png']),_obj:()=>objText(),_draw:()=>{draw();},_cam:CAM,_lt:LT,_Q:()=>Qd};
 })();
 
@@ -30436,7 +30586,7 @@ $('info').textContent=`X ${P.x.toFixed(1)}  Y ${(P.y-YOFF).toFixed(1)}  Z ${P.z.
 if(!playing){const pct=Math.round(stats.meshedIn/Math.max(1,stats.totalIn)*100);$('progbar').style.width=pct+'%';const stTxt=pct<100?`Shaping terrain · ${pct}%`:'World ready';$('status').textContent=stTxt;if($('startProgBar'))$('startProgBar').style.width=pct+'%';if($('startStatus'))$('startStatus').textContent=stTxt;}}
 saveT+=dt;if(saveT>5&&playing&&saveDirty){saveT=0;saveWorld();}else if(saveT>15&&playing){saveT=0;saveWorld();}}
 requestAnimationFrame(frame);
-window.TETRA={FACELAB,ANAT_SKIN,coralsIn,buildWater,creekCols,creekRocks,creekAt,CKI,creekPrep,CREEKC,creekWAt,deepGen,YOFF,applyBrush,rockGravityStep,DRS,drsTick,RDROP,RFALL,RSET,RCHK,rockSupported,rocksAround,trueDen,groundBelow,rockShape,get chunks(){return chunks;},climAt,wlAt,ghAt,surfAt,W_ACT,runWaterAt,wStep,newWorld,findSpawn,unstick,giantsIn,rocksIn,ROCKCUT,rockSolid,getChunk,rockF,rockColInfo,rockColF,rockAabb,rockCage,RUINS,createRuinAt,buildRuinMesh,get Lt(){return L;},get atlas(){return atlasCanvas;},starDump(){if(!STB)return null;const f=new Float32Array(STN*28);gl.bindBuffer(gl.ARRAY_BUFFER,STB.b[stFlip]);gl.getBufferSubData(gl.ARRAY_BUFFER,0,f);gl.bindBuffer(gl.ARRAY_BUFFER,null);return Array.from(f);},treesIn,treeTier,wlAt,flowAt,get fallL(){return fallL;},DT,get SPECIES(){return SPECIES;},climAt,get BIO_NAMES(){return BIO_NAMES;},biomeAtXZ:(x,z)=>BIO_NAMES[biomeAt(x,z,terrainAt(x,z))],get parts(){return parts;},get sparkList(){return sparkList;},get sparkN(){return sparkMesh.n;},smoke,sparks,burst,get splashParts(){return splashParts;},get splN(){return splMesh.n;},get footSplashes(){return footSplashes;},get fsplN(){return fsplMesh.n;},addFootSplash,splash,get fqN(){return fqN;},floodStep,floodLevel,waterAt,waterTop,currentAt,maskPick,get MASKV(){return MASKV;},DBG,set impForce(v){impForce=v;},set tlodForce(v){tlodForce=v;},TLOD0,TLOD1,TIMP0,TIMP1,get impMs(){return impMs;},get IMPU(){return IMPU;},bakeImpostors,updateTarget,surfaceY,saveWorld,get TREESP(){return TREESP;},get GUILDS(){return GUILDS;},doSurvey,toggleSurvey,get surveyMode(){return surveyMode;},nodesNear,soilAt,habAt,balanceOf,canRegrow,LEDGER,FELLED,MARKS,get worldT(){return worldT;},set worldT(v){worldT=v;},regrowTick,harvestLeaf,harvestPlant,harvestRadius,scanFloraRadius,WATER_FX,WAKE_BUF,stampWaterWake,stepWaterFx,TRAIL,trailReset,stampBootPrint,stampSlideFurrow,get joyLocked(){return joyLocked;},unlockJoy,treeAt,plantAt,waterPlantAt,guildAt,patchOf,rebuildFlora,get SPECIES(){return SPECIES;},get botany(){return botany;},harvested,toggleHarvest,openBook,closeBook,get harvestMode(){return harvestMode;},speciesPic,fallen,flying,removedLeaves,treeLeafList,fellTree,snapPiece,propsNear,lodFlush:()=>{lodPlan(true);lodWork(performance.now(),1e9);},get want(){return want;},lodLevels,get lodMs(){return lodMs;},get lodTiles(){return lodTiles;},buildMC,readHDR:(x,y,w,h)=>{gl.bindFramebuffer(gl.FRAMEBUFFER,RT.cFB);const b=new Float32Array(w*h*4);gl.readPixels(x,y,w,h,gl.RGBA,gl.FLOAT,b);gl.bindFramebuffer(gl.FRAMEBUFFER,null);return Array.from(b);},HDR,tilePaintMs,step:stepPlayer,P,S,chunks,tiles,densAt,raycast,applyBrush,useTool,teleportAim,get warpHold(){return warpHold;},terrainAt,biomeAt,genChunk,meshChunk,buildFoliage,buildTreeLOD,treesIn,stats,play,pause,get target(){return target;},get dayT(){return dayT;},setDay:v=>{dayT=v;},get camY(){return camY;},updateCamera,grappleCast,keys,toggleFly,mods,removed,placed,atlasCanvas,lodPlan,setDbg:v=>setDbg(v),get soil(){return soil;},MC_TRI,refreshFlora,applyTexRes,openMap,closeMap,setWaypoint,clearWaypoint,teleportToWaypoint,teleportToXZ,get waypoint(){return waypoint;},get mapOpen(){return mapOpen;},get mapScale(){return mapScale;},set mapScale(v){mapScale=clamp(+v||4,0.5,64);},get mapCX(){return mapCX;},set mapCX(v){mapCX=+v||0;},get mapCZ(){return mapCZ;},set mapCZ(v){mapCZ=+v||0;},mapStats:()=>({tiles:mapTiles.size,gen:mapCacheGen,bpp:mapPickBpp(mapScale),mmPending,mapPending}),gfx(){let leaf=0,card=0,vine=0,tr=0,tl=0,tb=0;for(const c of chunks.values()){if(c.gF)leaf+=c.gF.n;if(c.gPS)card+=c.gPS.n;if(c.gPC)card+=c.gPC.n;if(c.gV)vine+=c.gV.n;if(c.gTr)tr+=c.gTr.n;if(c.gTL)tl+=c.gTL.n;if(c.gTB)tb+=c.gTB.n;}return {leaf,card,vine,tr,tl,tb,tilePx,atlasPx,floraI:S.floraI|0,texI:S.texI|0};},get cam3p(){return S.cam3p;},toggleCamera,camPos,CAM3,CHAR,GUN,GUN_MODES,get gunMode(){return GUN_MODES[GUN.mode];},setGunMode,cycleGunMode,JET,CROUCH,DASH,GRAPPLE,CLIMB,FALL,RAGDOLL,startRagdoll,startBlastRagdoll,stopRagdoll,WALK_NY,probeCliffSurface,findMantleSpot,tryStartClimb,stopClimb,evalGaitLeg,SCAN,PROG,odLevel,addXP,karmaInfo,addKarma,updateKarmaUI,generateFMC,relayFMC,dispatchPendingFmcResponse,onEnemyKilled,RESPAWN_LOAD,fireGrapple,releaseGrapple,triggerScan,triggerDash,startSlide,exportProg,importProg,toolReach,jetMax,grappleRange,scanRadius,charTex,buildCharTextures,renderCharMapsPreview,CMAT,CMAT_NAMES,priWheel,secWheel,syncTouchWheels,get touchMode(){return touchMode;},set touchMode(v){touchMode=!!v;document.body.classList.toggle('touch-ui',touchMode);if(playing)$('touch').hidden=!touchMode;syncMobileLandscapeFS(false);},MOBILE_FS,isMobileLandscape,enterMobileLandscapeFS,exitMobileLandscapeFS,syncMobileLandscapeFS,get joy(){return {x:joyX,y:joyY};},setJoy(x,y){joyX=x;joyY=y;},setTouchInputs(o){if(!o)return;if('jump' in o)touchJump=!!o.jump;if('down' in o)touchDown=!!o.down;if('crouch' in o)touchCrouch=!!o.crouch;if('jumpQ' in o)jumpQ=!!o.jumpQ;},VITAL,DEATH,triggerPlayerDeath,retryAfterDeath,deathToTitle,openStartScreen,closeStartScreen,startNewGame,continueGame,updateStartScreenUI,get startOpen(){return startOpen;},get hasSavedGame(){return hasSavedGame;},openLoreNav,closeLoreNav,get loreNavOpen(){return loreNavOpen;},spendEnergy,damagePlayer,healPlayer,fireMelee,MELEE,meleeSample,chargeFromElements,shieldMax,updateVitalsUI,BUILD,BUILD_TYPES,STRUCTS,setBuildPiece,rotateBuildPiece,toggleBuildDemolish,stepBuildCarousel,computeBuildSnap,placeStructureAtPreview,demolishStructureAtAim,interactStructure,collideStructures,structSolidAt,raycastStructures,get NEAR_INTERACT(){return NEAR_INTERACT;},findNearbyInteractable,updateNearInteract,AUTO_TARGET,AUTO_LASER_RANGE,updateAutoTarget,findNearestLockEnemy,toggleAutoLock,syncLockBtn,checkSectorCleared,seaBody,LASERS,fireLaser,ENEMIES,ENEMY_PARTS,genEnemyGear,biomeGroupCountAt,spawnEnemyGroup,ensureEnemySectors,stepCombat,MISSILES,EXPLOSIONS,SCOUT_RIDE,genScoutDesign,spawnScoutShip,bakeScoutMesh,scoutWeakpointLocal,scoutWeakpointWorld,isPlayerOnScout,raycastScout,raycastScoutWeakpoint,raycastScoutGrapple,raycastEnemyGrapple,mountScoutFromGrapple,dismountScout,spawnMissile,carveMissileCrater,destroyScoutShip,get structMeshN(){return structMesh.n;},get enemyMeshN(){return enemyMesh.n;},get wreckMeshN(){return wreckMesh.n;},get ruinMeshN(){return ruinMesh.n;},get distressShipMeshN(){return distressShipMesh.n;},get distressCharMeshN(){return distressCharMesh.n;},DISTRESS,DISTRESS_PROFILES,triggerDistressCall,startDistressScene,advanceDistressScene,chooseDistressOption,closeDistressScene,resolveDistressEncounter,LORE,LOG_ENTRIES,PROC_LOG,ANCIENT_WRITINGS,BLUEPRINTS,ALCH_RECIPES,UPGRADE_RECIPES,CRAFTS,CRAFT_PART_COUNTS,genCraftDesign,createCraftAt,RUINS,RUIN_STYLES,RUIN_RARITY,ALL_EL,TERRA_WAVE,openLore,closeLore,openAlch,closeAlch,openInv,closeInv,get invOpen(){return invOpen;},openProcLog,closeProcLog,pickEnemyAtScreen,tryTapLockEnemy,SDF_SOLDIER_CACHE,getSdfSoldierBody,wipeAll,getStorageStats,updateStorageStat,runAlchRecipe,runUpgradeRecipe,searchDeadEnemy,searchCrashedCraft,revealNextSpacecraft,ensureCraftSectors,ensureRuinSectors,revealDistantRuinForLog,createRuinAt,scanRuinMonument,activateSpawningPool,interactNearby,unlockBlueprint,unlockLog,exportLore,importLore,unlockedBuildTypes,closeTopPopup,openPicker,closePicker,CINE,CT,CINE_LINES,CINE_MESH,cineAsteroidClearance,shipTex,SMAT,SMAT_NAMES,buildShipTextures,startIntroCutscene,skipIntroCutscene,seekIntroCutscene,get introSeen(){return introSeen;},set introSeen(v){introSeen=!!v;},WEATHER,weatherTarget,genArtifactEgg,collectArtifactEgg,eggHeld,get wxN(){return wxMesh.n;},get headWater(){return headWater;}};
+window.TETRA={FACELAB,FH,ANAT_SKIN,coralsIn,buildWater,creekCols,creekRocks,creekAt,CKI,creekPrep,CREEKC,creekWAt,deepGen,YOFF,applyBrush,rockGravityStep,DRS,drsTick,RDROP,RFALL,RSET,RCHK,rockSupported,rocksAround,trueDen,groundBelow,rockShape,get chunks(){return chunks;},climAt,wlAt,ghAt,surfAt,W_ACT,runWaterAt,wStep,newWorld,findSpawn,unstick,giantsIn,rocksIn,ROCKCUT,rockSolid,getChunk,rockF,rockColInfo,rockColF,rockAabb,rockCage,RUINS,createRuinAt,buildRuinMesh,get Lt(){return L;},get atlas(){return atlasCanvas;},starDump(){if(!STB)return null;const f=new Float32Array(STN*28);gl.bindBuffer(gl.ARRAY_BUFFER,STB.b[stFlip]);gl.getBufferSubData(gl.ARRAY_BUFFER,0,f);gl.bindBuffer(gl.ARRAY_BUFFER,null);return Array.from(f);},treesIn,treeTier,wlAt,flowAt,get fallL(){return fallL;},DT,get SPECIES(){return SPECIES;},climAt,get BIO_NAMES(){return BIO_NAMES;},biomeAtXZ:(x,z)=>BIO_NAMES[biomeAt(x,z,terrainAt(x,z))],get parts(){return parts;},get sparkList(){return sparkList;},get sparkN(){return sparkMesh.n;},smoke,sparks,burst,get splashParts(){return splashParts;},get splN(){return splMesh.n;},get footSplashes(){return footSplashes;},get fsplN(){return fsplMesh.n;},addFootSplash,splash,get fqN(){return fqN;},floodStep,floodLevel,waterAt,waterTop,currentAt,maskPick,get MASKV(){return MASKV;},DBG,set impForce(v){impForce=v;},set tlodForce(v){tlodForce=v;},TLOD0,TLOD1,TIMP0,TIMP1,get impMs(){return impMs;},get IMPU(){return IMPU;},bakeImpostors,updateTarget,surfaceY,saveWorld,get TREESP(){return TREESP;},get GUILDS(){return GUILDS;},doSurvey,toggleSurvey,get surveyMode(){return surveyMode;},nodesNear,soilAt,habAt,balanceOf,canRegrow,LEDGER,FELLED,MARKS,get worldT(){return worldT;},set worldT(v){worldT=v;},regrowTick,harvestLeaf,harvestPlant,harvestRadius,scanFloraRadius,WATER_FX,WAKE_BUF,stampWaterWake,stepWaterFx,TRAIL,trailReset,stampBootPrint,stampSlideFurrow,get joyLocked(){return joyLocked;},unlockJoy,treeAt,plantAt,waterPlantAt,guildAt,patchOf,rebuildFlora,get SPECIES(){return SPECIES;},get botany(){return botany;},harvested,toggleHarvest,openBook,closeBook,get harvestMode(){return harvestMode;},speciesPic,fallen,flying,removedLeaves,treeLeafList,fellTree,snapPiece,propsNear,lodFlush:()=>{lodPlan(true);lodWork(performance.now(),1e9);},get want(){return want;},lodLevels,get lodMs(){return lodMs;},get lodTiles(){return lodTiles;},buildMC,readHDR:(x,y,w,h)=>{gl.bindFramebuffer(gl.FRAMEBUFFER,RT.cFB);const b=new Float32Array(w*h*4);gl.readPixels(x,y,w,h,gl.RGBA,gl.FLOAT,b);gl.bindFramebuffer(gl.FRAMEBUFFER,null);return Array.from(b);},HDR,tilePaintMs,step:stepPlayer,P,S,chunks,tiles,densAt,raycast,applyBrush,useTool,teleportAim,get warpHold(){return warpHold;},terrainAt,biomeAt,genChunk,meshChunk,buildFoliage,buildTreeLOD,treesIn,stats,play,pause,get target(){return target;},get dayT(){return dayT;},setDay:v=>{dayT=v;},get camY(){return camY;},updateCamera,grappleCast,keys,toggleFly,mods,removed,placed,atlasCanvas,lodPlan,setDbg:v=>setDbg(v),get soil(){return soil;},MC_TRI,refreshFlora,applyTexRes,openMap,closeMap,setWaypoint,clearWaypoint,teleportToWaypoint,teleportToXZ,get waypoint(){return waypoint;},get mapOpen(){return mapOpen;},get mapScale(){return mapScale;},set mapScale(v){mapScale=clamp(+v||4,0.5,64);},get mapCX(){return mapCX;},set mapCX(v){mapCX=+v||0;},get mapCZ(){return mapCZ;},set mapCZ(v){mapCZ=+v||0;},mapStats:()=>({tiles:mapTiles.size,gen:mapCacheGen,bpp:mapPickBpp(mapScale),mmPending,mapPending}),gfx(){let leaf=0,card=0,vine=0,tr=0,tl=0,tb=0;for(const c of chunks.values()){if(c.gF)leaf+=c.gF.n;if(c.gPS)card+=c.gPS.n;if(c.gPC)card+=c.gPC.n;if(c.gV)vine+=c.gV.n;if(c.gTr)tr+=c.gTr.n;if(c.gTL)tl+=c.gTL.n;if(c.gTB)tb+=c.gTB.n;}return {leaf,card,vine,tr,tl,tb,tilePx,atlasPx,floraI:S.floraI|0,texI:S.texI|0};},get cam3p(){return S.cam3p;},toggleCamera,camPos,CAM3,CHAR,GUN,GUN_MODES,get gunMode(){return GUN_MODES[GUN.mode];},setGunMode,cycleGunMode,JET,CROUCH,DASH,GRAPPLE,CLIMB,FALL,RAGDOLL,startRagdoll,startBlastRagdoll,stopRagdoll,WALK_NY,probeCliffSurface,findMantleSpot,tryStartClimb,stopClimb,evalGaitLeg,SCAN,PROG,odLevel,addXP,karmaInfo,addKarma,updateKarmaUI,generateFMC,relayFMC,dispatchPendingFmcResponse,onEnemyKilled,RESPAWN_LOAD,fireGrapple,releaseGrapple,triggerScan,triggerDash,startSlide,exportProg,importProg,toolReach,jetMax,grappleRange,scanRadius,charTex,buildCharTextures,renderCharMapsPreview,CMAT,CMAT_NAMES,priWheel,secWheel,syncTouchWheels,get touchMode(){return touchMode;},set touchMode(v){touchMode=!!v;document.body.classList.toggle('touch-ui',touchMode);if(playing)$('touch').hidden=!touchMode;syncMobileLandscapeFS(false);},MOBILE_FS,isMobileLandscape,enterMobileLandscapeFS,exitMobileLandscapeFS,syncMobileLandscapeFS,get joy(){return {x:joyX,y:joyY};},setJoy(x,y){joyX=x;joyY=y;},setTouchInputs(o){if(!o)return;if('jump' in o)touchJump=!!o.jump;if('down' in o)touchDown=!!o.down;if('crouch' in o)touchCrouch=!!o.crouch;if('jumpQ' in o)jumpQ=!!o.jumpQ;},VITAL,DEATH,triggerPlayerDeath,retryAfterDeath,deathToTitle,openStartScreen,closeStartScreen,startNewGame,continueGame,updateStartScreenUI,get startOpen(){return startOpen;},get hasSavedGame(){return hasSavedGame;},openLoreNav,closeLoreNav,get loreNavOpen(){return loreNavOpen;},spendEnergy,damagePlayer,healPlayer,fireMelee,MELEE,meleeSample,chargeFromElements,shieldMax,updateVitalsUI,BUILD,BUILD_TYPES,STRUCTS,setBuildPiece,rotateBuildPiece,toggleBuildDemolish,stepBuildCarousel,computeBuildSnap,placeStructureAtPreview,demolishStructureAtAim,interactStructure,collideStructures,structSolidAt,raycastStructures,get NEAR_INTERACT(){return NEAR_INTERACT;},findNearbyInteractable,updateNearInteract,AUTO_TARGET,AUTO_LASER_RANGE,updateAutoTarget,findNearestLockEnemy,toggleAutoLock,syncLockBtn,checkSectorCleared,seaBody,LASERS,fireLaser,ENEMIES,ENEMY_PARTS,genEnemyGear,biomeGroupCountAt,spawnEnemyGroup,ensureEnemySectors,stepCombat,MISSILES,EXPLOSIONS,SCOUT_RIDE,genScoutDesign,spawnScoutShip,bakeScoutMesh,scoutWeakpointLocal,scoutWeakpointWorld,isPlayerOnScout,raycastScout,raycastScoutWeakpoint,raycastScoutGrapple,raycastEnemyGrapple,mountScoutFromGrapple,dismountScout,spawnMissile,carveMissileCrater,destroyScoutShip,get structMeshN(){return structMesh.n;},get enemyMeshN(){return enemyMesh.n;},get wreckMeshN(){return wreckMesh.n;},get ruinMeshN(){return ruinMesh.n;},get distressShipMeshN(){return distressShipMesh.n;},get distressCharMeshN(){return distressCharMesh.n;},DISTRESS,DISTRESS_PROFILES,triggerDistressCall,startDistressScene,advanceDistressScene,chooseDistressOption,closeDistressScene,resolveDistressEncounter,LORE,LOG_ENTRIES,PROC_LOG,ANCIENT_WRITINGS,BLUEPRINTS,ALCH_RECIPES,UPGRADE_RECIPES,CRAFTS,CRAFT_PART_COUNTS,genCraftDesign,createCraftAt,RUINS,RUIN_STYLES,RUIN_RARITY,ALL_EL,TERRA_WAVE,openLore,closeLore,openAlch,closeAlch,openInv,closeInv,get invOpen(){return invOpen;},openProcLog,closeProcLog,pickEnemyAtScreen,tryTapLockEnemy,SDF_SOLDIER_CACHE,getSdfSoldierBody,wipeAll,getStorageStats,updateStorageStat,runAlchRecipe,runUpgradeRecipe,searchDeadEnemy,searchCrashedCraft,revealNextSpacecraft,ensureCraftSectors,ensureRuinSectors,revealDistantRuinForLog,createRuinAt,scanRuinMonument,activateSpawningPool,interactNearby,unlockBlueprint,unlockLog,exportLore,importLore,unlockedBuildTypes,closeTopPopup,openPicker,closePicker,CINE,CT,CINE_LINES,CINE_MESH,cineAsteroidClearance,shipTex,SMAT,SMAT_NAMES,buildShipTextures,startIntroCutscene,skipIntroCutscene,seekIntroCutscene,get introSeen(){return introSeen;},set introSeen(v){introSeen=!!v;},WEATHER,weatherTarget,genArtifactEgg,collectArtifactEgg,eggHeld,get wxN(){return wxMesh.n;},get headWater(){return headWater;}};
 }
 }
 </script>
