@@ -1175,6 +1175,12 @@ if(!gl){$('status').textContent='This game needs WebGL2, which this browser has 
 else main();
 
 function main(){
+// The start screen is already in the document. Name the stall and yield once so the browser paints
+// it before prog(TVS, mkTFS()) links the one terrain program. A second mkTFS copy is not linked.
+const _bootNote=t=>{const a=$('startStatus'),b=$('status');if(a)a.textContent=t;if(b)b.textContent=t;};
+_bootNote('Compiling terrain…');
+setTimeout(bootAfterPaint,0);
+function bootAfterPaint(){
 // ================= GPU class =================
 // Laptops and other integrated GPUs count as desktop (no touch) but share memory bandwidth with the CPU, so they open on
 // lighter defaults: no MSAA, the low distant-detail rings, no sun shadows, a 1:1 pixel ratio and a shorter leaf range.
@@ -6862,6 +6868,9 @@ gl.enableVertexAttribArray(1);gl.vertexAttribPointer(1,2,gl.FLOAT,false,24,12);g
 gl.enableVertexAttribArray(2);gl.vertexAttribPointer(2,4,gl.UNSIGNED_BYTE,true,24,20);gl.vertexAttribDivisor(2,1);
 gl.bindVertexArray(null);return {vao,vbo,n:0};}
 function upload(m,u8,bytes){gl.bindBuffer(gl.ARRAY_BUFFER,m.vbo);gl.bufferData(gl.ARRAY_BUFFER,u8.subarray(0,bytes),gl.STATIC_DRAW);m.n=bytes/24;}
+// Reuse one GPU buffer for streams that change every shot or frame (particles, beams, posed characters).
+// bufferData with a fresh subarray orphans the previous store; bufferSubData writes into the store we already sized.
+function streamUpload(mesh,view){gl.bindBuffer(gl.ARRAY_BUFFER,mesh.vbo);const n=view.byteLength;if(!mesh.cap||mesh.cap<n){mesh.cap=Math.max(n,(mesh.cap|0)*2,4096);gl.bufferData(gl.ARRAY_BUFFER,mesh.cap,gl.DYNAMIC_DRAW);}if(n)gl.bufferSubData(gl.ARRAY_BUFFER,0,view);}
 const delMesh=m=>{if(m){gl.deleteBuffer(m.vbo);gl.deleteVertexArray(m.vao);if(m.vao2)gl.deleteVertexArray(m.vao2);}};
 function freeFol(c){delMesh(c.gF);delMesh(c.gPS);c.gF=c.gPS=null;c.folBuilt=false;}
 function freeTL(c){delMesh(c.gTL);delMesh(c.gTB);c.gTL=c.gTB=null;c.tlBuilt=false;}
@@ -7809,7 +7818,7 @@ function respawnAfterDeath(){
     P.ground=true;
   }
   VITAL.hp=VITAL.maxHp;VITAL.energy=VITAL.maxEnergy;VITAL.shield=(typeof shieldMax==='function'?shieldMax():0);JET.energy=jetMax();JET.cooldown=false;VITAL.exhaustT=0;VITAL.dmgFlash=0;
-  MISSILES.length=0;LASERS.length=0;
+  while(MISSILES.length)dropRec(MISSILE_POOL,MISSILES.pop());while(LASERS.length)dropRec(LASER_POOL,LASERS.pop());
   for(const e of ENEMIES)if(!e.dead)e.aggro=false;
   // Hard-reset character visual & 3P camera state so GEN-07 immediately appears upright and 100% visible
   CHAR.ragdollS=0;CHAR.airS=0;CHAR.fallS=0;CHAR.ctrlFallS=0;CHAR.swimS=0;CHAR.treadS=0;CHAR.slideS=0;
@@ -9759,7 +9768,14 @@ const t1=sphHit(ox,oy,oz,dx,dy,dz,a[0],a[1],a[2],r),t2=sphHit(ox,oy,oz,dx,dy,dz,
 function sphHit(ox,oy,oz,dx,dy,dz,cx,cy,cz,r){const px=ox-cx,py=oy-cy,pz=oz-cz,b=px*dx+py*dy+pz*dz,c=px*px+py*py+pz*pz-r*r;if(c<0)return 0;const h=b*b-c;if(h<0)return -1;const t=-b-Math.sqrt(h);return t>=0?t:-1;}
 
 // ================= particles (smoke, dust, bubbles) and a separate spark system =================
+// Records are pooled. A shot used to allocate a fresh object per speck; dead ones go back on the pile.
 const parts=[],sparkList=[],splashParts=[],footSplashes=[],MAX_SPL=1200,MAX_FSPL=48;
+const PART_POOL=[],SPARK_POOL=[],SPL_POOL=[],FOOT_POOL=[];
+const LASER_POOL=[],NADE_POOL=[],ROCKET_POOL=[],MISSILE_POOL=[];
+function takeRec(pool){return pool.pop()||{};}
+function dropRec(pool,o){if(o)pool.push(o);}
+function freeAt(pool,arr,i){const o=arr[i];arr.splice(i,1);dropRec(pool,o);}
+function trimRec(pool,arr,n){const k=Math.min(arr.length,Math.max(0,n|0));for(let i=0;i<k;i++)dropRec(pool,arr.shift());}
 const SPL_BUF=new Float32Array(MAX_SPL*7),FSPL_BUF=new Float32Array(MAX_FSPL*8);
 const splMesh={vao:gl.createVertexArray(),vbo:gl.createBuffer(),n:0};
 gl.bindVertexArray(splMesh.vao);gl.bindBuffer(gl.ARRAY_BUFFER,splMesh.vbo);
@@ -9772,12 +9788,16 @@ gl.enableVertexAttribArray(0);gl.vertexAttribPointer(0,4,gl.FLOAT,false,32,0);gl
 gl.enableVertexAttribArray(1);gl.vertexAttribPointer(1,4,gl.FLOAT,false,32,16);gl.vertexAttribDivisor(1,1);
 gl.bindVertexArray(null);
 function addFootSplash(x,y,z,w=0.48,h=0.52,dur=0.46,alpha=0.82){
-  if(footSplashes.length>=MAX_FSPL)footSplashes.shift();
-  footSplashes.push({x,y:y-0.02,z,w,h,age:0,dur,seed:Math.random()*97,a:alpha});
+  if(footSplashes.length>=MAX_FSPL)dropRec(FOOT_POOL,footSplashes.shift());
+  const p=takeRec(FOOT_POOL);
+  p.x=x;p.y=y-0.02;p.z=z;p.w=w;p.h=h;p.age=0;p.dur=dur;p.seed=Math.random()*97;p.a=alpha;
+  footSplashes.push(p);
 }
 function addSplashDrop(x,y,z,vx,vy,vz,life,s,alpha=0.78){
-  if(splashParts.length>=MAX_SPL)splashParts.shift();
-  splashParts.push({x,y,z,vx,vy,vz,life,maxLife:life,s,a:alpha,t:Math.random()*0.65+0.35});
+  if(splashParts.length>=MAX_SPL)dropRec(SPL_POOL,splashParts.shift());
+  const p=takeRec(SPL_POOL);
+  p.x=x;p.y=y;p.z=z;p.vx=vx;p.vy=vy;p.vz=vz;p.life=life;p.maxLife=life;p.s=s;p.a=alpha;p.t=Math.random()*0.65+0.35;
+  splashParts.push(p);
 }
 function splash(x,y,z,n,quiet=false){
   const cnt=clamp(Math.round(n*4.5),10,160);
@@ -9796,48 +9816,45 @@ function splash(x,y,z,n,quiet=false){
   }
   if(!quiet)sfx('splash',0);
 }
-function bubbles(x,y,z,n){if(parts.length>420)return;for(let i=0;i<n;i++){const lf=2.5+Math.random()*2;parts.push({x:x+(Math.random()-0.5)*0.3,y:y+(Math.random()-0.5)*0.2,z:z+(Math.random()-0.5)*0.3,vx:(Math.random()-0.5)*0.4,vy:0.6+Math.random()*0.8,vz:(Math.random()-0.5)*0.4,life:lf,maxLife:lf,r:225,g:242,b:255,emi:false,s:0.012+Math.random()*0.012,ra:Math.random()*6,seed:Math.random()*97,sp:(Math.random()-0.5)*2,bub:1,kind:3,alpha:0.85});}}
+function bubbles(x,y,z,n){if(parts.length>420)return;for(let i=0;i<n;i++){const lf=2.5+Math.random()*2,p=takeRec(PART_POOL);p.x=x+(Math.random()-0.5)*0.3;p.y=y+(Math.random()-0.5)*0.2;p.z=z+(Math.random()-0.5)*0.3;p.vx=(Math.random()-0.5)*0.4;p.vy=0.6+Math.random()*0.8;p.vz=(Math.random()-0.5)*0.4;p.life=lf;p.maxLife=lf;p.r=225;p.g=242;p.b=255;p.emi=false;p.s=0.012+Math.random()*0.012;p.ra=Math.random()*6;p.seed=Math.random()*97;p.sp=(Math.random()-0.5)*2;p.bub=1;p.kind=3;p.alpha=0.85;p.dry=false;parts.push(p);}}
 // Tiny rising speckles. Callers still pass the old metre-scale sz; it only nudges the speckle a few millimetres.
 function smoke(x,y,z,col=[112,118,124],n=1,sz=0.55,rise=1.7,spread=0.75){
-  if(parts.length>460)parts.splice(0,n);
+  if(parts.length>460)trimRec(PART_POOL,parts,n);
   const speck=0.014+Math.min(Math.max(sz,0.15),2.6)*0.008;
   for(let i=0;i<n;i++){
-    const lf=1.9+Math.random()*1.5,a=Math.random()*6.283;
-    parts.push({
-      x:x+(Math.random()-0.5)*spread,y:y+Math.random()*0.35,z:z+(Math.random()-0.5)*spread,
-      vx:Math.cos(a)*(0.22+Math.random()*0.55),vy:rise*(0.75+Math.random()*0.55),vz:Math.sin(a)*(0.22+Math.random()*0.55),
-      life:lf,maxLife:lf,r:col[0],g:col[1],b:col[2],emi:false,
-      s:speck*(0.7+Math.random()*0.65),ra:Math.random()*6.283,seed:Math.random()*97,sp:(Math.random()-0.5)*0.65,
-      kind:1,alpha:0.72,dry:true
-    });
+    const lf=1.9+Math.random()*1.5,a=Math.random()*6.283,p=takeRec(PART_POOL);
+    p.x=x+(Math.random()-0.5)*spread;p.y=y+Math.random()*0.35;p.z=z+(Math.random()-0.5)*spread;
+    p.vx=Math.cos(a)*(0.22+Math.random()*0.55);p.vy=rise*(0.75+Math.random()*0.55);p.vz=Math.sin(a)*(0.22+Math.random()*0.55);
+    p.life=lf;p.maxLife=lf;p.r=col[0];p.g=col[1];p.b=col[2];p.emi=false;
+    p.s=speck*(0.7+Math.random()*0.65);p.ra=Math.random()*6.283;p.seed=Math.random()*97;p.sp=(Math.random()-0.5)*0.65;
+    p.kind=1;p.alpha=0.72;p.dry=true;p.bub=0;
+    parts.push(p);
   }
 }
 // Dedicated sparks: own list, buffer, mesh and additive pass. star=true draws a tiny starburst (jetpack and gun).
 function sparks(x,y,z,col=[255,192,72],n=8,spd=5.5,star=false){
-  if(sparkList.length+n>MAX_SPARK)sparkList.splice(0,Math.min(sparkList.length,n));
+  if(sparkList.length+n>MAX_SPARK)trimRec(SPARK_POOL,sparkList,Math.min(sparkList.length,n));
   for(let i=0;i<n;i++){
-    const a=Math.random()*6.283,v=spd*(0.45+Math.random()*0.85),lf=0.28+Math.random()*0.32;
-    sparkList.push({
-      x:x+(Math.random()-0.5)*0.16,y:y+(Math.random()-0.5)*0.16,z:z+(Math.random()-0.5)*0.16,
-      vx:Math.cos(a)*v,vy:1.1+Math.random()*spd*0.7,vz:Math.sin(a)*v,
-      life:lf,maxLife:lf,r:col[0],g:col[1],b:col[2],
-      s:star?(0.038+Math.random()*0.026):(0.014+Math.random()*0.014),
-      ra:Math.random()*6.283,seed:Math.random()*97,star:star?1:0
-    });
+    const a=Math.random()*6.283,v=spd*(0.45+Math.random()*0.85),lf=0.28+Math.random()*0.32,p=takeRec(SPARK_POOL);
+    p.x=x+(Math.random()-0.5)*0.16;p.y=y+(Math.random()-0.5)*0.16;p.z=z+(Math.random()-0.5)*0.16;
+    p.vx=Math.cos(a)*v;p.vy=1.1+Math.random()*spd*0.7;p.vz=Math.sin(a)*v;
+    p.life=lf;p.maxLife=lf;p.r=col[0];p.g=col[1];p.b=col[2];
+    p.s=star?(0.038+Math.random()*0.026):(0.014+Math.random()*0.014);
+    p.ra=Math.random()*6.283;p.seed=Math.random()*97;p.star=star?1:0;
+    sparkList.push(p);
   }
 }
 function burst(x,y,z,col,n,emi,star){
   if(emi){sparks(x,y,z,col,n,star?6.2:4.2,!!star);return;}
-  if(parts.length>460)parts.splice(0,n);
+  if(parts.length>460)trimRec(PART_POOL,parts,n);
   for(let i=0;i<n;i++){
-    const a=Math.random()*6.283,lf=0.52+Math.random()*0.52;
-    parts.push({
-      x:x+(Math.random()-0.5)*0.35,y:y+(Math.random()-0.5)*0.35,z:z+(Math.random()-0.5)*0.35,
-      vx:Math.cos(a)*(1+Math.random()*2.5),vy:1.5+Math.random()*3.5,vz:Math.sin(a)*(1+Math.random()*2.5),
-      life:lf,maxLife:lf,r:col[0],g:col[1],b:col[2],emi:false,
-      s:0.014+Math.random()*0.016,ra:Math.random()*6.283,seed:Math.random()*97,sp:(Math.random()-0.5)*4,
-      kind:0,alpha:0.9
-    });
+    const a=Math.random()*6.283,lf=0.52+Math.random()*0.52,p=takeRec(PART_POOL);
+    p.x=x+(Math.random()-0.5)*0.35;p.y=y+(Math.random()-0.5)*0.35;p.z=z+(Math.random()-0.5)*0.35;
+    p.vx=Math.cos(a)*(1+Math.random()*2.5);p.vy=1.5+Math.random()*3.5;p.vz=Math.sin(a)*(1+Math.random()*2.5);
+    p.life=lf;p.maxLife=lf;p.r=col[0];p.g=col[1];p.b=col[2];p.emi=false;
+    p.s=0.014+Math.random()*0.016;p.ra=Math.random()*6.283;p.seed=Math.random()*97;p.sp=(Math.random()-0.5)*4;
+    p.kind=0;p.alpha=0.9;p.dry=false;p.bub=0;
+    parts.push(p);
   }
 }
 const MAX_PART=512,MAX_SPARK=384,PART_BUF=new Float32Array(MAX_PART*16),SPARK_BUF=new Float32Array(MAX_SPARK*16),PART_DRAW=[];
@@ -9848,7 +9865,7 @@ function buildSparks(dt){
     if(p.maxLife==null)p.maxLife=Math.max(p.life,0.2);
     if(p.seed==null)p.seed=(i*17.3)%97;
     p.life-=dt;
-    if(p.life<=0){sparkList.splice(i,1);continue;}
+    if(p.life<=0){freeAt(SPARK_POOL,sparkList,i);continue;}
     p.vy-=18.5*dt;
     const drag=Math.exp(-0.9*dt);p.vx*=drag;p.vz*=drag;
     const nx=p.x+p.vx*dt,ny=p.y+p.vy*dt,nz=p.z+p.vz*dt;
@@ -9866,7 +9883,7 @@ function buildSparks(dt){
     n++;
   }
   sparkMesh.n=n;
-  if(n>0){gl.bindBuffer(gl.ARRAY_BUFFER,sparkMesh.vbo);gl.bufferData(gl.ARRAY_BUFFER,SPARK_BUF.subarray(0,n*16),gl.DYNAMIC_DRAW);}
+  if(n>0)streamUpload(sparkMesh,SPARK_BUF.subarray(0,n*16));
 }
 function buildParticles(dt){
   PART_DRAW.length=0;
@@ -9878,7 +9895,7 @@ function buildParticles(dt){
     // Anything still marked as a spark belongs in the spark system, not this buffer.
     if(p.kind===2||p.emi){sparkList.push(p);parts.splice(i,1);continue;}
     p.life-=dt;
-    if(p.life<=0){parts.splice(i,1);continue;}
+    if(p.life<=0){freeAt(PART_POOL,parts,i);continue;}
     const inW=p.y<SEA+NTIER*DT&&waterAt(p.x,p.y,p.z);
     if(p.kind===3){
       if(!inW){p.life=0;continue;}
@@ -9920,17 +9937,17 @@ function buildParticles(dt){
     n++;
   }
   partMesh.n=n;
-  if(n>0){gl.bindBuffer(gl.ARRAY_BUFFER,partMesh.vbo);gl.bufferData(gl.ARRAY_BUFFER,PART_BUF.subarray(0,n*16),gl.DYNAMIC_DRAW);}
+  if(n>0)streamUpload(partMesh,PART_BUF.subarray(0,n*16));
 // Update & upload 2D water splash droplets
 let sn=0;
 for(let i=splashParts.length-1;i>=0;i--){
   const p=splashParts[i];p.life-=dt;
-  if(p.life<=0){splashParts.splice(i,1);continue;}
+  if(p.life<=0){freeAt(SPL_POOL,splashParts,i);continue;}
   p.vy-=17.5*dt;
   const drag=Math.exp(-1.15*dt);p.vx*=drag;p.vz*=drag;
   p.x+=p.vx*dt;p.y+=p.vy*dt;p.z+=p.vz*dt;
-  if(p.vy<0&&p.y<SEA+NTIER*DT&&waterAt(p.x,p.y,p.z)){splashParts.splice(i,1);continue;}
-  if(densAt(p.x,p.y,p.z)>0){splashParts.splice(i,1);continue;}
+  if(p.vy<0&&p.y<SEA+NTIER*DT&&waterAt(p.x,p.y,p.z)){freeAt(SPL_POOL,splashParts,i);continue;}
+  if(densAt(p.x,p.y,p.z)>0){freeAt(SPL_POOL,splashParts,i);continue;}
   if((p.x-camPos[0])**2+(p.y-camPos[1])**2+(p.z-camPos[2])**2<0.16)continue;
   if(sn>=MAX_SPL)continue;
   const lf=clamp(p.life/p.maxLife,0,1),fade=Math.min(1,(1-lf)*7)*Math.min(1,lf*2.4);
@@ -9940,12 +9957,12 @@ for(let i=splashParts.length-1;i>=0;i--){
   sn++;
 }
 splMesh.n=sn;
-if(sn>0){gl.bindBuffer(gl.ARRAY_BUFFER,splMesh.vbo);gl.bufferData(gl.ARRAY_BUFFER,SPL_BUF.subarray(0,sn*7),gl.DYNAMIC_DRAW);}
+if(sn>0)streamUpload(splMesh,SPL_BUF.subarray(0,sn*7));
 // Update & upload 2D animated foot-splash crown billboards
 let fn=0;
 for(let i=footSplashes.length-1;i>=0;i--){
   const s=footSplashes[i];s.age+=dt;
-  if(s.age>=s.dur){footSplashes.splice(i,1);continue;}
+  if(s.age>=s.dur){freeAt(FOOT_POOL,footSplashes,i);continue;}
   if(fn>=MAX_FSPL)continue;
   const b=fn*8;
   FSPL_BUF[b]=s.x;FSPL_BUF[b+1]=s.y;FSPL_BUF[b+2]=s.z;FSPL_BUF[b+3]=s.w;
@@ -9953,7 +9970,7 @@ for(let i=footSplashes.length-1;i>=0;i--){
   fn++;
 }
 fsplMesh.n=fn;
-if(fn>0){gl.bindBuffer(gl.ARRAY_BUFFER,fsplMesh.vbo);gl.bufferData(gl.ARRAY_BUFFER,FSPL_BUF.subarray(0,fn*8),gl.DYNAMIC_DRAW);}
+if(fn>0)streamUpload(fsplMesh,FSPL_BUF.subarray(0,fn*8));
 stepWeatherFx(dt);
 }
 
@@ -10181,7 +10198,7 @@ function stepWeatherFx(dt){
     n++;
   }
   wxMesh.n=n;
-  if(n){gl.bindBuffer(gl.ARRAY_BUFFER,wxMesh.vbo);gl.bufferData(gl.ARRAY_BUFFER,WX_BUF.subarray(0,n*16),gl.DYNAMIC_DRAW);}
+  if(n)streamUpload(wxMesh,WX_BUF.subarray(0,n*16));
 }
 
 // ================= sound =================
@@ -11517,15 +11534,71 @@ function evalGaitLeg(ph,wWalk,wSprint){
   return [hip,knee,ankle];
 }
 
+// Posed meshes are cached by the inputs that change their vertices. Translation is the mesh
+// origin, so walking in a straight line does not rebuild a pose that has not changed.
+let charPoseK=null,charAx=0,charAy=0,charAz=0,muzX=0,muzY=0,muzZ=0,enemyPoseK=null,dShipK='',dCharK='';
+const qn=(v,s)=>Math.round((+v||0)/s);
+function charPoseKey(time,sky,third){
+  const C=CHAR,M=MELEE_OUT,Rg=RAGDOLL;
+  let ax=0,ay=0,az=0;
+  if(GRAPPLE.active){ax=GRAPPLE.x;ay=GRAPPLE.y;az=GRAPPLE.z;}
+  else if(AUTO_TARGET.locked){ax=AUTO_TARGET.x;ay=AUTO_TARGET.y;az=AUTO_TARGET.z;}
+  else if(typeof target==='object'&&target){ax=target.x;ay=target.y;az=target.z;}
+  return [third?1:0,sky,qn(time,0.1),gunPrefMode,GUN.mode|0,GUN.beam.active?1:0,
+    qn(C.bodyYaw,0.05),qn(P.yaw,0.04),qn(P.pitch,0.04),qn(P.vy,0.35),P.ground?1:0,
+    qn(C.walkPhase,0.26),qn(C.treadPhase,0.3),qn(C.fallPhase,0.3),qn(C.speedS,0.2),
+    qn(C.airS,0.08),qn(C.swimS,0.08),qn(C.treadS,0.08),qn(C.slideS,0.08),qn(C.climbS,0.08),
+    qn(C.mantleS,0.08),qn(C.slopeS,0.08),qn(C.ragdollS,0.08),qn(C.grappleS,0.08),qn(C.jetS,0.08),
+    qn(C.crouchS,0.08),qn(C.ctrlFallS,0.08),qn(C.fallS,0.08),qn(C.gunDrawS,0.05),qn(C.aimS,0.08),
+    qn(C.turnRoll,0.05),qn(C.landSquash,0.06),qn(C.climbRecover,0.06),qn(C.slopePitch,0.05),
+    qn(GUN.recoil,0.05),GRAPPLE.active?1:0,JET.active?1:0,JET.seaGlide?1:0,
+    Rg.phase||'',qn(Rg.getupProg,0.08),qn(Rg.roll,0.08),qn(Rg.pitch,0.08),qn(Rg.yawSpin,0.08),
+    qn(CLIMB.phase,0.2),qn(CLIMB.mantleProg,0.06),qn(CLIMB.ny,0.05),
+    MELEE.kind,qn(M.w,0.05),qn(M.push,0.05),qn(M.tYaw,0.06),qn(M.tPitch,0.06),qn(M.lunge,0.04),qn(M.hipDrop,0.04),
+    qn(M.lAX,0.08),qn(M.rAX,0.08),qn(M.lAY,0.08),qn(M.rAY,0.08),qn(M.lEl,0.08),qn(M.rEl,0.08),
+    qn(M.lHip,0.08),qn(M.rHip,0.08),qn(M.lKnee,0.08),qn(M.rKnee,0.08),
+    qn(ax-P.x,0.25),qn(ay-P.y,0.25),qn(az-P.z,0.25),
+    everPlayed?1:0,qn(attractYaw,0.05),CINE.active?(CINE.phase|0):-1,DEATH.active?1:0].join(',');
+}
+function enemyPoseKey(time){
+  const bits=[];
+  for(const e of ENEMIES){
+    if(!e||e.kind==='scout')continue;
+    if(Math.hypot(e.x-P.x,e.z-P.z)>105)continue;
+    const dead=!!e.dead,live=!dead||(e.deadT||0)<1.2;
+    const mp=e.mlPose;
+    let mh=0;
+    if(mp&&mp.w>0.02){mh=qn(mp.w,0.05);for(const k of ['hipDrop','tPitch','tYaw','lHip','rHip','lKnee','rKnee','lAX','rAX','lAY','rAY','lAZ','rAZ'])if(mp[k])mh=Math.imul(mh,31)+qn(mp[k],0.08);mh>>>=0;}
+    bits.push([e.id,e.kind,e.gender||'',dead?1:0,e.neutralised?1:0,(e.hitT||0)>0?1:0,e.unmasked?1:0,e.searched?1:0,
+      (e.stunT||0)>0?1:0,e.aggro?1:0,fhUse(e)?1:0,qn(e.x,0.05),qn(e.y,0.04),qn(e.z,0.05),qn(e.yaw||0,0.06),
+      qn(e.walkPhase||0,0.28),qn(e.spdS!=null?e.spdS:Math.hypot(e.fvx||0,e.fvz||0),0.25),
+      qn(e.aimS!=null?e.aimS:(e.aggro?1:0),0.1),qn(e.lookYaw||0,0.08),qn(e.lookPitch||0,0.08),
+      qn(e.deadT||0,0.08),qn(e.recoilS||0,0.08),qn(e.flinchS||0,0.08),qn(e.strafeS||0,0.08),mh,
+      live?qn(time,0.12):0,(e.gear?e.gear.pal:-1)].join(':'));
+  }
+  if(!bits.length)return '';
+  bits.sort();
+  bits.push('a'+qn(P.x,64)+','+qn(P.z,64));
+  return bits.join('|');
+}
 function buildCharacterMeshes(time){
   meleeSample();
   const skyRaw=colTopAt(Math.floor(P.x),Math.floor(P.z));
   const sky=skyRaw>=0&&P.y+1.2<skyRaw-0.5?clamp(Math.round((1-(skyRaw-(P.y+1.2))*0.07)*255),45,255):255;
   const pitch=everPlayed?P.pitch:-0.15;
   const aimYawDelta=clamp(wrapAng(P.yaw-CHAR.bodyYaw),-0.95,0.95);
+  const third=S.cam3p||DEATH.active||(typeof DISTRESS==='object'&&DISTRESS.scene.on)||(typeof CINE==='object'&&CINE.active&&CINE.phase>=4);
+  const poseK=charPoseKey(time,sky,third);
+  const anc=third?[P.x,P.y,P.z]:[camPos[0],camPos[1],camPos[2]];
+  if(poseK===charPoseK){
+    const mesh=third?charMesh:fpGunMesh;
+    mesh.org[0]=anc[0];mesh.org[1]=anc[1];mesh.org[2]=anc[2];
+    if(GUN.muzzle)GUN.muzzle=[muzX+(anc[0]-charAx),muzY+(anc[1]-charAy),muzZ+(anc[2]-charAz)];
+    return;
+  }
 
   // ---- 3rd-person sculpted high-poly PBR explorer character ----
-  if(S.cam3p||DEATH.active||(typeof DISTRESS==='object'&&DISTRESS.scene.on)||(typeof CINE==='object'&&CINE.active&&CINE.phase>=4)){
+  if(third){
     cbo=0;CBORG[0]=P.x;CBORG[1]=P.y;CBORG[2]=P.z;
     const groundedW=(1-CHAR.airS)*(1-CHAR.swimS)*(1-CHAR.treadS)*(1-CHAR.slideS)*(1-CHAR.climbS)*(1-CHAR.mantleS)*(1-CHAR.slopeS)*(1-CHAR.ragdollS);
     const wRun=clamp(CHAR.speedS/4.5,0,1)*groundedW;
@@ -12118,8 +12191,7 @@ function buildCharacterMeshes(time){
       GUN.muzzle=emitMultiTool(gunFrame,time,sky,1.38*smooth(0.04,0.85,gd));
     }
     CHAR.triCount=cbo/84;
-    gl.bindBuffer(gl.ARRAY_BUFFER,charMesh.vbo);
-    gl.bufferData(gl.ARRAY_BUFFER,CBu.subarray(0,cbo),gl.DYNAMIC_DRAW);
+    streamUpload(charMesh,CBu.subarray(0,cbo));
     charMesh.n=cbo/28;charMesh.org[0]=CBORG[0];charMesh.org[1]=CBORG[1];charMesh.org[2]=CBORG[2];
     fpGunMesh.n=0;
   }else{
@@ -12137,8 +12209,7 @@ function buildCharacterMeshes(time){
       const fpFrame={p:[camPos[0]+locOff[0],camPos[1]+locOff[1],camPos[2]+locOff[2]],R:m3Mul(camR,m3Mul(m3Y(-0.10),m3X(GUN.recoil*0.12-stowDrop*1.4)))};
       GUN.muzzle=emitMultiTool(fpFrame,time,sky,0.66);
       CHAR.triCount=cbo/84;
-      gl.bindBuffer(gl.ARRAY_BUFFER,fpGunMesh.vbo);
-      gl.bufferData(gl.ARRAY_BUFFER,CBu.subarray(0,cbo),gl.DYNAMIC_DRAW);
+      streamUpload(fpGunMesh,CBu.subarray(0,cbo));
       fpGunMesh.n=cbo/28;fpGunMesh.org[0]=CBORG[0];fpGunMesh.org[1]=CBORG[1];fpGunMesh.org[2]=CBORG[2];
     }else{
       const f=camFwd();
@@ -12147,6 +12218,8 @@ function buildCharacterMeshes(time){
       fpGunMesh.n=0;
     }
   }
+  charPoseK=poseK;charAx=anc[0];charAy=anc[1];charAz=anc[2];
+  if(GUN.muzzle){muzX=GUN.muzzle[0];muzY=GUN.muzzle[1];muzZ=GUN.muzzle[2];}
   CBORG[0]=CBORG[1]=CBORG[2]=0;
 }
 
@@ -19790,21 +19863,38 @@ function emitDistressVehicle(d,time,sky){
 function buildDistressMeshes(time){
   const d=DISTRESS.active;
   if(!d||Math.hypot(d.x-P.x,d.z-P.z)>220){
-    distressShipMesh.n=0;distressCharMesh.n=0;return;
+    distressShipMesh.n=0;distressCharMesh.n=0;dShipK='';dCharK='';return;
   }
   const sky=255;
+  let pulse=0,comp=0;
+  if(!d.resolved){if(Math.sin(time*6.2)>-0.15)pulse=1;for(let t=0;t<8;t++)if(Math.sin(time*5.8+t)>-0.1)comp|=1<<t;}
+  const shipK=d.id+'|'+(d.shipSeed>>>0)+'|'+(d.canopyOpen?1:0)+'|'+(d.resolved?1:0)+'|'+(d.attacked?1:0)+'|'+pulse+'|'+comp;
+  const shipDrift=Math.hypot(P.x-distressShipMesh.org[0],P.z-distressShipMesh.org[2]);
+  const shipHit=shipK===dShipK&&shipDrift<=48&&distressShipMesh.n>0;
+  if(!shipHit){
   // ---- 1. Procedural 2x Crashed Federation Distress Vehicle (rendered with shipTex) ----
   cbo=0;CBORG[0]=P.x;CBORG[1]=P.y;CBORG[2]=P.z;
   emitDistressVehicle(d,time,sky);
   CBORG[0]=CBORG[1]=CBORG[2]=0;
   distressShipMesh.org[0]=P.x;distressShipMesh.org[1]=P.y;distressShipMesh.org[2]=P.z;
-  gl.bindBuffer(gl.ARRAY_BUFFER,distressShipMesh.vbo);
-  gl.bufferData(gl.ARRAY_BUFFER,CBu.subarray(0,cbo),gl.DYNAMIC_DRAW);
+  streamUpload(distressShipMesh,CBu.subarray(0,cbo));
   distressShipMesh.n=cbo/28;
+  dShipK=shipK;
+  }
 
   // ---- 2. Lone Federation Soldier (SDF-unified body + procedural head/alien head, armor, pack & greebles) ----
   // After helping and ending the scene, the rescued soldier has slipped away safely into cover
-  if(d.resolved&&d.freed&&!DISTRESS.scene.on){distressCharMesh.n=0;return;}
+  if(d.resolved&&d.freed&&!DISTRESS.scene.on){distressCharMesh.n=0;dCharK='hide';return;}
+  const sp0=distressSoldierWorldPos(d);
+  const nearS=Math.hypot(sp0.x-P.x,sp0.z-P.z)<48;
+  const poseK=(d.attacked?'a':d.freed?'f':'t');
+  const headK=d._fhE&&fhUse(d._fhE)?1:0;
+  const charK=[d.id,poseK,qn(sp0.x,0.03),qn(sp0.y,0.03),qn(sp0.z,0.03),qn(sp0.yaw,0.06),nearS?qn(time,0.1):0,headK,d.attacked?1:0].join('|');
+  const charDrift=Math.hypot(P.x-distressCharMesh.org[0],P.z-distressCharMesh.org[2]);
+  if(charK===dCharK&&charDrift<=48&&distressCharMesh.n>0){
+    if(d._fhE&&d._fhE._hf)d._fhE._hfT=FH.frame;
+    return;
+  }
   cbo=0;CBORG[0]=P.x;CBORG[1]=P.y;CBORG[2]=P.z;
   const G=d.gear,isF=d.profile.gender==='female';
   const P40=ENEMY_PARTS.pal[G.pal%40];
@@ -19835,9 +19925,9 @@ function buildDistressMeshes(time){
   emitSoldierUniformGreebles(root,G,isF,pose,colPri,colAcc,colFab,colVis,colMet,sky,d.attacked,time,false,fe);
   CBORG[0]=CBORG[1]=CBORG[2]=0;
   distressCharMesh.org[0]=P.x;distressCharMesh.org[1]=P.y;distressCharMesh.org[2]=P.z;
-  gl.bindBuffer(gl.ARRAY_BUFFER,distressCharMesh.vbo);
-  gl.bufferData(gl.ARRAY_BUFFER,CBu.subarray(0,cbo),gl.DYNAMIC_DRAW);
+  streamUpload(distressCharMesh,CBu.subarray(0,cbo));
   distressCharMesh.n=cbo/28;
+  dCharK=charK;
 }
 
 function exportLore(){
@@ -20719,6 +20809,9 @@ const EMP_MINES=[];
 const BARRIERS=[];
 const ROCKETS=[];
 const ARC_LINKS=[];
+function pushLaser(s){const L=takeRec(LASER_POOL);L.x=s.x;L.y=s.y;L.z=s.z;L.vx=s.vx;L.vy=s.vy;L.vz=s.vz;L.fromPlayer=!!s.fromPlayer;L.dmg=s.dmg;L.life=s.life;L.col=s.col;L.core=s.core||s.col;L.wpn=s.wpn||'';L.srcName=s.srcName||'';L.splash=s.splash||0;LASERS.push(L);}
+function pushNade(s){const G=takeRec(NADE_POOL);G.x=s.x;G.y=s.y;G.z=s.z;G.vx=s.vx;G.vy=s.vy;G.vz=s.vz;G.fuse=s.fuse;G.bounces=s.bounces||0;G.dmg=s.dmg;G.splash=s.splash||0;GRENADES.push(G);}
+function pushRocket(s){const R=takeRec(ROCKET_POOL);R.x=s.x;R.y=s.y;R.z=s.z;R.vx=s.vx;R.vy=s.vy;R.vz=s.vz;R.life=s.life;R.dmg=s.dmg;R.splash=s.splash||0;R.trailT=s.trailT||0;ROCKETS.push(R);}
 const ENEMIES=[];
 const ENEMY_SECTORS=new Map();
 const ESEC=144;
@@ -21185,17 +21278,16 @@ function spawnMissile(e,homing=false){
   }
   const il=Math.hypot(ix,iy,iz)||1;ix/=il;iy/=il;iz/=il;
   const spd=homing?24.5:30.0;
-  const m={
-    id:'m'+(enemyNextId++),owner:e,homing:!!homing,
-    x:start[0],y:start[1],z:start[2],
-    px:start[0],py:start[1],pz:start[2],
-    vx:ix*spd,vy:iy*spd,vz:iz*spd,spd,
-    age:0,life:homing?14.0:5.4,armed:false,
-    turnRate:homing?3.1:0,
-    craterR:homing?3.4:2.8,
-    dmg:homing?64:52,
-    trailT:0
-  };
+  const m=takeRec(MISSILE_POOL);
+  m.id='m'+(enemyNextId++);m.owner=e;m.homing=!!homing;
+  m.x=start[0];m.y=start[1];m.z=start[2];
+  m.px=start[0];m.py=start[1];m.pz=start[2];
+  m.vx=ix*spd;m.vy=iy*spd;m.vz=iz*spd;m.spd=spd;
+  m.age=0;m.life=homing?14.0:5.4;m.armed=false;
+  m.turnRate=homing?3.1:0;
+  m.craterR=homing?3.4:2.8;
+  m.dmg=homing?64:52;
+  m.trailT=0;
   MISSILES.push(m);
   burst(start[0],start[1],start[2],homing?[255,68,148]:[255,178,66],6,true,true);
   sfx('missile',homing?1:0);
@@ -21280,7 +21372,7 @@ function stepMissiles(dt,time){
     m.age+=dt;m.life-=dt;
     if(m.life<=0){
       spawnExplosion(m.x,m.y,m.z,3.0,m.homing?[255,68,140]:[255,156,48],false);
-      MISSILES.splice(i,1);continue;
+      freeAt(MISSILE_POOL,MISSILES,i);continue;
     }
     m.px=m.x;m.py=m.y;m.pz=m.z;
     // Homing missiles cannot destroy any scout ship until 4.0 seconds after being fired
@@ -21315,7 +21407,7 @@ function stepMissiles(dt,time){
       }
       if(hitSc){
         detonateMissile(m,hx,hy,hz,hitSc);
-        MISSILES.splice(i,1);continue;
+        freeAt(MISSILE_POOL,MISSILES,i);continue;
       }
     }
     // 2. Check deployed Forcefield Barriers (enemy missiles are blocked by barriers!)
@@ -21339,7 +21431,7 @@ function stepMissiles(dt,time){
       burst(hitBar.x,hitBar.y,hitBar.z,[96,245,255],14,true,true);
       sfx('ricochet',0);
       spawnExplosion(hitBar.x,hitBar.y,hitBar.z,2.4,[96,238,255],false);
-      MISSILES.splice(i,1);continue;
+      freeAt(MISSILE_POOL,MISSILES,i);continue;
     }
     const nChk=Math.max(1,Math.ceil(stepDist/0.45));
     for(let k=1;k<=nChk;k++){
@@ -21355,7 +21447,7 @@ function stepMissiles(dt,time){
       }else{
         detonateMissile(m,hx,hy,hz,null,hitP);
       }
-      MISSILES.splice(i,1);continue;
+      freeAt(MISSILE_POOL,MISSILES,i);continue;
     }
     m.x+=m.vx*dt;m.y+=m.vy*dt;m.z+=m.vz*dt;
     m.trailT+=dt;
@@ -21599,7 +21691,7 @@ function stepScoutShip(e,dt,time){
           const side=(e.burstLeft&1)?1:-1;
           const muz=scoutLocalToWorld(e,side*d.wid*0.42,-d.hgt*0.26,-d.len*0.44);
           const lx=P.x+(Math.random()-0.5)*1.4-muz[0],ly=P.y+1.0+(Math.random()-0.5)*0.8-muz[1],lz=P.z+(Math.random()-0.5)*1.4-muz[2],ll=Math.hypot(lx,ly,lz)||1;
-          LASERS.push({x:muz[0],y:muz[1],z:muz[2],vx:lx/ll*48,vy:ly/ll*48,vz:lz/ll*48,fromPlayer:false,dmg:9,srcName:'Scout Ship',life:2.1,col:[255,66,54],core:[255,226,182]});
+          pushLaser({x:muz[0],y:muz[1],z:muz[2],vx:lx/ll*48,vy:ly/ll*48,vz:lz/ll*48,fromPlayer:false,dmg:9,srcName:'Scout Ship',life:2.1,col:[255,66,54],core:[255,226,182]});
           sfx('laser',1);
         }
       }else{
@@ -22285,7 +22377,7 @@ function fireLaser(){
   // Lobbed Arc Frag Grenade (ballistic gravity + bounces + timed fuse)
   if(w.id==='grenade'){
     const spd=21.5;
-    GRENADES.push({x:sx,y:sy,z:sz,vx:f[0]*spd,vy:f[1]*spd+4.6,vz:f[2]*spd,fuse:1.85,bounces:0,dmg:w.dmg,splash:w.splash||5.8});
+    pushNade({x:sx,y:sy,z:sz,vx:f[0]*spd,vy:f[1]*spd+4.6,vz:f[2]*spd,fuse:1.85,bounces:0,dmg:w.dmg,splash:w.splash||5.8});
     burst(sx,sy,sz,[255,186,62],6,true);
     sfx('grenade',0);
     return true;
@@ -22329,7 +22421,7 @@ function fireLaser(){
   // Heavy Rocket Launcher
   if(w.id==='rocket'){
     const spd=36;
-    ROCKETS.push({x:sx,y:sy,z:sz,vx:ndx*spd,vy:ndy*spd,vz:ndz*spd,life:4.6,dmg:w.dmg,splash:w.splash||6.8,trailT:0});
+    pushRocket({x:sx,y:sy,z:sz,vx:ndx*spd,vy:ndy*spd,vz:ndz*spd,life:4.6,dmg:w.dmg,splash:w.splash||6.8,trailT:0});
     burst(sx,sy,sz,[255,148,54],10,true,true);
     sfx('missile',0);
     return true;
@@ -22341,7 +22433,7 @@ function fireLaser(){
     for(let p=0;p<pellets;p++){
       const sp=p===0?0:0.068;
       const px=ndx+(Math.random()-0.5)*sp*2,py=ndy+(Math.random()-0.5)*sp*2,pz=ndz+(Math.random()-0.5)*sp*2,pl=Math.hypot(px,py,pz)||1;
-      LASERS.push({x:sx,y:sy,z:sz,vx:px/pl*spd,vy:py/pl*spd,vz:pz/pl*spd,fromPlayer:true,wpn:'scatter',dmg,life:0.65,col:w.col,core:w.core});
+      pushLaser({x:sx,y:sy,z:sz,vx:px/pl*spd,vy:py/pl*spd,vz:pz/pl*spd,fromPlayer:true,wpn:'scatter',dmg,life:0.65,col:w.col,core:w.core});
     }
     burst(sx,sy,sz,w.col,9,true,true);
     sfx('scatter',0);
@@ -22352,7 +22444,7 @@ function fireLaser(){
   const spd=w.id==='sniper'?240:w.id==='arc_rifle'?135:w.id==='cryo'?52:96;
   const dmg=w.dmg+(LORE.upgrades.laserLv||0)*(w.id==='sniper'?18:12);
   const life=w.id==='sniper'?1.2:w.id==='cryo'?1.9:1.35;
-  LASERS.push({
+  pushLaser({
     x:sx,y:sy,z:sz,vx:ndx*spd,vy:ndy*spd,vz:ndz*spd,
     fromPlayer:true,wpn:w.id,dmg,life,col:w.col,core:w.core,
     splash:w.splash||0
@@ -22601,14 +22693,14 @@ function stepCombat(dt,time){
       spawnExplosion(G.x,G.y+0.2,G.z,G.splash,[255,156,52],true);
       carveMissileCrater(G.x,G.y,G.z,2.0);
       applySplashDamage(G.x,G.y+0.2,G.z,G.splash,G.dmg,{cause:'grenade'});
-      GRENADES.splice(i,1);
+      freeAt(NADE_POOL,GRENADES,i);
     }
   }
   // Step Heavy Player Rockets
   for(let i=ROCKETS.length-1;i>=0;i--){
     const R=ROCKETS[i];
     R.life-=dt;
-    if(R.life<=0){spawnExplosion(R.x,R.y,R.z,R.splash,[255,120,46],true);applySplashDamage(R.x,R.y,R.z,R.splash,R.dmg,{antiArmor:true,cause:'rocket'});ROCKETS.splice(i,1);continue;}
+    if(R.life<=0){spawnExplosion(R.x,R.y,R.z,R.splash,[255,120,46],true);applySplashDamage(R.x,R.y,R.z,R.splash,R.dmg,{antiArmor:true,cause:'rocket'});freeAt(ROCKET_POOL,ROCKETS,i);continue;}
     const spd=Math.hypot(R.vx,R.vy,R.vz)||1,stepD=spd*dt,dx=R.vx/spd,dy=R.vy/spd,dz=R.vz/spd;
     let hit=false,hx=R.x+R.vx*dt,hy=R.y+R.vy*dt,hz=R.z+R.vz*dt;
     for(const e of ENEMIES){
@@ -22638,7 +22730,7 @@ function stepCombat(dt,time){
       spawnExplosion(hx,hy,hz,R.splash,[255,112,42],true);
       carveMissileCrater(hx,hy,hz,2.4);
       applySplashDamage(hx,hy,hz,R.splash,R.dmg,{antiArmor:true,cause:'rocket'});
-      ROCKETS.splice(i,1);
+      freeAt(ROCKET_POOL,ROCKETS,i);
     }else{R.x=hx;R.y=hy;R.z=hz;}
   }
 
@@ -22646,7 +22738,7 @@ function stepCombat(dt,time){
   for(let i=LASERS.length-1;i>=0;i--){
     const L=LASERS[i];
     L.life-=dt;
-    if(L.life<=0){LASERS.splice(i,1);continue;}
+    if(L.life<=0){freeAt(LASER_POOL,LASERS,i);continue;}
     const spd=Math.hypot(L.vx,L.vy,L.vz),stepDist=spd*dt;
     const dx=L.vx/spd,dy=L.vy/spd,dz=L.vz/spd;
     let dead=false;
@@ -22676,7 +22768,7 @@ function stepCombat(dt,time){
           sfx('explode',0);
           GUN.hitMarkT=0.18;
           resolveDistressEncounter('attacked');
-          LASERS.splice(i,1);continue;
+          freeAt(LASER_POOL,LASERS,i);continue;
         }
       }
       // Check enemy hit before world wall (also alert Scout Airships when shot at from the ground!)
@@ -22774,7 +22866,7 @@ function stepCombat(dt,time){
             addXP(hitE.kind==='drone'?45:35,hitE.kind==='drone'?'Attack Drone downed · Search the wreck':'Federation Trooper downed · Search for loot & FMC');
           }
         }
-        LASERS.splice(i,1);continue;
+        freeAt(LASER_POOL,LASERS,i);continue;
       }
     }else{
       // Enemy laser bolt vs deployed Forcefield Barriers (enemy shots are BLOCKED!)
@@ -22783,7 +22875,7 @@ function stepCombat(dt,time){
         bh.barrier.hp-=L.dmg;
         burst(bh.x,bh.y,bh.z,[96,245,255],10,true,true);
         sfx('ricochet',0);
-        LASERS.splice(i,1);continue;
+        freeAt(LASER_POOL,LASERS,i);continue;
       }
       // Enemy laser bolt vs player!
       let pHitT=hitT;
@@ -22795,7 +22887,7 @@ function stepCombat(dt,time){
         const hx=L.x+dx*pHitT,hy=L.y+dy*pHitT,hz=L.z+dz*pHitT;
         burst(hx,hy,hz,[255,82,62],8,true,true);
         damagePlayer(L.dmg,L.srcName||'Enemy laser');
-        LASERS.splice(i,1);continue;
+        freeAt(LASER_POOL,LASERS,i);continue;
       }
     }
     if(hitT<=stepDist){
@@ -22809,7 +22901,7 @@ function stepCombat(dt,time){
     }else{
       L.x+=L.vx*dt;L.y+=L.vy*dt;L.z+=L.vz*dt;
     }
-    if(dead)LASERS.splice(i,1);
+    if(dead)freeAt(LASER_POOL,LASERS,i);
   }
 
   // Step active Humanoid & Attack Drone enemies, plus dead body settling & blueprint defense/extractor machines
@@ -22836,7 +22928,7 @@ function stepCombat(dt,time){
           const ox=st.x,oy=st.y+2.35,oz=st.z;
           const ty=(tgt.kind==='drone'||tgt.kind==='scout')?tgt.y:tgt.y+1.05;
           const lx=tgt.x-ox,ly=ty-oy,lz=tgt.z-oz,ll=Math.hypot(lx,ly,lz)||1,bspd=64;
-          LASERS.push({x:ox,y:oy,z:oz,vx:lx/ll*bspd,vy:ly/ll*bspd,vz:lz/ll*bspd,fromPlayer:true,dmg:22,life:1.2,col:[72,240,255],core:[235,255,255]});
+          pushLaser({x:ox,y:oy,z:oz,vx:lx/ll*bspd,vy:ly/ll*bspd,vz:lz/ll*bspd,fromPlayer:true,dmg:22,life:1.2,col:[72,240,255],core:[235,255,255]});
           burst(ox,oy,oz,[82,240,255],4,true);
           sfx('laser',0);
         }
@@ -22942,7 +23034,7 @@ function stepCombat(dt,time){
           if(enemyLineOfSight(ox,oy,oz,P.x,P.y+1.05,P.z)){
             const tx=P.x+(Math.random()-0.5)*1.05,ty=P.y+1.0+(Math.random()-0.5)*0.65,tz=P.z+(Math.random()-0.5)*1.05;
             const lx=tx-ox,ly=ty-oy,lz=tz-oz,ll=Math.hypot(lx,ly,lz)||1,bspd=34;
-            LASERS.push({x:ox,y:oy,z:oz,vx:lx/ll*bspd,vy:ly/ll*bspd,vz:lz/ll*bspd,fromPlayer:false,dmg:11,srcName:'Hostile Trooper',life:2.2,col:[255,92,38],core:[255,232,188]});
+            pushLaser({x:ox,y:oy,z:oz,vx:lx/ll*bspd,vy:ly/ll*bspd,vz:lz/ll*bspd,fromPlayer:false,dmg:11,srcName:'Hostile Trooper',life:2.2,col:[255,92,38],core:[255,232,188]});
             e.recoilS=1.0;
             sfx('laser',1);
           }
@@ -22986,7 +23078,7 @@ function stepCombat(dt,time){
           if(enemyLineOfSight(ox,oy,oz,P.x,P.y+1.05,P.z)){
             const px=P.x+(Math.random()-0.5)*1.2,py=P.y+1.0+(Math.random()-0.5)*0.7,pz=P.z+(Math.random()-0.5)*1.2;
             const lx=px-ox,ly=py-oy,lz=pz-oz,ll=Math.hypot(lx,ly,lz)||1,bspd=38;
-            LASERS.push({x:ox,y:oy,z:oz,vx:lx/ll*bspd,vy:ly/ll*bspd,vz:lz/ll*bspd,fromPlayer:false,dmg:8,srcName:'Attack Drone',life:2.0,col:[255,58,42],core:[255,218,175]});
+            pushLaser({x:ox,y:oy,z:oz,vx:lx/ll*bspd,vy:ly/ll*bspd,vz:lz/ll*bspd,fromPlayer:false,dmg:8,srcName:'Attack Drone',life:2.0,col:[255,58,42],core:[255,218,175]});
             sfx('laser',1);
           }
         }
@@ -23016,7 +23108,17 @@ function emitAnatSkin(SK,FR,col,sky,tile=4){const tu0=(tile&3)*0.25+0.009,tv0=(t
 function buildEnemyMesh(time,list){
   // list: an outside set of enemies (the face generator's lab soldier) built at the origin and left in CB, not uploaded
   const ext=!!list;list=list||ENEMIES;
-  if(!list.length){if(!ext)enemyMesh.n=0;return;}
+  if(!list.length){if(!ext){enemyMesh.n=0;enemyPoseK='';}return;}
+  if(!ext){
+    const key=enemyPoseKey(time);
+    if(key===enemyPoseK){
+      for(const e of list)if(e._hf)e._hfT=FH.frame;
+      const fe=DISTRESS.active&&DISTRESS.active._fhE;if(fe&&fe._hf)fe._hfT=FH.frame;
+      FH.buildT=(FH.buildT+1)%1e9;
+      return;
+    }
+    enemyPoseK=key;
+  }
   cbo=0;if(ext){CBORG[0]=CBORG[1]=CBORG[2]=0;}else{CBORG[0]=P.x;CBORG[1]=P.y;CBORG[2]=P.z;FH.buildT=(FH.buildT+1)%1e9;}
   const M=CMAT,gunm=[94,102,114],visorDef=[255,68,54],flash=[255,235,235],metalCol=[148,158,168];
   const dim=(c,k)=>[Math.round(c[0]*k),Math.round(c[1]*k),Math.round(c[2]*k)];
@@ -23262,8 +23364,7 @@ function buildEnemyMesh(time,list){
   CBORG[0]=CBORG[1]=CBORG[2]=0;
   if(ext)return;
   enemyMesh.org[0]=P.x;enemyMesh.org[1]=P.y;enemyMesh.org[2]=P.z;
-  gl.bindBuffer(gl.ARRAY_BUFFER,enemyMesh.vbo);
-  gl.bufferData(gl.ARRAY_BUFFER,CBu.subarray(0,cbo),gl.DYNAMIC_DRAW);
+  streamUpload(enemyMesh,CBu.subarray(0,cbo));
   enemyMesh.n=cbo/28;
 }
 
@@ -23654,8 +23755,7 @@ function buildFxMesh(time){
     fxCone([cx,cy+r+0.12,cz],[0,1,0],0.26,0.12,[255,74,104],230);
     fxCone([cx,cy-r-0.12,cz],[0,-1,0],0.26,0.12,[255,74,104],230);
   }
-  gl.bindBuffer(gl.ARRAY_BUFFER,fxMesh.vbo);
-  gl.bufferData(gl.ARRAY_BUFFER,FXu.subarray(0,fxo),gl.DYNAMIC_DRAW);
+  streamUpload(fxMesh,FXu.subarray(0,fxo));
   fxMesh.n=fxo/16;
 }
 const lineBuf=new Float32Array(4096);
@@ -31966,6 +32066,7 @@ if(!playing){const pct=Math.round(stats.meshedIn/Math.max(1,stats.totalIn)*100);
 saveT+=dt;if(saveT>5&&playing&&saveDirty){saveT=0;saveWorld();}else if(saveT>15&&playing){saveT=0;saveWorld();}}
 requestAnimationFrame(frame);
 window.TETRA={FACELAB,FH,triggerDistressCall,DISTRESS,stepSfx,stepRender,MID:{dirt:M_DIRT,grass:M_GRASS,stone:M_STONE,ice:M_ICE,snow:M_SNOW,sand:M_SAND,gravel:M_GRAVEL,mud:M_MUD,wood:M_W_OAK,metal:M_METAL},audioInit,wxAudio,getAC:()=>AC,getStepBus:()=>stepBus,WEATHER,ANAT_SKIN,coralsIn,buildWater,creekCols,creekRocks,creekAt,CKI,creekPrep,CREEKC,creekWAt,deepGen,YOFF,applyBrush,rockGravityStep,DRS,drsTick,RDROP,RFALL,RSET,RCHK,rockSupported,rocksAround,trueDen,groundBelow,rockShape,get chunks(){return chunks;},climAt,wlAt,ghAt,surfAt,W_ACT,runWaterAt,wStep,newWorld,findSpawn,unstick,giantsIn,rocksIn,ROCKCUT,rockSolid,getChunk,rockF,rockColInfo,rockColF,rockAabb,rockCage,RUINS,createRuinAt,buildRuinMesh,get Lt(){return L;},get atlas(){return atlasCanvas;},starDump(){if(!STB)return null;const f=new Float32Array(STN*28);gl.bindBuffer(gl.ARRAY_BUFFER,STB.b[stFlip]);gl.getBufferSubData(gl.ARRAY_BUFFER,0,f);gl.bindBuffer(gl.ARRAY_BUFFER,null);return Array.from(f);},treesIn,treeTier,wlAt,flowAt,get fallL(){return fallL;},DT,get SPECIES(){return SPECIES;},climAt,get BIO_NAMES(){return BIO_NAMES;},biomeAtXZ:(x,z)=>BIO_NAMES[biomeAt(x,z,terrainAt(x,z))],get parts(){return parts;},get sparkList(){return sparkList;},get sparkN(){return sparkMesh.n;},smoke,sparks,burst,get splashParts(){return splashParts;},get splN(){return splMesh.n;},get footSplashes(){return footSplashes;},get fsplN(){return fsplMesh.n;},addFootSplash,splash,get fqN(){return fqN;},floodStep,floodLevel,waterAt,waterTop,currentAt,maskPick,get MASKV(){return MASKV;},DBG,set impForce(v){impForce=v;},set tlodForce(v){tlodForce=v;},TLOD0,TLOD1,TIMP0,TIMP1,get impMs(){return impMs;},get IMPU(){return IMPU;},bakeImpostors,updateTarget,surfaceY,saveWorld,get TREESP(){return TREESP;},get GUILDS(){return GUILDS;},doSurvey,toggleSurvey,get surveyMode(){return surveyMode;},nodesNear,soilAt,habAt,balanceOf,canRegrow,LEDGER,FELLED,MARKS,get worldT(){return worldT;},set worldT(v){worldT=v;},regrowTick,harvestLeaf,harvestPlant,harvestRadius,scanFloraRadius,WATER_FX,WAKE_BUF,stampWaterWake,stepWaterFx,TRAIL,trailReset,stampBootPrint,stampSlideFurrow,get joyLocked(){return joyLocked;},unlockJoy,treeAt,plantAt,waterPlantAt,guildAt,patchOf,rebuildFlora,get SPECIES(){return SPECIES;},get botany(){return botany;},harvested,toggleHarvest,openBook,closeBook,get harvestMode(){return harvestMode;},speciesPic,fallen,flying,removedLeaves,treeLeafList,fellTree,snapPiece,propsNear,lodFlush:()=>{lodPlan(true);lodWork(performance.now(),1e9);},get want(){return want;},lodLevels,get lodMs(){return lodMs;},get lodTiles(){return lodTiles;},buildMC,readHDR:(x,y,w,h)=>{gl.bindFramebuffer(gl.FRAMEBUFFER,RT.cFB);const b=new Float32Array(w*h*4);gl.readPixels(x,y,w,h,gl.RGBA,gl.FLOAT,b);gl.bindFramebuffer(gl.FRAMEBUFFER,null);return Array.from(b);},HDR,tilePaintMs,step:stepPlayer,P,S,chunks,tiles,densAt,raycast,applyBrush,useTool,teleportAim,get warpHold(){return warpHold;},terrainAt,biomeAt,genChunk,meshChunk,buildFoliage,buildTreeLOD,treesIn,stats,play,pause,get target(){return target;},get dayT(){return dayT;},setDay:v=>{dayT=v;},get camY(){return camY;},updateCamera,grappleCast,keys,toggleFly,mods,removed,placed,atlasCanvas,lodPlan,setDbg:v=>setDbg(v),get soil(){return soil;},MC_TRI,refreshFlora,applyTexRes,openMap,closeMap,setWaypoint,clearWaypoint,teleportToWaypoint,teleportToXZ,get waypoint(){return waypoint;},get mapOpen(){return mapOpen;},get mapScale(){return mapScale;},set mapScale(v){mapScale=clamp(+v||4,0.5,64);},get mapCX(){return mapCX;},set mapCX(v){mapCX=+v||0;},get mapCZ(){return mapCZ;},set mapCZ(v){mapCZ=+v||0;},mapStats:()=>({tiles:mapTiles.size,gen:mapCacheGen,bpp:mapPickBpp(mapScale),mmPending,mapPending}),gfx(){let leaf=0,card=0,vine=0,tr=0,tl=0,tb=0;for(const c of chunks.values()){if(c.gF)leaf+=c.gF.n;if(c.gPS)card+=c.gPS.n;if(c.gPC)card+=c.gPC.n;if(c.gV)vine+=c.gV.n;if(c.gTr)tr+=c.gTr.n;if(c.gTL)tl+=c.gTL.n;if(c.gTB)tb+=c.gTB.n;}return {leaf,card,vine,tr,tl,tb,tilePx,atlasPx,floraI:S.floraI|0,texI:S.texI|0};},get cam3p(){return S.cam3p;},toggleCamera,camPos,CAM3,CHAR,GUN,GUN_MODES,get gunMode(){return GUN_MODES[GUN.mode];},setGunMode,cycleGunMode,JET,CROUCH,DASH,GRAPPLE,CLIMB,FALL,RAGDOLL,startRagdoll,startBlastRagdoll,stopRagdoll,WALK_NY,probeCliffSurface,findMantleSpot,tryStartClimb,stopClimb,evalGaitLeg,SCAN,PROG,odLevel,addXP,karmaInfo,addKarma,updateKarmaUI,generateFMC,relayFMC,dispatchPendingFmcResponse,onEnemyKilled,RESPAWN_LOAD,fireGrapple,releaseGrapple,triggerScan,triggerDash,startSlide,exportProg,importProg,toolReach,jetMax,grappleRange,scanRadius,charTex,buildCharTextures,renderCharMapsPreview,CMAT,CMAT_NAMES,priWheel,secWheel,syncTouchWheels,get touchMode(){return touchMode;},set touchMode(v){touchMode=!!v;document.body.classList.toggle('touch-ui',touchMode);if(playing)$('touch').hidden=!touchMode;syncMobileLandscapeFS(false);},MOBILE_FS,isMobileLandscape,enterMobileLandscapeFS,exitMobileLandscapeFS,syncMobileLandscapeFS,get joy(){return {x:joyX,y:joyY};},setJoy(x,y){joyX=x;joyY=y;},setTouchInputs(o){if(!o)return;if('jump' in o)touchJump=!!o.jump;if('down' in o)touchDown=!!o.down;if('crouch' in o)touchCrouch=!!o.crouch;if('jumpQ' in o)jumpQ=!!o.jumpQ;},VITAL,DEATH,triggerPlayerDeath,retryAfterDeath,deathToTitle,openStartScreen,closeStartScreen,startNewGame,continueGame,updateStartScreenUI,get startOpen(){return startOpen;},get hasSavedGame(){return hasSavedGame;},openLoreNav,closeLoreNav,get loreNavOpen(){return loreNavOpen;},spendEnergy,damagePlayer,healPlayer,fireMelee,MELEE,meleeSample,chargeFromElements,shieldMax,updateVitalsUI,BUILD,BUILD_TYPES,STRUCTS,setBuildPiece,rotateBuildPiece,toggleBuildDemolish,stepBuildCarousel,computeBuildSnap,placeStructureAtPreview,demolishStructureAtAim,interactStructure,collideStructures,structSolidAt,raycastStructures,get NEAR_INTERACT(){return NEAR_INTERACT;},findNearbyInteractable,updateNearInteract,AUTO_TARGET,AUTO_LASER_RANGE,updateAutoTarget,findNearestLockEnemy,toggleAutoLock,syncLockBtn,checkSectorCleared,seaBody,LASERS,fireLaser,ENEMIES,ENEMY_PARTS,genEnemyGear,biomeGroupCountAt,spawnEnemyGroup,ensureEnemySectors,stepCombat,MISSILES,EXPLOSIONS,SCOUT_RIDE,genScoutDesign,spawnScoutShip,bakeScoutMesh,scoutWeakpointLocal,scoutWeakpointWorld,isPlayerOnScout,raycastScout,raycastScoutWeakpoint,raycastScoutGrapple,raycastEnemyGrapple,mountScoutFromGrapple,dismountScout,spawnMissile,carveMissileCrater,destroyScoutShip,get structMeshN(){return structMesh.n;},get enemyMeshN(){return enemyMesh.n;},get wreckMeshN(){return wreckMesh.n;},get ruinMeshN(){return ruinMesh.n;},get distressShipMeshN(){return distressShipMesh.n;},get distressCharMeshN(){return distressCharMesh.n;},DISTRESS,DISTRESS_PROFILES,triggerDistressCall,startDistressScene,advanceDistressScene,chooseDistressOption,closeDistressScene,resolveDistressEncounter,LORE,LOG_ENTRIES,PROC_LOG,ANCIENT_WRITINGS,BLUEPRINTS,ALCH_RECIPES,UPGRADE_RECIPES,CRAFTS,CRAFT_PART_COUNTS,genCraftDesign,createCraftAt,RUINS,RUIN_STYLES,RUIN_RARITY,ALL_EL,TERRA_WAVE,openLore,closeLore,openAlch,closeAlch,openInv,closeInv,get invOpen(){return invOpen;},openProcLog,closeProcLog,pickEnemyAtScreen,tryTapLockEnemy,SDF_SOLDIER_CACHE,getSdfSoldierBody,wipeAll,getStorageStats,updateStorageStat,runAlchRecipe,runUpgradeRecipe,searchDeadEnemy,searchCrashedCraft,revealNextSpacecraft,ensureCraftSectors,ensureRuinSectors,revealDistantRuinForLog,createRuinAt,scanRuinMonument,activateSpawningPool,interactNearby,unlockBlueprint,unlockLog,exportLore,importLore,unlockedBuildTypes,closeTopPopup,openPicker,closePicker,CINE,CT,CINE_LINES,CINE_MESH,cineAsteroidClearance,shipTex,SMAT,SMAT_NAMES,buildShipTextures,startIntroCutscene,skipIntroCutscene,seekIntroCutscene,get introSeen(){return introSeen;},set introSeen(v){introSeen=!!v;},WEATHER,weatherTarget,genArtifactEgg,collectArtifactEgg,eggHeld,get wxN(){return wxMesh.n;},get headWater(){return headWater;},WEAPONS,CONSUMABLES,WHEEL_GUN_MODES,rotateToolMode,equipWeapon,craftAmmo,craftConsumable,useConsumable,getAmmo,addAmmo,getItemCount,addItem,isWeaponUnlocked,isAmmoRecipeUnlocked,isBuildUnlocked,GRENADES,EMP_MINES,BARRIERS,ROCKETS,ARC_LINKS,raycastBarriers,collideDistress,distressSolidAt,raycastDistress,DISTRESS_BIOME_CHANCE,biomeDistressRoll,isAreaExplored,findUnexploredWaypoint,scoutTerrainCeiling,triggerScoutAggro,generateDroneLoreLog,updateCompass,updateMinimap,updateAmmoUI,enforceZeroEnergyLockout,stepMoveAudio,getMoveAud:()=>moveAud,getLampState:()=>({lampI,lampI2,lampK,lampNightK}),getGlError:()=>gl.getError()};
+}
 }
 }
 </script>
