@@ -6542,6 +6542,9 @@ void main(){
   vec3 plc=pointLights(vW,n,0.08)*ao;
   col+=(1.0-metal)*baseCol*plc+F0*plc*0.48;
   col=liftDark(col,sk,plc);
+  // Sun, planet bounce and practical lights stack past white on light cloth and armor, then bloom.
+  // Roll the lit colour off before emissive, so holos and cores can still bloom and the deck stays put.
+  {float pk=max(col.r,max(col.g,col.b));if(pk>0.78){float x=pk-0.78;col*=(0.78+0.32*(1.0-exp(-x/0.42)))/pk;}}
   // HDR Emissive (dynamic cores/cells/beacons + static baked HUD/LED micro-accents)
   if(vEmi>0.02){
     bool msk=vUV.x>0.75&&vUV.y>0.75;
@@ -33324,7 +33327,7 @@ function cutApply(sc,t,dt){const gy=CUT.groundY=cutGroundAtLoc(sc);STUDIO.lights
  {const R=sc.env.clear||0,cl=STUDIO.clr;if(R>0){cl[0]=cutWX(sc,0);cl[1]=cutWZ(sc,0);cl[2]=R;cl[3]=gy+4;}else cl.fill(0);}
  const bdT=sc.env.bd&&sc.env.bd.type,w=CUT_WEATHER[(sc.env.weather==='live'||!sc.env.weather)&&(bdT==='studio'||bdT==='pano'||bdT==='planet')?'still':sc.env.weather||'live']||CUT_WEATHER[sc.env.weather||'live'];WX_FORCE=w?Object.assign({dx:1,dz:0,bio:WEATHER.bio,dry:false},w):null;
  // subtitles
- const d=cutLineAt(sc,t),sub=$('stSub');if(d){const a=sc.actors.find(x=>x.id===d.a),n=Math.floor((t-d.t)*38);sub.querySelector('b').textContent=a?a.name||'':'';sub.querySelector('span').textContent=(d.text||'').slice(0,Math.max(1,n));sub.classList.add('on');}
+ const d=cutLineAt(sc,t),sub=$('stSub');if(d){const a=sc.actors.find(x=>x.id===d.a),n=Math.floor((t-d.t)*76);sub.querySelector('b').textContent=a?a.name||'':'';sub.querySelector('span').textContent=(d.text||'').slice(0,Math.max(1,n));sub.classList.add('on');}
  else sub.classList.remove('on');}
 const CUT_GRADES={none:[1,1,1],warm:[1.06,1.0,0.9],cool:[0.92,0.98,1.08],noir:[0.9,0.9,0.92],dusk:[1.08,0.94,0.98],toxic:[0.95,1.07,0.9]};
 // ---- per-frame
@@ -34014,7 +34017,7 @@ function cutDupActor(a){const sc=cutScene();if(!sc||a.type==='player'){if(a.type
  if(a.type==='soldier')b.seed=(Math.random()*1e9)>>>0,b.face=null;sc.actors.push(b);cutSyncCast();cutSaveSoon();cutSelect({kind:'actor',id:b.id});}
 // key, fill and rim lights round an actor (as point lights you can then move, recolour and key)
 function cutThreePoint(a){const sc=cutScene(),r=a._rt;if(!sc||!r)return;stPush();const F_=[-Math.sin(r.yaw),-Math.cos(r.yaw)],rot=(v,an)=>[v[0]*Math.cos(an)-v[1]*Math.sin(an),v[0]*Math.sin(an)+v[1]*Math.cos(an)];
- for(const [nm,an,dist,h,col,I] of [['Key light',0.8,2.3,2.5,'#ffe2bd',8],['Fill light',-0.95,2.6,1.6,'#bcd4ff',3],['Rim light',Math.PI-0.5,2.1,2.7,'#ffffff',7]]){const v=rot(F_,an);
+ for(const [nm,an,dist,h,col,I] of [['Key light',0.8,2.3,2.5,'#ffe2bd',2.6],['Fill light',-0.95,2.6,1.6,'#bcd4ff',1.2],['Rim light',Math.PI-0.5,2.1,2.7,'#ffffff',1.8]]){const v=rot(F_,an);
   sc.actors.push({id:cutUid('a'),type:'light',name:nm+' · '+(a.name||''),x:+(r.x-sc.loc.x+v[0]*dist).toFixed(2),z:+(r.z-sc.loc.z+v[1]*dist).toFixed(2),yaw:0,dy:0,color:col,int:I,h});}
  cutSyncCast();cutSaveSoon();cutInspector();cutLeftUI();stToast('Key, fill and rim lights added');}
 function cutMoveActor(sc,a,x,z){const g=+(sc.env.snap||0);if(g>0){x=Math.round(x/g)*g;z=Math.round(z/g)*g;}x=+x.toFixed(2);z=+z.toFixed(2);const K=cutActorKeys(sc,a.id);if(!K.length){a.x=x;a.z=z;}else{let k=K.find(k=>Math.abs(k.t-CUT.t)<1/60);if(!k){k=cutAddActKey(a,CUT.t,true);}k.x=x;k.z=z;}CUT.meshDirty=true;}
@@ -34449,6 +34452,19 @@ function cutAiPromptContext(){
  try{exprs=Object.keys(FACELAB.EXPR);}catch(_){}
  return {playerChars,playerProps,customClips,builtinClips,savedPanos,existingScenes,exprs};
 }
+function cutAiEditSnapshot(){
+ const sc=(typeof cutScene==='function')?cutScene():null;
+ const mv=CUT.movie||(Array.isArray(CUT.lib.movies)&&CUT.lib.movies.find(m=>m.id===CUT.lib.curMovie))||null;
+ const scene=sc?{id:sc.id,name:sc.name,dur:sc.dur,
+  actors:(sc.actors||[]).slice(0,40).map(a=>({id:a.id,type:a.type,kind:a.kind||'',name:a.name||'',x:a.x,z:a.z,yaw:a.yaw||0,int:a.int,h:a.h,color:a.color||''})),
+  dlg:(sc.dlg||[]).slice(0,24).map(d=>({id:d.id,t:d.t,len:d.len,a:d.a,text:(d.text||'').slice(0,140)})),
+  act:(sc.act||[]).slice(0,24).map(k=>({id:k.id,t:k.t,a:k.a,clip:k.clip||'',expr:k.expr||'',x:k.x,z:k.z})),
+  cam:(sc.cam||[]).slice(0,16).map(k=>({id:k.id,t:k.t,look:k.look||'',fov:k.fov})),
+  lit:(sc.lit||[]).slice(0,8).map(k=>({id:k.id,t:k.t,sun:k.sun,amb:k.amb,expo:k.expo,tint:k.tint||''}))}:null;
+ const movie=mv?{id:mv.id,name:mv.name,clips:(mv.clips||[]).map(c=>{const s=cutSceneById(c.sceneId);return {id:c.id,sceneId:c.sceneId,scene:s?s.name:'',trimIn:+c.trimIn||0,trimOut:+c.trimOut||0,speed:+c.speed||1,trans:c.trans||'cut'};})}:null;
+ const rigCh=Object.keys(RIG_RANGE).map(k=>k+' '+RIG_RANGE[k][0]+'..'+RIG_RANGE[k][1]).join(', ');
+ return {currentScene:scene,currentMovie:movie,rigChannels:rigCh};
+}
 function cutAiBuildPrompts(prompt,opt,ctx){
  const propKinds=CUT_ASSETS.filter(x=>x.type==='prop').map(x=>x.kind);
  const outfits=OUTFIT_LIST.map(x=>x[0]),capes=CAPE_LIST.map(x=>x[0]),builds=Object.keys(BODY_BUILDS);
@@ -34489,8 +34505,44 @@ AVAILABLE STUDIO TOOLS:
   - Either use shot preset: { "t": 0, "preset": "wide|medium|close|extreme|ots|low|high|profile", "target": "<actorId>", "other": "<actorId for ots>", "fov": 36, "fstop": 2.8, "ease": "smooth|linear|cut", "shake": 0 }
   - Or explicit position: { "t": 0, "p": [x, y, z], "look": "<actorId>", "comp": "center|third|left|right", "fov": 38, "fstop": 2.8, "dof": true, "ease": "smooth|linear|cut", "shake": 0 }
 - Dialogue ("dlg"): { "t": 1.0, "len": 3.5, "a": "<actorId>", "text": "Spoken line." }
-- Lighting keys ("lit"): { "t": 0, "time": 0.4, "sun": 1.0, "amb": 1.0, "expo": 1.0, "tint": "#ffffff" }
+- Lighting keys ("lit"): { "t": 0, "time": 0.4, "sun": 0.85, "amb": 0.9, "expo": 0.92, "tint": "#fff4e8" }. Keep sun and expo near 0.75–1.0. White costumes clip if sun or expo goes above about 1.15.
+- LIGHT THE SET WITH LIGHT ASSETS, not with threePoint. Do not set threePoint:true. In setPieces place practical lights:
+  - { "type":"light", "id":"key", "name":"Key", "x":1.4, "z":2.2, "h":2.3, "color":"#ffe2bd", "int":2.4 }
+  - { "type":"light", "id":"fill", "name":"Fill", "x":-1.8, "z":2.0, "h":1.7, "color":"#c5d6ff", "int":1.2 }
+  - { "type":"prop", "kind":"softbox", "x":2.2, "z":3.0, "yaw":3.4, "int":2.2, "color":"#fff2e0" }
+  - { "type":"prop", "kind":"lamp", "x":-3.2, "z":-1, "int":2.6 } or kind "campfire" for a practical flame.
+  int is 1.2 to 4. A key near 2.4 and a cooler fill near 1.2 reads as a lit scene without blowing faces out.
 - Movie clip options on each scene: "trimIn": 0, "trimOut": 0, "speed": 1, "trans": "cut|fadeBlack|fadeWhite", "transDur": 0.6.
+- EDITING existing work (use when the user asks to change a scene, a movie, or a rig, or when Destination is edit). Put changes in "edits" and leave "scenes" empty unless you also need brand-new scenes:
+  "edits": {
+    "scenes": [ { "id": "<scene id or current>", "name": "optional", "dur": 12,
+      "env": { "time": 0.4, "weather": "clear", "grade": "none", "clothWind": 1 },
+      "backdrop": { "type": "planet" },
+      "add": [ light and prop and character objects, same shape as setPieces/characters ],
+      "update": [ { "id": "<actor id>", "x": 1, "z": 0, "yaw": 0, "int": 2.2, "h": 2.4, "color": "#ffe2bd", "outfit": "gown" } ],
+      "remove": ["<actor id>"],
+      "addAct": [ { "t": 1, "a": "<actor id>", "x": 0, "z": 1, "clip": "talk", "expr": "sad", "look": "<id>" } ],
+      "updateAct": [ { "id": "<key id>", "clip": "wave", "expr": "smile" } ],
+      "removeAct": ["<key id>"],
+      "addCam": [ { "t": 2, "preset": "close", "target": "<actor id>" } ],
+      "removeCam": ["<cam id>"],
+      "addDlg": [ { "t": 1, "a": "<actor id>", "text": "Line", "len": 2.5 } ],
+      "updateDlg": [ { "id": "<line id>", "text": "Rewritten line", "t": 1.2, "len": 2 } ],
+      "removeDlg": ["<line id>"],
+      "addLit": [ { "t": 0, "sun": 0.8, "amb": 0.85, "expo": 0.9, "tint": "#fff4e8" } ],
+      "updateLit": [ { "id": "<lit id>", "sun": 0.8, "expo": 0.9 } ]
+    } ],
+    "movies": [ { "id": "<movie id or current>", "name": "optional",
+      "addClips": [ { "sceneId": "<scene id>", "index": 1, "trimIn": 0, "trimOut": 0, "speed": 1, "trans": "fadeBlack", "transDur": 0.6 } ],
+      "updateClips": [ { "id": "<clip id>", "trimIn": 1, "speed": 1.2, "trans": "cut" } ],
+      "removeClips": ["<clip id>"],
+      "order": ["<clip id>", "<clip id>"]
+    } ],
+    "rigs": [ { "name": "worried glance", "label": "Worried glance", "dur": 1.4, "loop": false, "upper": true,
+      "keys": [ { "t": 0, "pose": {} }, { "t": 0.45, "pose": { "hdYaw": 0.4, "hdPitch": 0.15, "tYaw": 0.2 } }, { "t": 1, "pose": { "hdYaw": 0.15 } } ] }
+    ]
+  }
+  Rig pose channels and their limits are listed in the user message. t is 0..1 across the clip. Built-in strike names are copied to a new clip instead of overwritten. New clips can then be used as act[].clip.
 - You may also include an existing player scene by setting { "reuseSceneId": "<sceneId>", "trimIn": 0, "trimOut": 0, "trans": "fadeBlack" } in "scenes".
 
 JSON SCHEMA:
@@ -34517,7 +34569,8 @@ JSON SCHEMA:
     }
   ]
 }
-Make every scene visually rich: build a believable set with props & lights, choose an atmospheric backdrop, stage clear blocking & expressions, cut between varied camera angles (wide establishing -> medium/OTS -> dramatic close-ups), and write crisp dialogue timed cleanly inside each scene's duration.`;
+Make every scene visually rich: build a believable set, light it with light assets (a warm key and a cool fill), choose an atmospheric backdrop, stage clear blocking & expressions, cut between varied camera angles (wide establishing -> medium/OTS -> dramatic close-ups), and write crisp dialogue timed cleanly inside each scene's duration.
+When the user asks to change something that already exists, edit it in "edits" instead of rebuilding the whole movie.`;
  const sceneHint=opt.scenes==='auto'?'2 to 4 scenes':`${opt.scenes} scene${opt.scenes==='1'?'':'s'}`;
  const lenHint={short:'about 18-28 seconds total',medium:'about 32-48 seconds total',long:'about 50-75 seconds total'}[opt.length||'medium']||'about 35 seconds total';
  const castHint={
@@ -34539,6 +34592,10 @@ Make every scene visually rich: build a believable set with props & lights, choo
   savedPanoramas:ctx.savedPanos,
   existingScenes:ctx.existingScenes
  });
+ const editSnap=cutAiEditSnapshot();
+ const editLead=opt.target==='edit'
+  ?`EDIT MODE: Change the current scene, the current movie, and/or rig clips using "edits". Do not replace the movie with a new one. Add new "scenes" only if the request needs a scene that does not exist yet; those new scenes are appended to the current movie. Light any scene you touch with light assets (type "light", lamp, or softbox) at int 1.2–4.`
+  :`You may also edit an existing scene, movie, or rig when the prompt asks for a change. Otherwise direct a new movie. Light each new scene with light assets at int 1.2–4 (warm key, cool fill). Do not set threePoint.`;
  const user=`DIRECT THIS MOVIE:
 ${prompt}
 
@@ -34547,6 +34604,10 @@ REQUIREMENTS:
 - Cast & assets rule: ${castHint}
 - Backdrop guidance: ${bdHint}
 - Voice narration flag: ${opt.voice?'enable env.voice: true':'env.voice: false'}
+- ${editLead}
+
+CURRENT SCENE, MOVIE, AND RIG CHANNELS (for edits):
+${JSON.stringify(editSnap)}
 
 PLAYER STUDIO ASSETS AVAILABLE:
 ${assetsSummary}
@@ -34635,11 +34696,139 @@ function cutAiBuildBackdrop(raw){
  if(raw.planetBelt!=null)bd.planetBelt=!!raw.planetBelt;
  return stwFix(bd,'cut');
 }
+function cutAiPoseKeys(raw){
+ const list=Array.isArray(raw)?raw:[];
+ const keys=list.map(k=>{
+  const pose=k&&(k.pose||(!Array.isArray(k)?k:null));
+  const t=k&&k.t!=null?+k.t:(k&&k.u!=null?+k.u:0);
+  const o={};
+  if(pose&&typeof pose==='object'&&!Array.isArray(pose))for(const c of RIG_CH)if(pose[c]!=null&&isFinite(+pose[c])){const rg=RIG_RANGE[c];o[c]=rg?clamp(+pose[c],rg[0],rg[1]):+pose[c];}
+  return rigKey(clamp(t,0,1),o);
+ }).sort((a,b)=>a[0]-b[0]);
+ if(keys.length&&keys[0][0]>0.001)keys.unshift(rigKey(0,{}));
+ if(keys.length&&keys[keys.length-1][0]<0.999)keys.push(rigKey(1,{}));
+ return keys;
+}
+function cutAiApplyRigs(list){
+ const names=[];
+ for(const r of (Array.isArray(list)?list:[])){
+  if(!r||typeof r!=='object')continue;
+  const keys=cutAiPoseKeys(r.keys);
+  if(keys.length<2)continue;
+  let name=String(r.name||r.label||'AI clip').replace(/[^\w -]/g,'').trim().slice(0,40)||'AI clip';
+  if(RIG_LIB.clips[name]&&RIG_LIB.clips[name].builtin)name=rigUniqueName(name);
+  else if(!RIG_LIB.clips[name]&&name!==String(r.name||'').trim())name=rigUniqueName(name);
+  const clip=rigFix({name,label:String(r.label||name).slice(0,48),dur:clamp(+r.dur||1.4,0.2,12),hitU:clamp(r.hitU!=null?+r.hitU:0.5,0,1),kick:!!r.kick,upper:!!r.upper,loop:!!r.loop,attack:false,builtin:false,tags:String(r.tags||'ai').slice(0,40),keys,ease:keys.map(()=>'smooth')});
+  RIG_LIB.clips[name]=clip;names.push(name);
+ }
+ if(names.length){rigSave();if(STUDIO.tool==='rig'&&typeof rigRefresh==='function')rigRefresh();}
+ return names;
+}
+function cutAiPatchActor(a,u){
+ if(!a||!u)return;
+ const hex=v=>typeof v==='string'&&/^#[0-9a-fA-F]{6}$/.test(v)?v:null;
+ if(u.name)a.name=String(u.name).slice(0,48);
+ if(u.x!=null)a.x=+clamp(+u.x,-55,55).toFixed(2);
+ if(u.z!=null)a.z=+clamp(+u.z,-55,55).toFixed(2);
+ if(u.yaw!=null)a.yaw=+wrapAng(+u.yaw).toFixed(3);
+ if(u.dy!=null)a.dy=+clamp(+u.dy,-2,6).toFixed(2);
+ if(hex(u.color))a.color=u.color;
+ if(u.int!=null)a.int=clamp(+u.int,0,14);
+ if(u.h!=null)a.h=clamp(+u.h,0.2,8);
+ if(u.scale!=null)a.scale=clamp(+u.scale,0.25,4);
+ if(u.outfit&&OUTFIT_LIST.some(x=>x[0]===u.outfit))a.outfit=u.outfit;
+ if(u.cape&&CAPE_LIST.some(x=>x[0]===u.cape))a.cape=u.cape;
+ if(u.gun!=null)a.gun=!!u.gun;
+ if(u.helmet!=null)a.helmet=!!u.helmet;
+ if(u.doorOpen!=null)a.doorOpen=!!u.doorOpen;
+}
+function cutAiSpawnActor(sc,ra){
+ if(!ra||typeof ra!=='object')return null;
+ const hex=(v,def)=>typeof v==='string'&&/^#[0-9a-fA-F]{6}$/.test(v)?v:def;
+ const kind=ra.kind&&CUT_ASSETS.some(x=>x.type==='prop'&&x.kind===ra.kind)?ra.kind:'';
+ const tp=ra.type==='light'||ra.type==='player'||ra.type==='soldier'||ra.type==='skimmer'||ra.type==='airship'?ra.type:(kind==='lamp'||kind==='softbox'||kind==='campfire'||kind?'prop':'light');
+ const id=String(ra.id||cutUid('a'));
+ if(sc.actors.some(a=>a.id===id))return sc.actors.find(a=>a.id===id);
+ let a;
+ if(tp==='light')a={id,type:'light',name:String(ra.name||'Light').slice(0,48),x:+clamp(+ra.x||0,-55,55).toFixed(2),z:+clamp(+ra.z||0,-55,55).toFixed(2),yaw:0,dy:0,color:hex(ra.color,'#ffd9a0'),int:clamp(ra.int!=null?+ra.int:2.4,0.4,8),h:clamp(ra.h!=null?+ra.h:2.2,0.2,8)};
+ else if(tp==='player'){if(sc.actors.some(x=>x.type==='player'))return null;a={id,type:'player',name:String(ra.name||'GEN-07').slice(0,48),x:+clamp(+ra.x||0,-55,55).toFixed(2),z:+clamp(+ra.z||0,-55,55).toFixed(2),yaw:+wrapAng(+ra.yaw||0).toFixed(3),dy:+clamp(+ra.dy||0,-2,6).toFixed(2)};}
+ else if(tp==='soldier')a={id,type:'soldier',name:String(ra.name||'Character').slice(0,48),gender:ra.gender==='female'?'female':'male',faction:ra.faction==='federation'?'federation':'human',outfit:OUTFIT_LIST.some(x=>x[0]===ra.outfit)?ra.outfit:'tactical',cape:CAPE_LIST.some(x=>x[0]===ra.cape)?ra.cape:'auto',bodyType:BODY_BUILDS[ra.bodyType]?ra.bodyType:'athletic',helmet:!!ra.helmet,gun:ra.gun===true,seed:ra.seed!=null?(+ra.seed>>>0):(Math.random()*1e9>>>0),gear:(Math.random()*1e6>>>0),x:+clamp(+ra.x||0,-55,55).toFixed(2),z:+clamp(+ra.z||0,-55,55).toFixed(2),yaw:+wrapAng(+ra.yaw||0).toFixed(3),dy:+clamp(+ra.dy||0,-2,6).toFixed(2)};
+ else if(tp==='skimmer'||tp==='airship')a={id,type:tp,name:String(ra.name||tp).slice(0,48),seed:(Math.random()*1e9>>>0),wreck:!!ra.wreck,x:+clamp(+ra.x||0,-55,55).toFixed(2),z:+clamp(+ra.z||0,-55,55).toFixed(2),yaw:+wrapAng(+ra.yaw||0).toFixed(3),dy:+clamp(+ra.dy||0,-2,6).toFixed(2)};
+ else{const D=CUT_DIMS[kind]||{w:1,h:1,d:1};a={id,type:'prop',kind:kind||'crate',name:String(ra.name||kind||'Prop').slice(0,48),x:+clamp(+ra.x||0,-55,55).toFixed(2),z:+clamp(+ra.z||0,-55,55).toFixed(2),yaw:+wrapAng(+ra.yaw||0).toFixed(3),dy:+clamp(+ra.dy||0,-2,6).toFixed(2),scale:clamp(+ra.scale||1,0.25,4),color:hex(ra.color,'#888888'),w:D.w,h:D.h,d:D.d};
+  if(kind==='softbox'||kind==='lamp'||kind==='campfire')a.int=clamp(ra.int!=null?+ra.int:(kind==='softbox'?2.2:2.6),0.4,8);}
+ sc.actors.push(a);return a;
+}
+function cutAiEditOneScene(ed,ctx){
+ const sc=ed.id==='current'||!ed.id?cutScene():cutSceneById(ed.id);
+ if(!sc)return null;
+ if(ed.name)sc.name=String(ed.name).slice(0,60);
+ if(ed.dur!=null)sc.dur=+clamp(+ed.dur,2,120).toFixed(2);
+ const re=ed.env||{};
+ if(re.time!=null)sc.env.time=clamp(+re.time,0,1);
+ if(re.weather&&CUT_WEATHER[re.weather]!==undefined)sc.env.weather=re.weather;
+ if(re.grade&&CUT_GRADES[re.grade])sc.env.grade=re.grade;
+ if(re.clothWind!=null)sc.env.clothWind=clamp(+re.clothWind,0,3);
+ if(re.letterbox!=null)sc.env.letterbox=!!re.letterbox;
+ if(re.voice!=null)sc.env.voice=!!re.voice;
+ if(re.clear!=null)sc.env.clear=clamp(+re.clear,0,40);
+ if(ed.backdrop)sc.env.bd=cutAiBuildBackdrop(ed.backdrop);
+ const rm=new Set([].concat(ed.remove||[],ed.removeActors||[]).map(String));
+ if(rm.size){sc.actors=sc.actors.filter(a=>!rm.has(a.id));sc.act=sc.act.filter(k=>!rm.has(k.a));sc.dlg=sc.dlg.filter(d=>!rm.has(d.a));for(const k of sc.cam)if(rm.has(k.look))k.look='';}
+ for(const u of [].concat(ed.update||[],ed.updateActors||[])){const a=sc.actors.find(x=>x.id===u.id);if(a)cutAiPatchActor(a,u);}
+ const by={};for(const a of sc.actors)by[a.id]=a;
+ for(const ra of [].concat(ed.add||[],ed.addActors||[],ed.setPieces||[],ed.characters||[])){const a=cutAiSpawnActor(sc,ra);if(a)by[a.id]=a;}
+ const validExpr=new Set(ctx&&ctx.exprs||['neutral']);
+ const dur=sc.dur;
+ for(const id of [].concat(ed.removeAct||[]))sc.act=sc.act.filter(k=>k.id!==id);
+ for(const u of [].concat(ed.updateAct||[])){const k=sc.act.find(x=>x.id===u.id);if(!k)continue;if(u.t!=null)k.t=+clamp(+u.t,0,dur).toFixed(2);if(u.x!=null)k.x=+clamp(+u.x,-55,55).toFixed(2);if(u.z!=null)k.z=+clamp(+u.z,-55,55).toFixed(2);if(u.yaw!=null)k.yaw=+wrapAng(+u.yaw).toFixed(3);if(u.clip!=null)k.clip=u.clip&&RIG_LIB.clips[u.clip]?u.clip:'';if(u.expr&&validExpr.has(u.expr))k.expr=u.expr;if(u.look!=null)k.look=u.look==='cam'?'cam':(by[u.look]?u.look:'');if(u.state&&['alive','down','dead'].includes(u.state))k.state=u.state;if(u.speed!=null)k.speed=clamp(+u.speed,0.1,3);}
+ for(const rk of [].concat(ed.addAct||[])){const a=by[rk.a];if(!a||(a.type!=='soldier'&&a.type!=='player'))continue;const cl=rk.clip&&RIG_LIB.clips[rk.clip]?rk.clip:'';sc.act.push({id:cutUid('k'),t:+clamp(+rk.t||0,0,dur).toFixed(2),a:a.id,x:+clamp(rk.x!=null?+rk.x:a.x,-55,55).toFixed(2),z:+clamp(rk.z!=null?+rk.z:a.z,-55,55).toFixed(2),yaw:rk.yaw!=null?+wrapAng(+rk.yaw).toFixed(3):(a.yaw||0),clip:cl,speed:clamp(+rk.speed||1,0.1,3),loop:rk.loop!==false,expr:validExpr.has(rk.expr)?rk.expr:'neutral',look:rk.look==='cam'?'cam':(by[rk.look]?rk.look:''),state:['alive','down','dead'].includes(rk.state)?rk.state:'alive',aim:clamp(+rk.aim||0,0,1),walk:rk.walk!==false});}
+ for(const id of [].concat(ed.removeCam||[]))sc.cam=sc.cam.filter(k=>k.id!==id);
+ for(const rc of [].concat(ed.addCam||[])){const t=+clamp(+rc.t||0,0,dur).toFixed(2);let p,look,comp,fov,fstop;if(rc.preset||!Array.isArray(rc.p)){const s=cutAiShotPos(sc,Object.assign({},rc,{t}),by);p=s.p;look=s.look;comp=s.comp;fov=s.fov;fstop=s.fstop;}else{p=[+clamp(+rc.p[0]||0,-80,80).toFixed(2),+clamp(+rc.p[1]||1.7,0.2,40).toFixed(2),+clamp(+rc.p[2]||4,-80,80).toFixed(2)];look=by[rc.look]?rc.look:'';comp='third';fov=clamp(+rc.fov||38,12,95);fstop=clamp(+rc.fstop||2.8,1.2,22);}sc.cam.push({id:cutUid('c'),t,p,yaw:0,pitch:clamp(+rc.pitch||0,-1.4,1.4),roll:0,fov,fstop,focus:0,dof:rc.dof!==false,look,comp,ease:'smooth',shake:clamp(+rc.shake||0,0,1)});}
+ for(const id of [].concat(ed.removeDlg||[]))sc.dlg=sc.dlg.filter(d=>d.id!==id);
+ for(const u of [].concat(ed.updateDlg||[])){const d=sc.dlg.find(x=>x.id===u.id);if(!d)continue;if(u.text!=null)d.text=String(u.text).slice(0,260);if(u.t!=null)d.t=+clamp(+u.t,0,dur).toFixed(2);if(u.len!=null)d.len=+clamp(+u.len,0.3,20).toFixed(2);if(u.a&&by[u.a])d.a=u.a;}
+ for(const rd of [].concat(ed.addDlg||[])){const txt=String(rd.text||'').trim();if(!txt)continue;const t=+clamp(+rd.t||0,0,Math.max(0,dur-0.4)).toFixed(2);sc.dlg.push({id:cutUid('d'),t,len:+clamp(+rd.len||Math.max(1.2,Math.min(8,txt.length/14+0.6)),0.4,Math.max(0.5,dur-t)).toFixed(2),a:by[rd.a]?rd.a:'',text:txt.slice(0,260),voice:rd.voice!==false});}
+ for(const u of [].concat(ed.updateLit||[])){const k=sc.lit.find(x=>x.id===u.id);if(!k)continue;if(u.t!=null)k.t=+clamp(+u.t,0,dur).toFixed(2);if(u.time!=null)k.time=clamp(+u.time,0,1);if(u.sun!=null)k.sun=clamp(+u.sun,0,2.5);if(u.amb!=null)k.amb=clamp(+u.amb,0,2.5);if(u.expo!=null)k.expo=clamp(+u.expo,0.3,2.5);if(typeof u.tint==='string'&&/^#[0-9a-fA-F]{6}$/.test(u.tint))k.tint=u.tint;}
+ for(const rl of [].concat(ed.addLit||[]))sc.lit.push({id:cutUid('l'),t:+clamp(+rl.t||0,0,dur).toFixed(2),time:clamp(rl.time!=null?+rl.time:sc.env.time,0,1),sun:clamp(rl.sun!=null?+rl.sun:0.85,0,2.5),amb:clamp(rl.amb!=null?+rl.amb:0.9,0,2.5),expo:clamp(rl.expo!=null?+rl.expo:0.92,0.3,2.5),tint:(typeof rl.tint==='string'&&/^#[0-9a-fA-F]{6}$/.test(rl.tint))?rl.tint:'#fff4e8'});
+ return sc;
+}
+function cutAiEditMovie(ed){
+ let mv=ed.id&&ed.id!=='current'?(CUT.lib.movies||[]).find(m=>m.id===ed.id):(CUT.movie||null);
+ if(!mv&&(!ed.id||ed.id==='current'))mv=cutMovie();
+ if(!mv)return null;
+ if(ed.name)mv.name=String(ed.name).slice(0,60);
+ if(Array.isArray(ed.removeClips)){const rm=new Set(ed.removeClips.map(String));mv.clips=mv.clips.filter(c=>!rm.has(c.id));}
+ for(const u of [].concat(ed.updateClips||[])){const c=mv.clips.find(x=>x.id===u.id);if(!c)continue;const s=cutSceneById(c.sceneId);const dur=s?s.dur:10;if(u.trimIn!=null)c.trimIn=clamp(+u.trimIn,0,Math.max(0,dur-0.2));if(u.trimOut!=null)c.trimOut=clamp(+u.trimOut,0,Math.max(0,dur-(+c.trimIn||0)-0.2));if(u.speed!=null)c.speed=clamp(+u.speed,0.25,3);if(u.trans&&CUT_TRANS_OPTS.some(x=>x[0]===u.trans))c.trans=u.trans;if(u.transDur!=null)c.transDur=clamp(+u.transDur,0.1,3);}
+ for(const a of [].concat(ed.addClips||[])){if(!cutSceneById(a.sceneId))continue;const cl=cutMakeMovieClip(a.sceneId,{trimIn:clamp(+a.trimIn||0,0,30),trimOut:clamp(+a.trimOut||0,0,30),speed:clamp(+a.speed||1,0.25,3),trans:CUT_TRANS_OPTS.some(x=>x[0]===a.trans)?a.trans:'cut',transDur:clamp(+a.transDur||0.6,0.1,3)});const i=a.index!=null?clamp(a.index|0,0,mv.clips.length):mv.clips.length;mv.clips.splice(i,0,cl);}
+ if(Array.isArray(ed.order)&&ed.order.length){const map=new Map(mv.clips.map(c=>[c.id,c]));const next=[];for(const id of ed.order)if(map.has(id)){next.push(map.get(id));map.delete(id);}for(const c of mv.clips)if(map.has(c.id))next.push(c);mv.clips=next;}
+ CUT.movie=mv;CUT.lib.curMovie=mv.id;return mv;
+}
+function cutAiApplyEdits(edits,ctx,opt,plan){
+ if(!edits||typeof edits!=='object')return {changed:false,rigs:[],scenes:[],movie:null};
+ const rigList=Array.isArray(edits.rigs)?edits.rigs:(edits.rig&&typeof edits.rig==='object'?[edits.rig]:[]);
+ const sceneList=[].concat(edits.scenes||[]);
+ const movieList=[].concat(edits.movies||(edits.movie?[edits.movie]:[]));
+ if(!rigList.length&&!sceneList.length&&!movieList.length)return {changed:false,rigs:[],scenes:[],movie:null};
+ stPush();
+ const rigs=cutAiApplyRigs(rigList);
+ const scenes=[];
+ for(const s of sceneList){const sc=cutAiEditOneScene(s,ctx);if(sc)scenes.push(sc);}
+ let movie=null;
+ for(const m of movieList){const mv=cutAiEditMovie(m);if(mv)movie=mv;}
+ const changed=!!(rigs.length||scenes.length||movie);
+ if(changed){CUT.meshDirty=true;if(STUDIO.open&&STUDIO.tool==='cut'){try{cutSyncCast();}catch(_){}}cutSaveSoon();}
+ return {changed,rigs,scenes,movie};
+}
 function cutAiApplyPlan(plan,opt={},ctx=null){
  if(!plan||typeof plan!=='object')throw new Error('Plan must be a JSON object');
  const rawScenes=Array.isArray(plan.scenes)?plan.scenes:[];
- if(!rawScenes.length)throw new Error('Plan contains no scenes');
  ctx=ctx||cutAiPromptContext();
+ const editInfo=plan.edits?cutAiApplyEdits(plan.edits,ctx,opt,plan):{changed:false,rigs:[],scenes:[],movie:null};
+ if(!rawScenes.length){
+  if(!editInfo.changed)throw new Error('Plan contains no scenes or edits');
+  cutSave();if(STUDIO.open)cutRefresh();
+  const mv=editInfo.movie||CUT.movie||{name:plan.title||'Studio',clips:[]};
+  return {movie:mv,scenes:editInfo.scenes,clips:mv.clips||[],synopsis:plan.synopsis||'',edited:editInfo,rigs:editInfo.rigs,editedOnly:true};
+ }
  const charByHandle={},propByHandle={};
  for(const c of ctx.playerChars)charByHandle[c.handle]=c._actor;
  for(const p of ctx.playerProps)propByHandle[p.handle]=p._prop;
@@ -34758,7 +34947,7 @@ function cutAiApplyPlan(plan,opt={},ctx=null){
   // optional 3-point studio lighting around requested actors
   for(const a of threePts){
    const F_=[-Math.sin(a.yaw||0),-Math.cos(a.yaw||0)],rot=(v,an)=>[v[0]*Math.cos(an)-v[1]*Math.sin(an),v[0]*Math.sin(an)+v[1]*Math.cos(an)];
-   for(const [nm,an,dist,h,col,I] of [['Key light',0.8,2.3,2.5,'#ffe2bd',7.5],['Fill light',-0.95,2.6,1.6,'#bcd4ff',3],['Rim light',Math.PI-0.5,2.1,2.7,'#ffffff',6.5]]){
+   for(const [nm,an,dist,h,col,I] of [['Key light',0.8,2.3,2.5,'#ffe2bd',2.4],['Fill light',-0.95,2.6,1.6,'#bcd4ff',1.1],['Rim light',Math.PI-0.5,2.1,2.7,'#ffffff',1.6]]){
     const v=rot(F_,an);
     sc.actors.push({id:cutUid('a'),type:'light',name:nm+' · '+a.name,x:+(a.x+v[0]*dist).toFixed(2),z:+(a.z+v[1]*dist).toFixed(2),yaw:0,dy:0,color:col,int:I,h});
    }
@@ -34824,7 +35013,11 @@ function cutAiApplyPlan(plan,opt={},ctx=null){
  }
  if(!movieClips.length)throw new Error('No valid scenes could be built from the plan');
  let mv;
- if(opt.target==='append'&&CUT.movie){
+ if(opt.target==='edit'){
+  mv=editInfo.movie||CUT.movie||cutMovie();
+  for(const cl of movieClips)mv.clips.push(cl);
+  CUT.movie=mv;CUT.lib.curMovie=mv.id;
+ }else if(opt.target==='append'&&CUT.movie){
   mv=cutMovie();stPush();for(const cl of movieClips)mv.clips.push(cl);
  }else{
   mv={id:cutUid('m'),name:String(plan.title||'AI Movie').slice(0,60),clips:movieClips};
@@ -34858,7 +35051,7 @@ function cutAiOpenModal(){
   ['Frontier Rescue','A 3-scene rescue mission on a stormy alien frontier outpost with stacked supply crates, a crashed skimmer, GEN-07, and a wounded Coalition scout.']
  ];
  stModal(`<h3 style="margin:0 0 4px">✨ AI Movie Director · Gemini 4 Neon</h3>
-  <p class="stNote" style="margin:0 0 8px">Describe your movie and Gemini will direct scenes, build sets, choose backdrops, generate new characters or reuse your studio assets, frame shots, and assemble the Movie Timeline.</p>
+  <p class="stNote" style="margin:0 0 8px">Describe a movie, or ask to change a scene, the movie timeline, or a rig clip. Gemini can light a set with lamps and point lights, edit what is already on the timeline, and author rig poses.</p>
   <div class="stAiPills">
    <span class="stAiPill">${ctx.playerChars.length} player characters</span>
    <span class="stAiPill">${ctx.playerProps.length} custom props</span>
@@ -34877,7 +35070,7 @@ function cutAiOpenModal(){
    <div class="stF w2"><label>Length</label><select id="aiLen"><option value="short">Short (~20s)</option><option value="medium">Medium (~40s)</option><option value="long">Feature (~65s)</option></select></div>
    <div class="stF w2"><label>Cast & Assets</label><select id="aiCast"><option value="mix">Mix player assets & new cast</option><option value="new">Generate all new characters</option><option value="player">Prefer player-made assets</option></select></div>
    <div class="stF w2"><label>Backdrops</label><select id="aiBd"><option value="auto">AI chooses per scene</option><option value="planet">Planet & Spaceship sets</option><option value="pano">360° Panoramas</option><option value="studio">Studio cyclorama & sets</option><option value="world">Live world terrain</option></select></div>
-   <div class="stF w2"><label>Destination</label><select id="aiTarget"><option value="new">Create new movie</option><option value="append">Append to current movie</option></select></div>
+   <div class="stF w2"><label>Destination</label><select id="aiTarget"><option value="new">Create new movie</option><option value="append">Append to current movie</option><option value="edit">Edit current scene, movie and rigs</option></select></div>
    <label class="stChk" style="margin:0;align-self:center"><input id="aiVoice" type="checkbox"> Speak dialogue with browser voice</label>
   </div>
   <details class="stG" style="margin-top:8px"><summary>Inspect or paste Director Plan JSON</summary><div>
@@ -34909,15 +35102,19 @@ function cutAiOpenModal(){
    try{const plan=cutAiExtractJson(jEl.value);const res=cutAiApplyPlan(plan,readOpt(),ctx);stModalClose();stToast(`AI Director built “${res.movie.name}” (${res.clips.length} clips)`);}
    catch(err){setStat('Could not apply JSON: '+err.message,true);}
   });
-  runBtn.addEventListener('click',async()=>{
-   const prompt=pEl.value.trim();if(!prompt){setStat('Describe the movie you want the AI to direct first.',true);pEl.focus();return;}
+   runBtn.addEventListener('click',async()=>{
+   const prompt=pEl.value.trim();if(!prompt){setStat(tgtEl.value==='edit'?'Say what to change in the scene, movie, or rig.':'Describe the movie you want the AI to direct first.',true);pEl.focus();return;}
    const opt=readOpt();if(!opt.key){setStat('Enter your Gemini API key above.',true);keyEl.focus();return;}
-   runBtn.disabled=true;canBtn.style.display='';setStat(`Contacting ${opt.model} to direct your movie…`);
+   runBtn.disabled=true;canBtn.style.display='';setStat(opt.target==='edit'?`Contacting ${opt.model} to edit the studio…`:`Contacting ${opt.model} to direct your movie…`);
    try{
     const res=await cutAiDirect(prompt,opt);
     jEl.value=CUT_AI_RT.lastJson||'';
     stModalClose();
-    stToast(`Directed “${res.movie.name}” · ${res.clips.length} scenes · ${cutMovieDur(res.movie).toFixed(1)}s`);
+    const bits=[];
+    if(res.edited&&res.edited.scenes&&res.edited.scenes.length)bits.push(res.edited.scenes.length+' scene'+(res.edited.scenes.length===1?'':'s'));
+    if(res.edited&&res.edited.movie)bits.push('movie');
+    if(res.rigs&&res.rigs.length)bits.push(res.rigs.length+' rig'+(res.rigs.length===1?'':'s'));
+    stToast(res.editedOnly?`Updated ${bits.join(', ')||'the studio'}`:`Directed “${res.movie.name}” · ${(res.clips||[]).length} scenes · ${cutMovieDur(res.movie).toFixed(1)}s`);
    }catch(err){
     setStat(err&&err.name==='AbortError'?'Request cancelled.':'AI Director error: '+(err&&err.message||err),true);
    }finally{runBtn.disabled=false;canBtn.style.display='none';}
