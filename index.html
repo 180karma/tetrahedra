@@ -10533,7 +10533,7 @@ function stepWeatherFx(dt){
   const leafScale=openSea?0.06:WEATHER.dry?0.28:1.0;
   let rainN=Math.round(WEATHER.wet*(WEATHER.power>0.68?240:160));
   let snowN=Math.round(WEATHER.snow*(WEATHER.power>0.68?220:150));
-  let leafN=WEATHER.snow>0.35?0:Math.round((WEATHER.wind===0?28:WEATHER.wind===1?64:144)*(0.7+WEATHER.power*0.45)*leafScale);
+  let leafN=(WEATHER.snow>0.35||(typeof STUDIO==='object'&&STUDIO.open&&STUDIO.tool==='cut'))?0:Math.round((WEATHER.wind===0?28:WEATHER.wind===1?64:144)*(0.7+WEATHER.power*0.45)*leafScale);
   if(rainN+snowN+leafN>WX_N){
     if(WEATHER.wind>=2&&leafN>0){
       const over=rainN+snowN+leafN-WX_N,cut=Math.min(over,Math.floor((rainN+snowN)*0.3));
@@ -10752,7 +10752,7 @@ const TN=32,MAXSP=128,LODQ=[160,256,384],LODQN=['Low','Medium','High'],OFFI=[-2,
 let LODV=null,LVK='';
 // levels: sp[L] = cell spacing of level L (L=1 finest), R[L] = outer radius of its ring; R[0] = the full-detail radius
 function lodLevels(){const k=S.lod+'|'+S.rd+'|'+S.lodQ;if(k===LVK&&LODV)return LODV;LVK=k;const R0=S.rd*16,Q=LODQ[S.lodQ],sp=[0],R=[R0];
-if(S.lod>R0){let s=1;while(Q*s<R0+48&&s<MAXSP)s*=2;
+if(S.lod>R0){let s=2;while(Q*s<R0+48&&s<MAXSP)s*=2;
 for(;;){const r=Math.min(Q*s,S.lod),last=R[R.length-1];if(sp.length>1&&r>=S.lod&&S.lod-last<last*0.3){R[R.length-1]=S.lod;break;}
 sp.push(s);R.push(r);if(r>=S.lod)break;if(s>=MAXSP){R[R.length-1]=S.lod;break;}s*=2;}}
 return LODV={sp,R,n:sp.length-1};}
@@ -10767,7 +10767,7 @@ if(L<V.n)F.o=[R[L]-bandW(V,L),R[L]];return F;}
 function tdist(x,z,s){const dx=Math.max(x-P.x,0,P.x-x-s),dz=Math.max(z-P.z,0,P.z-z-s),fx=Math.max(Math.abs(x-P.x),Math.abs(x+s-P.x)),fz=Math.max(Math.abs(z-P.z),Math.abs(z+s-P.z));TD[0]=Math.hypot(dx,dz);TD[1]=Math.hypot(fx,fz);return TD;}
 // walk the quadtree from the coarsest level down: a node becomes a tile where it overlaps its own level's ring (bands overlap,
 // so a node near a boundary is both a tile and split into finer ones), and is split wherever a finer ring reaches into it
-function lodPlan(force){if(!S.lod){want=[];return;}const V=lodLevels();if(!force&&Math.abs(P.x-lodPX)<8&&Math.abs(P.z-lodPZ)<8&&lodKey===LVK)return;lodPX=P.x;lodPZ=P.z;lodKey=LVK;want=[];
+function lodPlan(force){if(!S.lod){if(want.length){want=[];lodActGen++;}return;}const V=lodLevels();if(!force&&Math.abs(P.x-lodPX)<8&&Math.abs(P.z-lodPZ)<8&&lodKey===LVK)return;lodPX=P.x;lodPZ=P.z;lodKey=LVK;want=[];lodActGen++;
 const n=V.n;if(n<1)return;const sp=V.sp,R=V.R,inner=L=>L===1?R[0]-48:R[L-1]-bandW(V,L-1),outer=L=>R[L]+TN*sp[L]*0.5,ROOT=TN*sp[n];
 const node=(x,z,L)=>{const s=TN*sp[L],[d,dm]=tdist(x,z,s);if(d>outer(L))return;
 if(dm>=inner(L))want.push({L,sp:sp[L],x,z,s,d,pr:d/sp[L],k:'c'+sp[L]+'|'+x+'|'+z});
@@ -10922,16 +10922,30 @@ lodTiles++;return tl;}
 function buildMC(tx,tz,size,sp){lodJob=null;const t0=performance.now(),g=buildMCg(tx,tz,size,sp);let r;while(!(r=g.next()).done);lodMs+=performance.now()-t0;return r.value;}
 // one tile is built at a time, a slice per step (a few rows of samples, a slab of cells, one batch of splats), so a tile
 // that takes 10-20 ms in all is spread over several frames instead of stalling one
-let lodJob=null;
+let lodJob=null,lodActGen=1,lodActBuilt=0,lodActPX=1e9,lodActPZ=1e9,lodActLv=[null];
+const lodVisVP=new Float32Array(16);let lodVisGen=0,lodVisN=0,lodVisG=[null];
 function lodWork(t0,budget){for(;;){const now=performance.now();if(now-t0>budget)return;
 if(!lodJob){let w=null;for(const q of want){const t=tiles.get(q.k);if(!t||t.stale){w=q;break;}}if(!w)return;lodJob={w,g:buildMCg(w.x,w.z,w.s,w.sp)};}
-const r=lodJob.g.next();lodMs+=performance.now()-now;if(r.done){const w=lodJob.w,t=tiles.get(w.k);lodJob=null;if(t)freeTile(t);tiles.set(w.k,r.value);}}}
+const r=lodJob.g.next();lodMs+=performance.now()-now;if(r.done){const w=lodJob.w,t=tiles.get(w.k);lodJob=null;if(t)freeTile(t);tiles.set(w.k,r.value);lodActGen++;}}}
 function freeTile(t){delMesh(t.gO);delMesh(t.gW);delMesh(t.gS);delMesh(t.gT2);delMesh(t.gVD);delMesh(t.gP);delMesh(t.gC);}
 function tileCovered(t){const n=t.size/16;if(n>8)return false;const c0x=Math.floor(t.x/16),c0z=Math.floor(t.z/16);for(let a=0;a<n;a++)for(let b=0;b<n;b++){const ix=c0x+a-maskOX,iz=c0z+b-maskOZ;if(ix<0||iz<0||ix>=MS||iz>=MS||!maskData[iz*MS+ix])return false;}return true;}
-function lodGroups(){const V=lodLevels(),R=V.R,G=[null];for(let L=1;L<=V.n;L++)G.push([]);
-for(const w of want){const t=tiles.get(w.k);if(!t)continue;t.used=frameNo;if(w.L>V.n)continue;const [d,dm]=tdist(t.x,t.z,t.size);if(d>R[w.L]+2)continue;if(w.L===1&&dm<R[0]-16&&tileCovered(t))continue;G[w.L].push(t);}
-if(frameNo%240===0)for(const [k,t] of tiles)if(frameNo-t.used>600){freeTile(t);tiles.delete(k);}
-for(let L=1;L<=V.n;L++)G[L]=G[L].filter(t=>boxVis(t.x,t.minH,t.z,t.x+t.size,t.maxH,t.z+t.size));return G;}
+function lodGroups(vpl){const V=lodLevels(),R=V.R;
+const needAct=lodActBuilt!==lodActGen||Math.abs(P.x-lodActPX)>=2||Math.abs(P.z-lodActPZ)>=2||lodActLv.length!==V.n+1;
+if(needAct){lodActBuilt=lodActGen;lodActPX=P.x;lodActPZ=P.z;while(lodActLv.length<=V.n)lodActLv.push([]);lodActLv.length=V.n+1;
+for(let L=1;L<=V.n;L++)lodActLv[L].length=0;
+for(const w of want){const t=tiles.get(w.k);if(!t)continue;t.used=frameNo;if(w.L>V.n)continue;const [d,dm]=tdist(t.x,t.z,t.size);if(d>R[w.L]+2)continue;if(w.L===1&&dm<R[0]-16&&tileCovered(t))continue;lodActLv[w.L].push(t);}}
+if(frameNo%240===0){for(let L=1;L<=V.n;L++){const a=lodActLv[L];if(a)for(let i=0;i<a.length;i++)a[i].used=frameNo;}
+let drop=false;for(const [k,t] of tiles)if(frameNo-t.used>600){freeTile(t);tiles.delete(k);drop=true;}if(drop)lodActGen++;}
+let same=!needAct&&lodVisGen===lodActBuilt&&lodVisN===V.n;
+if(same){for(let i=0;i<16;i++)if(Math.abs(vpl[i]-lodVisVP[i])>1e-5){same=false;break;}}
+if(same)return lodVisG;
+lodVisVP.set(vpl);lodVisGen=lodActBuilt;lodVisN=V.n;
+while(lodVisG.length<=V.n)lodVisG.push({o:[],s:[],p:[],c:[],w:[],t2:[],vd:[]});
+lodVisG.length=V.n+1;
+for(let L=1;L<=V.n;L++){const b=lodVisG[L],src=lodActLv[L];b.o.length=b.s.length=b.p.length=b.c.length=b.w.length=b.t2.length=b.vd.length=0;
+for(let i=0;i<src.length;i++){const t=src[i];if(!boxVis(t.x,t.minH,t.z,t.x+t.size,t.maxH,t.z+t.size))continue;
+b.o.push(t);if(t.gS&&t.gS.n)b.s.push(t);if(t.gP&&t.gP.n)b.p.push(t);if(t.gC&&t.gC.n)b.c.push(t);if(t.gW&&t.gW.n)b.w.push(t);if(t.gT2&&t.gT2.n)b.t2.push(t);if(t.gVD&&t.gVD.n)b.vd.push(t);}}
+return lodVisG;}
 
 // ================= lights =================
 const LU=new Float32Array(48),LCu=new Float32Array(36);let nLights=0,lightTick=0;
@@ -24910,8 +24924,14 @@ function viewDims(){return [Math.max(1,canvas.clientWidth||innerWidth),Math.max(
 function nativeBuf(){const c=dprCap(),[vw,vh]=viewDims();return [Math.max(1,Math.floor(vw*c)),Math.max(1,Math.floor(vh*c))];}
 function resize(){let w,h;const i=S.resI|0,pick=i>0?SCR[i]:null,[vw,vh]=viewDims();if(pick){const n=nativeBuf(),fit=Math.min(1,n[0]/pick[0],n[1]/pick[1]);w=Math.max(1,Math.round(pick[0]*fit*DRS.s));h=Math.max(1,Math.round(pick[1]*fit*DRS.s));}
 else{const dpr=dprCap()*DRS.s;w=Math.max(1,Math.floor(vw*dpr));h=Math.max(1,Math.floor(vh*dpr));}if(canvas.width!==w||canvas.height!==h){canvas.width=w;canvas.height=h;}}
-function updateMask(maxD2){const pcx=Math.floor(P.x/16),pcz=Math.floor(P.z/16);maskOX=pcx-24;maskOZ=pcz-24;maskData.fill(0);
-for(const c of chunks.values()){if(!c.meshed)continue;const dx=c.cx*16+8-P.x,dz=c.cz*16+8-P.z;if(dx*dx+dz*dz>maxD2)continue;const ix=c.cx-maskOX,iz=c.cz-maskOZ;if(ix>=0&&ix<MS&&iz>=0&&iz<MS)maskData[iz*MS+ix]=255;}
+let maskPrevOX=1e9,maskPrevOZ=1e9;const maskScratch=new Uint8Array(MS*MS);
+function updateMask(maxD2){const pcx=Math.floor(P.x/16),pcz=Math.floor(P.z/16),ox=pcx-24,oz=pcz-24;maskScratch.fill(0);
+for(const c of chunks.values()){if(!c.meshed)continue;const dx=c.cx*16+8-P.x,dz=c.cz*16+8-P.z;if(dx*dx+dz*dz>maxD2)continue;const ix=c.cx-ox,iz=c.cz-oz;if(ix>=0&&ix<MS&&iz>=0&&iz<MS)maskScratch[iz*MS+ix]=255;}
+let ch=ox!==maskPrevOX||oz!==maskPrevOZ;
+if(!ch){for(let i=0;i<maskData.length;i++)if(maskData[i]!==maskScratch[i]){ch=true;break;}}
+maskOX=ox;maskOZ=oz;
+if(!ch)return;
+maskPrevOX=ox;maskPrevOZ=oz;maskData.set(maskScratch);lodActGen++;
 gl.activeTexture(gl.TEXTURE2);gl.bindTexture(gl.TEXTURE_2D,maskTex);gl.texSubImage2D(gl.TEXTURE_2D,0,0,0,MS,MS,gl.RED,gl.UNSIGNED_BYTE,maskData);}
 // draw a section's opaque triangles, skipping each facing bucket whose whole normal cone points away from the eye (or the light)
 function drawOpaque(c,s,x0,y0,z0,x1,y1,z1,ex,ey,ez,dir){const base=s*NBK;let n=0;const mx=(x0+x1)/2,my=(y0+y1)/2,mz=(z0+z1)/2,rad=Math.hypot(x1-x0,y1-y0,z1-z0)/2;
@@ -27437,25 +27457,23 @@ M4.look(VSKY,0,0,0,f[0],f[1],f[2],STUP[0],STUP[1],STUP[2]);M4.mul(VPSKY,PM,VSKY)
 gl.uniformMatrix4fv(PK.u.uInv,false,ISKY);gl.uniform3fv(PK.u.uCam,camPos);gl.uniform3fv(PK.u.uSun,L.sun);gl.uniform3fv(PK.u.uZen,L.zen);gl.uniform3fv(PK.u.uHor,headWater?L.fog:L.hor);gl.uniform3fv(PK.u.uGlow,L.glow);
 gl.uniform4fv(PK.u.uFogP,fogP);gl.uniform3fv(PK.u.uLD,L.light);gl.uniform3fv(PK.u.uLC,L.sunCol);gl.uniform1f(PK.u.uNight,L.night);gl.uniform1f(PK.u.uSunset,L.sunset);gl.uniform1f(PK.u.uUnder,headWater?1:0);setSssU(PK.u);if(PK.u.uTime)gl.uniform1f(PK.u.uTime,time);if(PK.u.uCloud)gl.uniform4f(PK.u.uCloud,WEATHER.cloud,WEATHER.storm,WEATHER.build,WEATHER.flash);if(PK.u.uWind)gl.uniform2f(PK.u.uWind,WEATHER.cloudX,WEATHER.cloudZ);gl.bindVertexArray(emptyVAO);gl.drawArrays(gl.TRIANGLES,0,3);}
 // ---- LOD quadtree rings, in their own depth range (near plane pushed out to just inside the first ring); then clear depth for LOD0
-if(lodOn&&!headWater&&!(STW.on&&STW.noLod)){const lnear=clamp((S.rd*16-48)*0.4,1.5,64),lfar=S.lod*1.35;M4.persp(PML,fov,asp,lnear,lfar);M4.mul(VPL,PML,VM);frustum(VPL);const G=lodGroups(),NL=G.length-1;
+if(lodOn&&!headWater&&!(STW.on&&STW.noLod)){const lnear=clamp((S.rd*16-48)*0.4,1.5,64),lfar=S.lod*1.35;M4.persp(PML,fov,asp,lnear,lfar);M4.mul(VPL,PML,VM);frustum(VPL);const G=lodGroups(VPL),NL=G.length-1;
 gl.enable(gl.DEPTH_TEST);gl.depthFunc(gl.LEQUAL);gl.depthMask(true);gl.enable(gl.CULL_FACE);gl.cullFace(gl.BACK);gl.useProgram(PTS.p);setTerrainU(PTS.u,VPL,true,false,fogNear,fogFar,time,true);
-for(let Lv=1;Lv<=NL;Lv++){if(!G[Lv].length)continue;setFadeU(PTS.u,fadeFor(Lv),Lv);for(const t of G[Lv]){gl.bindVertexArray(t.gO.vao);gl.drawArrays(gl.TRIANGLES,0,t.gO.n);stats.lod++;}}
-gl.disable(gl.CULL_FACE);for(let Lv=1;Lv<=NL;Lv++){const ts=G[Lv].filter(t=>t.gS);if(!ts.length)continue;setImpU(VPL,fadeFor(Lv),fogNear,fogFar,Lv);for(const t of ts){gl.bindVertexArray(t.gS.vao);gl.drawArraysInstanced(gl.TRIANGLE_STRIP,0,6,t.gS.n);stats.splats+=t.gS.n;}}
-if(S.grass&&!DBG.noPS)for(let Lv=1;Lv<=NL;Lv++){const ts=G[Lv].filter(t=>t.gP&&t.gP.n);if(!ts.length)continue;setCardU(VPL,fadeFor(Lv),fogNear,fogFar);for(const t of ts){gl.bindVertexArray(t.gP.vao);gl.drawArraysInstanced(gl.TRIANGLE_STRIP,0,4,t.gP.n);stats.splats+=t.gP.n;}}
-// far reef corals as soft gaussians, drawn before the water so that it covers, refracts and tints them
-if(S.grass&&!DBG.noCoral){let set=false;for(let Lv=NL;Lv>=1;Lv--){const ts=G[Lv].filter(t=>t.gC&&t.gC.n);if(!ts.length)continue;
+for(let Lv=1;Lv<=NL;Lv++){const ts=G[Lv].o;if(!ts.length)continue;setFadeU(PTS.u,fadeFor(Lv),Lv);for(const t of ts){gl.bindVertexArray(t.gO.vao);gl.drawArrays(gl.TRIANGLES,0,t.gO.n);stats.lod++;}}
+gl.disable(gl.CULL_FACE);for(let Lv=1;Lv<=NL;Lv++){const ts=G[Lv].s;if(!ts.length)continue;setImpU(VPL,fadeFor(Lv),fogNear,fogFar,Lv);for(const t of ts){gl.bindVertexArray(t.gS.vao);gl.drawArraysInstanced(gl.TRIANGLE_STRIP,0,6,t.gS.n);stats.splats+=t.gS.n;}}
+if(S.grass&&!DBG.noPS)for(let Lv=1;Lv<=NL;Lv++){const ts=G[Lv].p;if(!ts.length)continue;setCardU(VPL,fadeFor(Lv),fogNear,fogFar);for(const t of ts){gl.bindVertexArray(t.gP.vao);gl.drawArraysInstanced(gl.TRIANGLE_STRIP,0,4,t.gP.n);stats.splats+=t.gP.n;}}
+// far reef corals as soft gaussians, drawn before the water so that it covers and tints them
+if(S.grass&&!DBG.noCoral){let set=false;for(let Lv=NL;Lv>=1;Lv--){const ts=G[Lv].c;if(!ts.length)continue;
 if(!set){gl.enable(gl.BLEND);gl.blendFuncSeparate(gl.ONE,gl.ONE_MINUS_SRC_ALPHA,gl.ONE,gl.ONE_MINUS_SRC_ALPHA);gl.depthMask(false);gl.disable(gl.CULL_FACE);set=true;}
 setSplatU(VPL,cR,cU,fadeFor(Lv),fogNear,fogFar,Lv);for(const t of ts){gl.bindVertexArray(t.gC.vao);gl.drawArraysInstanced(gl.TRIANGLE_STRIP,0,4,t.gC.n);stats.splats+=t.gC.n;}}if(set){gl.disable(gl.BLEND);gl.depthMask(true);}}
 gl.enable(gl.BLEND);gl.blendFuncSeparate(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA,gl.ONE,gl.ONE_MINUS_SRC_ALPHA);gl.depthMask(false);gl.disable(gl.CULL_FACE);
-// distant water refracts and absorbs against a snapshot of the distant terrain under it, exactly like the water up close,
-// so the two match across the ring boundary instead of switching to a flat tinted fill
-let anyLW=false;for(let Lv=1;Lv<=NL&&!anyLW;Lv++)anyLW=G[Lv].some(t=>t.gW);if(anyLW){blitScene(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);stDepOK=false;};
-for(let Lv=1;Lv<=NL;Lv++){let set=false;for(const t of G[Lv])if(t.gW){if(!set){setWaterU(VPL,true,fadeFor(Lv),Lv,fogNear,fogFar,time,[lnear,lfar]);set=true;}gl.bindVertexArray(t.gW.vao);gl.drawArrays(gl.TRIANGLES,0,t.gW.n);}}
+// distant water blends directly over the distant terrain using vertex depth, skipping the full-screen color+depth copy
+for(let Lv=1;Lv<=NL;Lv++){const ts=G[Lv].w;if(!ts.length)continue;setWaterU(VPL,false,fadeFor(Lv),Lv,fogNear,fogFar,time,[lnear,lfar]);for(const t of ts){gl.bindVertexArray(t.gW.vao);gl.drawArrays(gl.TRIANGLES,0,t.gW.n);}}
 // far trees as soft gaussians (premultiplied), farthest ring first, after the water so lakes behind them stay behind
 if(!DBG.noFarSplat){gl.blendFuncSeparate(gl.ONE,gl.ONE_MINUS_SRC_ALPHA,gl.ONE,gl.ONE_MINUS_SRC_ALPHA);
-for(let Lv=NL;Lv>=1;Lv--){const ts=G[Lv].filter(t=>t.gT2&&t.gT2.n);if(!ts.length)continue;setSplatU(VPL,cR,cU,fadeFor(Lv),fogNear,fogFar,Lv);
-for(const t of ts){if(t.gT2&&t.gT2.n){gl.bindVertexArray(t.gT2.vao);gl.drawArraysInstanced(gl.TRIANGLE_STRIP,0,4,t.gT2.n);stats.splats+=t.gT2.n;}}}
-if(vlTex&&S.grass&&!DBG.noVD)for(let Lv=NL;Lv>=1;Lv--){const ts=G[Lv].filter(t=>t.gVD&&t.gVD.n);if(!ts.length)continue;setVineU(PVD,VPL,fadeFor(Lv),fogNear,fogFar,Lv,cR,cU);const dk=vineBudget(VDF);gl.uniform1i(PVD.u.uDK,dk);
+for(let Lv=NL;Lv>=1;Lv--){const ts=G[Lv].t2;if(!ts.length)continue;setSplatU(VPL,cR,cU,fadeFor(Lv),fogNear,fogFar,Lv);
+for(const t of ts){gl.bindVertexArray(t.gT2.vao);gl.drawArraysInstanced(gl.TRIANGLE_STRIP,0,4,t.gT2.n);stats.splats+=t.gT2.n;}}
+if(vlTex&&S.grass&&!DBG.noVD)for(let Lv=NL;Lv>=1;Lv--){const ts=G[Lv].vd;if(!ts.length)continue;setVineU(PVD,VPL,fadeFor(Lv),fogNear,fogFar,Lv,cR,cU);const dk=vineBudget(VDF);gl.uniform1i(PVD.u.uDK,dk);
 for(const t of ts){gl.bindVertexArray(t.gVD.vao2);gl.drawArraysInstanced(gl.TRIANGLE_STRIP,0,4,t.gVD.n*dk);stats.splats+=t.gVD.n;}}
 gl.blendFuncSeparate(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA,gl.ONE,gl.ONE_MINUS_SRC_ALPHA);}
 gl.disable(gl.BLEND);gl.depthMask(true);gl.clear(gl.DEPTH_BUFFER_BIT);}
