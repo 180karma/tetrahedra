@@ -6287,6 +6287,8 @@ void main(){
   vec2 uvA=vUV,gdx=dFdx(vUV),gdy=dFdy(vUV),nSg=vec2(1.0);float plateK=1.0;
   float rc=floor(vRep*127.0+0.5);
   bool customMat=uCustomTex.x>0.5;
+  // 122-125: simulated and tailored cloth (woven, satin, velvet, embroidered trim); 126: plain set-piece finish
+  bool isCloth=!customMat&&rc>121.5&&rc<125.5;
   if(customMat){
     vec3 aN=abs(N);
     vec2 boxUV=(aN.y>=aN.x&&aN.y>=aN.z)?vW.xz:(aN.x>=aN.z?vW.zy:vW.xy);
@@ -6338,7 +6340,27 @@ void main(){
   vec4 tAlb=textureGrad(uCharAlb,uvA,gdx,gdy);
   vec3 tNrm=textureGrad(uCharNorm,uvA,gdx,gdy).xyz*2.0-1.0;tNrm.xy*=nSg;
   vec4 orm=textureGrad(uCharORM,uvA,gdx,gdy);
-  if(!customMat&&rc>120.5){tAlb=vec4(0.86,0.86,0.86,1.0);tNrm=vec3(0.0,0.0,1.0);orm=vec4(1.0,0.6,0.25,0.0);}
+  if(!customMat&&rc>125.5){tAlb=vec4(0.86,0.86,0.86,1.0);tNrm=vec3(0.0,0.0,1.0);orm=vec4(1.0,0.6,0.25,0.0);}
+  if(isCloth){
+    // vUV carries metres across and down the garment; every weave fades out before its threads go sub-pixel
+    vec2 cu=vUV*8.0,fw=fwidth(cu);float wf=1.0-smoothstep(0.0012,0.0045,max(fw.x,fw.y));
+    float th=rc<122.5?200.0:(rc<123.5?300.0:160.0);vec2 gq=cu*th*3.14159;float hx=0.0,hy=0.0;
+    if(rc<122.5){float tw=(cu.x+cu.y)*th*3.14159;hx=cos(tw)*0.5+cos(gq.x)*sin(gq.y)*0.3;hy=cos(tw)*0.5+sin(gq.x)*cos(gq.y)*0.3;}
+    else if(rc<123.5){hx=cos(gq.x*0.5)*0.1;}
+    else if(rc<124.5){hx=(rN2(cu*90.0)-0.5)*0.6;hy=(rN2(cu*90.0+7.3)-0.5)*0.6;}
+    float slub=0.93+0.09*rN2(cu*vec2(5.0,38.0))+0.05*rN2(cu*vec2(31.0,4.0));
+    tAlb=vec4(vec3(rc<123.5&&rc>122.5?0.98+0.02*slub:slub),1.0);
+    tNrm=normalize(vec3(-vec2(hx,hy)*0.55*wf,1.0));
+    orm=vec4(1.0,rc<122.5?0.88:(rc<123.5?0.34:0.84),0.0,0.0);
+    if(rc>124.5){
+      // embroidered trim: a raised diamond lattice of metallic thread with a knot in each cell
+      vec2 q=vec2(cu.x+cu.y,cu.x-cu.y)*20.0,fq=fract(q)-0.5,dm=abs(fq);
+      float thr=mix(0.45,1.0-smoothstep(0.07,0.13,min(dm.x,dm.y)),wf);
+      thr=max(thr,(1.0-smoothstep(0.08,0.16,length(fq)))*wf);
+      tAlb.rgb=vec3(mix(0.4,1.06,thr));orm=vec4(1.0,mix(0.84,0.3,thr),mix(0.0,0.72,thr),0.0);
+      tNrm=normalize(vec3(-fq*thr*0.9*wf,1.0));
+    }
+  }
   tAlb.rgb*=plateK;
   float tAO=orm.r;
   float rough=clamp(orm.g+(vMat.x-0.5)*0.75,0.05,0.97);
@@ -6364,6 +6386,8 @@ void main(){
   vec3 n=N;
   if(m2>1e-10){float im=inversesqrt(m2);n=normalize(mat3(T*im,B*im,N)*tn);}
   vec3 baseCol=customMat?mix(tAlb.rgb,tAlb.rgb*vCol*1.28,0.55):(tAlb.rgb*vCol);
+  // the inside of a garment reads as its lining, a shade darker
+  if(isCloth&&!gl_FrontFacing)baseCol*=rc<122.5?0.72:(rc<123.5?0.86:0.62);
   float ao=clamp(vAO*mix(1.0,tAO,uShip==1?0.92:0.82),0.14,1.0);
   if(uRuinStone==1){
     // Planar tangent basis aligned with ashlar stone courses for per-pixel analytical bump mapping
@@ -6440,9 +6464,10 @@ void main(){
   float ndlRaw=dot(n,L);
   // Ships and meteorites are often backlit by the sun behind the planet. A little wrap keeps
   // crater rims and panel bevels from going flat black on the camera side.
-  float NdotL=uShip==1?max((ndlRaw+0.32)/1.32,0.0):max(ndlRaw,0.0);
+  float NdotL=uShip==1?max((ndlRaw+0.32)/1.32,0.0):(isCloth?max((ndlRaw+0.35)/1.35,0.0):max(ndlRaw,0.0));
   float NdotV=max(dot(n,V),0.04),NdotH=max(dot(n,H),0.0),VdotH=max(dot(V,H),0.0);
   float shd=(uShadowOn==1&&NdotL>0.0)?shadowF(vL):1.0;
+  if(isCloth)shd=mix(1.0,shd,smoothstep(-0.02,0.22,ndlRaw));
   float sunVis=shd*smoothstep(0.08,0.55,sk);
   // Cook-Torrance GGX direct sun BRDF
   vec3 F0=mix(vec3(0.04),baseCol,metal);
@@ -6467,6 +6492,17 @@ void main(){
   vec3 R=reflect(-V,n);
   vec3 specIBL=envRefl(R,rough,sunVis)*Fr*specAO*(uShip==1?0.70+0.30*sk:0.40+0.60*sk)*(uFog.y<50000.0&&vW.y<${SEA}.0?0.35:1.0);
   vec3 col=direct+diffIBL+specIBL;
+  if(isCloth){
+    // Charlie sheen (soft fuzz at grazing angles, strongest on velvet), satin's streaked highlight along the weave,
+    // and a little sunlight through thin fabric when it is backlit
+    float sr=rc<122.5?0.5:(rc<123.5?0.3:(rc<124.5?0.24:0.4)),sinH=sqrt(max(1.0-NdotH*NdotH,0.0)),nl=max(ndlRaw,0.0);
+    float Dc=(2.0+1.0/sr)*pow(sinH,1.0/sr)/6.2832,Vc=1.0/(4.0*(nl+NdotV-nl*NdotV)+0.05);
+    vec3 shc=mix(vec3(0.5),baseCol*1.6,0.6)*(rc>123.5&&rc<124.5?0.85:0.5);
+    col+=shc*Dc*Vc*uSunCol*nl*sunVis;
+    col+=shc*pow(1.0-NdotV,3.0)*ambIrr*0.25*ao*skyK;
+    if(rc>122.5&&rc<123.5){vec3 bt=B-n*dot(B,n);bt*=inversesqrt(max(dot(bt,bt),1e-8));float tH=dot(bt,H);col+=uSunCol*pow(sqrt(max(1.0-tH*tH,0.0)),70.0)*0.5*sunVis*nl*mix(vec3(1.0),baseCol*1.6,0.5);}
+    col+=baseCol*uSunCol*pow(clamp(dot(-V,L),0.0,1.0),6.0)*(rc<123.5?0.32:0.1)*sunVis*(1.0-nl);
+  }
   if(isRock){
     float glint=pow(NdotH,96.0)*sunVis*NdotL;
     col+=uSunCol*glint*(1.8+metal*2.4);
@@ -10315,7 +10351,9 @@ function weatherTarget(){
 function stepWeather(simDt){
   const nowMs=performance.now(),dt=Math.min(0.5,wxClock?Math.max(0,(nowMs-wxClock)/1000):simDt);wxClock=nowMs;
   const t=weatherTarget(),k=1-Math.exp(-Math.max(0.001,dt)*(WX_FORCE?2.5:0.18));
-  WEATHER.dx+=(t.dx-WEATHER.dx)*k;WEATHER.dz+=(t.dz-WEATHER.dz)*k;
+  // forced studio weather may carry no wind direction: keep the last one (and recover from an earlier NaN)
+  if(!isFinite(WEATHER.dx)||!isFinite(WEATHER.dz)){WEATHER.dx=1;WEATHER.dz=0;}
+  if(isFinite(t.dx)&&isFinite(t.dz)){WEATHER.dx+=(t.dx-WEATHER.dx)*k;WEATHER.dz+=(t.dz-WEATHER.dz)*k;}
   const len=Math.hypot(WEATHER.dx,WEATHER.dz)||1;WEATHER.dx/=len;WEATHER.dz/=len;
   WEATHER.power+=(t.pow-WEATHER.power)*k;
   WEATHER.wet+=(t.wet-WEATHER.wet)*k;
@@ -11941,6 +11979,7 @@ function enemyPoseKey(time){
       live?qn(time,0.12):0,(e.gear?e.gear.pal:-1)].join(':'));
   }
   if(!bits.length)return '';
+  if(ENEMIES.some(e=>e&&clothActive(e)&&Math.hypot(e.x-P.x,e.z-P.z)<60))bits.push('cl'+(CLOTH.frame++));
   bits.sort();
   bits.push('a'+qn(P.x,64)+','+qn(P.z,64));
   return bits.join('|');
@@ -23566,7 +23605,9 @@ const OUTFIT_LIST=[
   ['robes_ornate','Intricate Ceremonial Robes'],
   ['robes_monk','Scholar Hooded Robes'],
   ['tech_suit','Station Engineer Exo-Vest'],
-  ['formal_gala','Luxury Envoy Formal Attire']
+  ['formal_gala','Luxury Envoy Formal Attire'],
+  ['gown','Flowing Evening Gown (satin, ribbon bow)'],
+  ['sundress','Flowing Day Dress (ribbon belt)']
 ];
 // Sculpted 3D organization emblem / textile badge:
 // Human Coalition: gold circular medallion + cerulean field + Cradle Tetrahedron + orbital seed ring + cyan core
@@ -23601,8 +23642,297 @@ function emitOrgLogo(F,faction,sc,sky,dead){
     emitChamferBox(F,0,s(0.18),-s(0.10),s(0.18),s(0.03),s(0.12),s(0.03),s(0.075),s(0.008),M.CORE,eye,255,255,sky,emi);
   }
 }
+// ================= CLOTH: simulated garments for soldiers and studio cast =================
+// Skirts, robe hems, bell sleeves, capes, capelets, coat tails, stoles, ribbon tails and cords are particle grids
+// pinned to the rig and solved with position-based dynamics: stiff in stretch, soft in compression so the fabric folds
+// instead of staying a cone. Particles are pushed out of capsules round the legs, arms and torso, sit on the ground,
+// and catch the weather wind. They draw as smooth Catmull-Rom surfaces with fold shading, a rolled hem and trim bands.
+// The character shader reads the fabric from the spare normal byte: 122 woven, 123 satin, 124 velvet, 125 embroidered trim.
+const CLOTH={on:true,wind:1,st:new Map(),up:2,iters:6,sub:2,ms:0,parts:0,frame:0};
+const CLOTHF={woven:122,satin:123,velvet:124,trim:125};
+const CAPE_LIST=[['auto','Outfit default'],['none','No cape'],['short','Short cape (to the hips)'],['long','Long cape (to the calves)'],['royal','Royal cape (floor length, trimmed)']];
+const CLOTH_OUTFITS=new Set(['station_officer','robes_ornate','robes_monk','formal_gala','gown','sundress']);
+function clothCapeFor(e){const c=e.cape||'auto';if(c==='none'||c==='short'||c==='long'||c==='royal')return c;return e.outfit==='robes_ornate'?'royal':'none';}
+function clothActive(e){return !!e&&e.kind==='humanoid'&&CLOTH.on&&(CLOTH_OUTFITS.has(e.outfit)||clothCapeFor(e)!=='none');}
+// stamp a fabric code on every vertex an emitter call writes (the emitters reset cbRep themselves)
+function clothTag(code,fn){const o0=cbo;fn();for(let o=o0;o<cbo;o+=28)CBi[o+15]=code;}
+// ---- garment builders (rest shapes in the anchor frame; the character faces -z) ----
+// tube: a ring pinned at the top, hanging along -y. a0/a1 leave an opening (θ=0 is the back, θ=π the front)
+function clTube(o){const C=o.C,R=o.R,wrap=o.a1==null,a0=o.a0||0,a1=wrap?a0+Math.PI*2:o.a1,rest=new Float32Array(C*R*3),ease=o.ease||(t=>Math.pow(t,0.85));
+ for(let j=0;j<R;j++){const t=j/(R-1),e=ease(t),k=1+(o.flare-1)*e,dy=o.drop?o.drop(t):t;
+  for(let i=0;i<C;i++){const th=wrap?a0+(a1-a0)*i/C:a0+(a1-a0)*i/(C-1),pl=1+(o.pleat||0)*Math.min(1,t*1.5)*Math.sin((o.pleatN||8)*th+(o.ph||0)),q=(j*C+i)*3;
+   rest[q]=Math.sin(th)*o.rx*k*pl;rest[q+1]=o.y0-o.len*dy;rest[q+2]=Math.cos(th)*o.rz*k*pl+(o.cz||0);}}
+ return Object.assign({kind:'tube',wrap,rest},o);}
+// sheet: a strip pinned along top(s), hanging along -y, spreading by flare and drifting by zt (away from the body)
+function clSheet(o){const C=o.C,R=o.R,rest=new Float32Array(C*R*3),top=[];for(let i=0;i<C;i++)top.push(o.top(C>1?i/(C-1):0.5));
+ for(let j=0;j<R;j++){const t=j/(R-1);for(let i=0;i<C;i++){const p=top[i],q=(j*C+i)*3,sx=o.splay?o.splay*t:0;
+  rest[q]=p[0]+(p[0]-(o.cx||0))*(o.flare-1)*t+sx;rest[q+1]=p[1]-o.len*t;rest[q+2]=p[2]+(o.zt||0)*t+(o.wave||0)*Math.pow(t,0.8)*Math.sin((C>1?i/(C-1):0.5)*Math.PI*(o.waveN||5));}}
+ return Object.assign({kind:'sheet',wrap:false,rest},o);}
+// finish a garment: particles, constraints, long-range attachments, UVs in metres
+function clInit(g,F){const C=g.C,R=g.R,n=C*R,W=g.wrap,rest=g.rest;g.n=n;
+ g.x=new Float32Array(n*3);g.p=new Float32Array(n*3);g.im=new Float32Array(n).fill(1);g.nrm=new Float32Array(n*3);
+ const pr=g.pinRows||1,pins=[];for(let j=0;j<pr;j++)for(let i=0;i<C;i++){const k=j*C+i;g.im[k]=0;pins.push(k);}g.pins=Int32Array.from(pins);
+ g.pinO=new Float32Array(pins.length*3);g.pinN=new Float32Array(pins.length*3);
+ const id=(i,j)=>j*C+((i%C)+C)%C,A=[],B=[],L=[],KS=[],KC=[];
+ const add=(a,b,ks,kc)=>{if(!g.im[a]&&!g.im[b])return;const qa=a*3,qb=b*3;A.push(a);B.push(b);L.push(Math.hypot(rest[qb]-rest[qa],rest[qb+1]-rest[qa+1],rest[qb+2]-rest[qa+2]));KS.push(ks);KC.push(kc);};
+ const bend=g.bend!=null?g.bend:0.35,comp=g.comp!=null?g.comp:0.12;
+ for(let j=0;j<R;j++)for(let i=0;i<C;i++){const ok1=W||i+1<C,ok2=W||i+2<C;
+  if(ok1&&C>1)add(id(i,j),id(i+1,j),1,comp);
+  if(j+1<R)add(id(i,j),id(i,j+1),1,0.85);
+  if(ok1&&C>1&&j+1<R){add(id(i,j),id(i+1,j+1),0.55,0.08);add(id(i+1,j),id(i,j+1),0.55,0.08);}
+  if(ok2&&C>2)add(id(i,j),id(i+2,j),bend,bend*0.25);
+  if(j+2<R)add(id(i,j),id(i,j+2),bend,bend*0.45);}
+ g.ca=Int32Array.from(A);g.cb=Int32Array.from(B);g.cl=Float32Array.from(L);g.ks=Float32Array.from(KS);g.kc=Float32Array.from(KC);
+ // long-range attachment: no particle may drift further from its column's pin than it hangs in the rest shape
+ g.lp=new Int32Array(n).fill(-1);g.ll=new Float32Array(n);
+ for(let j=pr;j<R;j++)for(let i=0;i<C;i++){const k=j*C+i,pp=(pr-1)*C+i,qa=k*3,qb=pp*3;g.lp[k]=pp;g.ll[k]=Math.hypot(rest[qa]-rest[qb],rest[qa+1]-rest[qb+1],rest[qa+2]-rest[qb+2])*1.035;}
+ // UVs: arc length across each row and down each column, in metres (the shader scales the weave from these)
+ g.uv=new Float32Array(n*2);let rowL=0;
+ for(let j=0;j<R;j++){let s=0;for(let i=0;i<C;i++){const k=j*C+i;if(i){const q=k*3,q0=(k-1)*3;s+=Math.hypot(rest[q]-rest[q0],rest[q+1]-rest[q0+1],rest[q+2]-rest[q0+2]);}g.uv[k*2]=s;}}
+ for(let i=0;i<C;i++){let s=0;for(let j=0;j<R;j++){const k=j*C+i;if(j){const q=k*3,q0=(k-C)*3;const d=Math.hypot(rest[q]-rest[q0],rest[q+1]-rest[q0+1],rest[q+2]-rest[q0+2]);s+=d;rowL+=d;}g.uv[k*2+1]=s;}}
+ g.rowL=rowL/Math.max(1,C*(R-1));g.colL=C>1?g.uv[(C-1)*2]/(C-1):0.02;
+ for(let k=0;k<n;k++){const q=k*3,w=xformPt(F,rest[q],rest[q+1],rest[q+2]);g.x[q]=g.p[q]=w[0];g.x[q+1]=g.p[q+1]=w[1];g.x[q+2]=g.p[q+2]=w[2];}
+ clPins(g,F,true);g.ok=true;}
+function clPins(g,F,snap){const P=g.pins,rest=g.rest;for(let m=0;m<P.length;m++){const k=P[m],q=k*3,w=xformPt(F,rest[q],rest[q+1],rest[q+2]),r=m*3;
+ if(snap){g.pinO[r]=w[0];g.pinO[r+1]=w[1];g.pinO[r+2]=w[2];}else{g.pinO[r]=g.pinN[r];g.pinO[r+1]=g.pinN[r+1];g.pinO[r+2]=g.pinN[r+2];}
+ g.pinN[r]=w[0];g.pinN[r+1]=w[1];g.pinN[r+2]=w[2];if(snap){g.x[q]=g.p[q]=w[0];g.x[q+1]=g.p[q+1]=w[1];g.x[q+2]=g.p[q+2]=w[2];}}}
+// ---- body colliders, rebuilt from the rig each frame ----
+function clColliders(FR,e){const d=FR.dims,h=d.hSc,cap=[],ell=[];
+ const C=(a,b,r,leg=0)=>{if(a&&b)cap.push(a[0],a[1],a[2],b[0],b[1],b[2],r,leg);};
+ for(const s of [-1,1]){const hp=FR['hip'+s],kn=FR['knee'+s],an=FR['ank'+s],sh=FR['sh'+s],el=FR['el'+s],wr=FR['wr'+s];
+  if(hp&&kn)C(hp.p,kn.p,d.thighR*1.2+0.016,1);
+  if(kn&&an)C(kn.p,an.p,d.shinR*1.3+0.014,1);
+  if(an)C(xformPt(an,0,-0.045,0.035),xformPt(an,0,-0.06,-0.15),0.052);
+  if(sh&&el)C(xformPt(sh,0,-0.035,0),el.p,d.armR*1.22+0.008);
+  if(el&&wr)C(el.p,xformPt(wr,0,-0.09,0),d.foreR*1.3+0.008);}
+ const sl=FR['sh-1'],sr=FR['sh1'];if(sl&&sr)C(xformPt(sl,0,-0.012,0.0),xformPt(sr,0,-0.012,0.0),d.armR*1.0+0.008);
+ if(FR.neck&&FR.chest)C(xformPt(FR.chest,0,0.17*h,0.0),xformPt(FR.neck,0,0.1*h,0),0.068);
+ const E=(F,c,r)=>{if(!F)return;const w=xformPt(F,c[0],c[1],c[2]);ell.push({c:w,R:F.R,r});};
+ E(FR.pelv,[0,0.0,0],[d.hipW*1.1+0.016,0.15*h,d.hipD*1.22+0.016]);
+ E(FR.waist,[0,0.0,0],[d.waistW*1.14+0.014,0.12*h,d.waistD*1.2+0.014]);
+ E(FR.chest,[0,0.05*h,0],[d.chestW*1.08+0.012,0.19*h,d.chestD*1.14+0.012]);
+ const ctr=FR.pelv?FR.pelv.p:[e.x,e.y+0.9,e.z];
+ return {cap:Float32Array.from(cap),ell,gy:e.y+0.012,ctr};}
+function clCollide(g,K){const x=g.x,im=g.im,cap=K.cap,nc=cap.length,ell=K.ell,gy=K.gy,p=g.p,ctr=K.ctr;
+ for(let k=0;k<g.n;k++){if(!im[k])continue;const q=k*3;let px=x[q],py=x[q+1],pz=x[q+2];
+  for(let c=0;c<nc;c+=8){const ax=cap[c],ay=cap[c+1],az=cap[c+2],bx=cap[c+3]-ax,by=cap[c+4]-ay,bz=cap[c+5]-az,r=cap[c+6];
+   const l2=bx*bx+by*by+bz*bz;let t=l2>1e-9?((px-ax)*bx+(py-ay)*by+(pz-az)*bz)/l2:0;t=t<0?0:t>1?1:t;
+   const cx=ax+bx*t,cy=ay+by*t,cz=az+bz*t;let dx=px-cx,dy=py-cy,dz=pz-cz;const d2=dx*dx+dy*dy+dz*dz;
+   if(d2<r*r){let dl=Math.sqrt(d2)||1e-6;
+    const s=r/dl;px=cx+dx*s;py=cy+dy*s;pz=cz+dz*s;}}
+  for(const E of ell){const R=E.R,ox=px-E.c[0],oy=py-E.c[1],oz=pz-E.c[2];
+   const lx=(R[0]*ox+R[3]*oy+R[6]*oz)/E.r[0],ly=(R[1]*ox+R[4]*oy+R[7]*oz)/E.r[1],lz=(R[2]*ox+R[5]*oy+R[8]*oz)/E.r[2],l2=lx*lx+ly*ly+lz*lz;
+   if(l2<1){const l=Math.sqrt(l2)||1e-6,ux=lx/l*E.r[0],uy=ly/l*E.r[1],uz=lz/l*E.r[2];
+    px=E.c[0]+R[0]*ux+R[1]*uy+R[2]*uz;py=E.c[1]+R[3]*ux+R[4]*uy+R[5]*uz;pz=E.c[2]+R[6]*ux+R[7]*uy+R[8]*uz;}}
+  if(py<gy){py=gy;p[q]+=(px-p[q])*0.6;p[q+2]+=(pz-p[q+2])*0.6;}
+  x[q]=px;x[q+1]=py;x[q+2]=pz;}}
+// per-particle normals of the coarse grid (for wind and attached emblems)
+function clNormals(g){const C=g.C,R=g.R,x=g.x,N=g.nrm,W=g.wrap;
+ for(let j=0;j<R;j++)for(let i=0;i<C;i++){const k=j*C+i,iL=W?(i+C-1)%C:Math.max(0,i-1),iR=W?(i+1)%C:Math.min(C-1,i+1),jU=Math.max(0,j-1),jD=Math.min(R-1,j+1);
+  const a=(j*C+iR)*3,b=(j*C+iL)*3,c=(jD*C+i)*3,d=(jU*C+i)*3,ux=x[a]-x[b],uy=x[a+1]-x[b+1],uz=x[a+2]-x[b+2],vx=x[c]-x[d],vy=x[c+1]-x[d+1],vz=x[c+2]-x[d+2];
+  let nx=vy*uz-vz*uy,ny=vz*ux-vx*uz,nz=vx*uy-vy*ux;const l=Math.hypot(nx,ny,nz)||1;N[k*3]=nx/l;N[k*3+1]=ny/l;N[k*3+2]=nz/l;}}
+function clStep(g,dt,K,wind,now){if(dt<=0)return;const n=g.n,x=g.x,p=g.p,im=g.im,sub=dt>1/45?CLOTH.sub:1,h=dt/sub,h2=h*h,damp=Math.pow(g.damp||0.985,h*60),grav=-9.8*(g.grav||1);
+ const ca=g.ca,cb=g.cb,cl=g.cl,ks=g.ks,kc=g.kc,nc=ca.length,P=g.pins,lp=g.lp,ll=g.ll,drag=g.drag!=null?g.drag:1,N=g.nrm,rope=g.C===1;
+ if(wind)clNormals(g);
+ for(let s=0;s<sub;s++){const f=(s+1)/sub;
+  for(let m=0;m<P.length;m++){const q=P[m]*3,r=m*3;x[q]=g.pinO[r]+(g.pinN[r]-g.pinO[r])*f;x[q+1]=g.pinO[r+1]+(g.pinN[r+1]-g.pinO[r+1])*f;x[q+2]=g.pinO[r+2]+(g.pinN[r+2]-g.pinO[r+2])*f;p[q]=x[q];p[q+1]=x[q+1];p[q+2]=x[q+2];}
+  for(let k=0;k<n;k++){if(!im[k])continue;const q=k*3;let vx=(x[q]-p[q])*damp,vy=(x[q+1]-p[q+1])*damp,vz=(x[q+2]-p[q+2])*damp;
+   let ax=0,ay=grav,az=0;
+   if(wind){const wx=wind[0]-vx/h,wy=-vy/h,wz=wind[2]-vz/h;
+    if(rope){ax+=wx*0.25*drag;ay+=wy*0.25*drag;az+=wz*0.25*drag;}
+    else{const nx=N[q],ny=N[q+1],nz=N[q+2],dn=(nx*wx+ny*wy+nz*wz)*0.85*drag;ax+=nx*dn;ay+=ny*dn;az+=nz*dn;
+     const fl=Math.sin(now*0.0047+k*0.61)*0.35*wind[3];ax+=nx*fl;ay+=ny*fl;az+=nz*fl;}}
+   p[q]=x[q];p[q+1]=x[q+1];p[q+2]=x[q+2];
+   x[q]+=vx+ax*h2;x[q+1]+=vy+ay*h2;x[q+2]+=vz+az*h2;}
+  for(let it=0;it<CLOTH.iters;it++){
+   for(let c=0;c<nc;c++){const a=ca[c],b=cb[c],qa=a*3,qb=b*3,dx=x[qb]-x[qa],dy=x[qb+1]-x[qa+1],dz=x[qb+2]-x[qa+2],d=Math.sqrt(dx*dx+dy*dy+dz*dz);if(d<1e-7)continue;
+    const df=(d-cl[c])/d,k=df>0?ks[c]:kc[c],wa=im[a],wb=im[b],ws=wa+wb;if(!ws||!k)continue;const sc=k*df/ws;
+    x[qa]+=dx*sc*wa;x[qa+1]+=dy*sc*wa;x[qa+2]+=dz*sc*wa;x[qb]-=dx*sc*wb;x[qb+1]-=dy*sc*wb;x[qb+2]-=dz*sc*wb;}
+   if(it===2||it===CLOTH.iters-1){clCollide(g,K);if(g.base)clLayer(g,g.base,0.014);}}
+  for(let k=0;k<n;k++){const pp=lp[k];if(pp<0)continue;const q=k*3,r=pp*3,dx=x[q]-x[r],dy=x[q+1]-x[r+1],dz=x[q+2]-x[r+2],d=Math.sqrt(dx*dx+dy*dy+dz*dz);
+   if(d>ll[k]){const s=ll[k]/d;x[q]=x[r]+dx*s;x[q+1]=x[r+1]+dy*s;x[q+2]=x[r+2]+dz*s;}}
+  clCollide(g,K);if(g.base)clLayer(g,g.base,0.014);}}
+// keep only the colliders that can reach this garment (its bounds from last frame, grown by 25 cm)
+function clNear(K,g){const x=g.x;let x0=1e9,y0=1e9,z0=1e9,x1=-1e9,y1=-1e9,z1=-1e9;for(let k=0;k<g.n;k++){const q=k*3;if(x[q]<x0)x0=x[q];if(x[q]>x1)x1=x[q];if(x[q+1]<y0)y0=x[q+1];if(x[q+1]>y1)y1=x[q+1];if(x[q+2]<z0)z0=x[q+2];if(x[q+2]>z1)z1=x[q+2];}
+ const m=0.25,cap=[],ell=[],c=K.cap;
+ for(let i=0;i<c.length;i+=8){const r=c[i+6]+m;if(Math.min(c[i],c[i+3])-r>x1||Math.max(c[i],c[i+3])+r<x0||Math.min(c[i+1],c[i+4])-r>y1||Math.max(c[i+1],c[i+4])+r<y0||Math.min(c[i+2],c[i+5])-r>z1||Math.max(c[i+2],c[i+5])+r<z0)continue;for(let j=0;j<8;j++)cap.push(c[i+j]);}
+ for(const E of K.ell){const r=Math.max(E.r[0],E.r[1],E.r[2])+m;if(E.c[0]-r>x1||E.c[0]+r<x0||E.c[1]-r>y1||E.c[1]+r<y0||E.c[2]-r>z1||E.c[2]+r<z0)continue;ell.push(E);}
+ return {cap:Float32Array.from(cap),ell,gy:K.gy,ctr:K.ctr};}
+// push a garment that hangs over a skirt or coat (ribbons, stoles, capes, cords) out past that tube's surface
+function clLayer(g,b,m){const F=b._F;if(!F||!b.ok)return;const R=F.R,o=F.p,C=b.C,Rn=b.R,bx=b.x,x=g.x,im=g.im;
+ let L=b._L;if(!L||L.length!==C*Rn*3){L=b._L=new Float32Array(C*Rn*3);b._Ly=new Float32Array(Rn);}const Ly=b._Ly;
+ for(let j=0;j<Rn;j++){let sy=0;for(let i=0;i<C;i++){const k=(j*C+i)*3,dx=bx[k]-o[0],dy=bx[k+1]-o[1],dz=bx[k+2]-o[2];
+  L[k]=R[0]*dx+R[3]*dy+R[6]*dz;const ly=R[1]*dx+R[4]*dy+R[7]*dz;L[k+1]=ly;L[k+2]=R[2]*dx+R[5]*dy+R[8]*dz;sy+=ly;}Ly[j]=sy/C;}
+ const W=b.wrap,a0=b.a0||0,span=W?Math.PI*2:b.a1-a0,rr=i=>Math.hypot(L[i*3],L[i*3+2]);
+ for(let k=0;k<g.n;k++){if(!im[k])continue;const q=k*3,dx=x[q]-o[0],dy=x[q+1]-o[1],dz=x[q+2]-o[2];
+  const lx=R[0]*dx+R[3]*dy+R[6]*dz,ly=R[1]*dx+R[4]*dy+R[7]*dz,lz=R[2]*dx+R[5]*dy+R[8]*dz;
+  if(ly>Ly[0]||ly<Ly[Rn-1])continue;let j=0;while(j<Rn-2&&Ly[j+1]>ly)j++;const ft=clamp((Ly[j]-ly)/Math.max(1e-5,Ly[j]-Ly[j+1]),0,1);
+  let f=(Math.atan2(lx,lz)-a0)/span;if(W)f-=Math.floor(f);else if(f<0||f>1)continue;
+  const fi=f*(W?C:C-1),i0=Math.min(C-1,Math.floor(fi)),ti=fi-Math.floor(fi),i1=W?(i0+1)%C:Math.min(C-1,i0+1);
+  const rs=(rr(j*C+i0)*(1-ti)+rr(j*C+i1)*ti)*(1-ft)+(rr((j+1)*C+i0)*(1-ti)+rr((j+1)*C+i1)*ti)*ft+m,rq=Math.hypot(lx,lz);
+  if(rq>=rs||rq<1e-5)continue;const s=rs/rq,nx=lx*s,nz=lz*s;
+  x[q]=o[0]+R[0]*nx+R[1]*ly+R[2]*nz;x[q+1]=o[1]+R[3]*nx+R[4]*ly+R[5]*nz;x[q+2]=o[2]+R[6]*nx+R[7]*ly+R[8]*nz;}}
+// ---- the outfits ----
+function clothSpecs(e,FR){const d=FR.dims,o=e.outfit,h=d.hSc,cape=clothCapeFor(e),L=[];
+ const skirt=(id,len,flare,C,R,extra)=>L.push(clTube(Object.assign({id,anchor:'pelv',y0:0.15*h,rx:clSkRx(d),rz:clSkRz(d),len,flare,C,R,pleat:0.1,pleatN:9},extra)));
+ if(o==='robes_ornate'){skirt('skirt',0.95*h,1.62,28,16,{col:'pri',code:CLOTHF.velvet,trim:'trim',trimCode:CLOTHF.trim,trimH:0.08,bend:0.5,drag:0.7,damp:0.982});
+  for(const s of [-1,1])L.push(clSheet({id:'stole'+s,anchor:'chest',C:4,R:16,len:0.98*h,flare:1.08,cx:s*0.075,zt:-0.04,
+   top:t=>[s>0?0.115-0.08*t:-0.035-0.08*t,0.19*h,-(d.chestD*0.92+0.02)],col:'acc',code:CLOTHF.velvet,trim:'trim',trimCode:CLOTHF.trim,trimH:0.016,trimSides:true,bend:0.55,drag:0.8,
+   emb:[{u:0.5,v:0.8,s:0.062}]}));}
+ if(o==='robes_ornate'||o==='robes_monk'){const orn=o==='robes_ornate';for(const s of [-1,1])L.push(clTube({id:'sleeve'+s,anchor:'el'+s,y0:0.02,rx:d.foreR*1.62,rz:d.foreR*1.62,len:(d.faL||0.25*h)*1.02,flare:1.75,C:14,R:7,pleat:0.06,pleatN:5,
+   col:'pri',code:orn?CLOTHF.velvet:CLOTHF.woven,trim:orn?'trim':'acc',trimCode:orn?CLOTHF.trim:CLOTHF.woven,trimH:orn?0.035:0.025,bend:0.45,drag:0.8}));}
+ if(o==='robes_monk'){skirt('skirt',0.94*h,1.5,26,15,{col:'pri',code:CLOTHF.woven,trim:'acc',trimCode:CLOTHF.woven,trimH:0.035,bend:0.42});
+  L.push(clTube({id:'capelet',anchor:'chest',y0:0.225*h,rx:0.112,rz:0.104,cz:0.008,len:0.33*h,flare:(d.shX+d.armR*1.55)/0.112,C:28,R:12,ease:t=>Math.min(1,Math.pow(t/0.5,0.62)),pleat:0.09,pleatN:9,
+   col:'pri',code:CLOTHF.woven,trim:'acc',trimCode:CLOTHF.woven,trimH:0.028,bend:0.9,comp:0.25,emb:[{u:0.4,v:0.62,s:0.07}]}));
+  for(const s of [-1,1])L.push(clSheet({id:'cord'+s,anchor:'waist',C:1,R:11,len:0.4*h,flare:1,top:()=>[0.07+s*0.018,-0.03*h,-(d.waistD*1.2+0.012)],col:'trim',code:CLOTHF.woven,rope:0.0085,tassel:true,bend:0.15,drag:0.8}));}
+ else if(o==='station_officer')L.push(clTube({id:'coat',anchor:'pelv',y0:0.15*h,rx:d.waistW*1.18+0.02,rz:d.waistD*1.26+0.02,len:0.58*h,flare:1.45,C:22,R:10,a0:-Math.PI+0.42,a1:Math.PI-0.42,pleat:0.04,pleatN:5,
+   col:'pri',code:CLOTHF.woven,trim:'trim',trimCode:CLOTHF.woven,trimH:0.026,trimSides:true,bend:0.6,drag:0.6,damp:0.98}));
+ else if(o==='formal_gala'){if(d.isF)skirt('skirt',1.01*h,1.85,30,17,{col:'acc',code:CLOTHF.satin,bend:0.2,pleat:0.08,pleatN:12,drag:1.1});
+  else for(const s of [-1,1])L.push(clTube({id:'tail'+s,anchor:'pelv',y0:0.15*h,rx:d.waistW*1.18+0.02,rz:d.waistD*1.26+0.02,len:0.62*h,flare:1.12,C:7,R:11,a0:s<0?-1.2:0.07,a1:s<0?-0.07:1.2,ease:t=>t,
+   col:'pri',code:CLOTHF.woven,bend:0.65,drag:0.5,damp:0.98}));}
+ else if(o==='gown'){skirt('skirt',1.02*h,2.0,32,17,{col:'pri',code:CLOTHF.satin,bend:0.18,pleat:0.09,pleatN:11,drag:1.15});
+  clRibbons(L,d,h,'back',0.62*h);}
+ else if(o==='sundress'){skirt('skirt',0.56*h,1.95,28,11,{col:'pri',code:CLOTHF.woven,trim:'acc',trimCode:CLOTHF.woven,trimH:0.03,bend:0.25,pleat:0.11,pleatN:10,drag:1.2});
+  clRibbons(L,d,h,'front',0.36*h);}
+ if(cape!=='none'){const len=cape==='short'?0.55*h:cape==='long'?1.05*h:1.22*h,royal=cape==='royal',rx=d.shX+d.armR*0.55,rz=d.chestD+0.035;
+  L.push(clSheet({id:'cape',anchor:'chest',C:royal?17:cape==='short'?13:15,R:cape==='short'?10:royal?20:17,len,flare:royal?1.5:1.32,zt:0.07,
+   top:s=>{const f=-Math.PI*0.5+Math.PI*s;return [Math.sin(f)*rx,0.2*h+0.015*Math.cos(f),Math.cos(f)*rz*0.92+0.012];},
+   col:royal?'acc':'pri',code:royal?CLOTHF.velvet:CLOTHF.woven,trim:royal?'trim':(cape==='long'?'trim':null),trimCode:royal?CLOTHF.trim:CLOTHF.woven,trimH:royal?0.07:0.022,trimSides:royal,
+   bend:royal?0.32:0.26,comp:0.06,wave:royal?0.085:0.07,waveN:royal?7:6,drag:royal?0.75:0.95,damp:0.984,clasp:true}));}
+ const base=L.find(g=>g.id==='skirt'||g.id==='coat');if(base)for(const g of L)if(g!==base&&g.kind==='sheet')g.base=base;
+ return L;}
+// a satin ribbon belt: two notched tails hanging from the bow knot (the band and bow loops are drawn rigid)
+function clSkRx(d){return Math.max(d.waistW*1.16+0.02,d.hipW*0.96+0.014);}
+function clSkRz(d){return Math.max(d.waistD*1.24+0.02,d.hipD*1.02+0.014);}
+function clRibbons(L,d,h,where,len){const back=where==='back',f=back?1:-1,bx=back?0:-d.waistW*0.55,kk=Math.sqrt(Math.max(0.2,1-(bx/(d.waistW*1.12))**2)),bz=f*(d.waistD*1.22*kk+0.018);
+ for(const t of [-1,1])L.push(clSheet({id:'rib'+t,anchor:'waist',C:3,R:12,len,flare:1.15,splay:t*0.05,cx:bx,
+  top:s=>[bx+t*0.012+f*(s-0.5)*0.046,-0.012*h,bz],col:'acc',code:CLOTHF.satin,notch:true,bend:0.12,drag:1.5,damp:0.988}));}
+function clothSig(e,FR){const d=FR.dims;return [e.outfit,clothCapeFor(e),d.hSc.toFixed(3),d.hipW.toFixed(3),d.chestW.toFixed(3),d.isF?1:0].join('|');}
+// ---- per-frame entry: simulate and draw every garment of one soldier ----
+function clothDress(e,FR,cols,sky,ext){if(!clothActive(e))return;const t0=performance.now();
+ let S=CLOTH.st.get(e.id);const sig=clothSig(e,FR);
+ if(!S||S.sig!==sig){S={sig,G:clothSpecs(e,FR),last:0,root:[e.x,e.y,e.z],fresh:true};CLOTH.st.set(e.id,S);}
+ S.seen=t0;const K=clColliders(FR,e),now=t0;
+ let dt=S.last?Math.min((now-S.last)/1000,1/20):0;S.last=now;
+ const jump=Math.hypot(e.x-S.root[0],e.z-S.root[2])>0.8||Math.abs(e.y-S.root[1])>0.8;S.root[0]=e.x;S.root[1]=e.y;S.root[2]=e.z;
+ const W=typeof WEATHER==='object'?WEATHER:null,still=STUDIO.open&&STUDIO.tool==='cut'&&typeof CUT==='object'&&CUT.scene&&CUT.scene.env&&CUT.scene.env.clothWind===0;
+ const ws=W&&!still?(0.6+7.5*clamp(W.power||0,0,1))*CLOTH.wind*(STUDIO.open&&typeof CUT==='object'&&CUT.scene&&CUT.scene.env&&CUT.scene.env.clothWind!=null?CUT.scene.env.clothWind:1):0;
+ const gust=0.62+0.28*Math.sin(now*0.00093+e.x*0.3)+0.18*Math.sin(now*0.0031+e.z),wdx=W&&isFinite(W.dx)?W.dx:1,wdz=W&&isFinite(W.dz)?W.dz:0,wind=ws>0.01&&isFinite(ws)?[wdx*ws*gust,0,wdz*ws*gust,Math.min(1,ws*0.18)]:null;
+ for(const g of S.G){const F=FR[g.anchor];if(!F)continue;g._F=F;
+  if(!g.ok||S.fresh||jump){clInit(g,F);clNaN(g,'init');const Kn=clNear(K,g);for(let k=0;k<45;k++)clStep(g,1/60,Kn,null,now);clNaN(g,'settle');clPins(g,F,false);}
+  else{clPins(g,F,false);
+   // a pin that leaps (actor dragged, timeline scrubbed) carries the whole garment with it instead of stretching it
+   let mx=0;for(let m=0;m<g.pins.length;m++){const r=m*3;mx=Math.max(mx,Math.hypot(g.pinN[r]-g.pinO[r],g.pinN[r+1]-g.pinO[r+1],g.pinN[r+2]-g.pinO[r+2]));}
+   if(mx>0.35){const r=0,dx=g.pinN[r]-g.pinO[r],dy=g.pinN[r+1]-g.pinO[r+1],dz=g.pinN[r+2]-g.pinO[r+2];for(let k=0;k<g.n;k++){const q=k*3;g.x[q]+=dx;g.x[q+1]+=dy;g.x[q+2]+=dz;g.p[q]+=dx;g.p[q+1]+=dy;g.p[q+2]+=dz;}g.pinO.set(g.pinN);}
+   clStep(g,dt,clNear(K,g),wind,now);clNaN(g,'step');}
+  g._F=F;clDraw(g,cols,sky,ext);}
+ S.fresh=false;CLOTH.ms=CLOTH.ms*0.9+(performance.now()-t0)*0.1;}
+// a garment that ever goes non-finite is rebuilt from its rest shape next frame
+function clNaN(g,stage){for(let i=0;i<g.x.length;i+=7)if(!(g.x[i]===g.x[i])){g.ok=false;CLOTH.nan=(CLOTH.nan||0)+1;if(!CLOTH.nanAt)CLOTH.nanAt=g.id+'@'+stage;return true;}return false;}
+function clothPrune(){const t=performance.now();for(const [k,S] of CLOTH.st)if(t-S.seen>15000)CLOTH.st.delete(k);}
+// ---- drawing ----
+const CLREC={b:null};
+function clRec(n){if(!CLREC.b||CLREC.b.byteLength<n*28){const b=new ArrayBuffer(n*28*2);CLREC.b=b;CLREC.f=new Float32Array(b);CLREC.i8=new Int8Array(b);CLREC.u16=new Uint16Array(b);CLREC.u8=new Uint8Array(b);CLREC.u32=new Uint32Array(b);}return CLREC;}
+function clCR(a,b,c,d,t){const t2=t*t,t3=t2*t;return 0.5*(2*b+(c-a)*t+(2*a-5*b+4*c-d)*t2+(3*b-a-3*c+d)*t3);}
+function clUp(g,U){const C=g.C,R=g.R,x=g.x,uv=g.uv,W=g.wrap,Wd=W?C*U:(C-1)*U+1,H=(R-1)*U+1;
+ if(!g.U||g.U.Wd!==Wd||g.U.H!==H){
+  // Catmull-Rom weights for each sub-position (only U distinct ones), and a padded row/column buffer
+  const wt=[];for(let s=0;s<U;s++){const t=s/U,t2=t*t,t3=t2*t;wt.push([0.5*(-t+2*t2-t3),0.5*(2-5*t2+3*t3),0.5*(t+4*t2-3*t3),0.5*(-t2+t3)]);}
+  g.U={Wd,H,wt,T:new Float32Array(Wd*(R+3)*5),P:new Float32Array(Wd*H*3),N:new Float32Array(Wd*H*3),UV:new Float32Array(Wd*H*2),A:new Float32Array(Wd*H),row:new Float32Array((C+3)*5)};}
+ const G=g.U,T=G.T,P=G.P,UV=G.UV,wt=G.wt,row=G.row;
+ // pass 1: along each row (position + uv), into T rows 1..R (rows 0 and R+1 are extrapolated pads)
+ for(let j=0;j<R;j++){
+  for(let i=-1;i<=C+1;i++){let s;const o=(i+1)*5;
+   if(W){s=((i%C)+C)%C;}else s=i<0?0:i>=C?C-1:i;
+   const q=(j*C+s)*3,u=(j*C+s)*2;row[o]=x[q];row[o+1]=x[q+1];row[o+2]=x[q+2];row[o+3]=uv[u];row[o+4]=uv[u+1];
+   if(!W&&(i<0||i>=C)&&C>1){const s2=i<0?1:C-2,q2=(j*C+s2)*3,u2=(j*C+s2)*2;row[o]=2*x[q]-x[q2];row[o+1]=2*x[q+1]-x[q2+1];row[o+2]=2*x[q+2]-x[q2+2];row[o+3]=2*uv[u]-uv[u2];row[o+4]=uv[u+1];}
+   if(W&&(i<0||i>=C)){const circ=uv[(j*C+C-1)*2]*2-uv[(j*C+C-2)*2];row[o+3]+=i<0?-circ:circ;}}
+  const tb=(j+1)*Wd*5;
+  for(let oi=0;oi<Wd;oi++){const i=Math.floor(oi/U),w=wt[oi-i*U],o=tb+oi*5,b=i*5;
+   if(C<2){for(let c=0;c<5;c++)T[o+c]=row[5+c];continue;}
+   for(let c=0;c<5;c++)T[o+c]=w[0]*row[b+c]+w[1]*row[b+5+c]+w[2]*row[b+10+c]+w[3]*row[b+15+c];}}
+ {const r0=0,r1=Wd*5,r2=2*Wd*5,rN=(R+1)*Wd*5,rL=R*Wd*5,rP=(R-1)*Wd*5;for(let k=0;k<Wd*5;k++){T[r0+k]=2*T[r1+k]-T[r2+k];T[rN+k]=2*T[rL+k]-T[rP+k];}}
+ // pass 2: down each column
+ for(let oj=0;oj<H;oj++){const j=Math.min(R-1,Math.floor(oj/U)),w=wt[oj-j*U]||wt[0],base=j*Wd*5;
+  for(let oi=0;oi<Wd;oi++){const o=oi*5,a=base+o,s=Wd*5,dst=(oj*Wd+oi);
+   const v=c=>w[0]*T[a+c]+w[1]*T[a+s+c]+w[2]*T[a+2*s+c]+w[3]*T[a+3*s+c];
+   P[dst*3]=v(0);P[dst*3+1]=v(1);P[dst*3+2]=v(2);UV[dst*2]=v(3);UV[dst*2+1]=v(4);}}
+ // swallow-tail notch on ribbon ends
+ if(g.notch&&H>U*2){const nr=U*2;for(let oi=0;oi<Wd;oi++){const f=1-Math.abs(oi/(Wd-1)-0.5)*2,cut=Math.round(f*nr);for(let k=0;k<cut;k++){const oj=H-1-k,src=H-1-cut,a=(oj*Wd+oi)*3,b=(src*Wd+oi)*3;P[a]=P[b];P[a+1]=P[b+1];P[a+2]=P[b+2];}}}
+ return G;}
+function clDraw(g,cols,sky,ext){const col=cols[g.col]||cols.pri;if(g.rope){clRope(g,col,sky);return;}
+ const near=ext||Math.hypot(g.x[0]-camPos[0],g.x[1]-camPos[1],g.x[2]-camPos[2])<9,U=near?CLOTH.up:1,G=clUp(g,U),Wd=G.Wd,H=G.H,P=G.P,N=G.N,UV=G.UV,A=G.A,W=g.wrap;
+ const ix=(i)=>W?((i%Wd)+Wd)%Wd:Math.max(0,Math.min(Wd-1,i));
+ // normals and fold cavity shading
+ const kc=1500*U*U/Math.max(0.5,g.rowL*25);
+ for(let oj=0;oj<H;oj++)for(let oi=0;oi<Wd;oi++){const o=(oj*Wd+oi)*3,a=(oj*Wd+ix(oi+1))*3,b=(oj*Wd+ix(oi-1))*3,c=(Math.min(H-1,oj+1)*Wd+oi)*3,dd=(Math.max(0,oj-1)*Wd+oi)*3;
+  const ux=P[a]-P[b],uy=P[a+1]-P[b+1],uz=P[a+2]-P[b+2],vx=P[c]-P[dd],vy=P[c+1]-P[dd+1],vz=P[c+2]-P[dd+2];
+  let nx=vy*uz-vz*uy,ny=vz*ux-vx*uz,nz=vx*uy-vy*ux;const l=Math.hypot(nx,ny,nz)||1;nx/=l;ny/=l;nz/=l;N[o]=nx;N[o+1]=ny;N[o+2]=nz;
+  const lx=(P[a]+P[b]+P[c]+P[dd])*0.25-P[o],ly=(P[a+1]+P[b+1]+P[c+1]+P[dd+1])*0.25-P[o+1],lz=(P[a+2]+P[b+2]+P[c+2]+P[dd+2])*0.25-P[o+2];
+  const cav=(lx*nx+ly*ny+lz*nz)*kc,top=Math.min(1,UV[(oj*Wd+oi)*2+1]/0.07);
+  A[oj*Wd+oi]=clamp(242-clamp(cav,0,1)*70+clamp(-cav,0,1)*8,130,255)*(0.82+0.18*top);}
+ const code=g.code||CLOTHF.woven,rB=code===CLOTHF.satin?120:128,save=cbRep;cbRep=code;
+ // wrapped garments get one extra column (column 0 again) so the closing seam keeps running UVs
+ const RW=W?Wd+1:Wd,Rc=clRec(RW*H);
+ for(let oj=0;oj<H;oj++){const circ=W?UV[(oj*Wd+Wd-1)*2]*2-UV[(oj*Wd+Wd-2)*2]:0;
+  for(let oi=0;oi<RW;oi++){const k=oj*Wd+(oi<Wd?oi:0),o=k*3,r=(oj*RW+oi)*28,rq=r>>2,rh=r>>1;
+   Rc.f[rq]=P[o]-CBORG[0];Rc.f[rq+1]=P[o+1]-CBORG[1];Rc.f[rq+2]=P[o+2]-CBORG[2];
+   Rc.i8[r+12]=Math.round(N[o]*127);Rc.i8[r+13]=Math.round(N[o+1]*127);Rc.i8[r+14]=Math.round(N[o+2]*127);Rc.i8[r+15]=code;
+   Rc.u16[rh+8]=Math.min(65535,Math.max(0,Math.round((UV[k*2]+(oi<Wd?0:circ))/8*65535)));Rc.u16[rh+9]=Math.min(65535,Math.max(0,Math.round(UV[k*2+1]/8*65535)));
+   Rc.u8[r+20]=col[0];Rc.u8[r+21]=col[1];Rc.u8[r+22]=col[2];Rc.u8[r+23]=A[k];Rc.u8[r+24]=sky;Rc.u8[r+25]=0;Rc.u8[r+26]=rB;Rc.u8[r+27]=128;}}
+ {const quads=(RW-1)*(H-1),need=quads*6*28;while(cbo+need>CB.byteLength)cbGrow();const D=new Uint32Array(CB),S32=Rc.u32;let w=cbo>>2;
+  const cp=v=>{const s=v*7;D[w]=S32[s];D[w+1]=S32[s+1];D[w+2]=S32[s+2];D[w+3]=S32[s+3];D[w+4]=S32[s+4];D[w+5]=S32[s+5];D[w+6]=S32[s+6];w+=7;};
+  for(let oj=0;oj<H-1;oj++)for(let oi=0;oi<RW-1;oi++){const a=oj*RW+oi,b=a+RW,c=a+1,d=b+1;cp(a);cp(b);cp(c);cp(c);cp(b);cp(d);}
+  cbo=w<<2;}
+ // hem: a folded edge with real thickness, plus a trim band on both faces
+ const tcol=g.trim?(cols[g.trim]||col):col,tcode=g.trim?(g.trimCode||code):code;cbRep=tcode;
+ const band=(edge,inner,len,count,flip)=>{// edge/inner: index fns over k=0..count-1 into upsampled grid; inner is fraction toward the interior
+  for(const side of [1,-1])for(let k=0;k<count-1;k++){const pts=[];for(const kk of [k,k+1]){const e1=edge(kk),i1=inner(kk);const f=Math.min(1,len/Math.max(1e-4,Math.hypot(P[i1*3]-P[e1*3],P[i1*3+1]-P[e1*3+1],P[i1*3+2]-P[e1*3+2])));
+    const o=e1*3,q=i1*3,off=side*0.0032;pts.push([P[o]+N[o]*off,P[o+1]+N[o+1]*off,P[o+2]+N[o+2]*off],[P[o]+(P[q]-P[o])*f+N[o]*off,P[o+1]+(P[q+1]-P[o+1])*f+N[o+1]*off,P[o+2]+(P[q+2]-P[o+2])*f+N[o+2]*off],e1);}
+   const [e0,i0,k0,e1,i1,k1]=pts,n0=k0*3,n1=k1*3,ao0=Math.min(250,A[k0]+8),ao1=Math.min(250,A[k1]+8);
+   const W2=(p,n,ao,u,v)=>cbVtx(p[0],p[1],p[2],N[n],N[n+1],N[n+2],u,v,tcol[0],tcol[1],tcol[2],ao,sky,0,128,g.trimCode===CLOTHF.trim?150:128);
+   const u0=UV[k0*2]/8,u1=UV[k1*2]/8,vE=UV[k0*2+1]/8,vI=vE-len/8;
+   if(flip){W2(i0,n0,ao0,u0,vI);W2(i1,n1,ao1,u1,vI);W2(e0,n0,ao0,u0,vE);W2(i1,n1,ao1,u1,vI);W2(e1,n1,ao1,u1,vE);W2(e0,n0,ao0,u0,vE);}
+   else{W2(i0,n0,ao0,u0,vI);W2(e0,n0,ao0,u0,vE);W2(i1,n1,ao1,u1,vI);W2(i1,n1,ao1,u1,vI);W2(e0,n0,ao0,u0,vE);W2(e1,n1,ao1,u1,vE);}}
+  // the lip: the cut edge seen from below
+  for(let k=0;k<count-1;k++){const a=edge(k)*3,b=edge(k+1)*3,ia=inner(k)*3,dx=P[a]-P[ia],dy=P[a+1]-P[ia+1],dz=P[a+2]-P[ia+2],dl=Math.hypot(dx,dy,dz)||1,ox=dx/dl,oy=dy/dl,oz=dz/dl,t=0.0042;
+   const L=(q,s)=>cbVtx(P[q]+N[q]*t*s,P[q+1]+N[q+1]*t*s,P[q+2]+N[q+2]*t*s,ox,oy,oz,UV[q/3*2]/8,UV[q/3*2+1]/8,tcol[0],tcol[1],tcol[2],205,sky,0,128,128);
+   if(flip){L(a,1);L(b,1);L(a,-1);L(b,1);L(b,-1);L(a,-1);}else{L(a,1);L(a,-1);L(b,1);L(b,1);L(a,-1);L(b,-1);}}};
+ const trimH=g.trim?(g.trimH||0.03):0.004,bot=H-1;
+ band(k=>bot*Wd+ix(k),k=>(bot-1)*Wd+ix(k),trimH,W?Wd+1:Wd,false);
+ if(g.trimSides&&!W){band(k=>k*Wd,k=>k*Wd+1,trimH,H,false);band(k=>k*Wd+Wd-1,k=>k*Wd+Wd-2,trimH,H,true);}
+ cbRep=save;
+ if(g.emb&&typeof emitOrgLogo==='function')for(const m of g.emb){const oi=Math.round(m.u*(Wd-1)),oj=Math.round(m.v*(H-1)),k=oj*Wd+oi,o=k*3,a=(oj*Wd+ix(oi+1))*3,b=(oj*Wd+ix(oi-1))*3;
+  const nx=N[o],ny=N[o+1],nz=N[o+2];let tx=P[a]-P[b],ty=P[a+1]-P[b+1],tz=P[a+2]-P[b+2];const tl=Math.hypot(tx,ty,tz)||1;tx/=tl;ty/=tl;tz/=tl;
+  // frame: logo faces -z, so z = -n (outward), x = across, y = x × z
+  const zx=-nx,zy=-ny,zz=-nz,yx=zy*tz-zz*ty,yy=zz*tx-zx*tz,yz=zx*ty-zy*tx;
+  const F={p:[P[o]+nx*0.006,P[o+1]+ny*0.006,P[o+2]+nz*0.006],R:[tx,yx,zx,ty,yy,zy,tz,yz,zz]};emitOrgLogo(F,cols.fac||'human',m.s,sky,false);}
+ if(g.clasp)clClasp(g,cols,sky);}
+function clRope(g,col,sky){const pts=[];for(let j=0;j<g.R;j++)pts.push([g.x[j*3],g.x[j*3+1],g.x[j*3+2]]);const I={p:[0,0,0],R:[1,0,0,0,1,0,0,0,1]};
+ clothTag(CLOTHF.woven,()=>emitTube(I,pts,g.rope,g.rope,6,CMAT.FABRIC,col,220,sky));
+ if(g.tassel){const a=pts[g.R-1],b=pts[g.R-2],dx=a[0]-b[0],dy=a[1]-b[1],dz=a[2]-b[2],l=Math.hypot(dx,dy,dz)||1,e=[a[0]+dx/l*0.05,a[1]+dy/l*0.05,a[2]+dz/l*0.05];
+  clothTag(CLOTHF.woven,()=>{emitTube(I,[a,[a[0]+dx/l*0.02,a[1]+dy/l*0.02,a[2]+dz/l*0.02],e],g.rope*1.9,g.rope*1.9,7,CMAT.FABRIC,col,205,sky);emitEllipsoid(I,a[0],a[1],a[2],g.rope*1.5,g.rope*1.5,g.rope*1.5,6,4,CMAT.FABRIC,col,215,255,sky);});}}
+function clClasp(g,cols,sky){const C=g.C,a=0,b=C-1,met=cols.trim||[226,188,92],I={p:[0,0,0],R:[1,0,0,0,1,0,0,0,1]};
+ for(const k of [a,b]){const q=k*3;emitEllipsoid(I,g.x[q],g.x[q+1]+0.008,g.x[q+2],0.026,0.026,0.026,8,5,CMAT.METAL,met,225,255,sky);}
+ const A=[g.x[a*3],g.x[a*3+1],g.x[a*3+2]],B=[g.x[b*3],g.x[b*3+1],g.x[b*3+2]],mid=[(A[0]+B[0])*0.5,(A[1]+B[1])*0.5-0.05,(A[2]+B[2])*0.5],F=g._F;
+ if(F){const f=m3Vec(F.R,0,0,-1);mid[0]+=f[0]*0.11;mid[2]+=f[2]*0.11;}
+ emitTube(I,[A,[A[0]*0.6+mid[0]*0.4,A[1]*0.6+mid[1]*0.4,A[2]*0.6+mid[2]*0.4],mid,[B[0]*0.6+mid[0]*0.4,B[1]*0.6+mid[1]*0.4,B[2]*0.6+mid[2]*0.4],B],0.005,0.005,5,CMAT.METAL,met,225,sky);}
+// ---- rigid ribbon pieces: the satin band and the bow ----
+function clBow(F,cx,cy,cz,f,col,sky){const loop=(sd)=>{const n=18,Lw=0.085,Hh=0.05,w=0.042,pts=[];
+  for(let i=0;i<=n;i++){const a=i/n*Math.PI*2,x=sd*Lw*0.5*(1-Math.cos(a)),y=Hh*0.5*Math.sin(a)-Math.abs(x)*0.32,z=f*0.014*Math.sin(a*0.5);pts.push([cx+x,cy+y,cz+z]);}
+  for(let i=0;i<n;i++){const A=pts[i],B=pts[i+1],tx=B[0]-A[0],ty=B[1]-A[1],tz=B[2]-A[2];const wv=[0,0,w*0.5];
+   // normal ⟂ tangent and width
+   let nx=ty*wv[2]-tz*wv[1],ny=tz*wv[0]-tx*wv[2],nz=tx*wv[1]-ty*wv[0];const nl=Math.hypot(nx,ny,nz)||1;nx/=nl;ny/=nl;nz/=nl;
+   const q=[[A,-1],[A,1],[B,-1],[B,-1],[A,1],[B,1]];
+   for(const [p,s] of q){const lw=p[2]+s*wv[2]*(0.7+0.3*Math.sin(i/n*Math.PI));const W=xformPt(F,p[0],p[1],lw),Nn=m3Vec(F.R,nx*f,ny*f,nz*f);cbVtx(W[0],W[1],W[2],Nn[0],Nn[1],Nn[2],(i/n)*0.03,(s+1)*0.003,col[0],col[1],col[2],225,sky,0,120,128);}}};
+ const save=cbRep;cbRep=CLOTHF.satin;loop(-1);loop(1);cbRep=save;
+ clothTag(CLOTHF.satin,()=>emitEllipsoid(F,cx,cy,cz+f*0.006,0.022,0.026,0.016,10,6,CMAT.FABRIC,col,215,252,sky));}
+
 function emitOutfitTorso(outfit,faction,chestF,waistF,pelvF,hSc,chestW,chestD,waistW,waistD,hipW,hipD,fZ,colPri,colAcc,colFab,colTrim,colVis,colMet,sky,dead){
-  const M=CMAT,emi=dead?0:190;
+  const M=CMAT,emi=dead?0:190,fem=-fZ-chestD>0.02;
+  if(fem&&(outfit==='gown'||outfit==='sundress'||outfit==='formal_gala')){const code=outfit==='sundress'?CLOTHF.woven:outfit==='gown'?CLOTHF.satin:CLOTHF.woven;
+    clothTag(code,()=>{for(const s of [1,-1])emitEllipsoid(chestF,s*chestW*0.35,0.06*hSc,-chestD*0.8,0.1,0.084*hSc,0.092,16,10,M.FABRIC,colPri,208,252,sky);
+      emitEllipsoid(chestF,0,0.05*hSc,-chestD*0.6,chestW*0.44,0.074*hSc,0.074,14,6,M.FABRIC,colPri,205,252,sky);});}
   if(outfit==='station_crew'){
     // Sleek multi-panel space station pressure jumpsuit + ribbed collar + utility chest harness + glowing faction comm-badge
     emitLathe(chestF,0,-0.06*hSc,0,[[0,waistW*1.03,waistD*1.03,190],[0.15*hSc,chestW*0.97,chestD*0.96,230],[0.27*hSc,chestW*0.78,chestD*0.78,242]],12,'y',M.FABRIC,colPri,sky);
@@ -23619,7 +23949,7 @@ function emitOutfitTorso(outfit,faction,chestF,waistF,pelvF,hSc,chestW,chestD,wa
     emitChamferBox(chestF,0,0.09*hSc,chestD+0.038,chestW*0.46,0.036,chestW*0.40,0.032,0.20*hSc,0.014,M.METAL,colTrim,195,248,sky);
   }else if(outfit==='station_officer'){
     // High-collared double-breasted orbital officer command coat + epaulettes + rank bars + chest faction badge + coat tails
-    emitLathe(chestF,0,-0.08*hSc,0,[[0,waistW*1.08,waistD*1.08,195],[0.15*hSc,chestW*1.02,chestD*1.02,235],[0.27*hSc,chestW*0.80,chestD*0.80,245]],12,'y',M.FABRIC,colPri,sky);
+    clothTag(CLOTHF.woven,()=>emitLathe(chestF,0,-0.08*hSc,0,[[0,waistW*1.08,waistD*1.08,195],[0.15*hSc,chestW*1.02,chestD*1.02,235],[0.27*hSc,chestW*0.80,chestD*0.80,245]],24,'y',M.FABRIC,colPri,sky));
     // Double-breasted front lapel & trim piping
     const lapF=childFrame(chestF,0.025,0.08*hSc,fZ+0.002,0,0,-0.14);
     emitChamferBox(lapF,0,0,0,chestW*0.46,0.018,chestW*0.56,0.016,0.26*hSc,0.008,M.TRIM,colAcc,210,255,sky);
@@ -23631,52 +23961,24 @@ function emitOutfitTorso(outfit,faction,chestF,waistF,pelvF,hSc,chestW,chestD,wa
       emitChamferBox(ef,s*0.02,0.016,0,0.018,0.044,0.018,0.044,0.008,0.002,M.CORE,colVis,240,255,sky,emi);
     }
     emitOrgLogo(childFrame(chestF,-chestW*0.38,0.12*hSc,fZ-0.012,0,0,0),faction,0.095,sky,dead);
-    // Tailored waist belt + flared officer coat skirt
+    // Tailored waist belt; the coat skirt below it is simulated cloth (open at the front)
     emitChamferBox(waistF,0,0.02*hSc,0,waistW*1.12,waistD*1.12,waistW*1.10,waistD*1.10,0.058,0.010,M.METAL,colTrim,215,255,sky);
-    emitLathe(pelvF,0,-0.28*hSc,0,[[0,hipW*1.36,hipD*1.32,190],[0.20*hSc,hipW*1.16,hipD*1.14,225],[0.38*hSc,waistW*1.08,waistD*1.08,240]],12,'y',M.FABRIC,colPri,sky);
-    emitLathe(pelvF,0,-0.29*hSc,0,[[0,hipW*1.39,hipD*1.35,215],[0.03*hSc,hipW*1.38,hipD*1.34,245]],12,'y',M.TRIM,colTrim,sky);
   }else if(outfit==='robes_ornate'){
-    // Intricate ceremonial / diplomat robes: layered tunic, high regal collar, broad draped mantle, embroidered front/back stoles with woven faction logos, gilded sash medallion, flowing ankle-length pleated skirt
-    emitLathe(chestF,0,-0.08*hSc,0,[[0,waistW*1.12,waistD*1.12,195],[0.16*hSc,chestW*1.06,chestD*1.06,238],[0.27*hSc,chestW*0.84,chestD*0.84,248]],14,'y',M.FABRIC,colPri,sky);
-    // Sculpted high ceremonial collar fanning behind the neck
-    emitArcLathe(chestF,0,0.24*hSc,0.01,[[0,0.135,0.13,205],[0.10*hSc,0.175,0.165,248]],10,-2.35,2.35,'y',M.TRIM,colTrim,sky);
-    // Wide draped shoulder mantle with embroidered trim border
-    emitLathe(chestF,0,0.08*hSc,0,[[0,chestW*1.34,chestD*1.28,195],[0.09*hSc,chestW*1.26,chestD*1.18,235],[0.16*hSc,chestW*0.82,chestD*0.82,248]],14,'y',M.FABRIC,colAcc,sky);
-    emitLathe(chestF,0,0.07*hSc,0,[[0,chestW*1.37,chestD*1.31,215],[0.025*hSc,chestW*1.36,chestD*1.30,248]],14,'y',M.METAL,colTrim,sky);
-    // Twin ornate embroidered front & back stoles with repeating geometric textile motif
-    for(const zSide of [-1,1]){
-      const sz=zSide*(chestD*1.12);
-      emitChamferBox(chestF,0,0.03*hSc,sz,0.092,0.016,0.106,0.016,0.34*hSc,0.006,M.TRIM,colTrim,215,255,sky);
-      emitChamferBox(chestF,0,0.03*hSc,sz+zSide*0.008,0.064,0.012,0.072,0.012,0.31*hSc,0.004,M.FABRIC,colAcc,210,250,sky);
-      emitChamferBox(pelvF,0,-0.32*hSc,zSide*(hipD*1.44),0.105,0.018,0.092,0.016,0.68*hSc,0.006,M.TRIM,colTrim,210,252,sky);
-      emitChamferBox(pelvF,0,-0.32*hSc,zSide*(hipD*1.48),0.072,0.012,0.064,0.012,0.64*hSc,0.004,M.FABRIC,colAcc,205,248,sky);
-      // Woven miniature faction motifs along the stole textile
-      for(const my of [-0.14,-0.36,-0.56]){
-        const mf=childFrame(pelvF,0,my*hSc,zSide*(hipD*1.51),0,zSide>0?Math.PI:0,0);
-        emitOrgLogo(mf,faction,0.072,sky,dead);
-      }
-    }
-    // Central gilded sash + prominent 3D faction chest & waist medallions
-    emitLathe(waistF,0,-0.02*hSc,0,[[0,waistW*1.18,waistD*1.18,205],[0.09*hSc,waistW*1.16,waistD*1.16,245]],14,'y',M.METAL,colTrim,sky);
-    emitOrgLogo(childFrame(chestF,0,0.11*hSc,fZ-0.022,0,0,0),faction,0.112,sky,dead);
+    // Ceremonial robes: fitted velvet tunic, high fanned collar, embroidered yoke, gilded sash and medallions.
+    // The skirt, bell sleeves, embroidered stoles and the royal cape are simulated cloth (clothSpecs).
+    clothTag(CLOTHF.velvet,()=>emitLathe(chestF,0,-0.08*hSc,0,[[0,waistW*1.12,waistD*1.12,195],[0.16*hSc,chestW*1.06,chestD*1.06,238],[0.27*hSc,chestW*0.84,chestD*0.84,248]],28,'y',M.FABRIC,colPri,sky));
+    emitArcLathe(chestF,0,0.24*hSc,0.01,[[0,0.135,0.13,205],[0.10*hSc,0.175,0.165,248]],18,-2.35,2.35,'y',M.TRIM,colTrim,sky);
+    clothTag(CLOTHF.trim,()=>emitLathe(chestF,0,0.148*hSc,0,[[0,chestW*1.035,chestD*1.035,215],[0.036*hSc,chestW*0.975,chestD*0.975,245]],28,'y',M.FABRIC,colTrim,sky,0,false,false));
+    emitLathe(waistF,0,-0.02*hSc,0,[[0,waistW*1.18,waistD*1.18,205],[0.09*hSc,waistW*1.16,waistD*1.16,245]],28,'y',M.METAL,colTrim,sky);
+    emitOrgLogo(childFrame(chestF,0,0.10*hSc,fZ-0.022,0,0,0),faction,0.1,sky,dead);
     emitOrgLogo(childFrame(waistF,0,0.025*hSc,-waistD*1.20,0,0,0),faction,0.10,sky,dead);
-    // Flowing ankle-length layered ceremonial robe skirt
-    emitLathe(pelvF,0,-0.74*hSc,0,[[0,hipW*1.66,hipD*1.58,185],[0.30*hSc,hipW*1.42,hipD*1.38,215],[0.62*hSc,hipW*1.18,hipD*1.16,238],[0.80*hSc,waistW*1.12,waistD*1.12,245]],16,'y',M.FABRIC,colPri,sky);
-    emitLathe(pelvF,0,-0.75*hSc,0,[[0,hipW*1.70,hipD*1.62,215],[0.045*hSc,hipW*1.68,hipD*1.60,250]],16,'y',M.TRIM,colTrim,sky);
   }else if(outfit==='robes_monk'){
-    // Scholar / mystic hooded robes: draped shoulder cowl/hood, asymmetrical cloak wrap, knotted cord belt, faction seal brooch, layered tunic & skirt
-    emitLathe(chestF,0,-0.08*hSc,0,[[0,waistW*1.10,waistD*1.10,190],[0.16*hSc,chestW*1.04,chestD*1.04,230],[0.27*hSc,chestW*0.82,chestD*0.82,242]],12,'y',M.FABRIC,colFab,sky);
-    // Sculpted draped hood / cowl resting around neck & shoulders
-    emitLathe(chestF,0,0.17*hSc,0.02,[[0,chestW*0.98,chestD*1.14,195],[0.06*hSc,chestW*0.86,chestD*1.04,230],[0.12*hSc,0.145,0.165,245]],12,'y',M.FABRIC,colPri,sky);
-    // Asymmetrical shoulder wrap & woven tabard
-    const capF=childFrame(chestF,-chestW*0.18,0.08*hSc,0.02,0.08,0,0.22);
-    emitChamferBox(capF,0,0,0,chestW*0.82,chestD*1.18,chestW*0.92,chestD*1.26,0.28*hSc,0.03,M.FABRIC,colAcc,195,245,sky);
-    emitOrgLogo(childFrame(chestF,-chestW*0.42,0.14*hSc,fZ-0.015,0,0,0),faction,0.105,sky,dead);
-    // Corded sash + dangling knotted cord ends
-    emitLathe(waistF,0,0,0,[[0,waistW*1.16,waistD*1.16,200],[0.05*hSc,waistW*1.16,waistD*1.16,238]],12,'y',M.HARNESS,colTrim,sky);
-    emitChamferBox(pelvF,0.08,-0.22*hSc,-hipD*1.32,0.024,0.016,0.028,0.018,0.42*hSc,0.008,M.HARNESS,colTrim,205,245,sky);
-    emitLathe(pelvF,0,-0.68*hSc,0,[[0,hipW*1.52,hipD*1.46,185],[0.36*hSc,hipW*1.28,hipD*1.24,220],[0.74*hSc,waistW*1.10,waistD*1.10,242]],14,'y',M.FABRIC,colPri,sky);
-    emitLathe(pelvF,0,-0.69*hSc,0,[[0,hipW*1.55,hipD*1.49,210],[0.032*hSc,hipW*1.54,hipD*1.48,242]],14,'y',M.TRIM,colAcc,sky);
+    // Scholar robes: woven tunic, a soft hood roll behind the neck and a corded sash.
+    // The capelet (with the woven seal), skirt, bell sleeves and knotted cord ends are simulated cloth.
+    clothTag(CLOTHF.woven,()=>emitLathe(chestF,0,-0.08*hSc,0,[[0,waistW*1.10,waistD*1.10,190],[0.16*hSc,chestW*1.04,chestD*1.04,230],[0.27*hSc,chestW*0.82,chestD*0.82,242]],24,'y',M.FABRIC,colFab,sky));
+    clothTag(CLOTHF.woven,()=>emitArcLathe(chestF,0,0.2*hSc,0.035,[[0,0.13,0.13,200],[0.05*hSc,0.15,0.165,232],[0.11*hSc,0.12,0.14,245]],20,Math.PI-1.85,Math.PI+1.85,'y',M.FABRIC,colPri,sky,0,true,true));
+    clothTag(CLOTHF.woven,()=>emitLathe(waistF,0,0,0,[[0,waistW*1.16,waistD*1.16,200],[0.05*hSc,waistW*1.16,waistD*1.16,238]],24,'y',M.HARNESS,colTrim,sky));
+    clothTag(CLOTHF.woven,()=>emitEllipsoid(waistF,0.07,0.01*hSc,-(waistD*1.17+0.006),0.022,0.02,0.014,8,5,M.HARNESS,colTrim,210,250,sky));
   }else if(outfit==='tech_suit'){
     // Space Station Engineer / Scientist Exo-Vest: fitted station undersuit + padded utility vest + diagnostic holo-bar + faction patch
     emitLathe(chestF,0,-0.06*hSc,0,[[0,waistW*1.02,waistD*1.02,190],[0.15*hSc,chestW*0.98,chestD*0.98,232],[0.27*hSc,chestW*0.76,chestD*0.76,240]],12,'y',M.FABRIC,colFab,sky);
@@ -23687,14 +23989,30 @@ function emitOutfitTorso(outfit,faction,chestF,waistF,pelvF,hSc,chestW,chestD,wa
     for(const sx of [-1,1])emitLathe(pelvF,sx*(hipW+0.03),0.02*hSc,-0.04,[[0,0.026,0.026,200],[0.11,0.026,0.026,245]],8,'y',M.METAL,colTrim,sky);
   }else if(outfit==='formal_gala'){
     // Luxury hotel / envoy formal attire: sleek tailored evening jacket, metallic satin lapels, collar jewel, pleated lower drape, lapel faction crest
-    emitLathe(chestF,0,-0.07*hSc,0,[[0,waistW*1.04,waistD*1.04,195],[0.15*hSc,chestW*1.00,chestD*0.98,238],[0.27*hSc,chestW*0.78,chestD*0.78,246]],12,'y',M.FABRIC,colPri,sky);
+    clothTag(CLOTHF.woven,()=>emitLathe(chestF,0,-0.07*hSc,0,[[0,waistW*1.04,waistD*1.04,195],[0.15*hSc,chestW*1.00,chestD*0.98,238],[0.27*hSc,chestW*0.78,chestD*0.78,246]],24,'y',M.FABRIC,colPri,sky));
     for(const s of [-1,1]){
       const lf=childFrame(chestF,s*chestW*0.26,0.10*hSc,fZ+0.006,0,0,s*-0.24);
       emitChamferBox(lf,0,0,0,0.042,0.014,0.026,0.012,0.24*hSc,0.005,M.METAL,colTrim,220,255,sky);
     }
     emitEllipsoid(chestF,0,0.20*hSc,fZ+0.01,0.026,0.032,0.018,8,5,M.CORE,colVis,250,255,sky,emi);
     emitOrgLogo(childFrame(chestF,-chestW*0.36,0.12*hSc,fZ-0.008,0,0,0),faction,0.072,sky,dead);
-    emitLathe(pelvF,0,-0.52*hSc,0,[[0,hipW*1.38,hipD*1.30,190],[0.28*hSc,hipW*1.16,hipD*1.12,225],[0.58*hSc,waistW*1.04,waistD*1.04,242]],14,'y',M.FABRIC,colAcc,sky);
+    // satin cummerbund; the skirt (women) or tailcoat tails (men) below it are simulated cloth
+    {const D={waistW,waistD,hipW,hipD};clothTag(CLOTHF.satin,()=>emitLathe(waistF,0,-0.07*hSc,0,[[0,clSkRx(D)+0.006,clSkRz(D)+0.006,210],[0.12*hSc,waistW*1.1,waistD*1.13,245]],28,'y',M.FABRIC,colAcc,sky));}
+  }else if(outfit==='gown'){
+    // Evening gown: fitted satin bodice with a contrast neckline and a satin ribbon belt tied in a bow at the back.
+    // The floor-length skirt and the two ribbon tails are simulated cloth.
+    clothTag(CLOTHF.satin,()=>emitLathe(chestF,0,-0.2*hSc,0,[[0,waistW*1.24,waistD*1.3,200],[0.12*hSc,waistW*1.22,waistD*1.26,220],[0.27*hSc,chestW*1.07,chestD*1.09,238],[0.37*hSc,chestW*0.98,chestD*0.95,246],[0.42*hSc,chestW*0.62,chestD*0.66,248],[0.45*hSc,0.075,0.075,250]],28,'y',M.FABRIC,colPri,sky));
+    clothTag(CLOTHF.satin,()=>emitArcLathe(chestF,0,0.205*hSc,0,[[0,chestW*0.74,chestD*0.78,220],[0.022*hSc,chestW*0.6,chestD*0.66,248]],22,-Math.PI*0.38,Math.PI*0.38,'y',M.FABRIC,colAcc,sky));
+    {const D={waistW,waistD,hipW,hipD};clothTag(CLOTHF.satin,()=>emitLathe(waistF,0,-0.07*hSc,0,[[0,clSkRx(D)+0.006,clSkRz(D)+0.006,210],[0.05*hSc,waistW*1.26+0.012,waistD*1.32+0.012,232],[0.11*hSc,waistW*1.25,waistD*1.31,245]],28,'y',M.FABRIC,colAcc,sky));}
+    clBow(waistF,0,0,waistD*1.16+0.014,1,colAcc,sky);
+    emitEllipsoid(chestF,0,0.205*hSc,fZ+0.004,0.016,0.02,0.012,8,5,M.CORE,colVis,250,255,sky,emi);
+  }else if(outfit==='sundress'){
+    // Day dress: woven bodice with a contrast neckline and a satin ribbon belt with a bow at the front;
+    // the knee-length skirt and ribbon tails are simulated cloth.
+    clothTag(CLOTHF.woven,()=>emitLathe(chestF,0,-0.2*hSc,0,[[0,waistW*1.24,waistD*1.3,200],[0.12*hSc,waistW*1.22,waistD*1.26,220],[0.27*hSc,chestW*1.07,chestD*1.09,236],[0.37*hSc,chestW*0.98,chestD*0.95,246],[0.42*hSc,chestW*0.64,chestD*0.68,248],[0.445*hSc,0.08,0.08,250]],24,'y',M.FABRIC,colPri,sky));
+    clothTag(CLOTHF.woven,()=>emitArcLathe(chestF,0,0.2*hSc,0,[[0,chestW*0.78,chestD*0.8,220],[0.026*hSc,chestW*0.64,chestD*0.68,248]],22,-Math.PI*0.4,Math.PI*0.4,'y',M.FABRIC,colAcc,sky));
+    {const D={waistW,waistD,hipW,hipD};clothTag(CLOTHF.satin,()=>emitLathe(waistF,0,-0.07*hSc,0,[[0,clSkRx(D)+0.006,clSkRz(D)+0.006,210],[0.05*hSc,waistW*1.26+0.012,waistD*1.32+0.012,232],[0.1*hSc,waistW*1.25,waistD*1.31,245]],28,'y',M.FABRIC,colAcc,sky));}
+    {const bx=-waistW*0.55,kk=Math.sqrt(Math.max(0.2,1-(bx/(waistW*1.12))**2));clBow(waistF,bx,0,-(waistD*1.16*kk+0.014),-1,colAcc,sky);}
   }
 }
 
@@ -23712,6 +24030,7 @@ function buildEnemyMesh(time,list){
     }
     enemyPoseK=key;
   }
+  if(!ext&&(++CLOTH.frame%600)===0)clothPrune();
   cbo=0;if(ext){CBORG[0]=CBORG[1]=CBORG[2]=0;}else{CBORG[0]=P.x;CBORG[1]=P.y;CBORG[2]=P.z;FH.buildT=(FH.buildT+1)%1e9;}
   const M=CMAT,gunm=[94,102,114],visorDef=[255,68,54],flash=[255,235,235],metalCol=[148,158,168];
   const dim=(c,k)=>[Math.round(c[0]*k),Math.round(c[1]*k),Math.round(c[2]*k)];
@@ -23906,28 +24225,28 @@ function buildEnemyMesh(time,list){
           emitSoldierPauldron(pf,s,A40,colPri,colAcc,colFab,colVis,colMet,sky,dead);
           if(faction&&s>0)emitOrgLogo(childFrame(shF,s*(armR+0.048),-0.02,0,0,-s*Math.PI*0.5,0),faction,0.072,sky,dead);
         }else{
-          emitEllipsoid(shF,0,0,0,armR*1.18,armR*1.14,armR*1.18,8,5,M.FABRIC,outfit==='robes_ornate'?colAcc:colPri,195,245,sky);
+          clothTag(outfit==='robes_ornate'?CLOTHF.velvet:CLOTHF.woven,()=>emitEllipsoid(shF,0,0,0,armR*1.3,armR*1.24,armR*1.3,14,8,M.FABRIC,outfit==='robes_ornate'?colAcc:colPri,195,245,sky));
           if(faction&&s<0&&(outfit==='station_crew'||outfit==='station_officer'||outfit==='tech_suit')){
             emitOrgLogo(childFrame(shF,-(armR+0.012),-0.06,0,0,Math.PI*0.5,0),faction,0.068,sky,dead);
           }
         }
         const uaL=0.26*hSc;if(FR)FR.dims.uaL=uaL;
         const sleeveCol=outfit==='tactical'?colFab:outfit==='robes_ornate'?colPri:outfit==='robes_monk'?colFab:colPri;
-        if(!SK||outfit!=='tactical')emitLathe(shF,0,-uaL,0,[[0,foreR*(outfit==='robes_ornate'?1.35:1.06),foreR*(outfit==='robes_ornate'?1.35:1.06),180],[uaL,armR*1.08,armR*1.08,230]],8,'y',M.FABRIC,sleeveCol,sky);
+        const slvCode=outfit==='tactical'?0:outfit==='robes_ornate'?CLOTHF.velvet:outfit==='gown'||outfit==='formal_gala'?CLOTHF.satin:CLOTHF.woven;
+        if(!SK||outfit!=='tactical')clothTag(slvCode,()=>emitLathe(shF,0,-uaL,0,[[0,foreR*(outfit==='robes_ornate'?1.35:outfit==='tactical'?1.06:1.2),foreR*(outfit==='robes_ornate'?1.35:outfit==='tactical'?1.06:1.2),180],[uaL,armR*(outfit==='tactical'?1.08:1.22),armR*(outfit==='tactical'?1.08:1.22),230]],outfit==='tactical'?8:16,'y',M.FABRIC,sleeveCol,sky));
         let elFlex=dead?(dK*(s>0?0.18:0.24)):((s>0?0.62:0.32)*(1-aimS)+(s>0?0.64:0.78)*aimS+recoilS*0.20);
         if(mp)elFlex=elFlex*(1-mw)+(s<0?mp.lEl:mp.rEl)*mw;
         const elF=childFrame(shF,0,-uaL,0,elFlex,s<0?(-0.34*aimS):0,0);if(FR)FR['el'+s]=elF;
         if(outfit==='tactical')emitEllipsoid(elF,0,0,0,foreR*1.08,foreR*1.08,foreR*1.08,6,4,M.METAL,colMet,190,242,sky);
         const faL=0.25*hSc;if(FR)FR.dims.faL=faL;
         if(outfit==='robes_ornate'||outfit==='robes_monk'){
-          // Draped ceremonial bell sleeve with embroidered gold/silver cuff trim
-          emitLathe(elF,0,-faL,0,[[0,foreR*1.58,foreR*1.58,195],[faL*0.45,foreR*1.32,foreR*1.32,225],[faL,foreR*1.12,foreR*1.12,240]],10,'y',M.FABRIC,colPri,sky);
-          emitLathe(elF,0,-faL,0,[[0,foreR*1.64,foreR*1.64,220],[0.032,foreR*1.60,foreR*1.60,250]],10,'y',M.TRIM,colTrim,sky);
+          // slim inner sleeve; the draped bell sleeve over it is simulated cloth
+          clothTag(CLOTHF.woven,()=>emitLathe(elF,0,-faL,0,[[0,foreR*0.94,foreR*0.94,185],[faL,foreR*1.04,foreR*1.04,228]],12,'y',M.FABRIC,colFab,sky));
         }else if(outfit==='tactical'){
           emitLathe(elF,0,-faL,0,[[0,foreR*0.82,foreR*0.84,180],[faL,foreR*1.04,foreR*1.04,225]],7,'y',M.ARMOR,colPri,sky);
         }else{
-          emitLathe(elF,0,-faL,0,[[0,foreR*0.92,foreR*0.94,185],[faL,foreR*1.06,foreR*1.06,232]],8,'y',M.FABRIC,colPri,sky);
-          emitLathe(elF,0,-faL+0.02,0,[[0,foreR*0.98,foreR*0.98,210],[0.028,foreR*0.98,foreR*0.98,245]],8,'y',M.TRIM,colTrim,sky);
+          clothTag(slvCode,()=>emitLathe(elF,0,-faL,0,[[0,foreR*1.04,foreR*1.06,185],[faL,foreR*1.2,foreR*1.2,232]],14,'y',M.FABRIC,colPri,sky));
+          emitLathe(elF,0,-faL+0.02,0,[[0,foreR*1.1,foreR*1.1,210],[0.028,foreR*1.1,foreR*1.1,245]],14,'y',M.TRIM,colTrim,sky);
         }
         if(s<0&&(outfit==='tactical'||outfit==='station_crew'||outfit==='tech_suit')){
           // Glowing tactical / station wrist datapad on left forearm
@@ -23948,6 +24267,7 @@ function buildEnemyMesh(time,list){
          emitTube(wrF,[[-s*foreR*0.3,-0.07,-fw*0.7],[-s*foreR*0.48,-0.1,-fw*1.02],[-s*foreR*0.55,-0.124,-fw*1.08-0.01*cur]],fr*1.12,fr*1.12,5,M.GRIP,gc,215,sky);}
         if(s>0)rightHandF=wrF;
       }
+      if(clothActive(e))try{clothDress(e,FR,{pri:colPri,acc:colAcc,fab:colFab,trim:colTrim,vis:colVis,met:colMet,fac:faction||'human'},sky,ext);}catch(err){if(!CLOTH.err){CLOTH.err=String(err&&err.stack||err);console.warn('cloth',err);}}
       // Capture soldier rig joint frames when previewing a soldier in the Rig Animator so doll-grab & gizmos work identically
       if(!ext&&STUDIO.open&&STUDIO.tool==='rig'&&e===RIGED.soldier){
         CJ.root=root;CJ.pelvis=pelvF;CJ.torso=chestF;CJ.head=headF;
@@ -31938,7 +32258,7 @@ function rigEnter(){if(!RIG_LIB.clips[RIGED.clip])RIGED.clip='wave';STUDIO.hideW
 function rigLeave(){if(RGZ.svg)RGZ.svg.innerHTML='';RIGP.on=false;STUDIO.clr.fill(0);WX_FORCE=null;rigDropSoldier();STUDIO.hidePlayer=false;if(RIGED.saveT){rigSave();RIGED.saveT=0;}}
 function rigDropSoldier(){if(RIGED.soldier){const i=STUDIO.actors.indexOf(RIGED.soldier);if(i>=0)STUDIO.actors.splice(i,1);RIGED.soldier=null;}}
 function rigSubject(s){RIGED.subject=s;rigDropSoldier();
- if(s==='soldier'){const fem=RIGED.faceSeed%2===1,e=cutMakeSoldier({id:'rigprev',gender:fem?'female':'male',seed:RIGED.faceSeed,gear:RIGED.faceSeed*7+3,gun:false,helmet:false,faction:RIGED.faction||'human',outfit:RIGED.outfit||'tactical',bodyType:RIGED.bodyType||'athletic'},P.x,P.z,CHAR.bodyYaw||P.yaw);
+ if(s==='soldier'){const fem=RIGED.faceSeed%2===1,e=cutMakeSoldier({id:'rigprev',gender:fem?'female':'male',seed:RIGED.faceSeed,gear:RIGED.faceSeed*7+3,gun:false,helmet:false,faction:RIGED.faction||'human',outfit:RIGED.outfit||'tactical',cape:RIGED.cape||'auto',bodyType:RIGED.bodyType||'athletic'},P.x,P.z,CHAR.bodyYaw||P.yaw);
   e.y=P.y;RIGED.soldier=e;STUDIO.actors.push(e);STUDIO.hidePlayer=true;RIGP.on=false;}
  else{STUDIO.hidePlayer=false;}
  rigLeftUI();}
@@ -31965,7 +32285,8 @@ function rigLeftUI(){const L=$('stLeft');if(!L||STUDIO.tool!=='rig')return;L.inn
   const sr=stEl('div','stRow');
   const fs=document.createElement('select');fs.style.flex='1';for(const [v,t] of [['human','Human Coalition'],['federation','Alien Federation']]){const o=document.createElement('option');o.value=v;o.textContent=t;fs.appendChild(o);}fs.value=RIGED.faction||'human';fs.addEventListener('change',()=>{RIGED.faction=fs.value;rigSubject('soldier');});
   const os=document.createElement('select');os.style.flex='1';for(const [v,t] of OUTFIT_LIST){const o=document.createElement('option');o.value=v;o.textContent=t;os.appendChild(o);}os.value=RIGED.outfit||'tactical';os.addEventListener('change',()=>{RIGED.outfit=os.value;rigSubject('soldier');});
-  sr.appendChild(fs);sr.appendChild(os);L.appendChild(sr);
+  const cs=document.createElement('select');cs.style.flex='1';for(const [v,t] of CAPE_LIST){const o=document.createElement('option');o.value=v;o.textContent=t;cs.appendChild(o);}cs.value=RIGED.cape||'auto';cs.addEventListener('change',()=>{RIGED.cape=cs.value;rigSubject('soldier');});
+  sr.appendChild(fs);sr.appendChild(os);L.appendChild(sr);const sr2=stEl('div','stRow');sr2.appendChild(cs);L.appendChild(sr2);
  }
  L.appendChild(stEl('h4','','Attack slots (melee combo)'));
  const names=Object.keys(RIG_LIB.clips).sort((a,b)=>rigLabel(a).localeCompare(rigLabel(b)));
@@ -32267,6 +32588,9 @@ const CUT_ASSETS=[
  {grp:'Cast · Human Coalition',type:'soldier',label:'Human · Intricate Robes',sub:'Ceremonial Cradle robes, embroidered stoles & medallion',def:{gender:'female',helmet:false,gun:false,faction:'human',outfit:'robes_ornate',bodyType:'slender'}},
  {grp:'Cast · Human Coalition',type:'soldier',label:'Human · Scholar Robes',sub:'Hooded mystic robes with woven Cradle seal',def:{gender:'male',helmet:false,gun:false,faction:'human',outfit:'robes_monk',bodyType:'athletic'}},
  {grp:'Cast · Human Coalition',type:'soldier',label:'Human · Engineer Exo-Vest',sub:'Station diagnostic vest & wrist holo-slate',def:{gender:'male',helmet:false,gun:false,faction:'human',outfit:'tech_suit',bodyType:'stocky'}},
+ {grp:'Cast · Human Coalition',type:'soldier',label:'Human · Evening Gown',sub:'Floor-length satin gown with a ribbon bow (cloth)',def:{gender:'female',helmet:false,gun:false,faction:'human',outfit:'gown',bodyType:'slender'}},
+ {grp:'Cast · Human Coalition',type:'soldier',label:'Human · Day Dress',sub:'Knee-length flowing dress, ribbon belt (cloth)',def:{gender:'female',helmet:false,gun:false,faction:'human',outfit:'sundress',bodyType:'athletic'}},
+ {grp:'Cast · Human Coalition',type:'soldier',label:'Human · Caped Officer',sub:'Officer coat with a long cape (cloth)',def:{gender:'male',helmet:false,gun:false,faction:'human',outfit:'station_officer',cape:'long',bodyType:'tall'}},
  {grp:'Cast · Human Coalition',type:'soldier',label:'Human · Luxury Envoy',sub:'Formal gala jacket/gown for hotel scenes',def:{gender:'female',helmet:false,gun:false,faction:'human',outfit:'formal_gala',bodyType:'slender'}},
  {grp:'Cast · Human Coalition',type:'player',label:'GEN-07 (Player Robot)',sub:'Autonomous terraforming construct; plays rig clips',def:{}},
  {grp:'Cast · Alien Federation',type:'soldier',label:'Federation · Tactical Soldier',sub:'Obsidian/crimson armor & Hex-Chevron badge',def:{gender:'male',helmet:false,gun:true,faction:'federation',outfit:'tactical',bodyType:'broad'}},
@@ -32516,7 +32840,7 @@ function cutGroundAtLoc(sc){return stGroundRaw(sc.loc.x,sc.loc.z);}
 function cutBd(sc){if(!sc)return null;if(!sc.env.bd)sc.env.bd=Object.assign(stwDefault('cut'),{type:'world'});else if(!sc.env.bd._fixed){sc.env.bd=stwFix(sc.env.bd,'cut');sc.env.bd._fixed=1;}return sc.env.bd;}
 function cutGo(sc,force){if(!sc)return;const d=Math.hypot(P.x-sc.loc.x,P.z-sc.loc.z);if(d>30||force){teleportToXZ(sc.loc.x,sc.loc.z,true);}P.x=sc.loc.x;P.z=sc.loc.z;P.y=stGroundRaw(P.x,P.z);P.vx=P.vz=0;CUT.groundY=cutGroundAtLoc(sc);CUT.meshDirty=true;}
 // ---- runtime cast (soldier entities into the enemy renderer, the player robot, statics into studio meshes)
-function cutMakeSoldier(a,x,z,yaw){const e={id:'st_'+a.id,_studio:true,_aid:a.id,kind:'humanoid',gender:a.gender==='female'?'female':'male',faction:a.faction||null,outfit:a.outfit||'tactical',bodyType:a.bodyType||'athletic',gear:genEnemyGear(((a.gear>>>0)||7)),x,y:stGround(x,z),z,yaw,
+function cutMakeSoldier(a,x,z,yaw){const e={id:'st_'+a.id,_studio:true,_aid:a.id,kind:'humanoid',gender:a.gender==='female'?'female':'male',faction:a.faction||null,outfit:a.outfit||'tactical',cape:a.cape||'auto',bodyType:a.bodyType||'athletic',gear:genEnemyGear(((a.gear>>>0)||7)),x,y:stGround(x,z),z,yaw,
  spdS:0,walkPhase:0,aimS:0,recoilS:0,flinchS:0,strafeS:0,mlPose:blankMeleePose(),ax:x,az:z,lookYaw:0,lookPitch:0,dead:false,deadT:0,fallRoll:0.32,hitT:0,neutralised:false,searched:true,fmcTaken:true,
  noGun:a.gun===false,_fhW:new Float32Array(16)};cutFaceSpec(e,a);return e;}
 function cutFaceSpec(e,a){const opt={expr:true};let key;
@@ -33342,6 +33666,7 @@ function cutInspector(){const R=$('stRight');if(!R||STUDIO.tool!=='cut')return;R
   stForm(R,[{h:'Location'},{note:`X ${sc.loc.x.toFixed(1)} · Z ${sc.loc.z.toFixed(1)}`},{btns:[['Pick on map',()=>cutPickLoc()],['Use my spot',()=>{stPush();const sv=STX.saved||P;sc.loc={x:+sv.x.toFixed(2),z:+sv.z.toFixed(2)};cutGo(sc,true);cutSyncCast();cutSaveSoon();cutInspector();}],['Go there',()=>cutGo(sc,true)]]},
    {h:'Look'},{k:'time',label:'Time of day',type:'range',min:0,max:1,step:0.002,fmt:v=>clock(v),get:o=>sc.env.time,set:(o,v)=>{sc.env.time=v;}},
    {k:'weather',label:'Weather',type:'select',opts:[['live','Live (as in the world)'],['clear','Clear'],['cloudy','Overcast'],['windy','Windy'],['rain','Rain'],['storm','Storm'],['snow','Snow']],get:o=>sc.env.weather,set:(o,v)=>{sc.env.weather=v;}},
+   {k:'clothWind',label:'Cloth wind',type:'range',min:0,max:3,step:0.05,dp:2,def:1,get:o=>sc.env.clothWind!=null?sc.env.clothWind:1,set:(o,v)=>{sc.env.clothWind=v;}},
    {k:'grade',label:'Colour grade',type:'select',opts:Object.keys(CUT_GRADES),get:o=>sc.env.grade||'none',set:(o,v)=>{sc.env.grade=v;}},
    ...(cutBd(sc).type==='world'||cutBd(sc).type==='set'?[{k:'clear',label:'Clear plants',type:'range',min:0,max:40,step:0.5,fmt:v=>v<=0?'off':v.toFixed(1)+' m',get:o=>sc.env.clear||0,set:(o,v)=>{sc.env.clear=v;},def:0}]:[]),
    {k:'lb',label:'Letterbox (2.39 : 1) in camera view and playback',type:'check',get:o=>sc.env.letterbox,set:(o,v)=>{sc.env.letterbox=v;}},
@@ -33354,6 +33679,8 @@ function cutInspector(){const R=$('stRight');if(!R||STUDIO.tool!=='cut')return;R
   if(a.type==='soldier'){F.push(
     {k:'faction',label:'Organization',type:'select',opts:[['','Default / Random'],['human','Human Coalition (Ivory/Teal/Gold · Cradle Logo)'],['federation','Alien Federation (Obsidian/Crimson · Hex Logo)']],get:o=>o.faction||'',set:(o,v)=>{o.faction=v||null;cutSyncCast();cutInspector();}},
     {k:'outfit',label:'Clothing / Outfit',type:'select',opts:OUTFIT_LIST,get:o=>o.outfit||'tactical',set:(o,v)=>{o.outfit=v;cutSyncCast();}},
+    {k:'cape',label:'Cape',type:'select',opts:CAPE_LIST,get:o=>o.cape||'auto',set:(o,v)=>{o.cape=v;cutSyncCast();}},
+    {note:'Skirts, robe hems, bell sleeves, capes, stoles, coat tails and ribbon tails are simulated cloth: they swing with the pose, collide with the legs and arms and catch the scene wind.'},
     {k:'bodyType',label:'Body build',type:'select',opts:Object.entries(BODY_BUILDS).map(([k,v])=>[k,v.label]),get:o=>o.bodyType||'athletic',set:(o,v)=>{o.bodyType=v;cutSyncCast();}},
     {k:'gender',label:'Gender',type:'select',opts:[['male','Male'],['female','Female']],set:(o,v)=>{o.gender=v;cutSyncCast();}},
     {k:'seed',label:'Face seed',type:'num',set:(o,v)=>{o.seed=v>>>0;o.face=null;cutSyncCast();}},
@@ -35509,7 +35836,7 @@ $('info').textContent=`X ${P.x.toFixed(1)}  Y ${(P.y-YOFF).toFixed(1)}  Z ${P.z.
 if(!playing){if(worldLoadWanted()){const pct=Math.round(stats.meshedIn/Math.max(1,stats.totalIn)*100);$('progbar').style.width=pct+'%';const stTxt=pct<100?`Shaping terrain · ${pct}%`:'World ready';$('status').textContent=stTxt;if($('startProgBar'))$('startProgBar').style.width=pct+'%';if($('startStatus'))$('startStatus').textContent=stTxt;}else if(ASSET.ready){const hold='Planet loads on landing';$('status').textContent=hold;if($('startStatus'))$('startStatus').textContent=hold;if($('startProgBar'))$('startProgBar').style.width='0%';if($('progbar'))$('progbar').style.width='0%';}}}
 saveT+=dt;if(saveT>5&&playing&&saveDirty){saveT=0;saveWorld();}else if(saveT>15&&playing){saveT=0;saveWorld();}}
 requestAnimationFrame(frame);
-window.TETRA={CJ,studio:{stProject,RGZ,rgzHit,rgzRing,rgzArrows,rgzMode,rgzSolve,rgzPos,RIGED,CUT,STC,STUDIO,RIG_LIB,rigRefresh,stSeek,studioTool,openStudio,closeStudio,cutRefresh,cutSelect,cutShot,cutScene,cutSyncCast,stTogglePlay,cutPlayFull,cutAddAsset,CUT_ASSETS,rigSubject,fhModel,startMelee,meleeSample,MELEE,rigSlotClip,cutActorAt,STL,cutPickLoc,cutCodeOf,cutImportText,stUndo,STW,PANO,PDB,cutCaptureSet,cutBd,cutInspector,cutPickChoice,stwExportPano,cutLeftUI,rigTransUI,cutAddAssetKind:k=>cutAddAsset(CUT_ASSETS.find(a=>a.kind===k||a.type===k)),cutThreePoint,cutDupActor,cutPointerDown,cutStackOffsets,CUT_PBR_MATS,ORG_THEMES,OUTFIT_LIST,BODY_BUILDS,RIG_RANGE,SMESH,cutBuildPbrPreset,cutNewScene,cutMovie,cutNewMovie,cutMovieAddScene,cutMovieAddAllScenes,cutMovieMoveClip,cutMovieDelClip,cutMovieLayout,cutMovieDur,cutMovieAt,cutMovieSetMode,cutPlayMovieFull,cutMovieCodeOf,cutMovieImportText},FACELAB,FH,triggerDistressCall,DISTRESS,stepSfx,stepRender,MID:{dirt:M_DIRT,grass:M_GRASS,stone:M_STONE,ice:M_ICE,snow:M_SNOW,sand:M_SAND,gravel:M_GRAVEL,mud:M_MUD,wood:M_W_OAK,metal:M_METAL},audioInit,wxAudio,getAC:()=>AC,getStepBus:()=>stepBus,WEATHER,ANAT_SKIN,coralsIn,buildWater,creekCols,creekRocks,creekAt,CKI,creekPrep,CREEKC,creekWAt,deepGen,YOFF,applyBrush,rockGravityStep,DRS,drsTick,RDROP,RFALL,RSET,RCHK,rockSupported,rocksAround,trueDen,groundBelow,rockShape,get chunks(){return chunks;},climAt,wlAt,ghAt,surfAt,W_ACT,runWaterAt,wStep,newWorld,findSpawn,unstick,giantsIn,rocksIn,ROCKCUT,rockSolid,getChunk,rockF,rockColInfo,rockColF,rockAabb,rockCage,RUINS,createRuinAt,buildRuinMesh,get Lt(){return L;},get atlas(){return atlasCanvas;},starDump(){if(!STB)return null;const f=new Float32Array(STN*28);gl.bindBuffer(gl.ARRAY_BUFFER,STB.b[stFlip]);gl.getBufferSubData(gl.ARRAY_BUFFER,0,f);gl.bindBuffer(gl.ARRAY_BUFFER,null);return Array.from(f);},treesIn,treeTier,wlAt,flowAt,get fallL(){return fallL;},DT,get SPECIES(){return SPECIES;},climAt,get BIO_NAMES(){return BIO_NAMES;},biomeAtXZ:(x,z)=>BIO_NAMES[biomeAt(x,z,terrainAt(x,z))],get parts(){return parts;},get sparkList(){return sparkList;},get sparkN(){return sparkMesh.n;},smoke,sparks,burst,get splashParts(){return splashParts;},get splN(){return splMesh.n;},get footSplashes(){return footSplashes;},get fsplN(){return fsplMesh.n;},addFootSplash,splash,get fqN(){return fqN;},floodStep,floodLevel,waterAt,waterTop,currentAt,maskPick,get MASKV(){return MASKV;},DBG,set impForce(v){impForce=v;},set tlodForce(v){tlodForce=v;},TLOD0,TLOD1,TIMP0,TIMP1,get impMs(){return impMs;},get IMPU(){return IMPU;},bakeImpostors,updateTarget,surfaceY,saveWorld,get TREESP(){return TREESP;},get GUILDS(){return GUILDS;},doSurvey,toggleSurvey,get surveyMode(){return surveyMode;},nodesNear,soilAt,habAt,balanceOf,canRegrow,LEDGER,FELLED,MARKS,get worldT(){return worldT;},set worldT(v){worldT=v;},regrowTick,harvestLeaf,harvestPlant,harvestRadius,scanFloraRadius,WATER_FX,WAKE_BUF,stampWaterWake,stepWaterFx,TRAIL,trailReset,stampBootPrint,stampSlideFurrow,get joyLocked(){return joyLocked;},unlockJoy,treeAt,plantAt,waterPlantAt,guildAt,patchOf,rebuildFlora,get SPECIES(){return SPECIES;},get botany(){return botany;},harvested,toggleHarvest,openBook,closeBook,get harvestMode(){return harvestMode;},speciesPic,fallen,flying,removedLeaves,treeLeafList,fellTree,snapPiece,propsNear,lodFlush:()=>{lodPlan(true);lodWork(performance.now(),1e9);},get want(){return want;},lodLevels,get lodMs(){return lodMs;},get lodTiles(){return lodTiles;},buildMC,readHDR:(x,y,w,h)=>{gl.bindFramebuffer(gl.FRAMEBUFFER,RT.cFB);const b=new Float32Array(w*h*4);gl.readPixels(x,y,w,h,gl.RGBA,gl.FLOAT,b);gl.bindFramebuffer(gl.FRAMEBUFFER,null);return Array.from(b);},HDR,tilePaintMs,step:stepPlayer,P,S,chunks,tiles,densAt,raycast,applyBrush,useTool,teleportAim,get warpHold(){return warpHold;},terrainAt,biomeAt,genChunk,meshChunk,buildFoliage,buildTreeLOD,treesIn,stats,play,pause,get target(){return target;},get dayT(){return dayT;},setDay:v=>{dayT=v;},get camY(){return camY;},updateCamera,grappleCast,keys,toggleFly,mods,removed,placed,atlasCanvas,lodPlan,setDbg:v=>setDbg(v),get soil(){return soil;},MC_TRI,refreshFlora,applyTexRes,openMap,closeMap,setWaypoint,clearWaypoint,teleportToWaypoint,teleportToXZ,get waypoint(){return waypoint;},get mapOpen(){return mapOpen;},get mapScale(){return mapScale;},set mapScale(v){mapScale=clamp(+v||4,0.5,64);},get mapCX(){return mapCX;},set mapCX(v){mapCX=+v||0;},get mapCZ(){return mapCZ;},set mapCZ(v){mapCZ=+v||0;},mapStats:()=>({tiles:mapTiles.size,gen:mapCacheGen,bpp:mapPickBpp(mapScale),mmPending,mapPending}),gfx(){let leaf=0,card=0,vine=0,tr=0,tl=0,tb=0;for(const c of chunks.values()){if(c.gF)leaf+=c.gF.n;if(c.gPS)card+=c.gPS.n;if(c.gPC)card+=c.gPC.n;if(c.gV)vine+=c.gV.n;if(c.gTr)tr+=c.gTr.n;if(c.gTL)tl+=c.gTL.n;if(c.gTB)tb+=c.gTB.n;}return {leaf,card,vine,tr,tl,tb,tilePx,atlasPx,floraI:S.floraI|0,texI:S.texI|0};},get cam3p(){return S.cam3p;},toggleCamera,camPos,CAM3,CHAR,GUN,GUN_MODES,get gunMode(){return GUN_MODES[GUN.mode];},setGunMode,cycleGunMode,JET,CROUCH,DASH,GRAPPLE,CLIMB,FALL,RAGDOLL,startRagdoll,startBlastRagdoll,stopRagdoll,WALK_NY,probeCliffSurface,findMantleSpot,tryStartClimb,stopClimb,evalGaitLeg,SCAN,PROG,odLevel,addXP,karmaInfo,addKarma,updateKarmaUI,generateFMC,relayFMC,dispatchPendingFmcResponse,onEnemyKilled,RESPAWN_LOAD,fireGrapple,releaseGrapple,triggerScan,triggerDash,startSlide,exportProg,importProg,toolReach,jetMax,grappleRange,scanRadius,charTex,buildCharTextures,renderCharMapsPreview,CMAT,CMAT_NAMES,priWheel,secWheel,syncTouchWheels,get touchMode(){return touchMode;},set touchMode(v){touchMode=!!v;document.body.classList.toggle('touch-ui',touchMode);if(playing)$('touch').hidden=!touchMode;syncMobileLandscapeFS(false);},MOBILE_FS,isMobileLandscape,enterMobileLandscapeFS,exitMobileLandscapeFS,syncMobileLandscapeFS,get joy(){return {x:joyX,y:joyY};},setJoy(x,y){joyX=x;joyY=y;},setTouchInputs(o){if(!o)return;if('jump' in o)touchJump=!!o.jump;if('down' in o)touchDown=!!o.down;if('crouch' in o)touchCrouch=!!o.crouch;if('jumpQ' in o)jumpQ=!!o.jumpQ;},VITAL,DEATH,triggerPlayerDeath,retryAfterDeath,deathToTitle,openStartScreen,closeStartScreen,startNewGame,continueGame,updateStartScreenUI,get startOpen(){return startOpen;},get hasSavedGame(){return hasSavedGame;},openLoreNav,closeLoreNav,get loreNavOpen(){return loreNavOpen;},spendEnergy,damagePlayer,healPlayer,fireMelee,MELEE,meleeSample,chargeFromElements,shieldMax,updateVitalsUI,BUILD,BUILD_TYPES,STRUCTS,setBuildPiece,rotateBuildPiece,toggleBuildDemolish,stepBuildCarousel,computeBuildSnap,placeStructureAtPreview,demolishStructureAtAim,interactStructure,collideStructures,structSolidAt,raycastStructures,get NEAR_INTERACT(){return NEAR_INTERACT;},findNearbyInteractable,updateNearInteract,AUTO_TARGET,AUTO_LASER_RANGE,updateAutoTarget,findNearestLockEnemy,toggleAutoLock,syncLockBtn,checkSectorCleared,seaBody,LASERS,fireLaser,ENEMIES,ENEMY_PARTS,genEnemyGear,biomeGroupCountAt,spawnEnemyGroup,ensureEnemySectors,stepCombat,MISSILES,EXPLOSIONS,SCOUT_RIDE,genScoutDesign,spawnScoutShip,bakeScoutMesh,scoutWeakpointLocal,scoutWeakpointWorld,isPlayerOnScout,raycastScout,raycastScoutWeakpoint,raycastScoutGrapple,raycastEnemyGrapple,mountScoutFromGrapple,dismountScout,spawnMissile,carveMissileCrater,destroyScoutShip,get structMeshN(){return structMesh.n;},get enemyMeshN(){return enemyMesh.n;},get wreckMeshN(){return wreckMesh.n;},get ruinMeshN(){return ruinMesh.n;},get distressShipMeshN(){return distressShipMesh.n;},get distressCharMeshN(){return distressCharMesh.n;},DISTRESS,DISTRESS_PROFILES,triggerDistressCall,startDistressScene,advanceDistressScene,chooseDistressOption,closeDistressScene,resolveDistressEncounter,LORE,LOG_ENTRIES,PROC_LOG,ANCIENT_WRITINGS,BLUEPRINTS,ALCH_RECIPES,UPGRADE_RECIPES,CRAFTS,CRAFT_PART_COUNTS,genCraftDesign,createCraftAt,RUINS,RUIN_STYLES,RUIN_RARITY,ALL_EL,TERRA_WAVE,openLore,closeLore,openAlch,closeAlch,openInv,closeInv,get invOpen(){return invOpen;},openProcLog,closeProcLog,pickEnemyAtScreen,tryTapLockEnemy,SDF_SOLDIER_CACHE,getSdfSoldierBody,wipeAll,getStorageStats,updateStorageStat,runAlchRecipe,runUpgradeRecipe,searchDeadEnemy,searchCrashedCraft,revealNextSpacecraft,ensureCraftSectors,ensureRuinSectors,revealDistantRuinForLog,createRuinAt,scanRuinMonument,activateSpawningPool,interactNearby,unlockBlueprint,unlockLog,exportLore,importLore,unlockedBuildTypes,closeTopPopup,openPicker,closePicker,CINE,CT,CINE_LINES,CINE_MESH,cineAsteroidClearance,shipTex,SMAT,SMAT_NAMES,buildShipTextures,startIntroCutscene,skipIntroCutscene,seekIntroCutscene,get introSeen(){return introSeen;},set introSeen(v){introSeen=!!v;},WEATHER,weatherTarget,genArtifactEgg,collectArtifactEgg,eggHeld,get wxN(){return wxMesh.n;},get headWater(){return headWater;},WEAPONS,CONSUMABLES,WHEEL_GUN_MODES,rotateToolMode,equipWeapon,craftAmmo,craftConsumable,useConsumable,getAmmo,addAmmo,getItemCount,addItem,isWeaponUnlocked,isAmmoRecipeUnlocked,isBuildUnlocked,GRENADES,EMP_MINES,BARRIERS,ROCKETS,ARC_LINKS,raycastBarriers,collideDistress,distressSolidAt,raycastDistress,DISTRESS_BIOME_CHANCE,biomeDistressRoll,isAreaExplored,findUnexploredWaypoint,scoutTerrainCeiling,triggerScoutAggro,generateDroneLoreLog,updateCompass,updateMinimap,updateAmmoUI,enforceZeroEnergyLockout,stepMoveAudio,getMoveAud:()=>moveAud,getLampState:()=>({lampI,lampI2,lampK,lampNightK,near:lampI>=0?LU[lampI*4+3]:0,far:lampI2>=0?LU[lampI2*4+3]:0,hour:(dayT*24)%24}),gatherLights,getGlError:()=>gl.getError(),assetsReady:()=>ASSET.ready,getBoot:()=>{const e=$('bootLoad');return {show:!!(e&&e.classList.contains('show')),ready:ASSET.ready,phase:ASSET.phase,pct:ASSET.pct};},weaponCarry,weaponTwoHand,noteMineLoot,openElInspect,closeElInspect,get elInspect(){return elInspect;},get lootText(){return LOOT.map(r=>EL_LOOT[r.i]+' x '+r.n).join('\n');},blastFlora,spawnExplosion,applySplashDamage,pushShock,absorbWood,get menuPan(){return menuPan;},get spaceMenu(){return spaceMenuDraw;},get menuClock(){return menuClock;},worldLoad:()=>worldLoadWanted(),rockLodStats:()=>({counts:CINE.rockLodCounts.slice(),beltCount:CINE.belt.length,shipsDrawn:CINE.menuShipsDrawn,meshes:ASTEROID_LODS.map((spec,l)=>({lod:l,sg:spec[0],rg:spec[1],oct:spec[2],verts:(CINE_MESH.get('rock0_l'+l)||{n:0}).n}))}),MENU_SPACE_T};
+window.TETRA={CJ,CLOTH,clothSpecs,studio:{stProject,RGZ,rgzHit,rgzRing,rgzArrows,rgzMode,rgzSolve,rgzPos,RIGED,CUT,STC,STUDIO,RIG_LIB,rigRefresh,stSeek,studioTool,openStudio,closeStudio,cutRefresh,cutSelect,cutShot,cutScene,cutSyncCast,stTogglePlay,cutPlayFull,cutAddAsset,CUT_ASSETS,rigSubject,fhModel,startMelee,meleeSample,MELEE,rigSlotClip,cutActorAt,STL,cutPickLoc,cutCodeOf,cutImportText,stUndo,STW,PANO,PDB,cutCaptureSet,cutBd,cutInspector,cutPickChoice,stwExportPano,cutLeftUI,rigTransUI,cutAddAssetKind:k=>cutAddAsset(CUT_ASSETS.find(a=>a.kind===k||a.type===k)),cutThreePoint,cutDupActor,cutPointerDown,cutStackOffsets,CUT_PBR_MATS,ORG_THEMES,OUTFIT_LIST,BODY_BUILDS,RIG_RANGE,SMESH,cutBuildPbrPreset,cutNewScene,cutMovie,cutNewMovie,cutMovieAddScene,cutMovieAddAllScenes,cutMovieMoveClip,cutMovieDelClip,cutMovieLayout,cutMovieDur,cutMovieAt,cutMovieSetMode,cutPlayMovieFull,cutMovieCodeOf,cutMovieImportText},FACELAB,FH,triggerDistressCall,DISTRESS,stepSfx,stepRender,MID:{dirt:M_DIRT,grass:M_GRASS,stone:M_STONE,ice:M_ICE,snow:M_SNOW,sand:M_SAND,gravel:M_GRAVEL,mud:M_MUD,wood:M_W_OAK,metal:M_METAL},audioInit,wxAudio,getAC:()=>AC,getStepBus:()=>stepBus,WEATHER,ANAT_SKIN,coralsIn,buildWater,creekCols,creekRocks,creekAt,CKI,creekPrep,CREEKC,creekWAt,deepGen,YOFF,applyBrush,rockGravityStep,DRS,drsTick,RDROP,RFALL,RSET,RCHK,rockSupported,rocksAround,trueDen,groundBelow,rockShape,get chunks(){return chunks;},climAt,wlAt,ghAt,surfAt,W_ACT,runWaterAt,wStep,newWorld,findSpawn,unstick,giantsIn,rocksIn,ROCKCUT,rockSolid,getChunk,rockF,rockColInfo,rockColF,rockAabb,rockCage,RUINS,createRuinAt,buildRuinMesh,get Lt(){return L;},get atlas(){return atlasCanvas;},starDump(){if(!STB)return null;const f=new Float32Array(STN*28);gl.bindBuffer(gl.ARRAY_BUFFER,STB.b[stFlip]);gl.getBufferSubData(gl.ARRAY_BUFFER,0,f);gl.bindBuffer(gl.ARRAY_BUFFER,null);return Array.from(f);},treesIn,treeTier,wlAt,flowAt,get fallL(){return fallL;},DT,get SPECIES(){return SPECIES;},climAt,get BIO_NAMES(){return BIO_NAMES;},biomeAtXZ:(x,z)=>BIO_NAMES[biomeAt(x,z,terrainAt(x,z))],get parts(){return parts;},get sparkList(){return sparkList;},get sparkN(){return sparkMesh.n;},smoke,sparks,burst,get splashParts(){return splashParts;},get splN(){return splMesh.n;},get footSplashes(){return footSplashes;},get fsplN(){return fsplMesh.n;},addFootSplash,splash,get fqN(){return fqN;},floodStep,floodLevel,waterAt,waterTop,currentAt,maskPick,get MASKV(){return MASKV;},DBG,set impForce(v){impForce=v;},set tlodForce(v){tlodForce=v;},TLOD0,TLOD1,TIMP0,TIMP1,get impMs(){return impMs;},get IMPU(){return IMPU;},bakeImpostors,updateTarget,surfaceY,saveWorld,get TREESP(){return TREESP;},get GUILDS(){return GUILDS;},doSurvey,toggleSurvey,get surveyMode(){return surveyMode;},nodesNear,soilAt,habAt,balanceOf,canRegrow,LEDGER,FELLED,MARKS,get worldT(){return worldT;},set worldT(v){worldT=v;},regrowTick,harvestLeaf,harvestPlant,harvestRadius,scanFloraRadius,WATER_FX,WAKE_BUF,stampWaterWake,stepWaterFx,TRAIL,trailReset,stampBootPrint,stampSlideFurrow,get joyLocked(){return joyLocked;},unlockJoy,treeAt,plantAt,waterPlantAt,guildAt,patchOf,rebuildFlora,get SPECIES(){return SPECIES;},get botany(){return botany;},harvested,toggleHarvest,openBook,closeBook,get harvestMode(){return harvestMode;},speciesPic,fallen,flying,removedLeaves,treeLeafList,fellTree,snapPiece,propsNear,lodFlush:()=>{lodPlan(true);lodWork(performance.now(),1e9);},get want(){return want;},lodLevels,get lodMs(){return lodMs;},get lodTiles(){return lodTiles;},buildMC,readHDR:(x,y,w,h)=>{gl.bindFramebuffer(gl.FRAMEBUFFER,RT.cFB);const b=new Float32Array(w*h*4);gl.readPixels(x,y,w,h,gl.RGBA,gl.FLOAT,b);gl.bindFramebuffer(gl.FRAMEBUFFER,null);return Array.from(b);},HDR,tilePaintMs,step:stepPlayer,P,S,chunks,tiles,densAt,raycast,applyBrush,useTool,teleportAim,get warpHold(){return warpHold;},terrainAt,biomeAt,genChunk,meshChunk,buildFoliage,buildTreeLOD,treesIn,stats,play,pause,get target(){return target;},get dayT(){return dayT;},setDay:v=>{dayT=v;},get camY(){return camY;},updateCamera,grappleCast,keys,toggleFly,mods,removed,placed,atlasCanvas,lodPlan,setDbg:v=>setDbg(v),get soil(){return soil;},MC_TRI,refreshFlora,applyTexRes,openMap,closeMap,setWaypoint,clearWaypoint,teleportToWaypoint,teleportToXZ,get waypoint(){return waypoint;},get mapOpen(){return mapOpen;},get mapScale(){return mapScale;},set mapScale(v){mapScale=clamp(+v||4,0.5,64);},get mapCX(){return mapCX;},set mapCX(v){mapCX=+v||0;},get mapCZ(){return mapCZ;},set mapCZ(v){mapCZ=+v||0;},mapStats:()=>({tiles:mapTiles.size,gen:mapCacheGen,bpp:mapPickBpp(mapScale),mmPending,mapPending}),gfx(){let leaf=0,card=0,vine=0,tr=0,tl=0,tb=0;for(const c of chunks.values()){if(c.gF)leaf+=c.gF.n;if(c.gPS)card+=c.gPS.n;if(c.gPC)card+=c.gPC.n;if(c.gV)vine+=c.gV.n;if(c.gTr)tr+=c.gTr.n;if(c.gTL)tl+=c.gTL.n;if(c.gTB)tb+=c.gTB.n;}return {leaf,card,vine,tr,tl,tb,tilePx,atlasPx,floraI:S.floraI|0,texI:S.texI|0};},get cam3p(){return S.cam3p;},toggleCamera,camPos,CAM3,CHAR,GUN,GUN_MODES,get gunMode(){return GUN_MODES[GUN.mode];},setGunMode,cycleGunMode,JET,CROUCH,DASH,GRAPPLE,CLIMB,FALL,RAGDOLL,startRagdoll,startBlastRagdoll,stopRagdoll,WALK_NY,probeCliffSurface,findMantleSpot,tryStartClimb,stopClimb,evalGaitLeg,SCAN,PROG,odLevel,addXP,karmaInfo,addKarma,updateKarmaUI,generateFMC,relayFMC,dispatchPendingFmcResponse,onEnemyKilled,RESPAWN_LOAD,fireGrapple,releaseGrapple,triggerScan,triggerDash,startSlide,exportProg,importProg,toolReach,jetMax,grappleRange,scanRadius,charTex,buildCharTextures,renderCharMapsPreview,CMAT,CMAT_NAMES,priWheel,secWheel,syncTouchWheels,get touchMode(){return touchMode;},set touchMode(v){touchMode=!!v;document.body.classList.toggle('touch-ui',touchMode);if(playing)$('touch').hidden=!touchMode;syncMobileLandscapeFS(false);},MOBILE_FS,isMobileLandscape,enterMobileLandscapeFS,exitMobileLandscapeFS,syncMobileLandscapeFS,get joy(){return {x:joyX,y:joyY};},setJoy(x,y){joyX=x;joyY=y;},setTouchInputs(o){if(!o)return;if('jump' in o)touchJump=!!o.jump;if('down' in o)touchDown=!!o.down;if('crouch' in o)touchCrouch=!!o.crouch;if('jumpQ' in o)jumpQ=!!o.jumpQ;},VITAL,DEATH,triggerPlayerDeath,retryAfterDeath,deathToTitle,openStartScreen,closeStartScreen,startNewGame,continueGame,updateStartScreenUI,get startOpen(){return startOpen;},get hasSavedGame(){return hasSavedGame;},openLoreNav,closeLoreNav,get loreNavOpen(){return loreNavOpen;},spendEnergy,damagePlayer,healPlayer,fireMelee,MELEE,meleeSample,chargeFromElements,shieldMax,updateVitalsUI,BUILD,BUILD_TYPES,STRUCTS,setBuildPiece,rotateBuildPiece,toggleBuildDemolish,stepBuildCarousel,computeBuildSnap,placeStructureAtPreview,demolishStructureAtAim,interactStructure,collideStructures,structSolidAt,raycastStructures,get NEAR_INTERACT(){return NEAR_INTERACT;},findNearbyInteractable,updateNearInteract,AUTO_TARGET,AUTO_LASER_RANGE,updateAutoTarget,findNearestLockEnemy,toggleAutoLock,syncLockBtn,checkSectorCleared,seaBody,LASERS,fireLaser,ENEMIES,ENEMY_PARTS,genEnemyGear,biomeGroupCountAt,spawnEnemyGroup,ensureEnemySectors,stepCombat,MISSILES,EXPLOSIONS,SCOUT_RIDE,genScoutDesign,spawnScoutShip,bakeScoutMesh,scoutWeakpointLocal,scoutWeakpointWorld,isPlayerOnScout,raycastScout,raycastScoutWeakpoint,raycastScoutGrapple,raycastEnemyGrapple,mountScoutFromGrapple,dismountScout,spawnMissile,carveMissileCrater,destroyScoutShip,get structMeshN(){return structMesh.n;},get enemyMeshN(){return enemyMesh.n;},get wreckMeshN(){return wreckMesh.n;},get ruinMeshN(){return ruinMesh.n;},get distressShipMeshN(){return distressShipMesh.n;},get distressCharMeshN(){return distressCharMesh.n;},DISTRESS,DISTRESS_PROFILES,triggerDistressCall,startDistressScene,advanceDistressScene,chooseDistressOption,closeDistressScene,resolveDistressEncounter,LORE,LOG_ENTRIES,PROC_LOG,ANCIENT_WRITINGS,BLUEPRINTS,ALCH_RECIPES,UPGRADE_RECIPES,CRAFTS,CRAFT_PART_COUNTS,genCraftDesign,createCraftAt,RUINS,RUIN_STYLES,RUIN_RARITY,ALL_EL,TERRA_WAVE,openLore,closeLore,openAlch,closeAlch,openInv,closeInv,get invOpen(){return invOpen;},openProcLog,closeProcLog,pickEnemyAtScreen,tryTapLockEnemy,SDF_SOLDIER_CACHE,getSdfSoldierBody,wipeAll,getStorageStats,updateStorageStat,runAlchRecipe,runUpgradeRecipe,searchDeadEnemy,searchCrashedCraft,revealNextSpacecraft,ensureCraftSectors,ensureRuinSectors,revealDistantRuinForLog,createRuinAt,scanRuinMonument,activateSpawningPool,interactNearby,unlockBlueprint,unlockLog,exportLore,importLore,unlockedBuildTypes,closeTopPopup,openPicker,closePicker,CINE,CT,CINE_LINES,CINE_MESH,cineAsteroidClearance,shipTex,SMAT,SMAT_NAMES,buildShipTextures,startIntroCutscene,skipIntroCutscene,seekIntroCutscene,get introSeen(){return introSeen;},set introSeen(v){introSeen=!!v;},WEATHER,weatherTarget,genArtifactEgg,collectArtifactEgg,eggHeld,get wxN(){return wxMesh.n;},get headWater(){return headWater;},WEAPONS,CONSUMABLES,WHEEL_GUN_MODES,rotateToolMode,equipWeapon,craftAmmo,craftConsumable,useConsumable,getAmmo,addAmmo,getItemCount,addItem,isWeaponUnlocked,isAmmoRecipeUnlocked,isBuildUnlocked,GRENADES,EMP_MINES,BARRIERS,ROCKETS,ARC_LINKS,raycastBarriers,collideDistress,distressSolidAt,raycastDistress,DISTRESS_BIOME_CHANCE,biomeDistressRoll,isAreaExplored,findUnexploredWaypoint,scoutTerrainCeiling,triggerScoutAggro,generateDroneLoreLog,updateCompass,updateMinimap,updateAmmoUI,enforceZeroEnergyLockout,stepMoveAudio,getMoveAud:()=>moveAud,getLampState:()=>({lampI,lampI2,lampK,lampNightK,near:lampI>=0?LU[lampI*4+3]:0,far:lampI2>=0?LU[lampI2*4+3]:0,hour:(dayT*24)%24}),gatherLights,getGlError:()=>gl.getError(),assetsReady:()=>ASSET.ready,getBoot:()=>{const e=$('bootLoad');return {show:!!(e&&e.classList.contains('show')),ready:ASSET.ready,phase:ASSET.phase,pct:ASSET.pct};},weaponCarry,weaponTwoHand,noteMineLoot,openElInspect,closeElInspect,get elInspect(){return elInspect;},get lootText(){return LOOT.map(r=>EL_LOOT[r.i]+' x '+r.n).join('\n');},blastFlora,spawnExplosion,applySplashDamage,pushShock,absorbWood,get menuPan(){return menuPan;},get spaceMenu(){return spaceMenuDraw;},get menuClock(){return menuClock;},worldLoad:()=>worldLoadWanted(),rockLodStats:()=>({counts:CINE.rockLodCounts.slice(),beltCount:CINE.belt.length,shipsDrawn:CINE.menuShipsDrawn,meshes:ASTEROID_LODS.map((spec,l)=>({lod:l,sg:spec[0],rg:spec[1],oct:spec[2],verts:(CINE_MESH.get('rock0_l'+l)||{n:0}).n}))}),MENU_SPACE_T};
 }
 }
 }
