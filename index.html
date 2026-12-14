@@ -6225,7 +6225,7 @@ precision highp float;precision highp sampler2DShadow;
 in vec3 vW,vN,vCol;in vec2 vUV,vMat;in float vAO,vSky,vEmi,vRep;in vec4 vL;
 uniform vec3 uCam,uSunDir,uSunCol,uSkyCol,uGndCol,uFogCol,uZen,uHor,uGlow;uniform vec2 uFog,uNFade;
 uniform int uShadowOn,uNL,uRuinStone,uShip;uniform sampler2DShadow uShadow;uniform float uTexel,uTime,uUnder,uNight,uSunset,uNormK,uAlpha,uPom;
-uniform vec4 uLights[12];uniform vec3 uLCol[12];
+uniform vec4 uLights[12];uniform vec3 uLCol[12];uniform vec4 uCustomTex;
 uniform sampler2D uCharAlb,uCharNorm,uCharORM;
 out vec4 o;
 ${SHADOWFN}
@@ -6286,6 +6286,27 @@ void main(){
   // A hull face repeats its atlas tile (count packed in vRep); each repeat is flipped and shaded by its own hash so plates don't read as copies
   vec2 uvA=vUV,gdx=dFdx(vUV),gdy=dFdy(vUV),nSg=vec2(1.0);float plateK=1.0;
   float rc=floor(vRep*127.0+0.5);
+  bool customMat=uCustomTex.x>0.5;
+  if(customMat){
+    vec3 aN=abs(N);
+    vec2 boxUV=(aN.y>=aN.x&&aN.y>=aN.z)?vW.xz:(aN.x>=aN.z?vW.zy:vW.xy);
+    uvA=boxUV*0.5*uCustomTex.y;gdx=dFdx(uvA);gdy=dFdy(uvA);
+    if(uCustomTex.z>0.001&&uPom>0.5){
+      vec3 dp1=dFdx(vW),dp2=dFdy(vW),dp2p=cross(dp2,N),dp1p=cross(N,dp1);
+      vec3 Ts=dp2p*gdx.x+dp1p*gdy.x,Bs=dp2p*gdx.y+dp1p*gdy.y;
+      float tl=length(Ts),bl=length(Bs),fade=1.0-smoothstep(22.0,75.0,dist);
+      if(tl>1e-4&&bl>1e-4&&fade>0.02){
+        Ts/=tl;Bs/=bl;
+        vec2 vu=vec2(dot(V,Ts),dot(V,Bs));
+        vec2 du=(-vu/(max(dot(V,N),0.0)+0.32))*uCustomTex.z*fade;
+        float dL=1.0/8.0;vec2 dP=du*dL,cur=uvA,prev=uvA;
+        float curD=1.0-textureGrad(uCharNorm,cur,gdx,gdy).a,layer=0.0,prevD=curD,prevL=0.0;
+        for(int si=0;si<8;si++){if(layer>=curD)break;prev=cur;prevD=curD;prevL=layer;cur+=dP;layer+=dL;curD=1.0-textureGrad(uCharNorm,cur,gdx,gdy).a;}
+        float ad=curD-layer,bd=prevD-prevL;
+        uvA=mix(cur,prev,clamp(ad/min(ad-bd,-1e-5),0.0,1.0));
+      }
+    }
+  }else{
   // rc 121+ marks a plain surface (studio set pieces): no atlas detail, just its colour, roughness and metalness
   if(rc>0.5&&rc<120.5){
     vec2 rep=vec2(floor(rc/11.0)+1.0,mod(rc,11.0)+1.0),cell=floor(vUV*4.0);
@@ -6313,35 +6334,36 @@ void main(){
       uvA=mix(cur,prev,clamp(ad/min(ad-bd,-1e-5),0.0,1.0));
     }
   }
+  }
   vec4 tAlb=textureGrad(uCharAlb,uvA,gdx,gdy);
   vec3 tNrm=textureGrad(uCharNorm,uvA,gdx,gdy).xyz*2.0-1.0;tNrm.xy*=nSg;
   vec4 orm=textureGrad(uCharORM,uvA,gdx,gdy);
-  if(rc>120.5){tAlb=vec4(0.86,0.86,0.86,1.0);tNrm=vec3(0.0,0.0,1.0);orm=vec4(1.0,0.6,0.25,0.0);}
+  if(!customMat&&rc>120.5){tAlb=vec4(0.86,0.86,0.86,1.0);tNrm=vec3(0.0,0.0,1.0);orm=vec4(1.0,0.6,0.25,0.0);}
   tAlb.rgb*=plateK;
   float tAO=orm.r;
   float rough=clamp(orm.g+(vMat.x-0.5)*0.75,0.05,0.97);
   float metal=clamp(orm.b+(vMat.y-0.5)*0.75,0.0,1.0);
   float tEmi=orm.a;
   vec2 tileId=floor(vUV*4.0);
-  bool isRock=uShip==1 && tileId.x<0.5 && tileId.y>2.5 && tileId.y<3.5;
+  bool isRock=!customMat && uShip==1 && tileId.x<0.5 && tileId.y>2.5 && tileId.y<3.5;
   // Perturb normal via screen-space cotangent frame + extra crisp metallic micro-bump on ships
   float nFade=1.0-smoothstep(uNFade.x,uNFade.y,dist);
-  float nBoost=uShip==1?uNormK*1.55:uNormK;
+  float nBoost=customMat?uCustomTex.w*1.45:(uShip==1?uNormK*1.55:uNormK);
   vec2 bumpXY=tNrm.xy*nBoost*nFade;
-  if(uShip==1&&!isRock&&nFade>0.02){
+  if(!customMat&&uShip==1&&!isRock&&nFade>0.02){
     // Secondary crisp metallic micro-bump (rivet-line micro-relief & plate-edge bevel highlight)
     vec2 mUV=uvA*48.0;
     float m0=rN2(mUV),mx=rN2(mUV+vec2(0.18,0.0)),my=rN2(mUV+vec2(0.0,0.18));
     bumpXY+=vec2(m0-mx,m0-my)*0.42*nFade;
   }
   vec3 tn=normalize(vec3(bumpXY,max(tNrm.z,0.05)));
-  vec3 dp1=dFdx(vW),dp2=dFdy(vW);vec2 duv1=dFdx(vUV),duv2=dFdy(vUV);
+  vec3 dp1=dFdx(vW),dp2=dFdy(vW);vec2 duv1=customMat?gdx:dFdx(vUV),duv2=customMat?gdy:dFdy(vUV);
   vec3 dp2p=cross(dp2,N),dp1p=cross(N,dp1);
   vec3 T=dp2p*duv1.x+dp1p*duv2.x,B=dp2p*duv1.y+dp1p*duv2.y;
   float m2=max(dot(T,T),dot(B,B));
   vec3 n=N;
   if(m2>1e-10){float im=inversesqrt(m2);n=normalize(mat3(T*im,B*im,N)*tn);}
-  vec3 baseCol=tAlb.rgb*vCol;
+  vec3 baseCol=customMat?mix(tAlb.rgb,tAlb.rgb*vCol*1.28,0.55):(tAlb.rgb*vCol);
   float ao=clamp(vAO*mix(1.0,tAO,uShip==1?0.92:0.82),0.14,1.0);
   if(uRuinStone==1){
     // Planar tangent basis aligned with ashlar stone courses for per-pixel analytical bump mapping
@@ -12186,7 +12208,7 @@ function buildCharacterMeshes(time){
     const torsoYaw=(aimYawDelta*0.45*(1-CHAR.climbS)+Math.cos(ph)*(0.14*wWalkOnly+0.24*wSprint)-Math.sin(CLIMB.phase)*0.16*CHAR.climbS)*(1-ragW)+clamp(RAGDOLL.vYaw*0.09,-0.28,0.28)*ragW+MELEE_OUT.tYaw*0.55*MELEE_OUT.w;
     const torsoPitch=leanPitch+pitch*0.24*CHAR.aimS+MELEE_OUT.tPitch*0.85*MELEE_OUT.w;
     const torsoRoll=(CHAR.turnRoll*0.75+Math.sin(ph)*(0.032*wWalkOnly+0.045*wSprint)-Math.sin(CLIMB.phase)*0.09*CHAR.climbS)*(1-ragW)+clamp(RAGDOLL.vRoll*0.06,-0.22,0.22)*ragW-MELEE_OUT.tYaw*0.12*MELEE_OUT.w;
-    const torso=childFrame(pelvis,0,0.08,0,torsoPitch,torsoYaw,torsoRoll);if(STUDIO.open){CJ.pelvis=pelvis;CJ.torso=torso;CJ.root=root;CJ.ok=true;CJ.ch=Object.assign({},MELEE_OUT);}
+    const torso=childFrame(pelvis,0,0.08,0,torsoPitch,torsoYaw,torsoRoll);if(STUDIO.open&&RIGED.subject!=='soldier'){CJ.pelvis=pelvis;CJ.torso=torso;CJ.root=root;CJ.soldier=false;CJ.ok=true;CJ.ch=Object.assign({},MELEE_OUT);}
 
     // Ballistic under-suit core torso
     emitLathe(torso,0,0,0,[[0.0,0.168,0.118,178],[0.14,0.178,0.126,205],[0.29,0.222,0.148,228],[0.42,0.214,0.138,225],[0.46,0.140,0.112,185]],16,'y',M.FABRIC,WHT,sky);
@@ -21003,15 +21025,10 @@ function interactStructure(explicitStruct){
   return false;
 }
 
-function buildStructMesh(){
-  if(!structDirty)return;
-  structDirty=false;
-  if(!STRUCTS.length){structMesh.n=0;return;}
-  cbo=0;
+function emitGameStruct(t,F,sky=255,open=false){
   const M=CMAT,wood=[196,144,92],darkWood=[136,96,60],stone=[176,174,168],steel=[196,204,212],forge=[92,228,255],bedCol=[94,174,232];
-  for(const st of STRUCTS){
-    const F={p:[st.x,st.y,st.z],R:m3Y(st.rot)};
-    const sky=255,t=st.type;
+  const st={open:!!open};
+  if(true){
     if(t==='foundation'){
       emitChamferBox(F,0,0.26,0,BSZ*0.5,BSZ*0.5,BSZ*0.5,BSZ*0.5,0.52,0.05,M.ARMOR,stone,190,252,sky);
       emitChamferBox(F,0,0.50,0,BSZ*0.47,BSZ*0.47,BSZ*0.47,BSZ*0.47,0.08,0.02,M.ARMOR,wood,215,255,sky);
@@ -21149,6 +21166,16 @@ function buildStructMesh(){
       emitLathe(dishF,0,0,0,[[0,0.18,0.18,210],[0.34,0.92,0.92,250]],12,'y',M.METAL,steel,sky);
       emitEllipsoid(dishF,0,0.52,0,0.14,0.14,0.14,8,5,M.CORE,[96,214,255],255,255,sky,250);
     }
+  }
+}
+function buildStructMesh(){
+  if(!structDirty)return;
+  structDirty=false;
+  if(!STRUCTS.length){structMesh.n=0;return;}
+  cbo=0;
+  for(const st of STRUCTS){
+    const F={p:[st.x,st.y,st.z],R:m3Y(st.rot)};
+    emitGameStruct(st.type,F,255,!!st.open);
   }
   gl.bindBuffer(gl.ARRAY_BUFFER,structMesh.vbo);
   gl.bufferData(gl.ARRAY_BUFFER,CBu.subarray(0,cbo),gl.STATIC_DRAW);
@@ -23508,6 +23535,169 @@ function emitAnatSkin(SK,FR,col,sky,tile=4){const tu0=(tile&3)*0.25+0.009,tv0=(t
     if((e1y*e2z-e1z*e2y)*Nn[a*3]+(e1z*e2x-e1x*e2z)*Nn[a*3+1]+(e1x*e2y-e1y*e2x)*Nn[a*3+2]<0){const q=b;b=c;c=q;}
     const uw=P[a*5+3];for(const v of [a,b,c]){let u=P[v*5+3];if(u-uw>0.5)u-=1;else if(uw-u>0.5)u+=1;u=((u%1)+1)%1;
       cbVtx(P[v*5],P[v*5+1],P[v*5+2],Nn[v*3],Nn[v*3+1],Nn[v*3+2],tu0+u*0.232,tv0+P[v*5+4]*0.232,col[0],col[1],col[2],215,sky);}}}
+// ================= Unique Organization Themes (Human Coalition vs Alien Federation), Logos, Bodies & Outfits =================
+const ORG_THEMES={
+  human:[
+    {name:'Ark Ivory & Cerulean',primary:[224,232,236],accent:[44,148,162],fabric:[46,64,84],trim:[218,178,86],visor:[102,238,245]},
+    {name:'Station Navy & Gold',primary:[44,68,98],accent:[216,174,84],fabric:[214,222,228],trim:[62,174,178],visor:[118,242,232]},
+    {name:'Cradle Sage & Copper',primary:[210,220,208],accent:[72,146,110],fabric:[50,70,64],trim:[208,148,88],visor:[132,248,202]},
+    {name:'Diplomat Pearl & Azure',primary:[234,228,216],accent:[54,116,178],fabric:[40,56,80],trim:[226,188,104],visor:[120,224,255]},
+    {name:'Scholar Slate & Teal',primary:[62,84,96],accent:[62,174,166],fabric:[196,208,206],trim:[214,174,92],visor:[112,240,228]}
+  ],
+  federation:[
+    {name:'Imperial Obsidian & Crimson',primary:[40,42,52],accent:[208,36,52],fabric:[26,28,36],trim:[186,194,206],visor:[255,66,58]},
+    {name:'Directorate Violet & Scarlet',primary:[52,40,64],accent:[224,48,72],fabric:[28,24,38],trim:[196,198,210],visor:[255,74,96]},
+    {name:'Containment Gunmetal & Blood',primary:[60,64,74],accent:[188,30,44],fabric:[34,36,44],trim:[164,172,184],visor:[255,92,48]},
+    {name:'High Council Ebony & Silver',primary:[30,32,40],accent:[194,200,214],fabric:[20,22,28],trim:[218,42,56],visor:[255,58,74]},
+    {name:'Inquisitor Iron & Magenta',primary:[48,42,56],accent:[196,36,92],fabric:[24,22,34],trim:[178,184,198],visor:[255,72,126]}
+  ]
+};
+const BODY_BUILDS={
+  athletic:{label:'Athletic',h:1.0,w:1.0,hip:1.0,waist:1.0,chest:1.0,limb:1.0},
+  slender:{label:'Slender / Tall',h:1.05,w:0.88,hip:0.90,waist:0.84,chest:0.86,limb:0.86},
+  broad:{label:'Broad / Heavy',h:1.03,w:1.15,hip:1.08,waist:1.14,chest:1.18,limb:1.15},
+  stocky:{label:'Stocky / Sturdy',h:0.92,w:1.12,hip:1.12,waist:1.14,chest:1.10,limb:1.08},
+  tall:{label:'Regal / Towering',h:1.10,w:0.96,hip:0.96,waist:0.92,chest:1.02,limb:0.95}
+};
+const OUTFIT_LIST=[
+  ['tactical','Tactical Armor'],
+  ['station_crew','Space Station Crew Jumpsuit'],
+  ['station_officer','Space Station Officer Coat'],
+  ['robes_ornate','Intricate Ceremonial Robes'],
+  ['robes_monk','Scholar Hooded Robes'],
+  ['tech_suit','Station Engineer Exo-Vest'],
+  ['formal_gala','Luxury Envoy Formal Attire']
+];
+// Sculpted 3D organization emblem / textile badge:
+// Human Coalition: gold circular medallion + cerulean field + Cradle Tetrahedron + orbital seed ring + cyan core
+// Alien Federation: hexagonal obsidian-silver shield + double imperial crimson chevrons + glowing Containment Eye
+function emitOrgLogo(F,faction,sc,sky,dead){
+  const M=CMAT,s=v=>v*sc,emi=dead?0:215;
+  if(faction==='human'){
+    const gold=[226,188,92],teal=[34,132,146],cy=[112,244,240],iv=[242,248,244];
+    emitLathe(F,0,0,0,[[0,s(0.54),s(0.54),210],[s(0.08),s(0.56),s(0.56),248]],10,'z',M.METAL,gold,sky);
+    emitLathe(F,0,0,-s(0.03),[[0,s(0.42),s(0.42),200],[s(0.07),s(0.42),s(0.42),240]],10,'z',M.TRIM,teal,sky);
+    // Raised Cradle Tetrahedron (3 faceted bars forming an equilateral triangle)
+    const tri=[[0,s(0.28)],[-s(0.24),-s(0.16)],[s(0.24),-s(0.16)]];
+    for(let i=0;i<3;i++){
+      const a=tri[i],b=tri[(i+1)%3],mx=(a[0]+b[0])*0.5,my=(a[1]+b[1])*0.5,len=Math.hypot(b[0]-a[0],b[1]-a[1]),ang=Math.atan2(b[1]-a[1],b[0]-a[0]);
+      const tf=childFrame(F,mx,my,-s(0.08),0,0,ang);
+      emitChamferBox(tf,0,0,0,len*0.52,s(0.035),len*0.52,s(0.035),s(0.055),s(0.008),M.METAL,iv,220,255,sky);
+    }
+    // Orbital arc + Genesis Seed core
+    const rf=childFrame(F,0,-s(0.01),-s(0.07),0,0,-0.36);
+    emitChamferBox(rf,0,0,0,s(0.48),s(0.024),s(0.48),s(0.024),s(0.032),s(0.005),M.METAL,gold,225,255,sky);
+    emitEllipsoid(F,0,s(0.02),-s(0.10),s(0.11),s(0.11),s(0.05),8,5,M.CORE,cy,255,255,sky,emi);
+  }else{
+    const obs=[34,36,46],sil=[204,212,224],crim=[224,38,54],eye=[255,82,62];
+    emitLathe(F,0,0,0,[[0,s(0.56),s(0.56),205],[s(0.09),s(0.52),s(0.52),245]],6,'z',M.METAL,sil,sky);
+    emitLathe(F,0,0,-s(0.03),[[0,s(0.44),s(0.44),195],[s(0.08),s(0.44),s(0.44),235]],6,'z',M.CARBON,obs,sky);
+    // Double downward imperial crimson chevrons
+    for(const oy of [s(0.06),-s(0.12)])for(const sd of [-1,1]){
+      const cf=childFrame(F,sd*s(0.13),oy,-s(0.09),0,0,sd*0.58);
+      emitChamferBox(cf,0,0,0,s(0.18),s(0.035),s(0.18),s(0.035),s(0.055),s(0.008),M.TRIM,crim,210,255,sky);
+    }
+    // Glowing Containment Eye slit
+    emitChamferBox(F,0,s(0.18),-s(0.10),s(0.18),s(0.03),s(0.12),s(0.03),s(0.075),s(0.008),M.CORE,eye,255,255,sky,emi);
+  }
+}
+function emitOutfitTorso(outfit,faction,chestF,waistF,pelvF,hSc,chestW,chestD,waistW,waistD,hipW,hipD,fZ,colPri,colAcc,colFab,colTrim,colVis,colMet,sky,dead){
+  const M=CMAT,emi=dead?0:190;
+  if(outfit==='station_crew'){
+    // Sleek multi-panel space station pressure jumpsuit + ribbed collar + utility chest harness + glowing faction comm-badge
+    emitLathe(chestF,0,-0.06*hSc,0,[[0,waistW*1.03,waistD*1.03,190],[0.15*hSc,chestW*0.97,chestD*0.96,230],[0.27*hSc,chestW*0.78,chestD*0.78,242]],12,'y',M.FABRIC,colPri,sky);
+    emitLathe(chestF,0,0.20*hSc,0,[[0,0.125,0.118,200],[0.045*hSc,0.132,0.124,240],[0.075*hSc,0.108,0.102,225]],12,'y',M.RIB,colAcc,sky);
+    // Diagonal station flight-suit piping & chest telemetry strap
+    for(const s of [-1,1]){
+      const sf=childFrame(chestF,s*chestW*0.44,0.08*hSc,fZ+0.015,0,0,s*0.18);
+      emitChamferBox(sf,0,0,0,0.028,0.014,0.028,0.014,0.24*hSc,0.005,M.HARNESS,colTrim,205,252,sky);
+    }
+    emitChamferBox(chestF,0,0.10*hSc,fZ+0.01,chestW*0.58,0.016,chestW*0.52,0.014,0.055,0.006,M.TRIM,colAcc,210,255,sky);
+    emitOrgLogo(childFrame(chestF,-chestW*0.36,0.11*hSc,fZ-0.004,0,0,0),faction,0.082,sky,dead);
+    emitChamferBox(chestF,chestW*0.36,0.11*hSc,fZ-0.002,0.036,0.012,0.036,0.012,0.026,0.004,M.CORE,colVis,240,255,sky,emi);
+    // Compact life-support dorsal pack
+    emitChamferBox(chestF,0,0.09*hSc,chestD+0.038,chestW*0.46,0.036,chestW*0.40,0.032,0.20*hSc,0.014,M.METAL,colTrim,195,248,sky);
+  }else if(outfit==='station_officer'){
+    // High-collared double-breasted orbital officer command coat + epaulettes + rank bars + chest faction badge + coat tails
+    emitLathe(chestF,0,-0.08*hSc,0,[[0,waistW*1.08,waistD*1.08,195],[0.15*hSc,chestW*1.02,chestD*1.02,235],[0.27*hSc,chestW*0.80,chestD*0.80,245]],12,'y',M.FABRIC,colPri,sky);
+    // Double-breasted front lapel & trim piping
+    const lapF=childFrame(chestF,0.025,0.08*hSc,fZ+0.002,0,0,-0.14);
+    emitChamferBox(lapF,0,0,0,chestW*0.46,0.018,chestW*0.56,0.016,0.26*hSc,0.008,M.TRIM,colAcc,210,255,sky);
+    emitChamferBox(chestF,0,0.23*hSc,0,0.125,0.122,0.115,0.114,0.085*hSc,0.010,M.TRIM,colTrim,215,255,sky);
+    // Structured shoulder epaulettes with metallic rank bars
+    for(const s of [-1,1]){
+      const ef=childFrame(chestF,s*(chestW*0.82),0.20*hSc,0,0,0,s*-0.16);
+      emitChamferBox(ef,0,0,0,0.085,0.056,0.075,0.052,0.026,0.006,M.METAL,colTrim,220,255,sky);
+      emitChamferBox(ef,s*0.02,0.016,0,0.018,0.044,0.018,0.044,0.008,0.002,M.CORE,colVis,240,255,sky,emi);
+    }
+    emitOrgLogo(childFrame(chestF,-chestW*0.38,0.12*hSc,fZ-0.012,0,0,0),faction,0.095,sky,dead);
+    // Tailored waist belt + flared officer coat skirt
+    emitChamferBox(waistF,0,0.02*hSc,0,waistW*1.12,waistD*1.12,waistW*1.10,waistD*1.10,0.058,0.010,M.METAL,colTrim,215,255,sky);
+    emitLathe(pelvF,0,-0.28*hSc,0,[[0,hipW*1.36,hipD*1.32,190],[0.20*hSc,hipW*1.16,hipD*1.14,225],[0.38*hSc,waistW*1.08,waistD*1.08,240]],12,'y',M.FABRIC,colPri,sky);
+    emitLathe(pelvF,0,-0.29*hSc,0,[[0,hipW*1.39,hipD*1.35,215],[0.03*hSc,hipW*1.38,hipD*1.34,245]],12,'y',M.TRIM,colTrim,sky);
+  }else if(outfit==='robes_ornate'){
+    // Intricate ceremonial / diplomat robes: layered tunic, high regal collar, broad draped mantle, embroidered front/back stoles with woven faction logos, gilded sash medallion, flowing ankle-length pleated skirt
+    emitLathe(chestF,0,-0.08*hSc,0,[[0,waistW*1.12,waistD*1.12,195],[0.16*hSc,chestW*1.06,chestD*1.06,238],[0.27*hSc,chestW*0.84,chestD*0.84,248]],14,'y',M.FABRIC,colPri,sky);
+    // Sculpted high ceremonial collar fanning behind the neck
+    emitArcLathe(chestF,0,0.24*hSc,0.01,[[0,0.135,0.13,205],[0.10*hSc,0.175,0.165,248]],10,-2.35,2.35,'y',M.TRIM,colTrim,sky);
+    // Wide draped shoulder mantle with embroidered trim border
+    emitLathe(chestF,0,0.08*hSc,0,[[0,chestW*1.34,chestD*1.28,195],[0.09*hSc,chestW*1.26,chestD*1.18,235],[0.16*hSc,chestW*0.82,chestD*0.82,248]],14,'y',M.FABRIC,colAcc,sky);
+    emitLathe(chestF,0,0.07*hSc,0,[[0,chestW*1.37,chestD*1.31,215],[0.025*hSc,chestW*1.36,chestD*1.30,248]],14,'y',M.METAL,colTrim,sky);
+    // Twin ornate embroidered front & back stoles with repeating geometric textile motif
+    for(const zSide of [-1,1]){
+      const sz=zSide*(chestD*1.12);
+      emitChamferBox(chestF,0,0.03*hSc,sz,0.092,0.016,0.106,0.016,0.34*hSc,0.006,M.TRIM,colTrim,215,255,sky);
+      emitChamferBox(chestF,0,0.03*hSc,sz+zSide*0.008,0.064,0.012,0.072,0.012,0.31*hSc,0.004,M.FABRIC,colAcc,210,250,sky);
+      emitChamferBox(pelvF,0,-0.32*hSc,zSide*(hipD*1.44),0.105,0.018,0.092,0.016,0.68*hSc,0.006,M.TRIM,colTrim,210,252,sky);
+      emitChamferBox(pelvF,0,-0.32*hSc,zSide*(hipD*1.48),0.072,0.012,0.064,0.012,0.64*hSc,0.004,M.FABRIC,colAcc,205,248,sky);
+      // Woven miniature faction motifs along the stole textile
+      for(const my of [-0.14,-0.36,-0.56]){
+        const mf=childFrame(pelvF,0,my*hSc,zSide*(hipD*1.51),0,zSide>0?Math.PI:0,0);
+        emitOrgLogo(mf,faction,0.072,sky,dead);
+      }
+    }
+    // Central gilded sash + prominent 3D faction chest & waist medallions
+    emitLathe(waistF,0,-0.02*hSc,0,[[0,waistW*1.18,waistD*1.18,205],[0.09*hSc,waistW*1.16,waistD*1.16,245]],14,'y',M.METAL,colTrim,sky);
+    emitOrgLogo(childFrame(chestF,0,0.11*hSc,fZ-0.022,0,0,0),faction,0.112,sky,dead);
+    emitOrgLogo(childFrame(waistF,0,0.025*hSc,-waistD*1.20,0,0,0),faction,0.10,sky,dead);
+    // Flowing ankle-length layered ceremonial robe skirt
+    emitLathe(pelvF,0,-0.74*hSc,0,[[0,hipW*1.66,hipD*1.58,185],[0.30*hSc,hipW*1.42,hipD*1.38,215],[0.62*hSc,hipW*1.18,hipD*1.16,238],[0.80*hSc,waistW*1.12,waistD*1.12,245]],16,'y',M.FABRIC,colPri,sky);
+    emitLathe(pelvF,0,-0.75*hSc,0,[[0,hipW*1.70,hipD*1.62,215],[0.045*hSc,hipW*1.68,hipD*1.60,250]],16,'y',M.TRIM,colTrim,sky);
+  }else if(outfit==='robes_monk'){
+    // Scholar / mystic hooded robes: draped shoulder cowl/hood, asymmetrical cloak wrap, knotted cord belt, faction seal brooch, layered tunic & skirt
+    emitLathe(chestF,0,-0.08*hSc,0,[[0,waistW*1.10,waistD*1.10,190],[0.16*hSc,chestW*1.04,chestD*1.04,230],[0.27*hSc,chestW*0.82,chestD*0.82,242]],12,'y',M.FABRIC,colFab,sky);
+    // Sculpted draped hood / cowl resting around neck & shoulders
+    emitLathe(chestF,0,0.17*hSc,0.02,[[0,chestW*0.98,chestD*1.14,195],[0.06*hSc,chestW*0.86,chestD*1.04,230],[0.12*hSc,0.145,0.165,245]],12,'y',M.FABRIC,colPri,sky);
+    // Asymmetrical shoulder wrap & woven tabard
+    const capF=childFrame(chestF,-chestW*0.18,0.08*hSc,0.02,0.08,0,0.22);
+    emitChamferBox(capF,0,0,0,chestW*0.82,chestD*1.18,chestW*0.92,chestD*1.26,0.28*hSc,0.03,M.FABRIC,colAcc,195,245,sky);
+    emitOrgLogo(childFrame(chestF,-chestW*0.42,0.14*hSc,fZ-0.015,0,0,0),faction,0.105,sky,dead);
+    // Corded sash + dangling knotted cord ends
+    emitLathe(waistF,0,0,0,[[0,waistW*1.16,waistD*1.16,200],[0.05*hSc,waistW*1.16,waistD*1.16,238]],12,'y',M.HARNESS,colTrim,sky);
+    emitChamferBox(pelvF,0.08,-0.22*hSc,-hipD*1.32,0.024,0.016,0.028,0.018,0.42*hSc,0.008,M.HARNESS,colTrim,205,245,sky);
+    emitLathe(pelvF,0,-0.68*hSc,0,[[0,hipW*1.52,hipD*1.46,185],[0.36*hSc,hipW*1.28,hipD*1.24,220],[0.74*hSc,waistW*1.10,waistD*1.10,242]],14,'y',M.FABRIC,colPri,sky);
+    emitLathe(pelvF,0,-0.69*hSc,0,[[0,hipW*1.55,hipD*1.49,210],[0.032*hSc,hipW*1.54,hipD*1.48,242]],14,'y',M.TRIM,colAcc,sky);
+  }else if(outfit==='tech_suit'){
+    // Space Station Engineer / Scientist Exo-Vest: fitted station undersuit + padded utility vest + diagnostic holo-bar + faction patch
+    emitLathe(chestF,0,-0.06*hSc,0,[[0,waistW*1.02,waistD*1.02,190],[0.15*hSc,chestW*0.98,chestD*0.98,232],[0.27*hSc,chestW*0.76,chestD*0.76,240]],12,'y',M.FABRIC,colFab,sky);
+    emitChamferBox(chestF,0,0.08*hSc,0,chestW*1.04,chestD*1.10,chestW*0.96,chestD*1.04,0.28*hSc,0.025,M.HARNESS,colPri,200,250,sky);
+    emitChamferBox(chestF,0,0.14*hSc,fZ-0.016,0.095,0.014,0.095,0.014,0.028,0.004,M.CORE,colVis,245,255,sky,emi);
+    emitOrgLogo(childFrame(chestF,chestW*0.42,0.13*hSc,fZ-0.018,0,0,0),faction,0.078,sky,dead);
+    // Belt diagnostic canisters
+    for(const sx of [-1,1])emitLathe(pelvF,sx*(hipW+0.03),0.02*hSc,-0.04,[[0,0.026,0.026,200],[0.11,0.026,0.026,245]],8,'y',M.METAL,colTrim,sky);
+  }else if(outfit==='formal_gala'){
+    // Luxury hotel / envoy formal attire: sleek tailored evening jacket, metallic satin lapels, collar jewel, pleated lower drape, lapel faction crest
+    emitLathe(chestF,0,-0.07*hSc,0,[[0,waistW*1.04,waistD*1.04,195],[0.15*hSc,chestW*1.00,chestD*0.98,238],[0.27*hSc,chestW*0.78,chestD*0.78,246]],12,'y',M.FABRIC,colPri,sky);
+    for(const s of [-1,1]){
+      const lf=childFrame(chestF,s*chestW*0.26,0.10*hSc,fZ+0.006,0,0,s*-0.24);
+      emitChamferBox(lf,0,0,0,0.042,0.014,0.026,0.012,0.24*hSc,0.005,M.METAL,colTrim,220,255,sky);
+    }
+    emitEllipsoid(chestF,0,0.20*hSc,fZ+0.01,0.026,0.032,0.018,8,5,M.CORE,colVis,250,255,sky,emi);
+    emitOrgLogo(childFrame(chestF,-chestW*0.36,0.12*hSc,fZ-0.008,0,0,0),faction,0.072,sky,dead);
+    emitLathe(pelvF,0,-0.52*hSc,0,[[0,hipW*1.38,hipD*1.30,190],[0.28*hSc,hipW*1.16,hipD*1.12,225],[0.58*hSc,waistW*1.04,waistD*1.04,242]],14,'y',M.FABRIC,colAcc,sky);
+  }
+}
+
 function buildEnemyMesh(time,list){
   // list: an outside set of enemies (the face generator's lab soldier) built at the origin and left in CB, not uploaded
   const ext=!!list,hw=STUDIO.hideWorld||(STUDIO.open&&STW.hideAll);list=list||(STUDIO.actors.length?(hw?STUDIO.actors:ENEMIES.concat(STUDIO.actors)):(hw?[]:ENEMIES));
@@ -23538,20 +23728,26 @@ function buildEnemyMesh(time,list){
       const A40=ENEMY_PARTS.armor[G.armor%40];
       const L40=ENEMY_PARTS.pants[G.pants%40];
       const K40=ENEMY_PARTS.pack[G.pack%40];
-      const colPri=hit?flash:dead?dim(P40.primary,0.68):P40.primary;
-      const colAcc=hit?flash:dead?dim(P40.accent,0.62):P40.accent;
-      const colFab=hit?flash:dead?dim(P40.fabric,0.72):P40.fabric;
-      const colVis=hit?flash:dead?dim(P40.visor,0.45):P40.visor;
+      const faction=e.faction==='human'?'human':e.faction==='federation'?'federation':null;
+      const outfit=e.outfit||'tactical';
+      const orgPal=faction?ORG_THEMES[faction][(G.pal>>>0)%ORG_THEMES[faction].length]:null;
+      const srcPri=orgPal?orgPal.primary:P40.primary,srcAcc=orgPal?orgPal.accent:P40.accent,srcFab=orgPal?orgPal.fabric:P40.fabric,srcVis=orgPal?orgPal.visor:P40.visor,srcTrim=orgPal?orgPal.trim:metalCol;
+      const colPri=hit?flash:dead?dim(srcPri,0.68):srcPri;
+      const colAcc=hit?flash:dead?dim(srcAcc,0.62):srcAcc;
+      const colFab=hit?flash:dead?dim(srcFab,0.72):srcFab;
+      const colVis=hit?flash:dead?dim(srcVis,0.45):srcVis;
       const colMet=hit?flash:dead?dim(metalCol,0.7):metalCol;
+      const colTrim=hit?flash:dead?dim(srcTrim,0.68):srcTrim;
 
-      // Distinct anatomical body proportions: sculpted female vs broad athletic male + procedural build stature
-      const bSc=[0.94,1.0,1.08][((G.build!=null?G.build:(G.armor%3))%3+3)%3];
-      const hSc=(isF?0.96:1.02)*(0.97+(bSc-0.94)*0.35);
-      const hipW=(isF?0.184:0.168)*bSc,hipD=(isF?0.118:0.112)*bSc;
-      const waistW=(isF?0.128:0.166)*bSc,waistD=(isF?0.096:0.112)*bSc;
-      const chestW=(isF?0.194:0.242)*bSc,chestD=(isF?0.132:0.146)*bSc;
-      const shX=(isF?0.205:0.248)*bSc,armR=(isF?0.052:0.064)*bSc,foreR=(isF?0.044:0.056)*bSc;
-      const thighR=(isF?0.088:0.094)*bSc,shinR=(isF?0.062:0.070)*bSc,hipX=(isF?0.114:0.110)*bSc;
+      // Distinct anatomical body proportions: male/female + 5 selectable body builds (athletic, slender, broad, stocky, tall)
+      const bb=BODY_BUILDS[e.bodyType]||null;
+      const bSc=bb?bb.w:[0.94,1.0,1.08][((G.build!=null?G.build:(G.armor%3))%3+3)%3];
+      const hSc=(isF?0.96:1.02)*(bb?bb.h:(0.97+(bSc-0.94)*0.35));
+      const hipW=(isF?0.184:0.168)*bSc*(bb?bb.hip/bb.w:1),hipD=(isF?0.118:0.112)*bSc*(bb?bb.hip/bb.w:1);
+      const waistW=(isF?0.128:0.166)*bSc*(bb?bb.waist/bb.w:1),waistD=(isF?0.096:0.112)*bSc*(bb?bb.waist/bb.w:1);
+      const chestW=(isF?0.194:0.242)*bSc*(bb?bb.chest/bb.w:1),chestD=(isF?0.132:0.146)*bSc*(bb?bb.chest/bb.w:1);
+      const shX=(isF?0.205:0.248)*bSc*(bb?bb.chest/bb.w:1),armR=(isF?0.052:0.064)*(bb?bb.limb:bSc),foreR=(isF?0.044:0.056)*(bb?bb.limb:bSc);
+      const thighR=(isF?0.088:0.094)*(bb?bb.limb:bSc),shinR=(isF?0.062:0.070)*(bb?bb.limb:bSc),hipX=(isF?0.114:0.110)*bSc;
       const cEmi=dead?0:205,distressHold=typeof DISTRESS==='object'&&DISTRESS.scene.on;
 
       // ---- 18-Bone Hierarchical Biomechanical Humanoid Soldier Rig ----
@@ -23590,11 +23786,13 @@ function buildEnemyMesh(time,list){
 
       // 1. Pelvis, Utility Belt, Buckle, Hip Pouches & Optional Glowing Field Log Book
       if(!SK)emitEllipsoid(pelvF,0,0.01*hSc,0,hipW,0.115*hSc,hipD,10,6,M.FABRIC,colFab,185,244,sky);
-      emitChamferBox(pelvF,0,0.095*hSc,0,hipW+0.018,0.124,hipW+0.014,0.120,0.068,0.012,M.HARNESS,colPri,190,248,sky);
-      emitChamferBox(pelvF,0,0.095*hSc,-0.126,0.048,0.018,0.044,0.016,0.052,0.006,M.METAL,colMet,215,255,sky);
-      for(const s of [-1,1]){
-        emitChamferBox(pelvF,s*(hipW+0.024),0.05*hSc,-0.02,0.038,0.058,0.034,0.054,0.098,0.010,M.HARNESS,colAcc,195,250,sky);
-        emitChamferBox(pelvF,s*(hipW+0.026),0.085*hSc,-0.02,0.040,0.060,0.038,0.058,0.024,0.005,M.METAL,colMet,205,252,sky);
+      if(outfit==='tactical'||outfit==='station_crew'||outfit==='tech_suit'){
+        emitChamferBox(pelvF,0,0.095*hSc,0,hipW+0.018,0.124,hipW+0.014,0.120,0.068,0.012,M.HARNESS,outfit==='tactical'?colPri:colTrim,190,248,sky);
+        emitChamferBox(pelvF,0,0.095*hSc,-0.126,0.048,0.018,0.044,0.016,0.052,0.006,M.METAL,colMet,215,255,sky);
+        if(outfit==='tactical')for(const s of [-1,1]){
+          emitChamferBox(pelvF,s*(hipW+0.024),0.05*hSc,-0.02,0.038,0.058,0.034,0.054,0.098,0.010,M.HARNESS,colAcc,195,250,sky);
+          emitChamferBox(pelvF,s*(hipW+0.026),0.085*hSc,-0.02,0.040,0.060,0.038,0.058,0.024,0.005,M.METAL,colMet,205,252,sky);
+        }
       }
       if(dead&&!e.searched){
         emitChamferBox(pelvF,-(hipW+0.032),0.05*hSc,-0.095,0.045,0.032,0.045,0.032,0.11,0.008,M.CORE,[255,204,84],245,255,sky,195);
@@ -23607,14 +23805,19 @@ function buildEnemyMesh(time,list){
       const waistF=childFrame(pelvF,0,0.15*hSc,0,spPitch*0.45,spYaw*0.45,spRoll*0.45);if(FR)FR.waist=waistF;
       if(!SK)emitLathe(waistF,0,-0.04*hSc,0,[[0,hipW*0.92,hipD*0.92,180],[0.14*hSc,waistW,waistD,215],[0.24*hSc,chestW*0.86,chestD*0.88,235]],9,'y',M.FABRIC,colFab,sky);
       const chestF=childFrame(waistF,0,0.22*hSc+breathe*0.6,0,spPitch*0.55,spYaw*0.55,spRoll*0.55);if(FR)FR.chest=chestF;
-      // Sculpted upper torso ribcage + 8 procedural chest armor designs + 8 procedural backpacks + 12 head/alien head designs
+      // Sculpted upper torso ribcage: either tactical armor or tailored space station / ceremonial robe / formal outfit
       const chH=0.28*hSc,fZ=-(isF?chestD+0.028:chestD+0.014);
-      emitLathe(chestF,0,-0.06*hSc,0,[[0,waistW*1.04,waistD*1.04,185],[chH*0.55,chestW,chestD,230],[chH,chestW*0.76,chestD*0.76,240]],10,'y',M.ARMOR,colPri,sky);
-      if(isF){for(const s of [1,-1])emitEllipsoid(chestF,s*chestW*0.36,0.062*hSc,-chestD*0.86,0.1,0.09*hSc,0.094,12,8,M.ARMOR,colPri,205,252,sky);
-        emitEllipsoid(chestF,0,0.05*hSc,-chestD*0.6,chestW*0.42,0.07*hSc,0.07,8,5,M.ARMOR,colPri,205,252,sky);
-        emitEllipsoid(chestF,0,-0.012*hSc,-chestD*0.4,chestW*0.78,0.028*hSc,0.07,10,4,M.ARMOR,colPri,190,240,sky);}
-      emitSoldierTorsoArmor(chestF,waistF,T40,hSc,chestW,chestD,fZ,colPri,colAcc,colFab,colVis,colMet,sky,dead,0,0);
-      emitSoldierBackpack(chestF,K40,hSc,chestD+0.055,colPri,colAcc,colFab,colVis,colMet,sky,dead,time,0);
+      if(outfit==='tactical'){
+        emitLathe(chestF,0,-0.06*hSc,0,[[0,waistW*1.04,waistD*1.04,185],[chH*0.55,chestW,chestD,230],[chH,chestW*0.76,chestD*0.76,240]],10,'y',M.ARMOR,colPri,sky);
+        if(isF){for(const s of [1,-1])emitEllipsoid(chestF,s*chestW*0.36,0.062*hSc,-chestD*0.86,0.1,0.09*hSc,0.094,12,8,M.ARMOR,colPri,205,252,sky);
+          emitEllipsoid(chestF,0,0.05*hSc,-chestD*0.6,chestW*0.42,0.07*hSc,0.07,8,5,M.ARMOR,colPri,205,252,sky);
+          emitEllipsoid(chestF,0,-0.012*hSc,-chestD*0.4,chestW*0.78,0.028*hSc,0.07,10,4,M.ARMOR,colPri,190,240,sky);}
+        emitSoldierTorsoArmor(chestF,waistF,T40,hSc,chestW,chestD,fZ,colPri,colAcc,colFab,colVis,colMet,sky,dead,0,0);
+        emitSoldierBackpack(chestF,K40,hSc,chestD+0.055,colPri,colAcc,colFab,colVis,colMet,sky,dead,time,0);
+        if(faction)emitOrgLogo(childFrame(chestF,0,0.12*hSc,fZ-0.028,0,0,0),faction,0.088,sky,dead);
+      }else{
+        emitOutfitTorso(outfit,faction||'human',chestF,waistF,pelvF,hSc,chestW,chestD,waistW,waistD,hipW,hipD,fZ,colPri,colAcc,colFab,colTrim,colVis,colMet,sky,dead);
+      }
 
       // 3. Articulated Neck -> Head (6 tactical helmets + 6 distinct alien heads, tracking player heading/elevation!)
       const hdYaw=dead?(dK*dRoll*0.95):clamp((e.lookYaw||0)-spYaw*0.65,-0.78,0.78);
@@ -23641,7 +23844,8 @@ function buildEnemyMesh(time,list){
         if(!SK)emitEllipsoid(hipF,0,0,0,thighR*0.98,thighR*0.95,thighR*0.98,7,4,M.FABRIC,colFab,180,235,sky);
         const thL=0.40*hSc;if(FR)FR.dims.thL=thL;
         if(!SK)emitLathe(hipF,0,-thL,0,[[0,shinR*1.04,shinR*1.04,175],[thL*0.55,thighR*0.95,thighR*0.98,215],[thL,thighR*1.04,thighR*1.06,235]],8,'y',M.FABRIC,colFab,sky);
-        // 40-variant Pants & Thigh Armor modules (L40.a: 0..7)
+        // 40-variant Pants & Thigh Armor modules (tactical armor only; robes/station wear use sleek tailored sleeves/trousers)
+        if(outfit==='tactical'){
         if(L40.a===0||L40.a===5){
           emitChamferBox(hipF,s*0.02,-thL*0.48,-0.018,thighR*0.95,thighR*0.98,thighR*1.04,thighR*1.02,thL*0.72,0.022,M.ARMOR,colPri,190,248,sky);
         }else if(L40.a===1){
@@ -23655,18 +23859,25 @@ function buildEnemyMesh(time,list){
         }else if(L40.a===7){
           for(const ty of [-thL*0.32,-thL*0.66])emitChamferBox(hipF,0,ty,-0.015,thighR*1.05,thighR*0.92,thighR*1.08,thighR*0.95,0.11,0.016,M.ARMOR,colPri,190,246,sky);
         }
+        }else if(outfit==='station_crew'||outfit==='tech_suit'){
+          emitChamferBox(hipF,s*(thighR+0.008),-thL*0.5,0,0.014,0.036,0.014,0.036,thL*0.76,0.004,M.TRIM,colAcc,205,252,sky);
+        }
         // Articulated Knee + Knee Pad + Lower Shin
         const kneeF=childFrame(hipF,0,-thL,0,-kneeFlex,0,0);if(FR)FR['knee'+s]=kneeF;
         const knCol=L40.b%2?colAcc:colPri;
-        if(L40.b===0||L40.b===2)emitEllipsoid(kneeF,0,0,-shinR-0.014,0.056,0.058,0.036,7,5,M.ARMOR,knCol,195,250,sky);
-        else if(L40.b===1||L40.b===3)emitChamferBox(kneeF,0,0,-shinR-0.016,0.054,0.028,0.042,0.024,0.11,0.012,M.METAL,knCol,200,252,sky);
-        else emitChamferBox(kneeF,0,0,-shinR-0.012,0.062,0.024,0.062,0.024,0.085,0.01,M.CARBON,colMet,190,245,sky);
+        if(outfit==='tactical'){
+          if(L40.b===0||L40.b===2)emitEllipsoid(kneeF,0,0,-shinR-0.014,0.056,0.058,0.036,7,5,M.ARMOR,knCol,195,250,sky);
+          else if(L40.b===1||L40.b===3)emitChamferBox(kneeF,0,0,-shinR-0.016,0.054,0.028,0.042,0.024,0.11,0.012,M.METAL,knCol,200,252,sky);
+          else emitChamferBox(kneeF,0,0,-shinR-0.012,0.062,0.024,0.062,0.024,0.085,0.01,M.CARBON,colMet,190,245,sky);
+        }
         const shL=0.39*hSc;if(FR)FR.dims.shL=shL;
-        emitLathe(kneeF,0,-shL,0,[[0,shinR*0.76,shinR*0.78,175],[shL*0.6,shinR*1.02,shinR*1.04,215],[shL,shinR*0.92,shinR*0.94,230]],8,'y',M.CARBON,colFab,sky);
-        if(L40.a===0||L40.a===5||L40.a===7){
-          emitChamferBox(kneeF,0,-shL*0.48,-0.016,shinR*1.06,shinR*0.96,shinR*1.12,shinR*1.02,shL*0.68,0.02,M.ARMOR,colPri,190,248,sky);
-        }else if(L40.a===3){
-          emitChamferBox(kneeF,s*(shinR+0.02),-shL*0.5,0,0.018,0.024,0.018,0.024,shL*0.86,0.005,M.METAL,colMet,200,252,sky);
+        emitLathe(kneeF,0,-shL,0,[[0,shinR*0.76,shinR*0.78,175],[shL*0.6,shinR*1.02,shinR*1.04,215],[shL,shinR*0.92,shinR*0.94,230]],8,'y',outfit==='tactical'?M.CARBON:M.FABRIC,colFab,sky);
+        if(outfit==='tactical'){
+          if(L40.a===0||L40.a===5||L40.a===7){
+            emitChamferBox(kneeF,0,-shL*0.48,-0.016,shinR*1.06,shinR*0.96,shinR*1.12,shinR*1.02,shL*0.68,0.02,M.ARMOR,colPri,190,248,sky);
+          }else if(L40.a===3){
+            emitChamferBox(kneeF,s*(shinR+0.02),-shL*0.5,0,0.018,0.024,0.018,0.024,shL*0.86,0.005,M.METAL,colMet,200,252,sky);
+          }
         }
         // Articulated Ankle + Multi-Part Sculpted Combat Boot
         const ankleF=childFrame(kneeF,0,-shL,0,ankPitch,0,0);if(FR)FR['ank'+s]=ankleF;
@@ -23689,24 +23900,42 @@ function buildEnemyMesh(time,list){
         let shRoll=dead?(dK*s*(0.52+0.26*Math.abs(dRoll))):(s*(0.08*(1-aimS)+0.10*aimS)+(stunned?s*0.50:0)+flDir*flinchS*0.20);
         if(mp){shPitch=shPitch*(1-mw)+(s<0?mp.lAX:mp.rAX)*mw;shYaw=shYaw*(1-mw)+(s<0?mp.lAY:mp.rAY)*mw;shRoll=shRoll*(1-mw)+(s<0?mp.lAZ:mp.rAZ)*mw;}
         const shF=childFrame(chestF,s*shX,shY,-0.02,shPitch,shYaw,shRoll);if(FR){FR['sh'+s]=shF;FR.dims.shY=shY;}
-        // Procedural Shoulder Pauldron (8 silhouettes) mounted on shoulder joint
-        const pf=childFrame(shF,s*0.025,0.015,0,0,0,s*-0.24);
-        emitSoldierPauldron(pf,s,A40,colPri,colAcc,colFab,colVis,colMet,sky,dead);
+        // Procedural Shoulder Pauldron (tactical) or tailored sleeve cap & shoulder faction badge (station / robes / formal)
+        if(outfit==='tactical'){
+          const pf=childFrame(shF,s*0.025,0.015,0,0,0,s*-0.24);
+          emitSoldierPauldron(pf,s,A40,colPri,colAcc,colFab,colVis,colMet,sky,dead);
+          if(faction&&s>0)emitOrgLogo(childFrame(shF,s*(armR+0.048),-0.02,0,0,-s*Math.PI*0.5,0),faction,0.072,sky,dead);
+        }else{
+          emitEllipsoid(shF,0,0,0,armR*1.18,armR*1.14,armR*1.18,8,5,M.FABRIC,outfit==='robes_ornate'?colAcc:colPri,195,245,sky);
+          if(faction&&s<0&&(outfit==='station_crew'||outfit==='station_officer'||outfit==='tech_suit')){
+            emitOrgLogo(childFrame(shF,-(armR+0.012),-0.06,0,0,Math.PI*0.5,0),faction,0.068,sky,dead);
+          }
+        }
         const uaL=0.26*hSc;if(FR)FR.dims.uaL=uaL;
-        if(!SK)emitLathe(shF,0,-uaL,0,[[0,foreR*1.02,foreR*1.02,175],[uaL,armR,armR,225]],7,'y',M.FABRIC,colFab,sky);
+        const sleeveCol=outfit==='tactical'?colFab:outfit==='robes_ornate'?colPri:outfit==='robes_monk'?colFab:colPri;
+        if(!SK||outfit!=='tactical')emitLathe(shF,0,-uaL,0,[[0,foreR*(outfit==='robes_ornate'?1.35:1.06),foreR*(outfit==='robes_ornate'?1.35:1.06),180],[uaL,armR*1.08,armR*1.08,230]],8,'y',M.FABRIC,sleeveCol,sky);
         let elFlex=dead?(dK*(s>0?0.18:0.24)):((s>0?0.62:0.32)*(1-aimS)+(s>0?0.64:0.78)*aimS+recoilS*0.20);
         if(mp)elFlex=elFlex*(1-mw)+(s<0?mp.lEl:mp.rEl)*mw;
         const elF=childFrame(shF,0,-uaL,0,elFlex,s<0?(-0.34*aimS):0,0);if(FR)FR['el'+s]=elF;
-        emitEllipsoid(elF,0,0,0,foreR*1.08,foreR*1.08,foreR*1.08,6,4,M.METAL,colMet,190,242,sky);
+        if(outfit==='tactical')emitEllipsoid(elF,0,0,0,foreR*1.08,foreR*1.08,foreR*1.08,6,4,M.METAL,colMet,190,242,sky);
         const faL=0.25*hSc;if(FR)FR.dims.faL=faL;
-        emitLathe(elF,0,-faL,0,[[0,foreR*0.82,foreR*0.84,180],[faL,foreR*1.04,foreR*1.04,225]],7,'y',M.ARMOR,colPri,sky);
-        if(s<0){
-          // Glowing cyan tactical wrist datapad on left forearm
+        if(outfit==='robes_ornate'||outfit==='robes_monk'){
+          // Draped ceremonial bell sleeve with embroidered gold/silver cuff trim
+          emitLathe(elF,0,-faL,0,[[0,foreR*1.58,foreR*1.58,195],[faL*0.45,foreR*1.32,foreR*1.32,225],[faL,foreR*1.12,foreR*1.12,240]],10,'y',M.FABRIC,colPri,sky);
+          emitLathe(elF,0,-faL,0,[[0,foreR*1.64,foreR*1.64,220],[0.032,foreR*1.60,foreR*1.60,250]],10,'y',M.TRIM,colTrim,sky);
+        }else if(outfit==='tactical'){
+          emitLathe(elF,0,-faL,0,[[0,foreR*0.82,foreR*0.84,180],[faL,foreR*1.04,foreR*1.04,225]],7,'y',M.ARMOR,colPri,sky);
+        }else{
+          emitLathe(elF,0,-faL,0,[[0,foreR*0.92,foreR*0.94,185],[faL,foreR*1.06,foreR*1.06,232]],8,'y',M.FABRIC,colPri,sky);
+          emitLathe(elF,0,-faL+0.02,0,[[0,foreR*0.98,foreR*0.98,210],[0.028,foreR*0.98,foreR*0.98,245]],8,'y',M.TRIM,colTrim,sky);
+        }
+        if(s<0&&(outfit==='tactical'||outfit==='station_crew'||outfit==='tech_suit')){
+          // Glowing tactical / station wrist datapad on left forearm
           emitChamferBox(elF,-foreR-0.012,-faL*0.56,0,0.024,0.048,0.022,0.042,0.082,0.006,M.METAL,colMet,200,252,sky);
-          emitChamferBox(elF,-foreR-0.026,-faL*0.56,0,0.006,0.034,0.006,0.032,0.052,0.003,M.CORE,dead?[50,60,65]:[108,242,255],240,255,sky,dead?0:185);
-        }else if(A40.b===1||A40.b===2){
+          emitChamferBox(elF,-foreR-0.026,-faL*0.56,0,0.006,0.034,0.006,0.032,0.052,0.003,M.CORE,dead?[50,60,65]:colVis,240,255,sky,dead?0:185);
+        }else if(outfit==='tactical'&&(A40.b===1||A40.b===2)){
           emitChamferBox(elF,s*(foreR+0.016),-faL*0.48,0,0.024,0.052,0.020,0.044,faL*0.72,0.008,M.METAL,colAcc,200,252,sky);
-        }else if(A40.b===3){
+        }else if(outfit==='tactical'&&A40.b===3){
           emitChamferBox(elF,0,-faL*0.72,-foreR-0.01,0.036,0.012,0.036,0.012,0.044,0.004,M.CORE,colVis,255,255,sky,cEmi);
         }
         const wrF=childFrame(elF,0,-faL-0.02,0,0,0,0);if(FR)FR['wr'+s]=wrF;
@@ -23718,6 +23947,14 @@ function buildEnemyMesh(time,list){
           emitTube(wrF,[[0,-0.116,z],[-s*0.008*cur,-0.116-ln*0.55,z-0.012*cur],[-s*0.02*cur,-0.116-ln*0.9,z-0.03*cur]],fr,fr,5,M.GRIP,gc,215,sky);}
          emitTube(wrF,[[-s*foreR*0.3,-0.07,-fw*0.7],[-s*foreR*0.48,-0.1,-fw*1.02],[-s*foreR*0.55,-0.124,-fw*1.08-0.01*cur]],fr*1.12,fr*1.12,5,M.GRIP,gc,215,sky);}
         if(s>0)rightHandF=wrF;
+      }
+      // Capture soldier rig joint frames when previewing a soldier in the Rig Animator so doll-grab & gizmos work identically
+      if(!ext&&STUDIO.open&&STUDIO.tool==='rig'&&e===RIGED.soldier){
+        CJ.root=root;CJ.pelvis=pelvF;CJ.torso=chestF;CJ.head=headF;
+        CJ.shL=FR['sh-1'];CJ.shR=FR['sh1'];CJ.elL=FR['el-1'];CJ.elR=FR['el1'];
+        CJ.hipL=FR['hip-1'];CJ.hipR=FR['hip1'];CJ.kneeL=FR['knee-1'];CJ.kneeR=FR['knee1'];
+        CJ.ankL=FR['ank-1'];CJ.ankR=FR['ank1'];CJ.dims=FR.dims;CJ.soldier=true;CJ.ok=true;
+        CJ.ch=Object.assign({},mp||{});
       }
 
       if(SK)emitAnatSkin(SK,FR,colFab,sky,suitTile);
@@ -24913,10 +25150,11 @@ function relVP(org){
 // ---------- generated soldier heads: every humanoid soldier gets a head from the face generator (face, hair, helmet), drawn by its own
 // lit pass; eyes close when the soldier is dead or knocked out, and blink now and then while awake. Heads are generated one at a time
 // for soldiers within FH_DIST, cached by seed (least recently used dropped past FH_MAX); until a head is ready the old helmet is drawn.
-const FH_DIST=70,FH_MAX=14,FH={cache:new Map(),prog:null,strand:null,busy:false,lastGen:0,buildT:-1,fail:new Set(),extra:[],frame:0};
+const FH_DIST=70,FH_LOD0_DIST=6.5,FH_MAX=24,FH={cache:new Map(),prog:null,strand:null,busy:false,lastGen:0,buildT:-1,fail:new Set(),extra:[],frame:0,lod0Drawn:0};
 const fhAll=()=>{if(STW.cap)return [];const hw=STUDIO.hideWorld||(STUDIO.open&&STW.hideAll);let L=STUDIO.actors.length?(hw?STUDIO.actors:ENEMIES.concat(STUDIO.actors)):(hw&&STUDIO.open?[]:ENEMIES);if(FH.extra.length&&!(STUDIO.open&&STW.hideAll))L=L.concat(FH.extra);return L;},fhLive=(e,now)=>e._hfT===FH.frame;
+function fhCamDist(e){const hp=e._hf?e._hf.p:[e.x,(e.y||0)+1.6,e.z];return Math.hypot(hp[0]-camPos[0],hp[1]-camPos[1],hp[2]-camPos[2]);}
 function fhSeed(e){const G=e.gear||{},s=String(e.id)+'|'+[G.pal,G.helm,G.torso,G.armor].join(',')+'|'+(e.gender||'');let h=2166136261;for(let i=0;i<s.length;i++){h^=s.charCodeAt(i);h=Math.imul(h,16777619);}return h>>>0;}
-function fhModel(e){if(!e._fhSeed)e._fhSeed=fhSeed(e);const m=FH.cache.get(e._fhSeed);return m&&m.vao?m:null;}
+function fhModel(e){if(!e._fhSeed)e._fhSeed=fhSeed(e);if(fhCamDist(e)<FH_LOD0_DIST){const m0=FH.cache.get(e._fhSeed+'|lod0');if(m0&&m0.vao)return m0;}const m=FH.cache.get(e._fhSeed);return m&&m.vao?m:null;}
 function fhUse(e){return !!(S.faceHeads!==false&&fhModel(e)&&Math.hypot(e.x-P.x,e.z-P.z)<FH_DIST);}
 function fhProg(){if(FH.prog)return FH.prog;let shared='';try{shared=FACELAB.glsl();}catch(_){return null;}
  const VS=`#version 300 es
@@ -24998,17 +25236,24 @@ function fhUpload(m){const at=gl.getParameter(gl.ACTIVE_TEXTURE);gl.activeTextur
  const st=64;for(const [l,n,off] of [[0,3,0],[1,3,12],[2,2,24],[3,4,32],[4,1,48],[5,3,52]]){gl.enableVertexAttribArray(l);gl.vertexAttribPointer(l,n,gl.FLOAT,false,st,off);}
  gl.bindVertexArray(null);m.n=m.raw.n;const r=m.raw;m.info={hs:r.hs,anch:r.anch,under:r.under,shellD:r.shellD,hair1:r.hair1,hair2:r.hair2,helmA:r.helmA,helmB:r.helmB,fur:r.fur};m.raw=null;}
 function fhDrop(seed){const m=FH.cache.get(seed);if(!m)return;if(m.vao){gl.deleteVertexArray(m.vao);gl.deleteBuffer(m.vbo);gl.deleteTexture(m.tF);if(m.tH)gl.deleteTexture(m.tH);if(m.tM)gl.deleteTexture(m.tM);}FH.cache.delete(seed);}
-// one head at a time, off the render pass: the nearest soldier in range that has none yet
-function fhSchedule(now){if(FH.busy||now-FH.lastGen<(STUDIO.open?60:350)||faceLabOpen||S.faceHeads===false)return;let best=null,bd=FH_DIST;
- for(const e of fhAll()){if(e.kind!=='humanoid')continue;const d=e._studio?-1:Math.hypot(e.x-P.x,e.z-P.z);if(d>=bd)continue;if(!e._fhSeed)e._fhSeed=fhSeed(e);if(FH.cache.has(e._fhSeed)||FH.fail.has(e._fhSeed))continue;best=e;bd=d;}
- if(!best)return;FH.busy=true;const seed=best._fhSeed,fem=best.gender==='female',fopt=best._fhOpt;
- setTimeout(()=>{try{const raw=FACELAB.soldierModel(seed,fem,fopt);FH.cache.set(seed,{raw,used:performance.now()});
+// one head at a time, off the render pass: close-up models (< 6.5m) automatically upgrade to Face Generator LOD 0
+function fhSchedule(now){if(FH.busy||now-FH.lastGen<(STUDIO.open?60:350)||faceLabOpen||S.faceHeads===false)return;let best=null,bd=FH_DIST,wantL0=false,bestKey=null;
+ for(const e of fhAll()){if(e.kind!=='humanoid')continue;const cd=fhCamDist(e),pd=e._studio?cd:Math.hypot(e.x-P.x,e.z-P.z);if(pd>=FH_DIST)continue;if(!e._fhSeed)e._fhSeed=fhSeed(e);
+  const near=cd<FH_LOD0_DIST,k0=e._fhSeed+'|lod0',k1=e._fhSeed;
+  if(near&&!FH.cache.has(k0)&&!FH.fail.has(k0)){const pri=e._studio?-10+cd*0.1:cd-8;if(pri<bd){best=e;bd=pri;wantL0=true;bestKey=k0;}}
+  else if(!near&&!FH.cache.has(k1)&&!FH.fail.has(k1)){const pri=e._studio?-1:pd;if(pri<bd){best=e;bd=pri;wantL0=false;bestKey=k1;}}
+ }
+ if(!best)return;FH.busy=true;const seed=best._fhSeed,fem=best.gender==='female',fopt=Object.assign({},best._fhOpt||{},wantL0?{lod0:true}:{});const key=bestKey;
+ setTimeout(()=>{try{const raw=FACELAB.soldierModel(seed,fem,fopt);FH.cache.set(key,{raw,lod:wantL0?0:1,used:performance.now()});
    if(FH.cache.size>FH_MAX){const old=[...FH.cache.entries()].filter(([k,v])=>v.vao||v.raw).sort((a,b)=>a[1].used-b[1].used);for(let i=0;i<old.length&&FH.cache.size>FH_MAX;i++)fhDrop(old[i][0]);}}
-  catch(err){console.warn('soldier head',err);FH.fail.add(seed);}finally{FH.busy=false;FH.lastGen=performance.now();}},0);}
+  catch(err){console.warn('soldier head',err);FH.fail.add(key);}finally{FH.busy=false;FH.lastGen=performance.now();}},0);}
 const FH_M=new Float32Array(16);
-function drawFaceHeads(VP,shadowOn,fogNear,fogFar,time){if(S.faceHeads===false)return;FH.drawn=0;const now=performance.now();fhSchedule(now);
+function drawFaceHeads(VP,shadowOn,fogNear,fogFar,time){if(S.faceHeads===false)return;FH.drawn=0;FH.lod0Drawn=0;const now=performance.now();fhSchedule(now);
  if(FH.prog===false)return;let pr=null,any=false;
- for(const e of fhAll()){if(e.kind!=='humanoid'||!e._hf||!fhLive(e,now))continue;if(!e._fhSeed)e._fhSeed=fhSeed(e);const m=FH.cache.get(e._fhSeed);if(!m||Math.hypot(e.x-P.x,e.z-P.z)>=FH_DIST)continue;
+ for(const e of fhAll()){if(e.kind!=='humanoid'||!e._hf||!fhLive(e,now))continue;if(!e._fhSeed)e._fhSeed=fhSeed(e);
+  const near=fhCamDist(e)<FH_LOD0_DIST,m0=near?FH.cache.get(e._fhSeed+'|lod0'):null,m=m0||FH.cache.get(e._fhSeed);
+  if(!m||(!e._studio&&Math.hypot(e.x-P.x,e.z-P.z)>=FH_DIST))continue;
+  e._fhLod=m0?0:1;if(m0)FH.lod0Drawn++;
   if(!pr){pr=fhProg();if(!pr)return;gl.useProgram(pr.p);const u=pr.u;
    gl.uniformMatrix4fv(u.uLVP,false,LVP);gl.uniform3fv(u.uCam,camPos);gl.uniform3fv(u.uSunDir,L.light);gl.uniform3fv(u.uSunCol,L.sunCol);gl.uniform3fv(u.uSkyCol,L.sky);gl.uniform3fv(u.uGndCol,L.gnd);gl.uniform3fv(u.uFogCol,L.fog);
    gl.uniform3fv(u.uZen,L.zen);gl.uniform3fv(u.uHor,L.hor);gl.uniform3fv(u.uGlow,L.glow);gl.uniform2f(u.uFog,fogNear,fogFar);gl.uniform1f(u.uFogK,fogKv);gl.uniform3fv(u.uFogG,fogG);gl.uniform3fv(u.uFogS,L.sun);gl.uniform4fv(u.uFogP,fogP);
@@ -25046,7 +25291,7 @@ function setCharU(vp,shadowOn,fogNear,fogFar,time,alpha=1,org=ORG0,ship=false,nF
   gl.uniform3fv(u.uZen,L.zen);gl.uniform3fv(u.uHor,L.hor);gl.uniform3fv(u.uGlow,L.glow);
   gl.uniform2f(u.uFog,fogNear,fogFar);gl.uniform1f(u.uFogK,fogKv);gl.uniform3fv(u.uFogG,fogG);gl.uniform3fv(u.uFogS,L.sun);gl.uniform4fv(u.uFogP,fogP);
   gl.uniform1i(u.uShadowOn,shadowOn?1:0);gl.uniform1f(u.uTexel,1/SM);gl.uniform1f(u.uTime,time);gl.uniform1f(u.uUnder,headWater?1:0);
-  gl.uniform1f(u.uNight,L.night);gl.uniform1f(u.uSunset,L.sunset);gl.uniform1f(u.uNormK,1.15);gl.uniform1f(u.uAlpha,alpha);if(u.uPom)gl.uniform1f(u.uPom,S.pom?1:0);if(u.uRuinStone)gl.uniform1i(u.uRuinStone,0);
+  gl.uniform1f(u.uNight,L.night);gl.uniform1f(u.uSunset,L.sunset);gl.uniform1f(u.uNormK,1.15);gl.uniform1f(u.uAlpha,alpha);if(u.uPom)gl.uniform1f(u.uPom,S.pom?1:0);if(u.uRuinStone)gl.uniform1i(u.uRuinStone,0);if(u.uCustomTex)gl.uniform4f(u.uCustomTex,0,1,0,1);
   gl.uniform4fv(u.uLights,LU);gl.uniform3fv(u.uLCol,LCu);gl.uniform1i(u.uNL,nLights);gl.uniform1f(u.uLift,LIFTV[S.gam]);
   const at=gl.getParameter(gl.ACTIVE_TEXTURE);
   gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,tex.alb);
@@ -30520,7 +30765,7 @@ function soldierModel(seed,fem,opt){opt=opt||{};
   let morph=null;if(opt.expr){const nH=head.length/13;morph=new Float32Array(SHAPES.length*nH*3);
    SHAPES.forEach((k,si)=>{const dl=getDL(k),e=expand(B0.pool.map((p,i)=>V3.add(p,dl[i])),PT),o=si*nH*3;for(let v=0;v<nH;v++){morph[o+v*3]=e[v*13]-head[v*13];morph[o+v*3+1]=e[v*13+1]-head[v*13+1];morph[o+v*3+2]=e[v*13+2]-head[v*13+2];}});}
   TP.blink=performance.now()-T0;const hon=hairOn();let hair=null,shell=null,shellD=0;
-  if(hon){LODA=LODB=opt.lod!=null?opt.lod:0.6;CURVE=false;try{HAIR=buildHair(Qd,Ld,B0);}finally{LODA=LODB=1;CURVE=false;}
+  if(hon){const isL0=!!opt.lod0;LODA=LODB=isL0?1:(opt.lod!=null?opt.lod:0.6);CURVE=isL0;try{HAIR=buildHair(Qd,Ld,B0);}finally{LODA=LODB=1;CURVE=false;}
    hair=HAIR.data;if(HAIR.shell){shell=HAIR.shell.data;shellD=HAIR.shell.depth||0;}}
   // only the albedo maps are used in game: the height, bump, mask, spec and glow maps (and the hair height) go to scratch canvases meanwhile
   TP.hair=performance.now()-T0;const tiny=SCR.t||(SCR.t=mkCv(4,4)),kc={H:CV.H,B:CV.B,M:CV.M,P:CV.P,G:CV.G},khh=HAT.H;
@@ -30536,7 +30781,8 @@ function soldierModel(seed,fem,opt){opt=opt||{};
   pal.forEach((c,i)=>{fur[i*3]=c[0]/255;fur[i*3+1]=c[1]/255;fur[i*3+2]=c[2]/255;});
   const furOn=hair?Array.prototype.some.call(hair,(v,i)=>i%13===12&&Math.round(v)===16):false;
   if(furOn)bakeStrands();
-  return {d,n:o/16,nHead:head.length/13,morph,fem:S.fem,hs:Qd.hs,anch:Qd.anch.slice(),face:down(CV.A,512),hairTex:hon?down(HAT.A,1024):null,under:hon?1:0,shellD,
+  const fRes=opt.lod0?1024:512;
+  return {d,n:o/16,nHead:head.length/13,morph,fem:S.fem,hs:Qd.hs,anch:Qd.anch.slice(),face:down(CV.A,fRes),hairTex:hon?down(HAT.A,1024):null,under:hon?1:0,shellD,lod:opt.lod0?0:1,
    hair1:hx(S.hair1),hair2:hx(S.hair2),helmA:hx(S.helmCol),helmB:hx(S.helmAcc),fur,furOn,species:S.species,species2:S.species2,chim:S.chim,helmet:S.helmet,hairStyle:S.hairStyle};}
  finally{Object.assign(S,keepS);({Qd,Ld,B0,DL,PT,EDG,LODH,HAIR,hairKey,HAIRN0,HEDG}=keep);hairKey='';HAT.key='';eyeKey='';labStale=true;}}
 // the strand maps (shared by every soldier's fur cards), for the game's renderer
@@ -30954,9 +31200,10 @@ const RIG_CHN={lAX:'L arm raise',lAY:'L arm swing',lAZ:'L arm out',lEl:'L elbow'
  lunge:'Lunge',hipDrop:'Hip drop',hdYaw:'Head turn',hdPitch:'Head nod',rootY:'Body height',pRoll:'Hip roll'};
 const RIG_GROUPS=[['Head',['hdYaw','hdPitch']],['Torso',['tYaw','tPitch','pRoll']],['Left arm',['lAX','lAY','lAZ','lEl']],['Right arm',['rAX','rAY','rAZ','rEl']],
  ['Left leg',['lHip','lKnee','lAnk','lHipZ']],['Right leg',['rHip','rKnee','rAnk','rHipZ']],['Body',['rootY','lunge','hipDrop']]];
-const RIG_RANGE={lAX:[-1.2,3.3],rAX:[-1.2,3.3],lAY:[-1.6,1.6],rAY:[-1.6,1.6],lAZ:[-1.8,1.8],rAZ:[-1.8,1.8],lEl:[0,2.6],rEl:[0,2.6],tYaw:[-1.2,1.2],tPitch:[-1,1.2],
- lHip:[-1.2,2.2],rHip:[-1.2,2.2],lKnee:[0,2.6],rKnee:[0,2.6],lAnk:[-0.9,0.9],rAnk:[-0.9,0.9],lHipZ:[-1,1],rHipZ:[-1,1],lunge:[-0.6,0.8],hipDrop:[-0.4,0.6],
- hdYaw:[-1.2,1.2],hdPitch:[-0.8,0.8],rootY:[-0.9,0.6],pRoll:[-0.6,0.6]};
+// 5x limb bend and rotation range so full acrobatic, contorted, and multi-turn poses are never cramped
+const RIG_RANGE={lAX:[-6.0,16.5],rAX:[-6.0,16.5],lAY:[-8.0,8.0],rAY:[-8.0,8.0],lAZ:[-9.0,9.0],rAZ:[-9.0,9.0],lEl:[-3.2,13.0],rEl:[-3.2,13.0],tYaw:[-6.0,6.0],tPitch:[-5.0,6.0],
+ lHip:[-6.0,11.0],rHip:[-6.0,11.0],lKnee:[-3.2,13.0],rKnee:[-3.2,13.0],lAnk:[-4.5,4.5],rAnk:[-4.5,4.5],lHipZ:[-5.0,5.0],rHipZ:[-5.0,5.0],lunge:[-3.0,4.0],hipDrop:[-2.0,3.0],
+ hdYaw:[-6.0,6.0],hdPitch:[-4.0,4.0],rootY:[-4.5,3.0],pRoll:[-3.0,3.0]};
 // the rest pose a new clip starts from: arms hanging relaxed, legs straight
 const RIG_REST={lAX:0.06,lAY:0,lAZ:-0.12,lEl:0.22,rAX:0.06,rAY:0,rAZ:0.12,rEl:0.22};
 function rigKey(u,o){const k=[u];for(const c of RIG_CH)k.push(o&&o[c]!=null?o[c]:(RIG_REST[c]||0));return k;}
@@ -31338,14 +31585,15 @@ const STW_LOOKS={
  print:{label:'Blueprint',top:'#0c2746',hor:'#1b4a76',floor:'#163c62'}};
 const STW_PRESET_PANOS=[['p:dusk','Alien dusk ridge'],['p:desert','Red desert mesas'],['p:tundra','Frozen tundra'],['p:valley','Green valley'],['p:night','Night outpost, aurora'],['p:storm','Storm front'],['p:orbit','High orbit']];
 function stwDefault(kind){return {type:'studio',look:'grey',top:STW_LOOKS.grey.top,hor:STW_LOOKS.grey.hor,floor:STW_LOOKS.grey.floor,grid:kind==='rig'?1:0,fade:70,
- pano:'p:dusk',yaw:0,bright:1,blur:0,floorMode:'pano',panoH:4,setR:1,capH:1.7,capId:null,shadow:0.8,sunOn:true,sunAz:35,sunEl:48,sunI:1,ambI:1};}
+ pano:'p:dusk',yaw:0,bright:1,blur:0,floorMode:'pano',panoH:4,setR:1,capH:1.7,capId:null,shadow:0.8,sunOn:true,sunAz:35,sunEl:48,sunI:1,ambI:1,
+ planetAz:14,planetEl:-6,planetDist:1320,planetBelt:true};}
 function stwFix(bd,kind){return Object.assign(stwDefault(kind),bd||{});}
 const stwHex=h=>{const v=parseInt((h||'#888888').slice(1),16);return [(v>>16&255)/255,(v>>8&255)/255,(v&255)/255];};
 
 // ---- per frame: the tool hands over its backdrop and the ground it stands on
 function stwFrame(bd,gy,cx,cz,blobs){if(STW.cap)return;STW.bd=bd;const t=bd?bd.type:'world';
- STW.mode=t;STW.on=t!=='world';STW.noLod=STW.on;STW.hideAll=t==='studio'||t==='pano';STW.flatY=STW.hideAll?gy:null;STW.gy=gy;STW.cx=cx;STW.cz=cz;STW.blobs=blobs||[];
- STW.cove=STW.hideAll?{top:stwHex(t==='studio'?bd.top:'#9aa3aa'),hor:stwHex(t==='studio'?bd.hor:'#b8c0c6'),floor:stwHex(bd.floorMode==='solid'||t==='studio'?bd.floor:'#8a8478')}:null;
+ STW.mode=t;STW.on=t!=='world';STW.noLod=STW.on;STW.hideAll=t==='studio'||t==='pano'||t==='planet';STW.flatY=STW.hideAll?gy:null;STW.gy=gy;STW.cx=cx;STW.cz=cz;STW.blobs=blobs||[];
+ STW.cove=STW.hideAll?{top:stwHex(t==='studio'?bd.top:t==='planet'?'#0b1828':'#9aa3aa'),hor:stwHex(t==='studio'?bd.hor:t==='planet'?'#08121e':'#b8c0c6'),floor:stwHex(bd.floorMode==='solid'||t==='studio'?bd.floor:t==='planet'?'#152230':'#8a8478')}:null;
  if(t==='set'){const m=stwPanoMeta(bd.capId);const sx=m?m.x:cx,sz=m?m.z:cz;STW.set={c0x:Math.floor(sx/16),c0z:Math.floor(sz/16),r:bd.setR};}}
 function stwReset(){Object.assign(STW,{on:false,mode:'world',noLod:false,hideAll:false,cove:null,flatY:null,bd:null,blobs:[]});STUDIO.upV=null;}
 // which chunks the renderer may draw
@@ -31357,8 +31605,9 @@ function studioHideWorld(){if(!(STW.on&&(STW.hideAll||STW.mode==='cap')))return;
 function studioRestoreWorld(){if(!STW.hid)return;for(const [m,n] of STW.hid)m.n=n;STW.hid=null;}
 // lighting: a fixed key light (independent of the time of day) and a cove that lights the cast in its own colours
 function stwSkyOverride(){const bd=STW.bd;if(!bd||!STUDIO.open)return;
- const on=(bd.type==='studio'||bd.type==='pano')?bd.sunOn:bd.forceSun;if(on){const az=bd.sunAz*Math.PI/180,el=bd.sunEl*Math.PI/180,d=[Math.cos(el)*Math.sin(az),Math.sin(el),Math.cos(el)*Math.cos(az)],I=bd.sunI;
+ const on=(bd.type==='studio'||bd.type==='pano'||bd.type==='planet')?bd.sunOn:bd.forceSun;if(on){const az=bd.sunAz*Math.PI/180,el=bd.sunEl*Math.PI/180,d=[Math.cos(el)*Math.sin(az),Math.sin(el),Math.cos(el)*Math.cos(az)],I=bd.sunI;
   L.light=d;L.sun=d.slice();L.sunCol=[0.95*I,0.92*I,0.86*I];L.night=0;}
+ if(bd.type==='planet'){const a=bd.ambI!=null?bd.ambI:1;L.sky=[0.18*a,0.32*a,0.56*a];L.gnd=[0.20*a,0.40*a,0.68*a];L.fog=[0.005,0.009,0.02];return;}
  const c=STW.cove;if(c){const a=(bd.ambI!=null?bd.ambI:1)*(typeof AMBK!=='undefined'?AMBK:1);
   L.sky=[0,1,2].map(i=>(0.44*0.62+c.top[i]*0.38)*a);L.gnd=[0,1,2].map(i=>(0.24*0.55+c.floor[i]*0.45)*a);L.fog=c.hor.slice();}}
 
@@ -31405,7 +31654,51 @@ function stwProg(){if(PBG)return PBG;PBG=prog(KVS,BGFS);gl.useProgram(PBG.p);con
  const ta=gl.getParameter(gl.ACTIVE_TEXTURE),c=gl.createTexture(),e=gl.createTexture(),px=new Uint8Array([128,128,128,255]);
  gl.activeTexture(gl.TEXTURE26);gl.bindTexture(gl.TEXTURE_CUBE_MAP,c);for(let f=0;f<6;f++)gl.texImage2D(gl.TEXTURE_CUBE_MAP_POSITIVE_X+f,0,gl.RGBA8,1,1,0,gl.RGBA,gl.UNSIGNED_BYTE,px);
  gl.activeTexture(gl.TEXTURE27);gl.bindTexture(gl.TEXTURE_2D,e);gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA8,1,1,0,gl.RGBA,gl.UNSIGNED_BYTE,px);gl.activeTexture(ta);STW_DUMMY={c,e};return PBG;}
+const STB_P_PM=new Float32Array(16),STB_P_VP=new Float32Array(16),STB_P_IVP=new Float32Array(16);
+function studioDrawPlanetBackdrop(bd,time){
+  if(!CINE.belt.length||!CINE_MESH.has('rock0_l3'))initCine();
+  const W=canvas.width,H=canvas.height,asp=W/Math.max(1,H),fov=(STUDIO.fov||50)*Math.PI/180;
+  M4.persp(STB_P_PM,fov,asp,2.0,5200);studioLens(STB_P_PM);
+  STB_VR.set(VM);STB_VR[12]=STB_VR[13]=STB_VR[14]=0;
+  M4.mul(STB_P_VP,STB_P_PM,STB_VR);M4.inv(STB_P_IVP,STB_P_VP);
+  const az=(bd.planetAz!=null?bd.planetAz:14)*Math.PI/180,el=(bd.planetEl!=null?bd.planetEl:-6)*Math.PI/180,dist=bd.planetDist||1320,Rp=262;
+  const Ppl=[Math.cos(el)*Math.sin(az)*dist,Math.sin(el)*dist,-Math.cos(el)*Math.cos(az)*dist];
+  const sun=L.sun||MENU_SUN_DIR;
+  // 1. Live ray-traced Planet Tetrahedria, twinkling starfield, atmosphere & optional dust ring (ZERO ships!)
+  gl.enable(gl.DEPTH_TEST);gl.depthFunc(gl.ALWAYS);gl.depthMask(true);gl.disable(gl.CULL_FACE);gl.disable(gl.BLEND);
+  gl.useProgram(PSPACE.p);
+  gl.uniformMatrix4fv(PSPACE.u.uInv,false,STB_P_IVP);gl.uniformMatrix4fv(PSPACE.u.uVP,false,STB_P_VP);
+  gl.uniform3f(PSPACE.u.uCam,0,0,0);gl.uniform3fv(PSPACE.u.uSun,sun);gl.uniform3f(PSPACE.u.uCamR,STB_VR[0],STB_VR[4],STB_VR[8]);
+  gl.uniform4f(PSPACE.u.uPlanet,Ppl[0],Ppl[1],Ppl[2],Rp);
+  if(PSPACE.u.uRingAxis)gl.uniform4f(PSPACE.u.uRingAxis,MENU_RING_N[0],MENU_RING_N[1],MENU_RING_N[2],bd.planetBelt===false?0:1);
+  gl.uniform1f(PSPACE.u.uTime,time);gl.uniform1f(PSPACE.u.uReentry,0);setSssU(PSPACE.u);
+  gl.bindVertexArray(emptyVAO);gl.drawArrays(gl.TRIANGLES,0,3);
+  gl.depthFunc(gl.LEQUAL);
+  // 2. Full 360-degree 4-LOD orbiting asteroid belt around the planet (no ships)
+  if(bd.planetBelt!==false&&CINE.belt.length){
+    const prevFogKv=fogKv,prevFogP=fogP.slice(),prevCam=camPos.slice(),prevPM=PM.slice(),prevVM=VM.slice(),prevVP=VP.slice();
+    const prevDraws=CINE.draws.length;CINE.draws.length=0;
+    fogKv=0;fogP[0]=0;fogP[1]=0;fogP[2]=0;camPos[0]=camPos[1]=camPos[2]=0;PM.set(STB_P_PM);VM.set(STB_VR);VP.set(STB_P_VP);
+    const U=MENU_RING_U,V=MENU_RING_V,N=MENU_RING_N,pcD2=Ppl[0]*Ppl[0]+Ppl[1]*Ppl[1]+Ppl[2]*Ppl[2];
+    CINE.rockLodCounts[0]=CINE.rockLodCounts[1]=CINE.rockLodCounts[2]=CINE.rockLodCounts[3]=0;
+    for(let i=0;i<CINE.belt.length;i++){
+      const r=CINE.belt[i],ang=r.a0+r.omega*time,ca=Math.cos(ang),sa=Math.sin(ang),rw=r.rr*Rp,hw=r.h*Rp;
+      const px=Ppl[0]+(U[0]*ca+V[0]*sa)*rw+N[0]*hw,py=Ppl[1]+(U[1]*ca+V[1]*sa)*rw+N[1]*hw,pz=Ppl[2]+(U[2]*ca+V[2]*sa)*rw+N[2]*hw;
+      const d=Math.hypot(px,py,pz);if(d<4)continue;
+      const inv=1/d,proj=(Ppl[0]*px+Ppl[1]*py+Ppl[2]*pz)*inv;
+      if(proj>0&&d>proj){const perp2=pcD2-proj*proj,ro=Rp-r.r*1.25;if(ro>0&&perp2<ro*ro)continue;}
+      const lod=cineRockLod(r.r,d,Math.max(360,H),fov);CINE.rockLodCounts[lod]++;
+      CINE.draws.push({m:cineRockMesh(r.v,lod),p:[px,py,pz],R:cineRot(r.ax[0],r.ax[1],r.ax[2],r.ph+r.spin*time,r.r),role:'rock'});
+    }
+    cineDrawShips(time,1e5,2e5,8000);
+    CINE.draws.length=prevDraws;fogKv=prevFogKv;fogP.set(prevFogP);camPos[0]=prevCam[0];camPos[1]=prevCam[1];camPos[2]=prevCam[2];PM.set(prevPM);VM.set(prevVM);VP.set(prevVP);
+  }
+  // Clear depth so studio actors, starships & hotel interiors draw cleanly in front of the distant orbital backdrop
+  gl.depthMask(true);gl.clear(gl.DEPTH_BUFFER_BIT);
+  return true;
+}
 function studioBackdropDraw(f,time,shadowOn){const m=STW.mode,bd=STW.bd;if(!STW.on||!bd||m==='world'||m==='cap')return false;
+ if(m==='planet')return studioDrawPlanetBackdrop(bd,time);
  let src=0,P_=null;
  if(m==='set'){P_=stwPano(bd.capId);if(!P_||!P_.tex)return false;src=1;}
  else if(m==='pano'){P_=stwPano(bd.pano);if(P_&&P_.tex)src=P_.kind==='cube'?1:2;}
@@ -31595,7 +31888,13 @@ function stwPanoOpts(){const o=STW_PRESET_PANOS.map(x=>[x[0],'Painted · '+x[1]]
 PDB.all().catch(()=>{});
 // the backdrop form (Cutscene Maker scene inspector); onCh(redraw) after a change
 function stwFormFields(bd,kind,onCh,ctx){const F=[{h:'Backdrop'},
-  {k:'type',label:'Draw',type:'select',opts:[['studio','Blank studio (cyclorama)'],['pano','360° panorama'],['set','Location set + 360° capture'],['world','Live world (everything)']],set:(o,v)=>{o.type=v;if(v==='set'&&!o.capId&&ctx&&ctx.capture)ctx.capture();onCh(true);}}];
+  {k:'type',label:'Draw',type:'select',opts:[['studio','Blank studio (cyclorama)'],['planet','Orbital Planet & Belt (opening scene, no ships)'],['pano','360° panorama'],['set','Location set + 360° capture'],['world','Live world (everything)']],set:(o,v)=>{o.type=v;if(v==='set'&&!o.capId&&ctx&&ctx.capture)ctx.capture();onCh(true);}}];
+ if(bd.type==='planet'){F.push(
+   {k:'planetAz',label:'Planet direction',type:'range',min:-180,max:180,step:1,fmt:v=>v.toFixed(0)+'°',def:14},
+   {k:'planetEl',label:'Planet elevation',type:'range',min:-60,max:60,step:1,fmt:v=>v.toFixed(0)+'°',def:-6},
+   {k:'planetDist',label:'Planet distance',type:'range',min:520,max:2600,step:10,fmt:v=>v.toFixed(0)+' m',def:1320},
+   {k:'planetBelt',label:'360° 4-LOD Asteroid Belt',type:'check',get:o=>o.planetBelt!==false,set:(o,v)=>{o.planetBelt=v;}},
+   {note:'Live ray-traced Planet Tetrahedria & orbiting 4-LOD asteroid belt from the opening scene — zero ships.'});}
  if(bd.type==='studio'){F.push({k:'look',label:'Look',type:'select',opts:Object.entries(STW_LOOKS).map(([k,v])=>[k,v.label]),set:(o,v)=>{o.look=v;const L_=STW_LOOKS[v];if(L_){o.top=L_.top;o.hor=L_.hor;o.floor=L_.floor;}if(v==='print')o.grid=1;onCh(true);}},
    {k:'top',label:'Sky',type:'color'},{k:'hor',label:'Horizon',type:'color'},{k:'floor',label:'Floor',type:'color'},
    {k:'grid',label:'Floor grid (1 m, 5 m and the axes)',type:'check',get:o=>!!o.grid,set:(o,v)=>{o.grid=v?1:0;}},
@@ -31613,10 +31912,10 @@ function stwFormFields(bd,kind,onCh,ctx){const F=[{h:'Backdrop'},
    {note:P_&&m?`Captured at ${clock(m.time||0)} from ${(m.h||0).toFixed(1)} m · only ${((2*(m.r!=null?m.r:bd.setR)+1)**2)} chunks are drawn, the rest of the world is the panorama. Recapture after changing the time, weather or set size.`:
     (bd.capId&&PANO.miss&&PANO.miss[bd.capId]?'The captured panorama is not in this browser (the scene came from elsewhere): capture it again.':bd.capId?'Loading the captured panorama…':'Not captured yet: the set is drawn against the sky until you capture.')});}
  if(bd.type!=='world')F.push({k:'shadow',label:'Floor shadows',type:'range',min:0,max:1,step:0.01,def:0.8,get:o=>o.shadow!=null?o.shadow:0.8});
- const sti=bd.type==='studio'||bd.type==='pano';
+ const sti=bd.type==='studio'||bd.type==='pano'||bd.type==='planet';
  F.push({h:'Key light'},{k:'sunOn',label:sti?'Studio key light (ignores the time of day)':'Override the sun (direction and brightness)',type:'check',get:o=>sti?!!o.sunOn:!!o.forceSun,set:(o,v)=>{if(sti)o.sunOn=v;else o.forceSun=v;onCh(true);}});
  if(sti?bd.sunOn:bd.forceSun)F.push({k:'sunAz',label:'Direction',type:'range',min:-180,max:180,step:1,fmt:v=>v.toFixed(0)+'°',def:35},{k:'sunEl',label:'Height',type:'range',min:2,max:89,step:1,fmt:v=>v.toFixed(0)+'°',def:48},{k:'sunI',label:'Brightness',type:'range',min:0,max:2.5,step:0.01,def:1});
- if(bd.type==='studio'||bd.type==='pano')F.push({k:'ambI',label:'Fill (ambient)',type:'range',min:0,max:2.5,step:0.01,def:1,get:o=>o.ambI!=null?o.ambI:1});
+ if(bd.type==='studio'||bd.type==='pano'||bd.type==='planet')F.push({k:'ambI',label:'Fill (ambient)',type:'range',min:0,max:2.5,step:0.01,def:1,get:o=>o.ambI!=null?o.ambI:1});
  return F;}
 
 // ================= DEV STUDIO: Rig Animator =================
@@ -31635,11 +31934,11 @@ function rigEnter(){if(!RIG_LIB.clips[RIGED.clip])RIGED.clip='wave';STUDIO.hideW
 function rigLeave(){if(RGZ.svg)RGZ.svg.innerHTML='';RIGP.on=false;STUDIO.clr.fill(0);WX_FORCE=null;rigDropSoldier();STUDIO.hidePlayer=false;if(RIGED.saveT){rigSave();RIGED.saveT=0;}}
 function rigDropSoldier(){if(RIGED.soldier){const i=STUDIO.actors.indexOf(RIGED.soldier);if(i>=0)STUDIO.actors.splice(i,1);RIGED.soldier=null;}}
 function rigSubject(s){RIGED.subject=s;rigDropSoldier();
- if(s==='soldier'){const fem=RIGED.faceSeed%2===1,e=cutMakeSoldier({id:'rigprev',gender:fem?'female':'male',seed:RIGED.faceSeed,gear:RIGED.faceSeed*7+3,gun:false,helmet:false},P.x,P.z,CHAR.bodyYaw||P.yaw);
+ if(s==='soldier'){const fem=RIGED.faceSeed%2===1,e=cutMakeSoldier({id:'rigprev',gender:fem?'female':'male',seed:RIGED.faceSeed,gear:RIGED.faceSeed*7+3,gun:false,helmet:false,faction:RIGED.faction||'human',outfit:RIGED.outfit||'tactical',bodyType:RIGED.bodyType||'athletic'},P.x,P.z,CHAR.bodyYaw||P.yaw);
   e.y=P.y;RIGED.soldier=e;STUDIO.actors.push(e);STUDIO.hidePlayer=true;RIGP.on=false;}
  else{STUDIO.hidePlayer=false;}
  rigLeftUI();}
-function rigTick(dt,time){const c=rigClip(),bd=RIGED.bd,blank=bd.type==='studio'||bd.type==='pano';
+function rigTick(dt,time){const c=rigClip(),bd=RIGED.bd,blank=bd.type==='studio'||bd.type==='pano'||bd.type==='planet';
  stwFrame(bd.type==='set'?Object.assign({},bd,{type:'world'}):bd,P.y,P.x,P.z,[[P.x,P.z,0.62,0.55]]);WX_FORCE=blank?CUT_WEATHER.still:null;if(blank&&bd.sunOn)dayT=0.42;
  {const cl=STUDIO.clr,sb=RIGED.subject==='soldier'&&RIGED.soldier?RIGED.soldier:P;cl[0]=sb.x;cl[1]=sb.z;cl[2]=RIGED.clearGrass===false||blank?0:3.2;cl[3]=sb.y+2.6;}
  if(!RIGED.userCam&&STC.mode==='orbit'&&Math.abs(P.y-(RIGED.camPy==null?P.y:RIGED.camPy))>1.2){RIGED.camPy=P.y;STC.piv[0]=P.x;STC.piv[1]=P.y+0.95;STC.piv[2]=P.z;}
@@ -31658,6 +31957,12 @@ function rigLeftUI(){const L=$('stLeft');if(!L||STUDIO.tool!=='rig')return;L.inn
  for(const [k,lab] of [['player','Player robot'],['soldier','Soldier']]){const b=stEl('button','sb'+(RIGED.subject===k?' on':''),lab);b.type='button';b.addEventListener('click',()=>rigSubject(k));pr.appendChild(b);}
  if(RIGED.subject==='soldier'){const b=stEl('button','sb','🎲 Face');b.type='button';b.title='Another generated face';b.addEventListener('click',()=>{RIGED.faceSeed=(Math.random()*1e9)>>>0;rigSubject('soldier');});pr.appendChild(b);}
  L.appendChild(pr);
+ if(RIGED.subject==='soldier'){
+  const sr=stEl('div','stRow');
+  const fs=document.createElement('select');fs.style.flex='1';for(const [v,t] of [['human','Human Coalition'],['federation','Alien Federation']]){const o=document.createElement('option');o.value=v;o.textContent=t;fs.appendChild(o);}fs.value=RIGED.faction||'human';fs.addEventListener('change',()=>{RIGED.faction=fs.value;rigSubject('soldier');});
+  const os=document.createElement('select');os.style.flex='1';for(const [v,t] of OUTFIT_LIST){const o=document.createElement('option');o.value=v;o.textContent=t;os.appendChild(o);}os.value=RIGED.outfit||'tactical';os.addEventListener('change',()=>{RIGED.outfit=os.value;rigSubject('soldier');});
+  sr.appendChild(fs);sr.appendChild(os);L.appendChild(sr);
+ }
  L.appendChild(stEl('h4','','Attack slots (melee combo)'));
  const names=Object.keys(RIG_LIB.clips).sort((a,b)=>rigLabel(a).localeCompare(rigLabel(b)));
  for(let i=0;i<3;i++){const r=stEl('div','stF w2');r.appendChild(stEl('label','',`Hit ${i+1}`));const s=document.createElement('select');
@@ -31755,9 +32060,9 @@ function rigTransUI(){const T=$('stTrans');T.innerHTML='';const add=(lab,fn,tt,i
  rgzButtons(add);add('Front',()=>rigView(0),'Camera in front');add('Side',()=>rigView(Math.PI/2),'Camera at the side');add('Back',()=>rigView(Math.PI),'Camera behind');
  // backdrop: a blank studio by default (grid floor to judge foot slide), a painted panorama, or the live world
  const bs=document.createElement('select');bs.title='Backdrop';bs.style.maxWidth='168px';const og=(lab,items)=>{const g=document.createElement('optgroup');g.label=lab;for(const [v,t] of items){const o=document.createElement('option');o.value=v;o.textContent=t;g.appendChild(o);}bs.appendChild(g);};
- og('Blank studio',Object.entries(STW_LOOKS).map(([k,v])=>['s:'+k,v.label]));og('360° panorama',STW_PRESET_PANOS.concat(Object.values(PANO.mem).map(r=>['db:'+r.id,r.name])).map(([k,t])=>['p:'+k,t]));og('World',[['w','Live world']]);
- const bd=RIGED.bd;bs.value=bd.type==='studio'?'s:'+bd.look:bd.type==='pano'?'p:'+bd.pano:'w';
- bs.addEventListener('change',()=>{const v=bs.value;if(v==='w')bd.type='world';else if(v.startsWith('s:')){bd.type='studio';bd.look=v.slice(2);const L_=STW_LOOKS[bd.look];Object.assign(bd,{top:L_.top,hor:L_.hor,floor:L_.floor});}else{bd.type='pano';bd.pano=v.slice(2);bd.floorMode='pano';}rigBdSave();rigTransUI();});T.appendChild(bs);
+ og('Blank studio',Object.entries(STW_LOOKS).map(([k,v])=>['s:'+k,v.label]));og('Space',[['pl','Orbital Planet & Belt (no ships)']]);og('360° panorama',STW_PRESET_PANOS.concat(Object.values(PANO.mem).map(r=>['db:'+r.id,r.name])).map(([k,t])=>['p:'+k,t]));og('World',[['w','Live world']]);
+ const bd=RIGED.bd;bs.value=bd.type==='studio'?'s:'+bd.look:bd.type==='planet'?'pl':bd.type==='pano'?'p:'+bd.pano:'w';
+ bs.addEventListener('change',()=>{const v=bs.value;if(v==='w')bd.type='world';else if(v==='pl')bd.type='planet';else if(v.startsWith('s:')){bd.type='studio';bd.look=v.slice(2);const L_=STW_LOOKS[bd.look];Object.assign(bd,{top:L_.top,hor:L_.hor,floor:L_.floor});}else{bd.type='pano';bd.pano=v.slice(2);bd.floorMode='pano';}rigBdSave();rigTransUI();});T.appendChild(bs);
  if(bd.type==='studio'){const gr=add('Grid',()=>{bd.grid=bd.grid?0:1;gr.classList.toggle('on',!!bd.grid);rigBdSave();},'Floor grid: 1 m, 5 m and the axes');gr.classList.toggle('on',!!bd.grid);}
  if(bd.type==='world'){const gb=add('Hide grass',()=>{RIGED.clearGrass=RIGED.clearGrass===false;gb.classList.toggle('on',RIGED.clearGrass!==false);},'Hide the plants around the subject so the feet stay visible');gb.classList.toggle('on',RIGED.clearGrass!==false);}
  const tt=add('Turntable',()=>{RIGED.turn=!RIGED.turn;tt.classList.toggle('on',RIGED.turn);if(RIGED.turn&&STC.mode!=='orbit')rigView(0.5);},'Slowly orbit the subject while it plays');tt.classList.toggle('on',RIGED.turn);
@@ -31770,30 +32075,31 @@ function rigKeyDown(e,ctrl){if(!ctrl&&rgzKey(e))return;if(ctrl&&e.code==='KeyC')
  if(e.code==='BracketLeft'||e.code==='BracketRight'){e.preventDefault();const c=rigClip();if(!c)return;const u=RIGED.t/c.dur;let best=null;for(const k of c.keys){if(e.code==='BracketRight'?k[0]>u+1e-4:k[0]<u-1e-4){if(best==null||(e.code==='BracketRight'?k[0]<best:k[0]>best))best=k[0];}}if(best!=null)stSeek(best*c.dur);}}
 function rigRefresh(){if(STUDIO.tool!=='rig')return;const c=rigClip();if(c)RIGED.t=clamp(RIGED.t,0,c.dur);$('stTopX').innerHTML='';rigLeftUI();rigRightUI();rigTransUI();stTLDraw();}
 
-// ================= DEV STUDIO: rig gizmos (pose the rig in the viewport like a 3D object) =================
-// Joint dots sit on the player rig (frames captured by the character builder into CJ). Click a joint, then:
-//  Rotate (R): three rings in the joint's own axes; drag a ring.  Move (G): arrows + a centre dot on hands, feet and hips.
-// Hands and feet use two-bone IK (the channels are solved for you); hips move the body (height and lunge).
-const RGZ={mode:'rotate',sel:'elL',hov:null,show:true,sym:false,drag:null,svg:null,hud:'',inited:false};
+// ================= DEV STUDIO: rig gizmos (pose the rig in the viewport like an articulated doll) =================
+// Joint dots sit on the active rig (player robot or soldier, frames captured into CJ).
+//  Doll (D, default): grab and drag any joint dot or limb segment directly into position like a doll (full IK for hands/feet/elbows/knees/head/spine/hips).
+//  Move (G): axis arrows + centre free handle on hands, feet, elbows, knees and hips.
+//  Rotate (R): three gimbal rings in the joint's own axes; drag a ring.
+const RGZ={mode:'doll',sel:'handR',hov:null,show:true,sym:false,drag:null,svg:null,hud:'',inited:false};
 const RGZ_COL={x:'#ff5b5b',y:'#6bff7a',z:'#5aa8ff'};
 const RGZ_AX=['x','y','z'];
 // joint table: frame key (CJ), local point, rotation channels per axis [channel, world-rotation gain], parent frame for the gimbal axes
 const RGZ_J={
- root:{label:'Hips',f:'pelvis',par:'root',rot:{z:['pRoll',1]},move:'root'},
- spine:{label:'Spine',f:'torso',par:'pelvis',rot:{x:['tPitch',1.3],y:['tYaw',0.95]}},
- head:{label:'Head',f:'head',par:'torso',rot:{x:['hdPitch',1],y:['hdYaw',1]}},
- shL:{label:'Left shoulder',f:'shL',par:'torso',rot:{x:['lAX',1],y:['lAY',1],z:['lAZ',1]},order:'yxz'},
- elL:{label:'Left elbow',f:'elL',par:'shL',rot:{x:['lEl',1]}},
- handL:{label:'Left hand',f:'elL',pt:[0,-0.275,0],par:'elL',rot:{},move:'arm',side:-1,pfx:'l'},
- shR:{label:'Right shoulder',f:'shR',par:'torso',rot:{x:['rAX',1],y:['rAY',1],z:['rAZ',1]},order:'yxz'},
- elR:{label:'Right elbow',f:'elR',par:'shR',rot:{x:['rEl',1]}},
- handR:{label:'Right hand',f:'elR',pt:[0,-0.275,0],par:'elR',rot:{},move:'arm',side:1,pfx:'r'},
- hipL:{label:'Left hip',f:'hipL',par:'pelvis',rot:{x:['lHip',1],z:['lHipZ',1]},order:'xz'},
- kneeL:{label:'Left knee',f:'kneeL',par:'hipL',rot:{x:['lKnee',-1]}},
- ankL:{label:'Left foot',f:'ankL',par:'kneeL',rot:{x:['lAnk',1]},move:'leg',side:-1,pfx:'l'},
- hipR:{label:'Right hip',f:'hipR',par:'pelvis',rot:{x:['rHip',1],z:['rHipZ',1]},order:'xz'},
- kneeR:{label:'Right knee',f:'kneeR',par:'hipR',rot:{x:['rKnee',-1]}},
- ankR:{label:'Right foot',f:'ankR',par:'kneeR',rot:{x:['rAnk',1]},move:'leg',side:1,pfx:'r'}};
+ root:{label:'Hips',f:'pelvis',par:'root',rot:{z:['pRoll',1]},move:'root',doll:'root'},
+ spine:{label:'Spine',f:'torso',par:'pelvis',rot:{x:['tPitch',1.3],y:['tYaw',0.95]},doll:'spine'},
+ head:{label:'Head',f:'head',par:'torso',rot:{x:['hdPitch',1],y:['hdYaw',1]},doll:'head'},
+ shL:{label:'Left shoulder',f:'shL',par:'torso',rot:{x:['lAX',1],y:['lAY',1],z:['lAZ',1]},order:'yxz',doll:'spine'},
+ elL:{label:'Left elbow',f:'elL',par:'shL',rot:{x:['lEl',1]},move:'elbow',doll:'elbow',side:-1,pfx:'l'},
+ handL:{label:'Left hand',f:'elL',pt:[0,-0.275,0],par:'elL',rot:{},move:'arm',doll:'arm',side:-1,pfx:'l'},
+ shR:{label:'Right shoulder',f:'shR',par:'torso',rot:{x:['rAX',1],y:['rAY',1],z:['rAZ',1]},order:'yxz',doll:'spine'},
+ elR:{label:'Right elbow',f:'elR',par:'shR',rot:{x:['rEl',1]},move:'elbow',doll:'elbow',side:1,pfx:'r'},
+ handR:{label:'Right hand',f:'elR',pt:[0,-0.275,0],par:'elR',rot:{},move:'arm',doll:'arm',side:1,pfx:'r'},
+ hipL:{label:'Left hip',f:'hipL',par:'pelvis',rot:{x:['lHip',1],z:['lHipZ',1]},order:'xz',doll:'root'},
+ kneeL:{label:'Left knee',f:'kneeL',par:'hipL',rot:{x:['lKnee',-1]},move:'knee',doll:'knee',side:-1,pfx:'l'},
+ ankL:{label:'Left foot',f:'ankL',par:'kneeL',rot:{x:['lAnk',1]},move:'leg',doll:'leg',side:-1,pfx:'l'},
+ hipR:{label:'Right hip',f:'hipR',par:'pelvis',rot:{x:['rHip',1],z:['rHipZ',1]},order:'xz',doll:'root'},
+ kneeR:{label:'Right knee',f:'kneeR',par:'hipR',rot:{x:['rKnee',-1]},move:'knee',doll:'knee',side:1,pfx:'r'},
+ ankR:{label:'Right foot',f:'ankR',par:'kneeR',rot:{x:['rAnk',1]},move:'leg',doll:'leg',side:1,pfx:'r'}};
 const RGZ_BONES=[['root','spine'],['spine','head'],['spine','shL'],['shL','elL'],['elL','handL'],['spine','shR'],['shR','elR'],['elR','handR'],['root','hipL'],['hipL','kneeL'],['kneeL','ankL'],['root','hipR'],['hipR','kneeR'],['kneeR','ankR']];
 // ---- tiny vector helpers (frames are {p,R} with R a row-major 3x3, columns = local axes in world)
 const rgzV={sub:(a,b)=>[a[0]-b[0],a[1]-b[1],a[2]-b[2]],add:(a,b)=>[a[0]+b[0],a[1]+b[1],a[2]+b[2]],mul:(a,s)=>[a[0]*s,a[1]*s,a[2]*s],dot:(a,b)=>a[0]*b[0]+a[1]*b[1]+a[2]*b[2],
@@ -31801,8 +32107,10 @@ const rgzV={sub:(a,b)=>[a[0]-b[0],a[1]-b[1],a[2]-b[2]],add:(a,b)=>[a[0]+b[0],a[1
 function rgzCol(R,i){return [R[i],R[3+i],R[6+i]];}
 function rgzMV(R,v){return [R[0]*v[0]+R[1]*v[1]+R[2]*v[2],R[3]*v[0]+R[4]*v[1]+R[5]*v[2],R[6]*v[0]+R[7]*v[1]+R[8]*v[2]];}
 function rgzMTV(R,v){return [R[0]*v[0]+R[3]*v[1]+R[6]*v[2],R[1]*v[0]+R[4]*v[1]+R[7]*v[2],R[2]*v[0]+R[5]*v[1]+R[8]*v[2]];}
-function rgzOk(){return STUDIO.tool==='rig'&&RIGED.subject==='player'&&CJ.ok&&CJ.torso&&CJ.shL&&CJ.shR&&CJ.hipL&&CJ.hipR&&CJ.head&&CJ.ankR&&CJ.elR;}
-function rgzPos(id){const j=RGZ_J[id],F=CJ[j.f];if(!F)return null;return j.pt?xformPt(F,j.pt[0],j.pt[1],j.pt[2]):F.p.slice();}
+function rgzOk(){return STUDIO.tool==='rig'&&CJ.ok&&CJ.torso&&CJ.shL&&CJ.shR&&CJ.hipL&&CJ.hipR&&CJ.head&&CJ.ankR&&CJ.elR;}
+function rgzPos(id){const j=RGZ_J[id],F=CJ[j.f];if(!F)return null;
+ if(j.pt){const fa=CJ.soldier&&CJ.dims&&CJ.dims.faL?-CJ.dims.faL:j.pt[1];return xformPt(F,j.pt[0],fa,j.pt[2]);}
+ return F.p.slice();}
 // current channel value at the playhead
 function rgzCur(k){const c=rigClip();if(!c)return 0;return rigSampleInto(c,clamp(RIGED.t/c.dur,0,1),{})[k]||0;}
 // the three rotation axes of a joint in world space, matching the order the character builder composes its angles (Y·X·Z)
@@ -31814,25 +32122,39 @@ function rgzAxes(id){const j=RGZ_J[id],PF=CJ[j.par],ch=CJ.ch||{};if(!PF)return n
  else{out.x=rgzCol(R0,0);out.y=rgzCol(R0,1);out.z=rgzCol(R0,2);if(j.rot.y&&j.rot.x){R=m3Mul(R0,m3Y(val('y')));out.x=rgzCol(R,0);}}
  return out;}
 // ---- set a channel (and its mirror twin when symmetry is on)
-function rgzSet(k,v){const [mn,mx]=RIG_RANGE[k]||[-9,9];v=clamp(v,mn,mx);rigSetCh(k,v);
+function rgzSet(k,v){const [mn,mx]=RIG_RANGE[k]||[-15,15];v=clamp(v,mn,mx);rigSetCh(k,v);
  if(RGZ.sym){let o=null;if(k[0]==='l'&&RIG_CH.includes('r'+k.slice(1)))o='r'+k.slice(1);else if(k[0]==='r'&&RIG_CH.includes('l'+k.slice(1))&&k!=='rootY')o='l'+k.slice(1);
   if(o){let w=v;if(/AY$|AZ$|HipZ$/.test(k))w=-v;const [a,b]=RIG_RANGE[o];rigSetCh(o,clamp(w,a,b));}
   else if(k==='tYaw'||k==='hdYaw'||k==='pRoll'){/* centre channels have no twin */}}}
-// ---- two-bone IK: forward models in the parent frame (arms: torso, legs: pelvis), same constants as the builder
+// ---- forward models for two-bone and single-bone IK in the parent frame (works for both player robot and soldier proportions)
 function rgzModel(j,c){
- if(j.move==='arm'){const p=j.pfx,s=j.side,R1=m3Mul(m3Mul(m3Y(c[p+'AY']),m3X(c[p+'AX'])),m3Z(c[p+'AZ'])),sh=[s*0.275,0.37,0],E=rgzV.add(sh,rgzMV(R1,[0,-0.28,0])),
-  R2=m3Mul(m3Mul(R1,m3X(c[p+'El'])),m3Z(s<0?0.06:-0.06));return rgzV.add(E,rgzMV(R2,[0,-0.275,0]));}
- const p=j.pfx,s=j.side,R1=m3Mul(m3X(c[p+'Hip']),m3Z(c[p+'HipZ'])),H=[s*0.124,-0.04,0],K=rgzV.add(H,rgzMV(R1,[0,-0.39,0])),R2=m3Mul(R1,m3X(-c[p+'Knee']));
- return rgzV.add(K,rgzMV(R2,[0,-0.355,0]));}
-function rgzChans(j){const p=j.pfx;return j.move==='arm'?[p+'AX',p+'AY',p+'AZ',p+'El']:[p+'Hip',p+'HipZ',p+'Knee'];}
-// solve the limb so its end sits at world point tw; returns the channel values
-function rgzSolve(id,tw){const j=RGZ_J[id],Fp=CJ[j.move==='arm'?'torso':'pelvis'];if(!Fp||!CJ.ch)return null;
- const names=rgzChans(j),cur=Object.assign({},CJ.ch);for(const k of names)cur[k]=rgzCur(k);
+ const d=CJ.soldier&&CJ.dims?CJ.dims:null;
+ if(j.doll==='arm'||j.doll==='elbow'){
+  const p=j.pfx,s=j.side,shX=d?d.shX:0.275,shY=d&&d.shY!=null?d.shY:0.37,uaL=d&&d.uaL?d.uaL:0.28,faL=d&&d.faL?d.faL:0.275;
+  const R1=m3Mul(m3Mul(m3Y(c[p+'AY']),m3X(c[p+'AX'])),m3Z(c[p+'AZ'])),sh=[s*shX,shY,0],E=rgzV.add(sh,rgzMV(R1,[0,-uaL,0]));
+  if(j.doll==='elbow')return E;
+  const R2=m3Mul(m3Mul(R1,m3X(c[p+'El'])),m3Z(CJ.soldier?0:(s<0?0.06:-0.06)));return rgzV.add(E,rgzMV(R2,[0,-faL,0]));
+ }
+ const p=j.pfx,s=j.side,hipX=d?d.hipW*0.64:0.124,thL=d&&d.thL?d.thL:0.39,shL=d&&d.shL?d.shL:0.355;
+ const R1=m3Mul(m3X(c[p+'Hip']),m3Z(c[p+'HipZ'])),H=[s*hipX,-0.04,0],K=rgzV.add(H,rgzMV(R1,[0,-thL,0]));
+ if(j.doll==='knee')return K;
+ const R2=m3Mul(R1,m3X(-c[p+'Knee']));return rgzV.add(K,rgzMV(R2,[0,-shL,0]));
+}
+function rgzChans(j){
+ const p=j.pfx;
+ if(j.doll==='arm')return [p+'AX',p+'AY',p+'AZ',p+'El'];
+ if(j.doll==='elbow')return [p+'AX',p+'AY',p+'AZ'];
+ if(j.doll==='leg')return [p+'Hip',p+'HipZ',p+'Knee'];
+ if(j.doll==='knee')return [p+'Hip',p+'HipZ'];
+ return [];
+}
+// solve the limb so its grabbed point tracks world target tw; returns channel values
+function rgzSolve(id,tw){const j=RGZ_J[id],Fp=CJ[(j.doll==='arm'||j.doll==='elbow')?'torso':'pelvis'];if(!Fp||!CJ.ch)return null;
+ const names=rgzChans(j);if(!names.length)return null;const cur=Object.assign({},CJ.ch);for(const k of names)cur[k]=rgzCur(k);
  const chRec=Object.assign({},CJ.ch);const truth=rgzMTV(Fp.R,rgzV.sub(rgzPos(id),Fp.p)),bias=rgzV.sub(truth,rgzModel(j,chRec));
  const tgt=rgzV.sub(rgzMTV(Fp.R,rgzV.sub(tw,Fp.p)),bias),x=Object.assign({},cur),n=names.length;
- for(let it=0;it<14;it++){const m=rgzModel(j,x),e=rgzV.sub(tgt,m);if(rgzV.len(e)<1e-4)break;
-  const J=[];for(const k of names){const y=Object.assign({},x);y[k]+=1e-3;const m2=rgzModel(j,y);J.push(rgzV.mul(rgzV.sub(m2,m),1000));} // J[col]=3-vector
-  // damped least squares: dq = J^T (J J^T + l^2 I)^-1 e
+ for(let it=0;it<16;it++){const m=rgzModel(j,x),e=rgzV.sub(tgt,m);if(rgzV.len(e)<1e-4)break;
+  const J=[];for(const k of names){const y=Object.assign({},x);y[k]+=1e-3;const m2=rgzModel(j,y);J.push(rgzV.mul(rgzV.sub(m2,m),1000));}
   const l2=0.02,A=[[0,0,0],[0,0,0],[0,0,0]];for(let r=0;r<3;r++)for(let q=0;q<3;q++){let s=0;for(let c=0;c<n;c++)s+=J[c][r]*J[c][q];A[r][q]=s+(r===q?l2:0);}
   const det=A[0][0]*(A[1][1]*A[2][2]-A[1][2]*A[2][1])-A[0][1]*(A[1][0]*A[2][2]-A[1][2]*A[2][0])+A[0][2]*(A[1][0]*A[2][1]-A[1][1]*A[2][0]);if(Math.abs(det)<1e-12)break;
   const inv=[[(A[1][1]*A[2][2]-A[1][2]*A[2][1])/det,(A[0][2]*A[2][1]-A[0][1]*A[2][2])/det,(A[0][1]*A[1][2]-A[0][2]*A[1][1])/det],
@@ -31841,7 +32163,7 @@ function rgzSolve(id,tw){const j=RGZ_J[id],Fp=CJ[j.move==='arm'?'torso':'pelvis'
   const w=[inv[0][0]*e[0]+inv[0][1]*e[1]+inv[0][2]*e[2],inv[1][0]*e[0]+inv[1][1]*e[1]+inv[1][2]*e[2],inv[2][0]*e[0]+inv[2][1]*e[1]+inv[2][2]*e[2]];
   for(let c=0;c<n;c++){const k=names[c],[mn,mx]=RIG_RANGE[k];x[k]=clamp(x[k]+J[c][0]*w[0]+J[c][1]*w[1]+J[c][2]*w[2],mn,mx);}}
  const out={};for(const k of names)out[k]=x[k];return out;}
-// ---- hit testing: ring and arrow handles of the selected joint first, then joint dots
+// ---- hit testing: gizmo handles first, then joint dots, then direct limb bone segments (for doll grab)
 function rgzRing(id,a,r=0.2,n=48){const j=RGZ_J[id],ax=rgzAxes(id),c=rgzPos(id);if(!ax||!ax[a]||!c)return null;const A=ax[a],ref=Math.abs(A[1])<0.9?[0,1,0]:[1,0,0],u=rgzV.nrm(rgzV.cr(A,ref)),v=rgzV.cr(A,u),pts=[];
  for(let i=0;i<=n;i++){const t=i/n*Math.PI*2;pts.push(rgzV.add(c,rgzV.add(rgzV.mul(u,Math.cos(t)*r),rgzV.mul(v,Math.sin(t)*r))));}return {c,A,u,v,pts,r};}
 function rgzArrows(id){const j=RGZ_J[id],c=rgzPos(id);if(!c||!CJ.root)return null;const R=CJ.root.R,ax={x:rgzCol(R,0),y:[0,1,0],z:rgzCol(R,2)},out={};
@@ -31849,15 +32171,21 @@ function rgzArrows(id){const j=RGZ_J[id],c=rgzPos(id);if(!c||!CJ.root)return nul
 function rgzSegDist(p,q,x,y){const dx=q[0]-p[0],dy=q[1]-p[1],l=dx*dx+dy*dy,t=l?clamp(((x-p[0])*dx+(y-p[1])*dy)/l,0,1):0;return Math.hypot(p[0]+dx*t-x,p[1]+dy*t-y);}
 function rgzHit(sx,sy){if(!rgzOk()||STUDIO.playing||STUDIO.playFull)return null;const id=RGZ.sel,j=id&&RGZ_J[id];
  if(j){const wantMove=RGZ.mode==='move'&&j.move;
-  if(wantMove){const g=rgzArrows(id);if(g){const pc=stProject(g.c[0],g.c[1],g.c[2]);if(pc&&Math.hypot(pc[0]-sx,pc[1]-sy)<12)return {type:'free',id};let best=null,bd=10;
+  if(wantMove){const g=rgzArrows(id);if(g){const pc=stProject(g.c[0],g.c[1],g.c[2]);if(pc&&Math.hypot(pc[0]-sx,pc[1]-sy)<13)return {type:'free',id};let best=null,bd=11;
     for(const a in g.arr){const A=stProject(g.arr[a].a[0],g.arr[a].a[1],g.arr[a].a[2]),B=stProject(g.arr[a].b[0],g.arr[a].b[1],g.arr[a].b[2]);if(!A||!B)continue;const d=rgzSegDist(A,B,sx,sy);if(d<bd){bd=d;best={type:'arrow',id,axis:a};}}
     if(best)return best;}}
   else if(RGZ.mode==='rotate'){let best=null,bd=9;for(const a of RGZ_AX){if(!j.rot[a])continue;const R=rgzRing(id,a);if(!R)continue;let prev=null;for(const p of R.pts){const q=stProject(p[0],p[1],p[2]);if(q&&prev){const d=rgzSegDist(prev,q,sx,sy);if(d<bd){bd=d;best={type:'ring',id,axis:a};}}prev=q;}}if(best)return best;}}
- let best=null,bd=13;for(const k in RGZ_J){const c=rgzPos(k);if(!c)continue;const q=stProject(c[0],c[1],c[2]);if(!q)continue;const d=Math.hypot(q[0]-sx,q[1]-sy);if(d<bd){bd=d;best={type:'joint',id:k};}}return best;}
+ let best=null,bd=15;for(const k in RGZ_J){const c=rgzPos(k);if(!c)continue;const q=stProject(c[0],c[1],c[2]);if(!q)continue;const d=Math.hypot(q[0]-sx,q[1]-sy);if(d<bd){bd=d;best={type:'joint',id:k};}}
+ if(best)return best;
+ // In Doll mode, allow grabbing anywhere along a limb/bone segment to pull its child joint directly!
+ if(RGZ.mode==='doll'){let bb=null,bbd=12;for(const [a,b] of RGZ_BONES){const ca=rgzPos(a),cb=rgzPos(b);if(!ca||!cb)continue;const qa=stProject(ca[0],ca[1],ca[2]),qb=stProject(cb[0],cb[1],cb[2]);if(!qa||!qb)continue;const d=rgzSegDist(qa,qb,sx,sy);if(d<bbd){bbd=d;bb={type:'limb',id:b};}}if(bb)return bb;}
+ return null;}
 // ---- dragging
 function rgzRayPlane(ray,c,n){const dn=rgzV.dot(ray.d,n);if(Math.abs(dn)<1e-5)return null;const t=rgzV.dot(rgzV.sub(c,ray.o),n)/dn;return t>0?rgzV.add(ray.o,rgzV.mul(ray.d,t)):null;}
 function rgzPointerDown(e){if(!rgzOk())return null;const h=rgzHit(e.clientX,e.clientY);if(!h)return null;
- if(h.type==='joint'){RGZ.sel=h.id;rgzHud();const j=RGZ_J[h.id];if(RGZ.mode==='move'&&j.move)return rgzBeginMove(e,{type:'free',id:h.id});return {move(){},end(){}};}
+ if(h.type==='joint'||h.type==='limb'){RGZ.sel=h.id;rgzHud();const j=RGZ_J[h.id];
+  if(RGZ.mode==='doll'||(RGZ.mode==='move'&&j.move))return rgzBeginMove(e,{type:'free',id:h.id});
+  return {move(){},end(){}};}
  if(h.type==='ring')return rgzBeginRot(e,h);return rgzBeginMove(e,h);}
 function rgzUpperWarn(id){const c=rigClip(),j=RGZ_J[id];if(c&&c.upper&&(/^(hip|knee|ank)/.test(id))&&!RGZ.warned){RGZ.warned=true;stToast('This clip is upper-body only — untick it on the right to pose the legs');}}
 function rgzBeginRot(e,h){const id=h.id,a=h.axis,j=RGZ_J[id],[ch,gain]=j.rot[a],R=rgzRing(id,a);if(!R)return null;rgzUpperWarn(id);stPush();RGZ.hov=h;
@@ -31867,27 +32195,30 @@ function rgzBeginRot(e,h){const id=h.id,a=h.axis,j=RGZ_J[id],[ch,gain]=j.rot[a],
    acc+=d*(ev.shiftKey?0.25:1);let v=v0+acc/gain;if(ev.ctrlKey||ev.metaKey){const s=Math.PI/12;v=v0+Math.round(acc/s)*s/gain;}
    rgzSet(ch,v);rgzHud(`${j.label} · ${RIG_CHN[ch]} ${(rgzCur(ch)).toFixed(2)} rad (${(rgzCur(ch)*57.2958).toFixed(0)}°)`);},
   end(){RGZ.drag=null;rigSaveSoon();stTLDraw();rigRightUI();}};}
-function rgzBeginMove(e,h){const id=h.id,j=RGZ_J[id];if(!j.move)return null;rgzUpperWarn(id);const c0=rgzPos(id);if(!c0)return null;stPush();RGZ.drag={kind:'move',id};
+function rgzBeginMove(e,h){const id=h.id,j=RGZ_J[id];if(!j.move&&!j.doll)return null;rgzUpperWarn(id);const c0=rgzPos(id);if(!c0)return null;stPush();RGZ.drag={kind:'move',id};
  const ray0=stRay(e.clientX,e.clientY),fw=stFwd(STC.yaw,STC.pitch),arr=rgzArrows(id),axD=h.type==='arrow'&&arr&&arr.arr[h.axis]?arr.arr[h.axis].d:null;
  const along=ray=>{const w0=rgzV.sub(c0,ray.o),b=rgzV.dot(axD,ray.d),den=1-b*b;if(den<1e-4)return null;return (b*rgzV.dot(ray.d,w0)-rgzV.dot(axD,w0))/den;};
  const hit0=h.type==='free'?rgzRayPlane(ray0,c0,fw):null,s0=axD?along(ray0):0;
- const rootY0=rgzCur('rootY'),lunge0=rgzCur('lunge'),Z=CJ.root?rgzCol(CJ.root.R,2):[0,0,1];
+ const rootY0=rgzCur('rootY'),lunge0=rgzCur('lunge'),pRoll0=rgzCur('pRoll'),tYaw0=rgzCur('tYaw'),tPitch0=rgzCur('tPitch'),hdYaw0=rgzCur('hdYaw'),hdPitch0=rgzCur('hdPitch');
+ const X=CJ.root?rgzCol(CJ.root.R,0):[1,0,0],Z=CJ.root?rgzCol(CJ.root.R,2):[0,0,1];
  return {move(ev){const ray=stRay(ev.clientX,ev.clientY);let d=[0,0,0];
    if(axD){const s=along(ray);if(s==null)return;d=rgzV.mul(axD,(s-s0)*(ev.shiftKey?0.25:1));}
    else{const p=rgzRayPlane(ray,c0,fw);if(!p||!hit0)return;d=rgzV.mul(rgzV.sub(p,hit0),ev.shiftKey?0.25:1);}
-   if(j.move==='root'){rgzSet('rootY',rootY0+d[1]);rgzSet('lunge',lunge0+rgzV.dot(d,Z));rgzHud(`${j.label} · height ${rgzCur('rootY').toFixed(2)} · lunge ${rgzCur('lunge').toFixed(2)}`);return;}
-   const out=rgzSolve(id,rgzV.add(c0,d));if(out){for(const k in out)rgzSet(k,out[k]);rgzHud(`${j.label} · IK`);}},
+   if(j.doll==='root'){rgzSet('rootY',rootY0+d[1]);rgzSet('lunge',lunge0+rgzV.dot(d,Z));if(RGZ.mode==='doll')rgzSet('pRoll',pRoll0+rgzV.dot(d,X)*1.6);rgzHud(`${j.label} · height ${rgzCur('rootY').toFixed(2)} · lunge ${rgzCur('lunge').toFixed(2)}`);return;}
+   if(j.doll==='spine'){rgzSet('tYaw',tYaw0-rgzV.dot(d,X)*3.2);rgzSet('tPitch',tPitch0-rgzV.dot(d,Z)*3.0-d[1]*1.8);rgzSet('pRoll',pRoll0+rgzV.dot(d,X)*1.4);rgzHud(`${j.label} · twist ${rgzCur('tYaw').toFixed(2)} · lean ${rgzCur('tPitch').toFixed(2)}`);return;}
+   if(j.doll==='head'){rgzSet('hdYaw',hdYaw0-rgzV.dot(d,X)*4.2);rgzSet('hdPitch',hdPitch0-d[1]*3.6-rgzV.dot(d,Z)*2.4);rgzHud(`${j.label} · turn ${rgzCur('hdYaw').toFixed(2)} · nod ${rgzCur('hdPitch').toFixed(2)}`);return;}
+   const out=rgzSolve(id,rgzV.add(c0,d));if(out){for(const k in out)rgzSet(k,out[k]);rgzHud(`${j.label} · Doll IK`);}},
   end(){RGZ.drag=null;rigSaveSoon();stTLDraw();rigRightUI();}};}
-function rgzClick(sx,sy){const h=rgzHit(sx,sy);if(!h){if(rgzOk()){RGZ.sel=null;rgzHud();}return;}if(h.type==='joint'){RGZ.sel=h.id;rgzHud();}}
-function rgzHud(t){const j=RGZ.sel&&RGZ_J[RGZ.sel];RGZ.hud=t||(!rgzOk()?(RIGED.subject!=='player'?'Gizmos pose the Player rig — set Preview to Player':''):j?`${j.label} — `+(RGZ.mode==='move'&&j.move?'drag an arrow, or the centre dot for free move (hands and feet are solved with IK)':RGZ.mode==='rotate'&&Object.keys(j.rot).length?'drag a ring to rotate · Shift fine · Ctrl snaps 15°':j.move?'press G for Move':'no rotation here — pick the elbow or shoulder'):'Click a joint on the rig · G move · R rotate');}
+function rgzClick(sx,sy){const h=rgzHit(sx,sy);if(!h){if(rgzOk()){RGZ.sel=null;rgzHud();}return;}if(h.type==='joint'||h.type==='limb'){RGZ.sel=h.id;rgzHud();}}
+function rgzHud(t){const j=RGZ.sel&&RGZ_J[RGZ.sel];RGZ.hud=t||(!rgzOk()?'Waiting for rig frame…':j?`${j.label} — `+(RGZ.mode==='doll'?'grab & drag any joint or limb like a doll · Shift fine · R rotate · G arrows':RGZ.mode==='move'&&j.move?'drag an arrow, or the centre dot for free IK move':RGZ.mode==='rotate'&&Object.keys(j.rot).length?'drag a ring to rotate · Shift fine · Ctrl snaps 15°':'press D for Doll grab or R for Rotate'):'Grab & drag any joint or limb to pose like a doll · D doll · G move · R rotate');}
 function rgzMode(m){RGZ.mode=m;rgzHud();rigTransUI();}
 // ---- drawing: an SVG over the viewport
 function rgzDraw(){if(STUDIO.tool!=='rig'){if(RGZ.svg)RGZ.svg.innerHTML='';return;}
  const box=$('stTags');if(!box)return;if(!RGZ.svg||RGZ.svg.parentNode!==box){RGZ.svg=document.createElementNS('http://www.w3.org/2000/svg','svg');RGZ.svg.setAttribute('style','position:absolute;inset:0;width:100%;height:100%;pointer-events:none;overflow:visible');box.appendChild(RGZ.svg);}
- const S=RGZ.svg;if(!rgzOk()||STUDIO.playFull||!RGZ.show){S.innerHTML=RGZ.show&&STUDIO.tool==='rig'&&RIGED.subject!=='player'?`<text x="50%" y="${rgzHudY()}" fill="#b4e36a" font-size="12" text-anchor="middle">${stEsc(RGZ.hud||'')}</text>`:'';if(RIGED.subject!=='player'&&!RGZ.hud)rgzHud();return;}
+ const S=RGZ.svg;if(!rgzOk()||STUDIO.playFull||!RGZ.show){S.innerHTML='';return;}
  S.setAttribute('viewBox',`0 0 ${innerWidth} ${innerHeight}`);const P2={};for(const k in RGZ_J){const c=rgzPos(k);P2[k]=c?stProject(c[0],c[1],c[2]):null;}
  let s='';const hov=RGZ.hov,sel=RGZ.sel,playing=STUDIO.playing;
- for(const [a,b] of RGZ_BONES){const A=P2[a],B=P2[b];if(A&&B)s+=`<line x1="${A[0].toFixed(1)}" y1="${A[1].toFixed(1)}" x2="${B[0].toFixed(1)}" y2="${B[1].toFixed(1)}" stroke="rgba(8,14,12,.8)" stroke-width="4" stroke-linecap="round"/><line x1="${A[0].toFixed(1)}" y1="${A[1].toFixed(1)}" x2="${B[0].toFixed(1)}" y2="${B[1].toFixed(1)}" stroke="rgba(127,232,222,.75)" stroke-width="1.8" stroke-linecap="round"/>`;}
+ for(const [a,b] of RGZ_BONES){const A=P2[a],B=P2[b];if(A&&B){const hl=hov&&hov.type==='limb'&&hov.id===b;s+=`<line x1="${A[0].toFixed(1)}" y1="${A[1].toFixed(1)}" x2="${B[0].toFixed(1)}" y2="${B[1].toFixed(1)}" stroke="rgba(8,14,12,.8)" stroke-width="${hl?6:4}" stroke-linecap="round"/><line x1="${A[0].toFixed(1)}" y1="${A[1].toFixed(1)}" x2="${B[0].toFixed(1)}" y2="${B[1].toFixed(1)}" stroke="${hl?'#b8ec6e':'rgba(127,232,222,.78)'}" stroke-width="${hl?3:1.8}" stroke-linecap="round"/>`;}}
  const j=sel&&RGZ_J[sel];
  if(j&&!playing){
   if(RGZ.mode==='rotate'){for(const a of RGZ_AX){if(!j.rot[a])continue;const R=rgzRing(sel,a);if(!R)continue;const on=hov&&hov.type==='ring'&&hov.id===sel&&hov.axis===a,pts=R.pts.map(p=>stProject(p[0],p[1],p[2]));if(pts.some(p=>!p))continue;
@@ -31897,19 +32228,21 @@ function rgzDraw(){if(STUDIO.tool!=='rig'){if(RGZ.svg)RGZ.svg.innerHTML='';retur
   else if(RGZ.mode==='move'&&j.move){const g=rgzArrows(sel);if(g){const pc=stProject(g.c[0],g.c[1],g.c[2]);for(const a in g.arr){const A=stProject(g.arr[a].a[0],g.arr[a].a[1],g.arr[a].a[2]),B=stProject(g.arr[a].b[0],g.arr[a].b[1],g.arr[a].b[2]);if(!A||!B)continue;const on=hov&&hov.type==='arrow'&&hov.axis===a,dx=B[0]-A[0],dy=B[1]-A[1],l=Math.hypot(dx,dy)||1,ux=dx/l,uy=dy/l;
      s+=`<line x1="${A[0].toFixed(1)}" y1="${A[1].toFixed(1)}" x2="${B[0].toFixed(1)}" y2="${B[1].toFixed(1)}" stroke="rgba(0,0,0,.55)" stroke-width="${on?7:5}"/><line x1="${A[0].toFixed(1)}" y1="${A[1].toFixed(1)}" x2="${B[0].toFixed(1)}" y2="${B[1].toFixed(1)}" stroke="${RGZ_COL[a]}" stroke-width="${on?4.5:3}"/>`
       +`<polygon points="${(B[0]+ux*12).toFixed(1)},${(B[1]+uy*12).toFixed(1)} ${(B[0]-uy*6).toFixed(1)},${(B[1]+ux*6).toFixed(1)} ${(B[0]+uy*6).toFixed(1)},${(B[1]-ux*6).toFixed(1)}" fill="${RGZ_COL[a]}" stroke="rgba(0,0,0,.6)"/>`;}
-    if(pc){const on=hov&&hov.type==='free';s+=`<circle cx="${pc[0].toFixed(1)}" cy="${pc[1].toFixed(1)}" r="${on?11:9}" fill="rgba(255,255,255,${on?.5:.28})" stroke="#fff" stroke-width="2"/>`;}}}}
- for(const k in RGZ_J){const q=P2[k];if(!q)continue;const isSel=k===sel,isH=hov&&hov.type==='joint'&&hov.id===k,eff=!!RGZ_J[k].move;
-  const r=isSel?7:isH?7:5;s+=eff?`<rect x="${(q[0]-r).toFixed(1)}" y="${(q[1]-r).toFixed(1)}" width="${r*2}" height="${r*2}" rx="2" transform="rotate(45 ${q[0].toFixed(1)} ${q[1].toFixed(1)})" fill="${isSel?'#b4e36a':'#e9fffb'}" stroke="rgba(0,0,0,.7)" stroke-width="1.5"/>`
+    if(pc){const on=hov&&hov.type==='free';s+=`<circle cx="${pc[0].toFixed(1)}" cy="${pc[1].toFixed(1)}" r="${on?11:9}" fill="rgba(255,255,255,${on?.5:.28})" stroke="#fff" stroke-width="2"/>`;}}}
+  else if(RGZ.mode==='doll'&&P2[sel]){const pc=P2[sel];s+=`<circle cx="${pc[0].toFixed(1)}" cy="${pc[1].toFixed(1)}" r="13" fill="rgba(184,236,110,.16)" stroke="#b8ec6e" stroke-width="1.6" stroke-dasharray="4 3"/>`;}}
+ for(const k in RGZ_J){const q=P2[k];if(!q)continue;const isSel=k===sel,isH=hov&&(hov.type==='joint'||hov.type==='limb')&&hov.id===k,eff=!!RGZ_J[k].move;
+  const r=isSel?7.5:isH?7.5:5.5;s+=eff?`<rect x="${(q[0]-r).toFixed(1)}" y="${(q[1]-r).toFixed(1)}" width="${r*2}" height="${r*2}" rx="2" transform="rotate(45 ${q[0].toFixed(1)} ${q[1].toFixed(1)})" fill="${isSel?'#b4e36a':isH?'#fff':'#e9fffb'}" stroke="rgba(0,0,0,.7)" stroke-width="1.5"/>`
    :`<circle cx="${q[0].toFixed(1)}" cy="${q[1].toFixed(1)}" r="${r}" fill="${isSel?'#b4e36a':isH?'#fff':'#7fe8de'}" stroke="rgba(0,0,0,.7)" stroke-width="1.5"/>`;}
  const hud=RGZ.hud||'';s+=`<text x="${(innerWidth/2).toFixed(0)}" y="${rgzHudY()}" fill="#fff" stroke="rgba(0,0,0,.8)" stroke-width="3" paint-order="stroke" font-size="12" text-anchor="middle">${stEsc(hud)}</text>`;
  S.innerHTML=s;}
 function rgzInit(){if(RGZ.inited)return;RGZ.inited=true;const v=$('stView');
- v.addEventListener('pointermove',e=>{if(STUDIO.tool!=='rig'||STX.view.drag)return;const h=rgzHit(e.clientX,e.clientY);RGZ.hov=h;v.style.cursor=h?'pointer':'';});
+ v.addEventListener('pointermove',e=>{if(STUDIO.tool!=='rig'||STX.view.drag)return;const h=rgzHit(e.clientX,e.clientY);RGZ.hov=h;v.style.cursor=h?(RGZ.mode==='doll'?'grab':'pointer'):'';});
  v.addEventListener('pointerleave',()=>{RGZ.hov=null;});}
-function rgzKey(e){if(e.code==='KeyG'){e.preventDefault();rgzMode('move');return true;}if(e.code==='KeyR'){e.preventDefault();rgzMode('rotate');return true;}
+function rgzKey(e){if(e.code==='KeyD'){e.preventDefault();rgzMode('doll');return true;}if(e.code==='KeyG'){e.preventDefault();rgzMode('move');return true;}if(e.code==='KeyR'){e.preventDefault();rgzMode('rotate');return true;}
  if(e.code==='KeyB'){e.preventDefault();RGZ.show=!RGZ.show;rigTransUI();return true;}return false;}
 // buttons for the transport row
-function rgzButtons(add){const mv=add('✥ Move',()=>rgzMode('move'),'Move hands, feet and hips with arrows (G) — arms and legs are solved with IK','','');mv.classList.toggle('on',RGZ.mode==='move');
+function rgzButtons(add){const dl=add('✋ Doll',()=>rgzMode('doll'),'Grab and drag any joint or limb into position like a doll (D)');dl.classList.toggle('on',RGZ.mode==='doll');
+ const mv=add('✥ Move',()=>rgzMode('move'),'Move hands, feet, elbows, knees and hips with arrows (G) — solved with IK','','');mv.classList.toggle('on',RGZ.mode==='move');
  const ro=add('⟳ Rotate',()=>rgzMode('rotate'),'Rotate the selected joint with rings (R)');ro.classList.toggle('on',RGZ.mode==='rotate');
  const sy=add('⇋ Symmetry',()=>{RGZ.sym=!RGZ.sym;sy.classList.toggle('on',RGZ.sym);},'Mirror every edit onto the other side');sy.classList.toggle('on',RGZ.sym);
  const bn=add('Bones',()=>{RGZ.show=!RGZ.show;bn.classList.toggle('on',RGZ.show);},'Show or hide the joint dots and gizmos (B)');bn.classList.toggle('on',RGZ.show);}
@@ -31925,28 +32258,65 @@ const CUT_STORE='tetra.cut.v1';
 const CUT={lib:{scenes:[],cur:null},scene:null,t:0,sel:null,viewScene:false,pilot:false,meshDirty:true,props:[],ships:[],air:[],mesh:null,shipMesh:null,ents:{},left:'scene',voiceOn:false,lastLine:null,saveT:0,
  stopVoice(){try{speechSynthesis.cancel();}catch(_){}}};
 const CUT_ASSETS=[
- {grp:'Cast',type:'soldier',label:'Soldier',sub:'Generated face, any species; expressions, lip sync, rig clips',def:{gender:'male',helmet:false,gun:true}},
- {grp:'Cast',type:'soldier',label:'Soldier (helmet)',sub:'A generated helmet over the face',def:{gender:'female',helmet:true,gun:true}},
- {grp:'Cast',type:'player',label:'GEN-07 (player)',sub:'The player robot; plays rig clips',def:{}},
+ {grp:'Cast · Human Coalition',type:'soldier',label:'Human · Station Crew',sub:'Ivory/teal jumpsuit & Cradle badge',def:{gender:'female',helmet:false,gun:false,faction:'human',outfit:'station_crew',bodyType:'athletic'}},
+ {grp:'Cast · Human Coalition',type:'soldier',label:'Human · Station Officer',sub:'Double-breasted navy/gold command coat & emblem',def:{gender:'male',helmet:false,gun:false,faction:'human',outfit:'station_officer',bodyType:'tall'}},
+ {grp:'Cast · Human Coalition',type:'soldier',label:'Human · Intricate Robes',sub:'Ceremonial Cradle robes, embroidered stoles & medallion',def:{gender:'female',helmet:false,gun:false,faction:'human',outfit:'robes_ornate',bodyType:'slender'}},
+ {grp:'Cast · Human Coalition',type:'soldier',label:'Human · Scholar Robes',sub:'Hooded mystic robes with woven Cradle seal',def:{gender:'male',helmet:false,gun:false,faction:'human',outfit:'robes_monk',bodyType:'athletic'}},
+ {grp:'Cast · Human Coalition',type:'soldier',label:'Human · Engineer Exo-Vest',sub:'Station diagnostic vest & wrist holo-slate',def:{gender:'male',helmet:false,gun:false,faction:'human',outfit:'tech_suit',bodyType:'stocky'}},
+ {grp:'Cast · Human Coalition',type:'soldier',label:'Human · Luxury Envoy',sub:'Formal gala jacket/gown for hotel scenes',def:{gender:'female',helmet:false,gun:false,faction:'human',outfit:'formal_gala',bodyType:'slender'}},
+ {grp:'Cast · Human Coalition',type:'player',label:'GEN-07 (Player Robot)',sub:'Autonomous terraforming construct; plays rig clips',def:{}},
+ {grp:'Cast · Alien Federation',type:'soldier',label:'Federation · Tactical Soldier',sub:'Obsidian/crimson armor & Hex-Chevron badge',def:{gender:'male',helmet:false,gun:true,faction:'federation',outfit:'tactical',bodyType:'broad'}},
+ {grp:'Cast · Alien Federation',type:'soldier',label:'Federation · Armored Helmet',sub:'Helmeted Federation containment trooper',def:{gender:'female',helmet:true,gun:true,faction:'federation',outfit:'tactical',bodyType:'athletic'}},
+ {grp:'Cast · Alien Federation',type:'soldier',label:'Federation · High Robes',sub:'Obsidian & crimson Directorate ceremonial robes + sigils',def:{gender:'male',helmet:false,gun:false,faction:'federation',outfit:'robes_ornate',bodyType:'tall'}},
+ {grp:'Cast · Alien Federation',type:'soldier',label:'Federation · Station Officer',sub:'Charcoal-violet & scarlet fleet officer coat',def:{gender:'female',helmet:false,gun:false,faction:'federation',outfit:'station_officer',bodyType:'athletic'}},
+ {grp:'Cast · Alien Federation',type:'soldier',label:'Federation · Station Crew',sub:'Gunmetal/crimson station jumpsuit & insignia',def:{gender:'male',helmet:false,gun:false,faction:'federation',outfit:'station_crew',bodyType:'stocky'}},
+ {grp:'Buildings & Interiors',type:'prop',kind:'ship_bridge',label:'Starship Bridge Deck',sub:'Command deck with viewport, dais & holo consoles (PBR parallax)'},
+ {grp:'Buildings & Interiors',type:'prop',kind:'ship_corridor',label:'Starship Bulkhead Corridor',sub:'Ribbed sci-fi hallway with deck grating & conduits (PBR parallax)'},
+ {grp:'Buildings & Interiors',type:'prop',kind:'ship_quarters',label:'Space Station Quarters',sub:'Bulkhead cabin with berth, viewport & console'},
+ {grp:'Buildings & Interiors',type:'prop',kind:'hotel_lobby',label:'Luxury Grand Hotel Lobby',sub:'Marble colonnade, mezzanine, gilded desk & chandelier (PBR marble)'},
+ {grp:'Buildings & Interiors',type:'prop',kind:'hotel_suite',label:'Luxury Penthouse Suite',sub:'Panoramic frame, tufted king bed, marble lamps & oak floor (PBR damask)'},
+ {grp:'Buildings & Interiors',type:'prop',kind:'command_hall',label:'Council Command Hall',sub:'Tiered amphitheatre dais, slate columns & tactical holo-table'},
+ {grp:'Buildings & Interiors',type:'prop',kind:'outpost_hab',label:'Frontier Outpost Building',sub:'Enclosed reinforced planetary shelter with airlock'},
+ {grp:'Craft Buildings (In-Game)',type:'prop',kind:'gs_foundation',label:'Craft · Foundation',sub:'In-game 3×3m stone & timber foundation'},
+ {grp:'Craft Buildings (In-Game)',type:'prop',kind:'gs_wall',label:'Craft · Wall',sub:'In-game framed timber/stone wall'},
+ {grp:'Craft Buildings (In-Game)',type:'prop',kind:'gs_doorway',label:'Craft · Doorway',sub:'In-game doorway with steel door'},
+ {grp:'Craft Buildings (In-Game)',type:'prop',kind:'gs_window',label:'Craft · Window Wall',sub:'In-game fortified window wall'},
+ {grp:'Craft Buildings (In-Game)',type:'prop',kind:'gs_ceiling',label:'Craft · Ceiling / Roof',sub:'In-game beamed roof slab'},
+ {grp:'Craft Buildings (In-Game)',type:'prop',kind:'gs_ramp',label:'Craft · Stairs / Ramp',sub:'In-game stepped ramp with handrails'},
+ {grp:'Craft Buildings (In-Game)',type:'prop',kind:'gs_pillar',label:'Craft · Pillar',sub:'In-game support column'},
+ {grp:'Craft Buildings (In-Game)',type:'prop',kind:'gs_workbench',label:'Craft · Workbench',sub:'In-game engineering workbench'},
+ {grp:'Craft Buildings (In-Game)',type:'prop',kind:'gs_bed',label:'Craft · Respawn Bed',sub:'In-game crew cot'},
+ {grp:'Craft Buildings (In-Game)',type:'prop',kind:'gs_alchemizer',label:'Craft · Elemental Alchemizer',sub:'In-game glowing transmutation reactor'},
+ {grp:'Craft Buildings (In-Game)',type:'prop',kind:'gs_extractor',label:'Craft · Mineral Extractor',sub:'In-game tripod drill extractor'},
+ {grp:'Craft Buildings (In-Game)',type:'prop',kind:'gs_spawning_pool',label:'Craft · Genesis Spawning Pool',sub:'In-game luminous terraforming basin'},
+ {grp:'Craft Buildings (In-Game)',type:'prop',kind:'gs_fabricator',label:'Craft · Nano-Fabricator',sub:'In-game gantry fabricator'},
+ {grp:'Craft Buildings (In-Game)',type:'prop',kind:'gs_shield_pylon',label:'Craft · Aegis Pylon',sub:'In-game hexagonal defense obelisk'},
+ {grp:'Craft Buildings (In-Game)',type:'prop',kind:'gs_biodome',label:'Craft · Habitat Bio-Dome',sub:'In-game geodesic shelter canopy'},
+ {grp:'Craft Buildings (In-Game)',type:'prop',kind:'gs_solar_relay',label:'Craft · Orbital Solar Relay',sub:'In-game parabolic comm mast'},
  {grp:'Vehicles',type:'skimmer',label:'Federation skimmer',sub:'Crashed recon craft',def:{}},
  {grp:'Vehicles',type:'airship',label:'Raider airship',sub:'Hovering or wrecked',def:{wreck:false}},
- {grp:'Set pieces',type:'prop',kind:'wall',label:'Wall',sub:'Any width, height and colour'},{grp:'Set pieces',type:'prop',kind:'screen',label:'Backdrop flat',sub:'A big painted flat: green screen, sky cloth…'},
+ {grp:'Set pieces',type:'prop',kind:'wall',label:'Wall',sub:'Any width, height, colour & PBR texture'},{grp:'Set pieces',type:'prop',kind:'screen',label:'Backdrop flat',sub:'A big painted flat: green screen, sky cloth…'},
  {grp:'Set pieces',type:'prop',kind:'platform',label:'Platform / riser'},{grp:'Set pieces',type:'prop',kind:'stairs',label:'Stairs'},{grp:'Set pieces',type:'prop',kind:'ramp',label:'Ramp'},
  {grp:'Set pieces',type:'prop',kind:'pillar',label:'Pillar'},{grp:'Set pieces',type:'prop',kind:'arch',label:'Arch / doorway'},{grp:'Set pieces',type:'prop',kind:'fence',label:'Fence'},
- {grp:'Set pieces',type:'prop',kind:'container',label:'Cargo container'},{grp:'Set pieces',type:'prop',kind:'tree',label:'Tree'},{grp:'Set pieces',type:'prop',kind:'bush',label:'Bush'},
+ {grp:'Set pieces',type:'prop',kind:'container',label:'Cargo container (stackable)',sub:'Stackable into multi-container yard groups'},{grp:'Set pieces',type:'prop',kind:'tree',label:'Tree'},{grp:'Set pieces',type:'prop',kind:'bush',label:'Bush'},
  {grp:'Set pieces',type:'prop',kind:'crystal',label:'Crystal cluster',sub:'Glows'},
- {grp:'Props',type:'prop',kind:'crate',label:'Supply crate'},{grp:'Props',type:'prop',kind:'barrel',label:'Fuel barrel'},{grp:'Props',type:'prop',kind:'sandbags',label:'Sandbag wall'},
+ {grp:'Props (Stackable)',type:'prop',kind:'crate',label:'Supply crate (stackable)',sub:'Add more & stack into pyramid, grid, pallet or L/U shapes'},{grp:'Props (Stackable)',type:'prop',kind:'barrel',label:'Fuel barrel (stackable)',sub:'Stackable drum clusters, rings, pyramids & rows'},{grp:'Props (Stackable)',type:'prop',kind:'sandbags',label:'Sandbag wall (stackable)',sub:'Stackable barricades, corners & U-bays'},
  {grp:'Props',type:'prop',kind:'tent',label:'Field tent'},{grp:'Props',type:'prop',kind:'flag',label:'Banner flag'},{grp:'Props',type:'prop',kind:'table',label:'Camp table'},
  {grp:'Props',type:'prop',kind:'console',label:'Holo console'},{grp:'Props',type:'prop',kind:'rock',label:'Boulder'},{grp:'Props',type:'prop',kind:'campfire',label:'Campfire',sub:'Warm flickering light'},
  {grp:'Lights',type:'prop',kind:'softbox',label:'Studio softbox',sub:'A light on a stand, aimed where it faces'},{grp:'Lights',type:'prop',kind:'lamp',label:'Lamp post',sub:'Cool light'},
  {grp:'Lights',type:'light',label:'Point light',sub:'Invisible light, any colour'}];
+const CUT_STACKABLE=new Set(['crate','barrel','sandbags','container']);
+const CUT_STACK_TYPES=[['grid','Neat Grid'],['pyramid','Stepped Pyramid'],['stagger','Brick Staggered'],['pallet','Palletized Cluster'],['scattered','Scattered Field Pile']];
+const CUT_STACK_SHAPES=[['square','Square Block'],['line','Line / Wall'],['lshape','L-Shape Corner'],['ushape','U-Shape Bay'],['circle','Circular Ring']];
+const CUT_BLDG_MAT={ship_bridge:'hull_plate',ship_corridor:'deck_grate',ship_quarters:'hull_plate',hotel_lobby:'marble',hotel_suite:'velvet_gold',command_hall:'slate',outpost_hab:'concrete'};
 // set pieces take a size (metres); scale multiplies it
 // surface finishes for set pieces (character materials: their roughness, sheen and detail)
 const CUT_FINISH={paint:{plain:1,rB:118,mB:0,label:'Painted'},matte:{plain:1,rB:205,mB:0,label:'Matte'},gloss:{plain:1,rB:30,mB:0,label:'Gloss'},steel:{plain:1,rB:95,mB:255,label:'Brushed metal'},glow:{plain:1,rB:128,mB:0,e:220,label:'Glowing'},
  plate:{m:'ARMOR',label:'Armour plate'},metal:{m:'METAL',label:'Sci-fi metal'},trim:{m:'TRIM',label:'Hazard trim'},fabric:{m:'FABRIC',label:'Fabric'},carbon:{m:'CARBON',label:'Carbon weave'}};
 const CUT_FIN_DEF={wall:'paint',screen:'matte',platform:'paint',stairs:'paint',ramp:'paint',pillar:'paint',arch:'paint',fence:'matte',container:'paint',tree:'matte',bush:'matte'};
 const CUT_DIMS={wall:{w:4,h:3,d:0.25},screen:{w:10,h:6,d:0.12},platform:{w:3,h:0.4,d:3},stairs:{w:2,h:1.2,d:2.4},ramp:{w:2,h:1,d:3},pillar:{w:0.6,h:4,d:0.6},arch:{w:3,h:3.2,d:0.6},
- fence:{w:4,h:1.1,d:0.1},container:{w:6,h:2.6,d:2.4},tree:{w:3.2,h:6,d:3.2},bush:{w:1.6,h:1,d:1.6},crystal:{w:1,h:1.6,d:1},softbox:{w:0.9,h:2.2,d:0.9}};
+ fence:{w:4,h:1.1,d:0.1},container:{w:6,h:2.6,d:2.4},tree:{w:3.2,h:6,d:3.2},bush:{w:1.6,h:1,d:1.6},crystal:{w:1,h:1.6,d:1},softbox:{w:0.9,h:2.2,d:0.9},
+ ship_bridge:{w:12,h:4.6,d:11},ship_corridor:{w:4.2,h:3.6,d:12},ship_quarters:{w:6.2,h:3.2,d:5.6},hotel_lobby:{w:14,h:6.2,d:12},hotel_suite:{w:9.6,h:3.8,d:8.4},command_hall:{w:13,h:5.6,d:12},outpost_hab:{w:7.2,h:3.6,d:6.4}};
 const CUT_WEATHER={live:null,still:{kind:'breeze',wind:0,pow:0,wet:0,snow:0,cloud:0,storm:0,build:0,name:'Still'},clear:{kind:'breeze',wind:0,pow:0.18,wet:0,snow:0,cloud:0.16,storm:0,build:0,name:'Clear'},cloudy:{kind:'breeze',wind:0,pow:0.3,wet:0,snow:0,cloud:0.82,storm:0.05,build:0.8,name:'Overcast'},
  windy:{kind:'gale',wind:2,pow:0.88,wet:0,snow:0,cloud:0.45,storm:0.1,build:0.4,name:'Strong wind'},rain:{kind:'rain',wind:1,pow:0.5,wet:0.75,snow:0,cloud:0.92,storm:0.35,build:0.9,name:'Rain'},
  storm:{kind:'storm',wind:2,pow:0.92,wet:1,snow:0,cloud:0.98,storm:0.92,build:1,name:'Storm'},snow:{kind:'snow',wind:1,pow:0.45,wet:0,snow:0.8,cloud:0.9,storm:0.3,build:0.9,name:'Snow'}};
@@ -31979,7 +32349,7 @@ function cutGroundAtLoc(sc){return stGroundRaw(sc.loc.x,sc.loc.z);}
 function cutBd(sc){if(!sc)return null;if(!sc.env.bd)sc.env.bd=Object.assign(stwDefault('cut'),{type:'world'});else if(!sc.env.bd._fixed){sc.env.bd=stwFix(sc.env.bd,'cut');sc.env.bd._fixed=1;}return sc.env.bd;}
 function cutGo(sc,force){if(!sc)return;const d=Math.hypot(P.x-sc.loc.x,P.z-sc.loc.z);if(d>30||force){teleportToXZ(sc.loc.x,sc.loc.z,true);}P.x=sc.loc.x;P.z=sc.loc.z;P.y=stGroundRaw(P.x,P.z);P.vx=P.vz=0;CUT.groundY=cutGroundAtLoc(sc);CUT.meshDirty=true;}
 // ---- runtime cast (soldier entities into the enemy renderer, the player robot, statics into studio meshes)
-function cutMakeSoldier(a,x,z,yaw){const e={id:'st_'+a.id,_studio:true,_aid:a.id,kind:'humanoid',gender:a.gender==='female'?'female':'male',gear:genEnemyGear(((a.gear>>>0)||7)),x,y:stGround(x,z),z,yaw,
+function cutMakeSoldier(a,x,z,yaw){const e={id:'st_'+a.id,_studio:true,_aid:a.id,kind:'humanoid',gender:a.gender==='female'?'female':'male',faction:a.faction||null,outfit:a.outfit||'tactical',bodyType:a.bodyType||'athletic',gear:genEnemyGear(((a.gear>>>0)||7)),x,y:stGround(x,z),z,yaw,
  spdS:0,walkPhase:0,aimS:0,recoilS:0,flinchS:0,strafeS:0,mlPose:blankMeleePose(),ax:x,az:z,lookYaw:0,lookPitch:0,dead:false,deadT:0,fallRoll:0.32,hitT:0,neutralised:false,searched:true,fmcTaken:true,
  noGun:a.gun===false,_fhW:new Float32Array(16)};cutFaceSpec(e,a);return e;}
 function cutFaceSpec(e,a){const opt={expr:true};let key;
@@ -32085,7 +32455,7 @@ function cutApply(sc,t,dt){const gy=CUT.groundY=cutGroundAtLoc(sc);STUDIO.lights
  const lt=cutLightAt(sc,t);dayT=lt.time;STUDIO.sky={sun:lt.sun,amb:lt.amb};const tn=lt.tintA||(()=>{const v=parseInt((lt.tint||'#ffffff').slice(1),16);return [(v>>16&255)/255,(v>>8&255)/255,(v&255)/255];})();
  const gr=CUT_GRADES[sc.env.grade||'none']||[1,1,1];STUDIO.grade=[tn[0]*gr[0],tn[1]*gr[1],tn[2]*gr[2],lt.expo];
  {const R=sc.env.clear||0,cl=STUDIO.clr;if(R>0){cl[0]=cutWX(sc,0);cl[1]=cutWZ(sc,0);cl[2]=R;cl[3]=gy+4;}else cl.fill(0);}
- const bdT=sc.env.bd&&sc.env.bd.type,w=CUT_WEATHER[(sc.env.weather==='live'||!sc.env.weather)&&(bdT==='studio'||bdT==='pano')?'still':sc.env.weather||'live']||CUT_WEATHER[sc.env.weather||'live'];WX_FORCE=w?Object.assign({dx:1,dz:0,bio:WEATHER.bio,dry:false},w):null;
+ const bdT=sc.env.bd&&sc.env.bd.type,w=CUT_WEATHER[(sc.env.weather==='live'||!sc.env.weather)&&(bdT==='studio'||bdT==='pano'||bdT==='planet')?'still':sc.env.weather||'live']||CUT_WEATHER[sc.env.weather||'live'];WX_FORCE=w?Object.assign({dx:1,dz:0,bio:WEATHER.bio,dry:false},w):null;
  // subtitles
  const d=cutLineAt(sc,t),sub=$('stSub');if(d){const a=sc.actors.find(x=>x.id===d.a),n=Math.floor((t-d.t)*38);sub.querySelector('b').textContent=a?a.name||'':'';sub.querySelector('span').textContent=(d.text||'').slice(0,Math.max(1,n));sub.classList.add('on');}
  else sub.classList.remove('on');}
@@ -32106,16 +32476,486 @@ function cutTick(dt,time){const sc=cutScene();if(!sc)return;if(CUT.saveT&&perfor
  $('stBars').classList.toggle('on',!!(sc.env.letterbox&&(useScene)));const fo=(STUDIO.playing||CUT.viewScene||CUT.pilot)&&!STUDIO.playFull,fe=$('stFrame');fe.classList.toggle('on',!!fo);fe.classList.toggle('nog',!!STUDIO.playing);
  cutTagsDraw(sc);
  if(sc.actors.some(a=>a.type==='skimmer'||(a.type==='prop'&&(a.kind==='campfire'||a.kind==='flag'))))CUT.meshDirty=true;}
-// ---- props, ships and airships into the studio's own meshes (rebuilt only when the cast changes)
-const SMESH={prop:null,ship:null,n:0};
-function buildStudioMesh(time){if(STUDIO.tool!=='cut'){if(SMESH.prop)SMESH.prop.n=0;if(SMESH.ship)SMESH.ship.n=0;return;}const sc=cutScene();if(!sc)return;
+// ---- Procedural PBR Material Library (Albedo + Tangent Normal + Bump + Parallax Depth) & Custom Uploadable Maps ----
+const CUT_PBR_MATS=[
+  ['none','Default Atlas'],
+  ['hull_plate','Starship Titanium Hull (Normal + Parallax)'],
+  ['deck_grate','Starship Deck Grating (Bump + Parallax)'],
+  ['marble','Luxury Veined Marble (Gloss + Normal)'],
+  ['velvet_gold','Luxury Tufted Damask (Deep Parallax)'],
+  ['wood_oak','Polished Mahogany Planks (Normal + Bump)'],
+  ['brick','Architectural Stone Masonry (Deep Parallax)'],
+  ['slate','Chiseled Dark Slate Tile (Normal + Parallax)'],
+  ['hex_tech','Sci-Fi Hex Composite (Normal + Parallax)'],
+  ['concrete','Brutalist Formwork Concrete (Bump + Normal)'],
+  ['carpet','Luxury Hotel Woven Carpet (Micro-Bump)'],
+  ['human_brocade','Human Coalition Cradle Textile (Logo Weave)'],
+  ['fed_brocade','Alien Federation Chevron Textile (Logo Weave)']
+];
+const CUT_TEX_CACHE=new Map();
+function cutUploadRepeatTex(data,sz){
+  const t=gl.createTexture(),at=gl.getParameter(gl.ACTIVE_TEXTURE);
+  gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,t);
+  gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,sz,sz,0,gl.RGBA,gl.UNSIGNED_BYTE,data);
+  gl.generateMipmap(gl.TEXTURE_2D);
+  gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR_MIPMAP_LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.REPEAT);
+  gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.REPEAT);
+  gl.activeTexture(at);return t;
+}
+function cutBuildPbrPreset(id){
+  if(CUT_TEX_CACHE.has('p:'+id))return CUT_TEX_CACHE.get('p:'+id);
+  const T=256,N=T*T,alb=new Uint8Array(N*4),nrm=new Uint8Array(N*4),orm=new Uint8Array(N*4);
+  const th=new Float32Array(N),tao=new Float32Array(N),tr=new Float32Array(N),tm=new Float32Array(N);
+  const h2=(x,y)=>{let n=Math.imul(x|0,374761393)+Math.imul(y|0,668265263);n=(n^(n>>>13))*1274126177;return ((n^(n>>>16))>>>0)/4294967296;};
+  const vn=(x,y)=>{const ix=Math.floor(x),iy=Math.floor(y),fx=x-ix,fy=y-iy,ux=fx*fx*(3-2*fx),uy=fy*fy*(3-2*fy);
+    return (h2(ix,iy)*(1-ux)+h2(ix+1,iy)*ux)*(1-uy)+(h2(ix,iy+1)*(1-ux)+h2(ix+1,iy+1)*ux)*uy;};
+  const fbm=(x,y)=>vn(x,y)*0.55+vn(x*2.03+13,y*2.03+29)*0.3+vn(x*4.1+47,y*4.1+19)*0.15;
+  let nStr=3.2;
+  for(let y=0;y<T;y++)for(let x=0;x<T;x++){
+    const u=(x+0.5)/T,v=(y+0.5)/T,i=y*T+x,o=i*4;
+    const n1=fbm(u*10,v*10),n2=vn(u*32,v*32);
+    let R=190,G=194,B=198,h=0.55,ao=1.0,rg=0.45,mt=0.1;
+    if(id==='hull_plate'){
+      nStr=4.0;R=156+(n1-0.5)*16;G=166+(n1-0.5)*16;B=178+(n1-0.5)*18;h=0.68+(n2-0.5)*0.04;rg=0.34;mt=0.72;
+      const sx=Math.min(u,1-u,Math.abs(u-0.5)),sy=Math.min(v,1-v,Math.abs(v-0.5)),sm=Math.min(sx,sy);
+      if(sm<0.028){const k=1-sm/0.028;h-=0.55*k;ao*=1-0.65*k;R*=0.55;G*=0.58;B*=0.62;rg=0.75;}
+      for(const bx of [0.07,0.43,0.57,0.93])for(const by of [0.07,0.43,0.57,0.93]){
+        const d=Math.hypot(u-bx,v-by);if(d<0.022){h+=d<0.012?0.24:-0.18;if(d<0.012){R=205;G=212;B=222;mt=0.92;rg=0.22;}}}
+    }else if(id==='deck_grate'){
+      nStr=4.5;const gx=Math.abs(((u*8)%1)-0.5),gy=Math.abs(((v*8)%1)-0.5),bar=Math.min(gx,gy);
+      const rib=bar<0.12?1:0;R=rib?138:44;G=rib?146:48;B=rib?156:56;h=rib?0.82+(n2-0.5)*0.05:0.14;ao=rib?0.96:0.42;rg=rib?0.36:0.78;mt=rib?0.85:0.35;
+      const dia=Math.abs(((u*16+v*16)%1)-0.5);if(rib&&dia<0.16){h+=0.12;R+=16;G+=16;B+=16;}
+    }else if(id==='marble'){
+      nStr=2.2;const w=Math.sin((u*4.2+v*2.8+fbm(u*6,v*6)*2.4)*Math.PI),vein=Math.pow(Math.max(0,1-Math.abs(w)*3.4),2.4);
+      const v2=Math.pow(Math.max(0,1-Math.abs(Math.sin((u*2.5-v*5+fbm(u*9+5,v*9)*2)*Math.PI))*4.5),3.0);
+      R=236-vein*58+v2*14;G=231-vein*64+v2*4;B=222-vein*74-v2*32;
+      h=0.62-vein*0.14+v2*0.06+(n1-0.5)*0.04;rg=0.14+vein*0.24;mt=0.05+v2*0.45;
+      const tile=Math.min(Math.abs(((u*2)%1)-0.5),Math.abs(((v*2)%1)-0.5));if(tile>0.488){h-=0.28;ao*=0.72;R*=0.75;G*=0.72;B*=0.68;}
+    }else if(id==='velvet_gold'){
+      nStr=4.4;const px=((u*4)%1)-0.5,py=((v*4)%1)-0.5,dia=Math.abs(px)+Math.abs(py),puff=Math.max(0,1-dia*1.9);
+      R=86+puff*34;G=28+puff*18;B=42+puff*22;h=0.18+Math.sqrt(puff)*0.68+(n2-0.5)*0.03;ao=0.55+0.45*puff;rg=0.78-puff*0.18;mt=0.08;
+      if(Math.abs(dia-0.5)<0.035){R=218;G=176;B=82;h=0.34;rg=0.28;mt=0.82;}
+      if(Math.hypot(px,py)<0.075){R=234;G=194;B=96;h=0.45;rg=0.22;mt=0.90;}
+    }else if(id==='wood_oak'){
+      nStr=3.2;const row=Math.floor(v*6),st=(row&1)*0.5,pu=(u*2+st)%1,pv=(v*6)%1;
+      const gr=Math.sin((u*38+fbm(u*6,v*24+row*3)*4.5)*Math.PI)*0.5+0.5,sh=h2(row,Math.floor(u*2+st))*22-11;
+      R=128+gr*32+sh;G=80+gr*24+sh*0.7;B=46+gr*14+sh*0.5;h=0.62+gr*0.10;rg=0.26+(1-gr)*0.18;mt=0.04;
+      if(pv<0.04||pv>0.96||pu<0.018||pu>0.982){h-=0.45;ao*=0.5;R*=0.48;G*=0.44;B*=0.40;rg=0.72;}
+    }else if(id==='brick'){
+      nStr=4.6;const row=Math.floor(v*8),st=(row&1)*0.5,bu=(u*4+st)%1,bv=(v*8)%1;
+      const mort=bu<0.055||bu>0.945||bv<0.09||bv>0.91,sh=h2(Math.floor(u*4+st),row)*28-14;
+      if(mort){R=146;G=142;B=134;h=0.14+(n2-0.5)*0.08;ao=0.52;rg=0.92;mt=0.02;}
+      else{R=158+sh+(n1-0.5)*22;G=92+sh*0.6+(n1-0.5)*16;B=68+sh*0.5+(n1-0.5)*12;h=0.76+(n1-0.5)*0.14;ao=0.94;rg=0.74;mt=0.04;}
+    }else if(id==='slate'){
+      nStr=3.8;const row=Math.floor(v*4),st=(row&1)*0.5,tu=(u*4+st)%1,tv=(v*4)%1,grout=tu<0.03||tu>0.97||tv<0.03||tv>0.97;
+      const sh=h2(Math.floor(u*4+st),row)*18-9;
+      if(grout){R=34;G=38;B=44;h=0.16;ao=0.48;rg=0.88;mt=0.05;}
+      else{R=66+sh+(n1-0.5)*18;G=72+sh+(n1-0.5)*18;B=82+sh+(n1-0.5)*20;h=0.72+(n1-0.5)*0.16;ao=0.95;rg=0.38;mt=0.18;}
+    }else if(id==='hex_tech'){
+      nStr=4.2;const sx=u*6,sy=v*6*1.1547,gx=Math.floor(sx),gy=Math.floor(sy);
+      const fx=sx-gx-0.5,fy=sy-gy-0.5,d=Math.max(Math.abs(fx),Math.abs(fx)*0.5+Math.abs(fy)*0.866);
+      const groove=d>0.42;R=groove?38:96+(n1-0.5)*18;G=groove?128:116+(n1-0.5)*18;B=groove?138:128+(n1-0.5)*20;
+      h=groove?0.16:0.78+(n2-0.5)*0.05;ao=groove?0.58:0.98;rg=groove?0.24:0.36;mt=groove?0.65:0.76;
+    }else if(id==='concrete'){
+      nStr=3.4;R=154+(n1-0.5)*28+(n2-0.5)*14;G=156+(n1-0.5)*26+(n2-0.5)*14;B=152+(n1-0.5)*24+(n2-0.5)*12;
+      h=0.58+(n1-0.5)*0.22+(n2-0.5)*0.08;rg=0.84;mt=0.03;
+      if(Math.abs(v-0.5)<0.014||Math.abs(u-0.5)<0.014){h-=0.35;ao*=0.62;R*=0.72;G*=0.72;B*=0.72;}
+      if(Math.hypot(u-0.25,v-0.25)<0.025||Math.hypot(u-0.75,v-0.75)<0.025){h=0.12;ao=0.45;}
+    }else if(id==='carpet'){
+      nStr=2.8;const wv=((Math.floor(u*48)+Math.floor(v*48))&1)?1:0,pat=Math.abs(((u*4)%1)-0.5)+Math.abs(((v*4)%1)-0.5);
+      const gold=Math.abs(pat-0.46)<0.045;
+      R=gold?208:(44+wv*12);G=gold?168:(66+wv*14);B=gold?84:(82+wv*14);
+      h=0.5+(wv?0.12:-0.08)+(gold?0.14:0)+(n2-0.5)*0.08;rg=gold?0.42:0.92;mt=gold?0.55:0.02;
+    }else if(id==='human_brocade'){
+      // Woven Human Coalition textile featuring repeating gold & teal Cradle Tetrahedron emblems
+      nStr=3.6;const cu=((u*3)%1)-0.5,cv=((v*3)%1)-0.5,wv=((Math.floor(u*64)+Math.floor(v*64))&1)*8;
+      R=44+wv;G=96+wv;B=112+wv;h=0.46+(wv?0.06:-0.04);rg=0.64;mt=0.12;
+      const ring=Math.abs(Math.hypot(cu,cv)-0.34)<0.035;
+      const inTri=cv>-0.22&&cv<0.28&&Math.abs(cu)<(0.28-cv)*0.62;
+      const triEdge=inTri&&(cv<-0.16||Math.abs(Math.abs(cu)-(0.28-cv)*0.62)<0.045);
+      const core=Math.hypot(cu,cv-0.02)<0.07;
+      if(ring||triEdge){R=224;G=186;B=92;h=0.82;rg=0.28;mt=0.82;}
+      else if(core){R=118;G=244;B=238;h=0.90;rg=0.22;mt=0.4;}
+    }else if(id==='fed_brocade'){
+      // Woven Alien Federation textile featuring repeating obsidian & crimson Hex-Chevron emblems
+      nStr=3.8;const cu=((u*3)%1)-0.5,cv=((v*3)%1)-0.5,wv=((Math.floor(u*64)+Math.floor(v*64))&1)*6;
+      R=32+wv;G=34+wv;B=44+wv;h=0.44+(wv?0.05:-0.04);rg=0.58;mt=0.22;
+      const hex=Math.max(Math.abs(cu),Math.abs(cu)*0.5+Math.abs(cv)*0.866);
+      const rim=Math.abs(hex-0.36)<0.035;
+      const chev1=Math.abs(cv+Math.abs(cu)*0.95-0.12)<0.042&&Math.abs(cu)<0.24;
+      const chev2=Math.abs(cv+Math.abs(cu)*0.95+0.08)<0.042&&Math.abs(cu)<0.20;
+      const eye=Math.abs(cu)<0.14&&Math.abs(cv-0.18)<0.035;
+      if(rim){R=194;G=202;B=214;h=0.80;rg=0.28;mt=0.86;}
+      else if(chev1||chev2||eye){R=222;G=40;B=56;h=0.86;rg=0.34;mt=0.45;}
+    }
+    alb[o]=clamp(R|0,0,255);alb[o+1]=clamp(G|0,0,255);alb[o+2]=clamp(B|0,0,255);alb[o+3]=255;
+    th[i]=clamp(h,0,1);tao[i]=clamp(ao,0,1);tr[i]=clamp(rg,0.05,0.98);tm[i]=clamp(mt,0,1);
+  }
+  const hAt=(x,y)=>th[(((y%T)+T)%T)*T+(((x%T)+T)%T)];
+  for(let y=0;y<T;y++)for(let x=0;x<T;x++){
+    const i=y*T+x,o=i*4;
+    const gx=(hAt(x+1,y-1)+2*hAt(x+1,y)+hAt(x+1,y+1))-(hAt(x-1,y-1)+2*hAt(x-1,y)+hAt(x-1,y+1));
+    const gy=(hAt(x-1,y+1)+2*hAt(x,y+1)+hAt(x+1,y+1))-(hAt(x-1,y-1)+2*hAt(x,y-1)+hAt(x+1,y-1));
+    let nx=-gx*nStr,ny=-gy*nStr,nz=1;const nl=1/Math.hypot(nx,ny,nz);nx*=nl;ny*=nl;nz*=nl;
+    nrm[o]=clamp(Math.round((nx*0.5+0.5)*255),0,255);nrm[o+1]=clamp(Math.round((ny*0.5+0.5)*255),0,255);
+    nrm[o+2]=clamp(Math.round((nz*0.5+0.5)*255),0,255);nrm[o+3]=clamp(Math.round(th[i]*255),0,255);
+    orm[o]=clamp(Math.round(tao[i]*255),0,255);orm[o+1]=clamp(Math.round(tr[i]*255),0,255);
+    orm[o+2]=clamp(Math.round(tm[i]*255),0,255);orm[o+3]=0;
+  }
+  const pack={alb:cutUploadRepeatTex(alb,T),norm:cutUploadRepeatTex(nrm,T),orm:cutUploadRepeatTex(orm,T)};
+  CUT_TEX_CACHE.set('p:'+id,pack);return pack;
+}
+function cutImgToPixels(url,sz){
+  return new Promise((res,rej)=>{const img=new Image();img.onload=()=>{const c=document.createElement('canvas');c.width=c.height=sz;const g=c.getContext('2d');g.drawImage(img,0,0,sz,sz);res(new Uint8Array(g.getImageData(0,0,sz,sz).data.buffer));};img.onerror=rej;img.src=url;});
+}
+function cutEnsureCustomTex(a){
+  const key=[a.pbrMat||'',a.texAlb||'',a.texNorm||'',a.texBump||'',a.texPara||''].join('|');
+  if(!a.texAlb&&!a.texNorm&&!a.texBump&&!a.texPara){
+    if(a.pbrMat&&a.pbrMat!=='none')return cutBuildPbrPreset(a.pbrMat);
+    return null;
+  }
+  const cached=CUT_TEX_CACHE.get('c:'+key);
+  if(cached)return cached;
+  const fallback=a.pbrMat&&a.pbrMat!=='none'?cutBuildPbrPreset(a.pbrMat):cutBuildPbrPreset('concrete');
+  if(CUT_TEX_CACHE.has('pend:'+key))return fallback;
+  CUT_TEX_CACHE.set('pend:'+key,1);
+  const T=256;
+  Promise.all([
+    a.texAlb?cutImgToPixels(a.texAlb,T).catch(()=>null):null,
+    a.texNorm?cutImgToPixels(a.texNorm,T).catch(()=>null):null,
+    a.texBump?cutImgToPixels(a.texBump,T).catch(()=>null):null,
+    a.texPara?cutImgToPixels(a.texPara,T).catch(()=>null):null
+  ]).then(([albPx,nrmPx,bmpPx,parPx])=>{
+    const N=T*T,alb=albPx||new Uint8Array(N*4).fill(235),nrm=new Uint8Array(N*4),orm=new Uint8Array(N*4);
+    const hArr=new Float32Array(N);
+    for(let i=0;i<N;i++){
+      const o=i*4;
+      const bh=bmpPx?(bmpPx[o]*0.299+bmpPx[o+1]*0.587+bmpPx[o+2]*0.114)/255:0.5;
+      const ph=parPx?(parPx[o]*0.299+parPx[o+1]*0.587+parPx[o+2]*0.114)/255:bh;
+      hArr[i]=ph;
+      orm[o]=255;orm[o+1]=128;orm[o+2]=32;orm[o+3]=0;
+    }
+    const bAt=(x,y)=>{const q=(((y%T)+T)%T)*T+(((x%T)+T)%T);return bmpPx?(bmpPx[q*4]*0.299+bmpPx[q*4+1]*0.587+bmpPx[q*4+2]*0.114)/255:hArr[q];};
+    for(let y=0;y<T;y++)for(let x=0;x<T;x++){
+      const i=y*T+x,o=i*4;
+      let nx=0,ny=0,nz=1;
+      if(nrmPx){nx=nrmPx[o]/127.5-1;ny=nrmPx[o+1]/127.5-1;nz=Math.max(0.05,nrmPx[o+2]/127.5-1);}
+      if(bmpPx||(!nrmPx&&parPx)){
+        const gx=(bAt(x+1,y-1)+2*bAt(x+1,y)+bAt(x+1,y+1))-(bAt(x-1,y-1)+2*bAt(x-1,y)+bAt(x-1,y+1));
+        const gy=(bAt(x-1,y+1)+2*bAt(x,y+1)+bAt(x+1,y+1))-(bAt(x-1,y-1)+2*bAt(x,y-1)+bAt(x+1,y-1));
+        nx+=-gx*3.6;ny+=-gy*3.6;
+      }
+      const nl=1/(Math.hypot(nx,ny,nz)||1);nx*=nl;ny*=nl;nz*=nl;
+      nrm[o]=clamp(Math.round((nx*0.5+0.5)*255),0,255);nrm[o+1]=clamp(Math.round((ny*0.5+0.5)*255),0,255);
+      nrm[o+2]=clamp(Math.round((nz*0.5+0.5)*255),0,255);nrm[o+3]=clamp(Math.round(hArr[i]*255),0,255);
+    }
+    CUT_TEX_CACHE.set('c:'+key,{alb:cutUploadRepeatTex(alb,T),norm:cutUploadRepeatTex(nrm,T),orm:cutUploadRepeatTex(orm,T)});
+    CUT_TEX_CACHE.delete('pend:'+key);
+  });
+  return fallback;
+}
+function cutHasCustomMat(a){
+  return !!((a.pbrMat&&a.pbrMat!=='none')||a.texAlb||a.texNorm||a.texBump||a.texPara);
+}
+function cutPickImgFile(cb){
+  const i=document.createElement('input');i.type='file';i.accept='image/*';
+  i.addEventListener('change',()=>{const f=i.files&&i.files[0];if(!f)return;const r=new FileReader();r.onload=()=>cb(r.result);r.readAsDataURL(f);});
+  i.click();
+}
+// Box-project world-scale 0..N UVs onto CBu[o0..cbo] so custom Albedo, Normal, Bump & Parallax maps tile cleanly without stretching
+function cutRemapBoxUV(o0,cboEnd,ox,oy,oz,unitM=2.0){
+  const inv=1/Math.max(0.2,unitM);
+  for(let o=o0;o<cboEnd;o+=28){
+    const x=CBf[o]+CBORG[0]-ox,y=CBf[o+1]+CBORG[1]-oy,z=CBf[o+2]+CBORG[2]-oz;
+    const nx=Math.abs(CBi[o+12]),ny=Math.abs(CBi[o+13]),nz=Math.abs(CBi[o+14]);
+    let u,v;
+    if(ny>=nx&&ny>=nz){u=x*inv;v=z*inv;}
+    else if(nx>=nz){u=z*inv;v=y*inv;}
+    else{u=x*inv;v=y*inv;}
+    CBf[o+4]=u;CBf[o+5]=v;CBi[o+15]=0;
+  }
+}
+
+// ---- Stackable Group Assets (crates, barrels, sandbags, cargo containers) ----
+function cutStackOffsets(kind,a){
+  const n=clamp((a&&a.stackCount|0)||1,1,48);
+  if(n<=1)return [[0,0,0,0]];
+  const stType=(a&&a.stackType)||'grid',shape=(a&&a.stackShape)||'square';
+  const gap=a&&a.stackGap!=null?+a.stackGap:0.06,jit=a&&a.stackJitter!=null?+a.stackJitter:(stType==='scattered'?0.65:0.05);
+  const cols=clamp((a&&a.stackCols|0)||Math.ceil(Math.sqrt(n)),1,10);
+  const maxL=clamp((a&&a.stackLayers|0)||4,1,8);
+  const dim=kind==='barrel'?[0.62,0.92,0.62]:kind==='sandbags'?[2.5,0.62,0.45]:kind==='container'?[(a&&a.w||6),(a&&a.h||2.6),(a&&a.d||2.4)]:[0.80,0.72,0.80];
+  const sx=dim[0]+gap,sy=dim[1],sz=dim[2]+gap;
+  const R=mulberry32(stHash((a&&a.id||'stk')+'|'+stType+'|'+shape+'|'+n));
+  const footprint=(cap,layer)=>{
+    const pts=[];
+    if(shape==='line'){for(let i=0;i<cap;i++)pts.push([(i-(cap-1)*0.5)*sx,0]);}
+    else if(shape==='circle'){
+      const rad=Math.max(sx*0.65,(cap*sx)/(Math.PI*2));
+      for(let i=0;i<cap;i++){const an=(i/Math.max(1,cap))*Math.PI*2+layer*0.25;pts.push([Math.cos(an)*rad,Math.sin(an)*rad,an]);}
+    }else if(shape==='lshape'){
+      const arm=Math.max(2,Math.ceil((cap+1)/2));
+      for(let i=0;i<arm&&pts.length<cap;i++)pts.push([i*sx-(arm-1)*sx*0.35,-(arm-1)*sz*0.35]);
+      for(let j=1;j<arm&&pts.length<cap;j++)pts.push([-(arm-1)*sx*0.35,j*sz-(arm-1)*sz*0.35]);
+    }else if(shape==='ushape'){
+      const bw=Math.max(3,Math.ceil(cap/3)+1),side=Math.max(1,Math.ceil((cap-bw)/2));
+      for(let i=0;i<bw&&pts.length<cap;i++)pts.push([(i-(bw-1)*0.5)*sx,-side*sz*0.5]);
+      for(let j=1;j<=side&&pts.length<cap;j++){
+        pts.push([-(bw-1)*0.5*sx,j*sz-side*sz*0.5]);
+        if(pts.length<cap)pts.push([(bw-1)*0.5*sx,j*sz-side*sz*0.5]);
+      }
+    }else{
+      const c=Math.max(1,stType==='pyramid'?Math.max(1,cols-layer):cols);
+      const rows=Math.max(1,Math.ceil(cap/c));
+      for(let r=0;r<rows&&pts.length<cap;r++)for(let q=0;q<c&&pts.length<cap;q++){
+        const stg=(stType==='stagger'&&(layer&1))?sx*0.48:0;
+        pts.push([(q-(c-1)*0.5)*sx+stg,(r-(rows-1)*0.5)*sz]);
+      }
+    }
+    return pts;
+  };
+  const out=[],baseY=stType==='pallet'?0.14:0;
+  let rem=n;
+  for(let ly=0;ly<maxL&&rem>0;ly++){
+    let cap;
+    if(stType==='pyramid'){const side=Math.max(1,cols-ly);cap=Math.min(rem,shape==='line'?side:side*side);}
+    else{const perL=Math.max(1,Math.ceil(n/Math.min(maxL,Math.max(1,Math.ceil(n/(cols*Math.max(1,Math.min(cols,3))))))));cap=ly===maxL-1?rem:Math.min(rem,shape==='line'?cols:perL);}
+    const fp=footprint(cap,ly);
+    for(const pt of fp){
+      const jx=(R()-0.5)*jit*sx*0.45,jz=(R()-0.5)*jit*sz*0.45,jr=(pt[2]||0)+(R()-0.5)*jit*0.65;
+      out.push([pt[0]+jx,baseY+ly*sy,pt[1]+jz,jr]);
+    }
+    rem-=fp.length;
+  }
+  return out;
+}
+function cutEmitSingleStackItem(kind,F,col,sky,steel,dark,wood,D){
+  const M=CMAT,c=col,dv=(d)=>c[0]===136&&c[1]===136&&c[2]===136?d:c;
+  if(kind==='crate'){
+    emitChamferBox(F,0,0.36,0,0.38,0.38,0.38,0.38,0.72,0.04,M.CARBON,dv([92,104,70]),180,240,sky);
+    for(const y of [0.12,0.6])emitChamferBox(F,0,y,0,0.395,0.395,0.395,0.395,0.06,0.01,M.METAL,steel,190,245,sky);
+    emitChamferBox(F,0,0.36,-0.392,0.12,0.01,0.12,0.01,0.12,0.004,M.CORE,[255,196,80],230,255,sky,160);
+  }else if(kind==='barrel'){
+    emitLathe(F,0,0,0,[[0,0.27,0.27,170],[0.06,0.29,0.29,200],[0.46,0.29,0.29,220],[0.86,0.29,0.29,235],[0.92,0.27,0.27,245]],12,'y',M.METAL,dv([176,64,40]),sky);
+    for(const y of [0.3,0.62])emitLathe(F,0,y,0,[[0,0.3,0.3,210],[0.04,0.3,0.3,220]],12,'y',M.METAL,dark,sky);
+  }else if(kind==='sandbags'){
+    for(let r=0;r<3;r++)for(let i=0;i<5-r;i++)emitEllipsoid(F,(i-(4-r)/2)*0.5,0.12+r*0.2,0,0.27,0.12,0.18,8,4,M.FABRIC,dv([170,150,108]),170,235,sky);
+  }else if(kind==='container'){
+    const w=D.w,h=D.h,d=D.d,cc=dv([176,74,48]);
+    emitChamferBox(F,0,h/2,0,w/2,d/2,w/2,d/2,h,0.03,M.METAL,cc,185,245,sky);
+    const n=Math.max(4,Math.floor(w/0.36));for(let i=0;i<=n;i++)emitChamferBox(F,-w/2+i*w/n,h/2,0,0.025,d/2+0.03,0.025,d/2+0.03,h-0.1,0.01,M.METAL,cc.map(v=>v*0.82|0),180,240,sky);
+  }
+}
+function cutEmitStack(kind,F,col,sky,steel,dark,wood,D,a){
+  const M=CMAT,pts=cutStackOffsets(kind,a);
+  if(a&&a.stackType==='pallet'&&pts.length>1){
+    let x0=1e9,x1=-1e9,z0=1e9,z1=-1e9;
+    for(const p of pts){x0=Math.min(x0,p[0]);x1=Math.max(x1,p[0]);z0=Math.min(z0,p[2]);z1=Math.max(z1,p[2]);}
+    const pw=(x1-x0)*0.5+0.55,pd=(z1-z0)*0.5+0.55,cx=(x0+x1)*0.5,cz=(z0+z1)*0.5;
+    emitChamferBox(F,cx,0.07,cz,pw,pd,pw,pd,0.14,0.015,M.CARBON,wood,175,235,sky);
+    for(const sx of [-pw*0.7,0,pw*0.7])emitChamferBox(F,cx+sx,0.03,cz,0.06,pd,0.06,pd,0.06,0.008,M.METAL,dark,165,220,sky);
+  }
+  for(const [ox,oy,oz,ry] of pts){
+    const cf=childFrame(F,ox,oy,oz,0,ry,0);
+    cutEmitSingleStackItem(kind,cf,col,sky,steel,dark,wood,D);
+  }
+}
+
+// ---- Architectural Building Structures (Starship Interiors -> Luxury Hotels -> Council Hall -> Outpost) ----
+function cutEmitBuilding(kind,F,D,dv,M,sky,steel,dark,wood){
+  const w=D.w,h=D.h,d=D.d,hw=w/2,hd=d/2;
+  const B=(x,y,z,bx,bz,hh,mat,col,emi=0)=>emitChamferBox(F,x,y,z,bx,bz,bx,bz,hh,Math.min(0.04,hh*0.1,bx*0.2,bz*0.2),mat,col,185,248,sky,emi);
+  if(kind==='ship_bridge'){
+    // Starship Bridge Command Deck: deck grating, angled panoramic forward viewport mullions, raised captain's dais, holo consoles, ribbed overhead arches
+    const hull=dv([142,154,168]),trim=[54,168,184],glw=[108,242,255],amb=[255,186,88];
+    B(0,0.12,0,hw,hd,0.24,M.CARBON,[52,58,68]); // deck
+    B(0,0.36,hd*0.22,hw*0.42,hd*0.36,0.28,M.METAL,hull); // captain dais
+    // Command chair on dais
+    B(0,0.82,hd*0.24,0.46,0.42,0.58,M.ARMOR,dark);B(0,1.28,hd*0.42,0.44,0.10,0.72,M.TRIM,trim);
+    // Side bulkheads + angled structural ribs
+    for(const s of [-1,1]){
+      B(s*(hw-0.16),h*0.5,0,0.16,hd,h,M.ARMOR,hull);
+      for(let i=-2;i<=2;i++){
+        const rz=i*(d*0.20);
+        B(s*(hw-0.36),h*0.5,rz,0.16,0.18,h-0.2,M.METAL,dark);
+        B(s*(hw-0.44),h*0.72,rz,0.03,0.06,1.1,M.CORE,glw,220);
+      }
+      // Side nav stations
+      B(s*(hw-1.35),0.56,-hd*0.2,0.55,1.8,0.92,M.METAL,dark);
+      const cf=childFrame(F,s*(hw-1.35),1.12,-hd*0.2,0,s*-0.35,0);
+      emitChamferBox(cf,0,0,0,0.46,1.45,0.42,1.45,0.06,0.01,M.CORE,glw,240,255,sky,210);
+    }
+    // Forward panoramic viewport frame (open glass view so Orbital Planet Backdrop shines right through!)
+    B(0,0.62,-hd+0.18,hw,0.22,1.0,M.ARMOR,hull);
+    B(0,h-0.36,-hd+0.18,hw,0.24,0.72,M.ARMOR,hull);
+    for(const sx of [-hw*0.58,0,hw*0.58])B(sx,h*0.5,-hd+0.18,0.16,0.22,h-0.4,M.METAL,dark);
+    // Overhead ceiling beams & light strips (rear half open/partial for camera framing)
+    B(0,h-0.14,hd*0.15,hw,hd*0.72,0.26,M.ARMOR,dark);
+    for(let i=-2;i<=1;i++)B(0,h-0.32,i*2.4,hw*0.72,0.09,0.08,M.CORE,i&1?amb:glw,230);
+    // Central holographic tactical globe pedestal
+    emitLathe(F,0,0.24,-hd*0.32,[[0,0.86,0.86,195],[0.78,0.72,0.72,240]],10,'y',M.METAL,hull,sky);
+    emitEllipsoid(F,0,1.45,-hd*0.32,0.48,0.48,0.48,12,8,M.CORE,glw,250,255,sky,230);
+    return true;
+  }
+  if(kind==='ship_corridor'){
+    // Starship Bulkhead Corridor: armored deck grating, repeating chamfered bulkhead ribs, wall conduits, light strips
+    const hull=dv([148,158,170]),glw=[116,238,255],warn=[255,176,72];
+    B(0,0.10,0,hw,hd,0.20,M.CARBON,[48,54,64]);
+    B(0,h-0.12,0,hw,hd,0.24,M.ARMOR,dark);
+    const nRib=Math.max(4,Math.round(d/2.2));
+    for(const s of [-1,1]){
+      B(s*(hw-0.14),h*0.5,0,0.14,hd,h,M.ARMOR,hull);
+      B(s*(hw-0.30),0.36,0,0.08,hd-0.2,0.18,M.METAL,steel); // lower conduit pipe
+      B(s*(hw-0.30),h-0.52,0,0.05,hd-0.2,0.10,M.CORE,glw,210);
+      for(let i=0;i<=nRib;i++){
+        const z=-hd+i*(d/nRib);
+        B(s*(hw-0.34),h*0.5,z,0.20,0.16,h-0.2,M.METAL,dark);
+        if(i%2===0)B(s*(hw-0.46),1.65,z,0.02,0.06,0.75,M.CORE,warn,205);
+      }
+    }
+    for(let i=0;i<=nRib;i++){const z=-hd+i*(d/nRib);B(0,h-0.32,z,hw-0.2,0.16,0.22,M.METAL,dark);}
+    return true;
+  }
+  if(kind==='ship_quarters'){
+    // Space Station Cabin / Quarters: bulkhead shell, viewport frame, crew berth, desk console, storage lockers
+    const hull=dv([168,176,184]),acc=[68,162,174],glw=[130,236,248];
+    B(0,0.10,0,hw,hd,0.20,M.CARBON,[56,64,74]);
+    B(0,h-0.10,0,hw,hd,0.20,M.ARMOR,dark);
+    B(-hw+0.14,h*0.5,0,0.14,hd,h,M.ARMOR,hull);
+    B(hw-0.14,h*0.5,0,0.14,hd,h,M.ARMOR,hull);
+    B(0,0.56,-hd+0.16,hw,0.16,1.12,M.ARMOR,hull);B(0,h-0.36,-hd+0.16,hw,0.16,0.72,M.ARMOR,hull);
+    // Built-in berth bed
+    B(-hw+1.05,0.42,-hd+1.4,0.88,1.12,0.48,M.METAL,dark);B(-hw+1.05,0.72,-hd+1.4,0.82,1.06,0.16,M.FABRIC,acc);
+    // Desk & illuminated terminal
+    B(hw-0.92,0.78,-hd+1.25,0.72,0.95,0.08,M.METAL,steel);B(hw-0.55,1.24,-hd+1.25,0.06,0.58,0.42,M.CORE,glw,210);
+    // Lockers + overhead warm strip
+    B(hw-0.52,1.25,hd-1.1,0.38,0.95,2.2,M.ARMOR,hull);B(0,h-0.24,0,hw*0.5,0.08,0.06,M.CORE,[255,232,196],230);
+    return true;
+  }
+  if(kind==='hotel_lobby'){
+    // Luxurious Grand Hotel Lobby: marble floor & colonnade, grand mezzanine balcony, gilded reception desk, plush carpet runner, glowing crystal chandelier
+    const marb=dv([236,230,218]),gold=[224,186,92],velv=[118,34,48],mahog=[92,52,32],warm=[255,224,168];
+    B(0,0.14,0,hw,hd,0.28,M.ARMOR,marb); // polished marble floor
+    B(0,0.30,0,hw*0.38,hd*0.82,0.04,M.FABRIC,velv); // crimson-velvet lobby runner
+    B(0,0.31,0,hw*0.40,hd*0.84,0.02,M.METAL,gold); // gold trim border
+    // Back grand wall + twin side walls with gilded wainscot & coffered ceiling
+    B(0,h*0.5,-hd+0.20,hw,0.20,h,M.ARMOR,marb);
+    B(0,0.95,-hd+0.42,hw-0.4,0.08,1.65,M.CARBON,mahog);
+    B(0,1.82,-hd+0.44,hw-0.4,0.10,0.12,M.METAL,gold);
+    for(const s of [-1,1]){
+      B(s*(hw-0.20),h*0.5,0,0.20,hd,h,M.ARMOR,marb);
+      B(s*(hw-0.44),0.95,0,0.08,hd-0.4,1.65,M.CARBON,mahog);
+      // Grand fluted marble colonnade with gilded capitals
+      for(let i=-2;i<=2;i++){
+        const pz=i*(d*0.21);
+        emitLathe(F,s*(hw-1.35),0.28,pz,[[0,0.44,0.44,195],[0.32,0.42,0.42,225],[0.38,0.32,0.32,235],[h-0.72,0.30,0.30,245],[h-0.42,0.46,0.46,252]],14,'y',M.ARMOR,marb,sky);
+        emitLathe(F,s*(hw-1.35),h-0.68,pz,[[0,0.40,0.40,225],[0.26,0.48,0.48,255]],14,'y',M.METAL,gold,sky);
+      }
+      // Wall sconces
+      for(const sz of [-hd*0.45,hd*0.35])emitEllipsoid(F,s*(hw-0.55),3.1,sz,0.12,0.24,0.12,8,6,M.CORE,warm,250,255,sky,240);
+    }
+    // Mezzanine balcony across back wall + gilded balustrade
+    B(0,3.45,-hd+1.8,hw-0.4,1.6,0.28,M.ARMOR,marb);
+    B(0,4.15,-hd+3.3,hw-0.6,0.08,0.10,M.METAL,gold);
+    for(let x=-hw+1.2;x<=hw-1.2;x+=1.1)B(x,3.82,-hd+3.3,0.04,0.04,0.62,M.METAL,gold);
+    // Curved gilded reception desk
+    B(0,0.72,-hd+3.2,2.6,0.68,1.12,M.CARBON,mahog);B(0,1.30,-hd+3.2,2.72,0.76,0.08,M.ARMOR,marb);
+    B(0,0.72,-hd+3.90,2.4,0.04,0.88,M.METAL,gold);
+    // Coffered ceiling + grand crystal chandelier
+    B(0,h-0.16,0,hw,hd,0.32,M.ARMOR,marb);
+    emitLathe(F,0,h-2.1,0,[[0,0.14,0.14,225],[0.45,0.95,0.95,250],[0.95,1.42,1.42,255],[1.55,0.42,0.42,240],[1.95,0.12,0.12,230]],14,'y',M.METAL,gold,sky);
+    for(let k=0;k<8;k++){const a=k*Math.PI*0.25;emitEllipsoid(F,Math.cos(a)*1.18,h-1.35,Math.sin(a)*1.18,0.14,0.22,0.14,8,5,M.CORE,warm,255,255,sky,255);}
+    emitEllipsoid(F,0,h-1.75,0,0.42,0.34,0.42,10,6,M.CORE,warm,255,255,sky,255);
+    return true;
+  }
+  if(kind==='hotel_suite'){
+    // Luxury Penthouse Suite: panoramic window wall, tufted velvet king bed, marble nightstands & lamps, lounge sofa, coffee table, oak floor & gold cornice
+    const wall=dv([228,220,206]),gold=[224,186,92],velv=[108,34,50],oak=[114,68,42],cream=[244,238,228],warm=[255,224,168];
+    B(0,0.12,0,hw,hd,0.24,M.CARBON,oak); // oak floor
+    B(0,h-0.12,0,hw,hd,0.24,M.ARMOR,wall); // ceiling
+    B(-hw+0.16,h*0.5,0,0.16,hd,h,M.ARMOR,wall); // left bedroom wall
+    B(hw-0.16,h*0.5,0,0.16,hd,h,M.ARMOR,wall); // right lounge wall
+    // Panoramic floor-to-ceiling rear window mullions (orbital planet or vista shines right through!)
+    B(0,0.28,-hd+0.14,hw,0.14,0.32,M.METAL,gold);B(0,h-0.28,-hd+0.14,hw,0.16,0.36,M.METAL,gold);
+    for(const sx of [-hw*0.48,hw*0.48])B(sx,h*0.5,-hd+0.14,0.10,0.14,h-0.3,M.METAL,gold);
+    // King luxury bed + tufted velvet headboard + gold frame
+    B(-hw+1.55,0.46,0.3,1.28,1.15,0.42,M.CARBON,oak);B(-hw+1.55,0.74,0.3,1.22,1.08,0.22,M.FABRIC,cream);
+    B(-hw+1.95,0.88,0.3,0.72,1.06,0.08,M.FABRIC,velv);
+    B(-hw+0.34,1.35,0.3,0.14,1.32,1.75,M.FABRIC,velv);B(-hw+0.34,2.24,0.3,0.16,1.38,0.08,M.METAL,gold);
+    // Nightstands & warm bedside lamps
+    for(const sz of [-1.25,1.85]){
+      B(-hw+0.68,0.46,sz,0.34,0.34,0.58,M.ARMOR,wall);
+      emitLathe(F,-hw+0.68,0.76,sz,[[0,0.08,0.08,210],[0.36,0.04,0.04,240]],8,'y',M.METAL,gold,sky);
+      emitEllipsoid(F,-hw+0.68,1.20,sz,0.18,0.16,0.18,8,5,M.CORE,warm,250,255,sky,240);
+    }
+    // Lounge sofa & marble coffee table on right side
+    B(hw-1.35,0.48,0.2,0.52,1.45,0.46,M.FABRIC,velv);B(hw-0.96,0.88,0.2,0.16,1.45,0.56,M.FABRIC,velv);
+    B(hw-2.55,0.38,0.2,0.52,0.86,0.08,M.ARMOR,cream);B(hw-2.55,0.22,0.2,0.46,0.80,0.28,M.METAL,gold);
+    B(0,h-0.28,0,hw*0.65,0.08,0.06,M.CORE,warm,225);
+    return true;
+  }
+  if(kind==='command_hall'){
+    // Council / Federation Command Chamber: dark slate tiered amphitheatre dais, towering fluted columns, central tactical holo-table, gilded trims
+    const slate=dv([58,64,76]),gold=[214,174,84],crim=[196,40,54],holo=[98,236,255];
+    B(0,0.14,0,hw,hd,0.28,M.ARMOR,slate);
+    B(0,0.44,-hd*0.28,hw*0.58,hd*0.36,0.34,M.ARMOR,dark);
+    B(0,0.72,-hd*0.38,hw*0.36,hd*0.22,0.26,M.METAL,gold);
+    for(let k=0;k<6;k++){
+      const a=-Math.PI*0.85+k*(Math.PI*0.7/5),px=Math.cos(a)*(hw-1.0),pz=Math.sin(a)*(hd-1.0);
+      emitLathe(F,px,0.28,pz,[[0,0.48,0.48,195],[h-0.4,0.38,0.38,245]],8,'y',M.ARMOR,slate,sky);
+      B(px,h*0.5,pz,0.46,0.08,h*0.42,M.TRIM,k&1?gold:crim);
+    }
+    emitLathe(F,0,0.28,0.8,[[0,1.65,1.65,200],[0.88,1.55,1.55,245]],12,'y',M.METAL,dark,sky);
+    emitLathe(F,0,1.16,0.8,[[0,1.32,1.32,240],[0.06,1.32,1.32,255]],12,'y',M.CORE,holo,sky,220);
+    return true;
+  }
+  if(kind==='outpost_hab'){
+    // Frontier Outpost Building: reinforced concrete/composite walls, buttresses, pitched roof, airlock doorway, exterior floodlight
+    const wall=dv([164,166,160]),roof=[68,76,86],glw=[255,228,170];
+    B(0,0.16,0,hw,hd,0.32,M.ARMOR,dark);
+    B(-hw+0.18,h*0.5,0,0.18,hd,h,M.ARMOR,wall);B(hw-0.18,h*0.5,0,0.18,hd,h,M.ARMOR,wall);
+    B(0,h*0.5,-hd+0.18,hw,0.18,h,M.ARMOR,wall);
+    for(const s of [-1,1])B(s*(hw*0.58),h*0.5,hd-0.18,hw*0.42,0.18,h,M.ARMOR,wall);
+    B(0,h-0.55,hd-0.18,hw*0.36,0.20,1.1,M.METAL,roof); // doorway lintel
+    for(const sx of [-hw,hw])for(const sz of [-hd,0,hd])B(sx*0.98,h*0.45,sz*0.92,0.28,0.28,h*0.88,M.METAL,roof);
+    B(0,h+0.12,0,hw+0.25,hd+0.25,0.26,M.METAL,roof);
+    B(0,h-0.36,hd+0.16,0.48,0.10,0.14,M.CORE,glw,240);
+    return true;
+  }
+  return false;
+}
+
+// ---- props, stacks, buildings, craft structures, ships and airships into the studio's own meshes ----
+const SMESH={prop:null,ship:null,custom:[],n:0};
+function cutFreeCustomMeshes(){for(const it of SMESH.custom)if(it.m)try{delMesh(it.m);}catch(_){}SMESH.custom.length=0;}
+function buildStudioMesh(time){if(STUDIO.tool!=='cut'){if(SMESH.prop)SMESH.prop.n=0;if(SMESH.ship)SMESH.ship.n=0;cutFreeCustomMeshes();return;}const sc=cutScene();if(!sc)return;
  if(!SMESH.prop){SMESH.prop=makeCharMesh();SMESH.ship=makeCharMesh();}
  if(!CUT.meshDirty&&!CUT.anyMove)return;CUT.meshDirty=false;
- const M=CMAT,sky=255;cbo=0;CBORG[0]=P.x;CBORG[1]=P.y;CBORG[2]=P.z;
- for(const a of sc.actors){if(a.type!=='prop'&&!(a.type==='light'&&!STUDIO.playing&&!STUDIO.playFull))continue;const r=a._rt||{x:cutWX(sc,a.x),y:stGround(cutWX(sc,a.x),cutWZ(sc,a.z)),z:cutWZ(sc,a.z),yaw:a.yaw||0};
-  const s=a.scale||1,F={p:[r.x,r.y,r.z],R:m3Mul(m3Y(r.yaw||0),[s,0,0,0,s,0,0,0,s])},hx=c=>{const v=parseInt((c||'#888888').slice(1),16);return [v>>16&255,v>>8&255,v&255];},col=hx(a.color);
+ const M=CMAT,sky=255,hx=c=>{const v=parseInt((c||'#888888').slice(1),16);return [v>>16&255,v>>8&255,v&255];};
+ // 1. Batch standard (atlas) props into SMESH.prop
+ cbo=0;CBORG[0]=P.x;CBORG[1]=P.y;CBORG[2]=P.z;
+ const customList=[];
+ for(const a of sc.actors){if(a.type!=='prop'&&!(a.type==='light'&&!STUDIO.playing&&!STUDIO.playFull))continue;
+  if(a.type==='prop'&&cutHasCustomMat(a)){customList.push(a);continue;}
+  const r=a._rt||{x:cutWX(sc,a.x),y:stGround(cutWX(sc,a.x),cutWZ(sc,a.z)),z:cutWZ(sc,a.z),yaw:a.yaw||0};
+  const s=a.scale||1,F={p:[r.x,r.y,r.z],R:m3Mul(m3Y(r.yaw||0),[s,0,0,0,s,0,0,0,s])},col=hx(a.color);
   cutEmitProp(a.type==='light'?'bulb':a.kind,F,col,time,sky,a);}
  CBORG[0]=CBORG[1]=CBORG[2]=0;SMESH.prop.org[0]=P.x;SMESH.prop.org[1]=P.y;SMESH.prop.org[2]=P.z;gl.bindBuffer(gl.ARRAY_BUFFER,SMESH.prop.vbo);gl.bufferData(gl.ARRAY_BUFFER,CBu.subarray(0,cbo),gl.DYNAMIC_DRAW);SMESH.prop.n=cbo/28;
+ // 2. Build per-asset custom-textured / normal / bump / parallax prop & building meshes
+ cutFreeCustomMeshes();
+ for(const a of customList){
+  const r=a._rt||{x:cutWX(sc,a.x),y:stGround(cutWX(sc,a.x),cutWZ(sc,a.z)),z:cutWZ(sc,a.z),yaw:a.yaw||0};
+  const s=a.scale||1,F={p:[r.x,r.y,r.z],R:m3Mul(m3Y(r.yaw||0),[s,0,0,0,s,0,0,0,s])},col=hx(a.color);
+  cbo=0;CBORG[0]=r.x;CBORG[1]=r.y;CBORG[2]=r.z;
+  cutEmitProp(a.kind,F,col,time,sky,a);
+  CBORG[0]=CBORG[1]=CBORG[2]=0;
+  const m=makeCharMesh();m.org[0]=r.x;m.org[1]=r.y;m.org[2]=r.z;
+  gl.bindBuffer(gl.ARRAY_BUFFER,m.vbo);gl.bufferData(gl.ARRAY_BUFFER,CBu.subarray(0,cbo),gl.STATIC_DRAW);m.n=cbo/28;
+  SMESH.custom.push({m,a});
+ }
+ // 3. Crashed skimmers
  cbo=0;CBORG[0]=P.x;CBORG[1]=P.y;CBORG[2]=P.z;
  for(const a of sc.actors){if(a.type!=='skimmer')continue;const r=a._rt||{x:cutWX(sc,a.x),z:cutWZ(sc,a.z),yaw:a.yaw||0};
   const d=a._d||(a._d={x:0,y:0,z:0,yaw:0,shipSeed:(a.seed>>>0)||777,profile:{gearSeed:a.seed>>>0},canopyOpen:0,smokeT:0,beaconT:0,freed:false,attacked:false,resolved:false});
@@ -32123,14 +32963,15 @@ function buildStudioMesh(time){if(STUDIO.tool!=='cut'){if(SMESH.prop)SMESH.prop.
  CBORG[0]=CBORG[1]=CBORG[2]=0;SMESH.ship.org[0]=P.x;SMESH.ship.org[1]=P.y;SMESH.ship.org[2]=P.z;gl.bindBuffer(gl.ARRAY_BUFFER,SMESH.ship.vbo);gl.bufferData(gl.ARRAY_BUFFER,CBu.subarray(0,cbo),gl.DYNAMIC_DRAW);SMESH.ship.n=cbo/28;}
 function cutEmitProp(kind,F,col,time,sky,a){const M=CMAT,dark=[52,56,62],steel=[132,140,150],wood=[122,86,54],c=col,dv=(d)=>c[0]===136&&c[1]===136&&c[2]===136?d:c,
   D0=CUT_DIMS[kind]||{w:1,h:1,d:1},D={w:a&&a.w||D0.w,h:a&&a.h||D0.h,d:a&&a.d||D0.d};
+ // In-game craft buildings shared 1:1 with gameplay
+ if(kind&&kind.startsWith('gs_')){emitGameStruct(kind.slice(3),F,sky,!!(a&&a.doorOpen));return;}
+ // Architectural building interiors & exteriors
+ if(CUT_BLDG_MAT[kind]){cutEmitBuilding(kind,F,D,dv,M,sky,steel,dark,wood);return;}
+ // Stackable group assets (crates, barrels, sandbags, containers)
+ if(CUT_STACKABLE.has(kind)&&((a&&a.stackCount>1)||kind!=='container')){cutEmitStack(kind,F,col,sky,steel,dark,wood,D,a);return;}
  if(CUT_DIMS[kind]){const fk=a&&a.mat||CUT_FIN_DEF[kind],FN=fk&&CUT_FINISH[fk]||null,o0=cbo;
-  if(cutEmitSet(kind,F,D,dv,M,time,sky,steel,dark,wood,FN&&!FN.plain?FN:null)){if(FN&&FN.plain)for(let o=o0;o<cbo;o+=28){CBi[o+15]=126;CBu[o+26]=FN.rB;CBu[o+27]=FN.mB;if(FN.e)CBu[o+25]=FN.e;}return;}}
- if(kind==='crate'){emitChamferBox(F,0,0.36,0,0.38,0.38,0.38,0.38,0.72,0.04,M.CARBON,c[0]===136?[92,104,70]:c,180,240,sky);for(const y of [0.12,0.6])emitChamferBox(F,0,y,0,0.395,0.395,0.395,0.395,0.06,0.01,M.METAL,steel,190,245,sky);
-  emitChamferBox(F,0,0.36,-0.392,0.12,0.01,0.12,0.01,0.12,0.004,M.CORE,[255,196,80],230,255,sky,160);}
- else if(kind==='barrel'){emitLathe(F,0,0,0,[[0,0.27,0.27,170],[0.06,0.29,0.29,200],[0.46,0.29,0.29,220],[0.86,0.29,0.29,235],[0.92,0.27,0.27,245]],12,'y',M.METAL,c[0]===136?[176,64,40]:c,sky);
-  for(const y of [0.3,0.62])emitLathe(F,0,y,0,[[0,0.3,0.3,210],[0.04,0.3,0.3,220]],12,'y',M.METAL,dark,sky);}
- else if(kind==='sandbags'){for(let r=0;r<3;r++)for(let i=0;i<5-r;i++)emitEllipsoid(F,(i-(4-r)/2)*0.5,0.12+r*0.2,0,0.27,0.12,0.18,8,4,M.FABRIC,c[0]===136?[170,150,108]:c,170,235,sky);}
- else if(kind==='tent'){const tc=c[0]===136?[86,104,74]:c;for(const s of [-1,1]){const fr=childFrame(F,s*0.62,0.78,0,0,0,s*0.86);emitChamferBox(fr,0,0,0,0.04,1.3,0.04,1.3,1.7,0.02,M.FABRIC,tc,170,235,sky);}
+  if(cutEmitSet(kind,F,D,dv,M,time,sky,steel,dark,wood,FN&&!FN.plain?FN:null)){if(FN&&FN.plain&&!(a&&cutHasCustomMat(a)))for(let o=o0;o<cbo;o+=28){CBi[o+15]=126;CBu[o+26]=FN.rB;CBu[o+27]=FN.mB;if(FN.e)CBu[o+25]=FN.e;}return;}}
+ if(kind==='tent'){const tc=c[0]===136?[86,104,74]:c;for(const s of [-1,1]){const fr=childFrame(F,s*0.62,0.78,0,0,0,s*0.86);emitChamferBox(fr,0,0,0,0.04,1.3,0.04,1.3,1.7,0.02,M.FABRIC,tc,170,235,sky);}
   for(const z of [-1.25,1.25])emitLathe(F,0,0,z,[[0,0.025,0.025,190],[1.45,0.025,0.025,220]],6,'y',M.METAL,steel,sky);}
  else if(kind==='flag'){emitLathe(F,0,0,0,[[0,0.045,0.045,190],[3.4,0.03,0.03,240]],8,'y',M.METAL,steel,sky);const wv=Math.sin(time*2.4)*0.06;
   for(let i=0;i<4;i++){const fr=childFrame(F,0.18+i*0.32,2.9,Math.sin(time*3+i*0.9)*0.06*i,0,wv*i,0);emitChamferBox(fr,0,0,0,0.17,0.012,0.17,0.012,0.95,0.005,M.TRIM,c[0]===136?[200,60,52]:c,200,250,sky);}}
@@ -32167,6 +33008,23 @@ function cutEmitSet(kind,F,D,dv,M,time,sky,steel,dark,wood,FN){const w=D.w,h=D.h
  else return false;return true;}
 function drawStudioMeshes(VP,shadowOn,fogNear,fogFar,time){if(STUDIO.tool!=='cut'||!SMESH.prop||STW.cap)return;
  if(SMESH.prop.n){setCharU(VP,shadowOn,fogNear,fogFar,time,1.0,SMESH.prop.org);gl.bindVertexArray(SMESH.prop.vao);gl.drawArrays(gl.TRIANGLES,0,SMESH.prop.n);}
+ if(SMESH.custom.length){
+  const u=PCHAR.u,at=gl.getParameter(gl.ACTIVE_TEXTURE);
+  for(const it of SMESH.custom){
+   if(!it.m||!it.m.n)continue;
+   const a=it.a,tx=cutEnsureCustomTex(a);
+   setCharU(VP,shadowOn,fogNear,fogFar,time,1.0,it.m.org,false,160);
+   if(tx){
+    gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,tx.alb);
+    gl.activeTexture(gl.TEXTURE7);gl.bindTexture(gl.TEXTURE_2D,tx.norm);
+    gl.activeTexture(gl.TEXTURE15);gl.bindTexture(gl.TEXTURE_2D,tx.orm);
+    if(u.uCustomTex)gl.uniform4f(u.uCustomTex,1,a.uvScale!=null?+a.uvScale:1,a.paraDepth!=null?+a.paraDepth:0.045,a.bumpStr!=null?+a.bumpStr:1.25);
+   }
+   gl.bindVertexArray(it.m.vao);gl.drawArrays(gl.TRIANGLES,0,it.m.n);
+  }
+  if(u.uCustomTex)gl.uniform4f(u.uCustomTex,0,1,0,1);
+  gl.activeTexture(at);
+ }
  if(SMESH.ship.n){setCharU(VP,shadowOn,fogNear,fogFar,time,1.0,SMESH.ship.org,true,180);gl.bindVertexArray(SMESH.ship.vao);gl.drawArrays(gl.TRIANGLES,0,SMESH.ship.n);}
  const sc=cutScene();if(!sc)return;let mdl=false;
  for(const a of sc.actors){if(a.type!=='airship')continue;const m=cutAirMesh(a),r=a._rt;if(!m||!m.n||!r)continue;const hov=a.wreck?0:6+(a.dy||0)+Math.sin(time*0.8+a.x)*0.25,y=stGround(r.x,r.z)+hov+(a.wreck?0.6:0);
@@ -32177,6 +33035,7 @@ function cutAirMesh(a){const key=(a.seed>>>0)+'|'+(a.wreck?1:0);if(a._mesh&&a._m
  try{a._design=genScoutDesign((a.seed>>>0)||313);a._mesh=bakeScoutMesh(a._design,a.wreck?'wreck':'flying');a._meshKey=key;}catch(err){a._mesh=null;}return a._mesh;}
 function drawStudioShadows(){if(STUDIO.tool!=='cut'||!SMESH.prop||STW.cap)return;
  for(const m of [SMESH.prop,SMESH.ship])if(m.n){gl.uniformMatrix4fv(PS.u.uLVP,false,M4.at(RLVP,LVP,m.org));gl.bindVertexArray(m.vao);gl.drawArrays(gl.TRIANGLES,0,m.n);}
+ for(const it of SMESH.custom)if(it.m&&it.m.n){gl.uniformMatrix4fv(PS.u.uLVP,false,M4.at(RLVP,LVP,it.m.org));gl.bindVertexArray(it.m.vao);gl.drawArrays(gl.TRIANGLES,0,it.m.n);}
  const sc=cutScene();if(sc)for(const a of sc.actors){if(a.type!=='airship'||!a._mesh||!a._mesh.n||!a._p)continue;gl.uniformMatrix4fv(PS.u.uLVP,false,M4.atR(RLVP,LVP,a._p,a._R));gl.bindVertexArray(a._mesh.vao);gl.drawArrays(gl.TRIANGLES,0,a._mesh.n);}
  gl.uniformMatrix4fv(PS.u.uLVP,false,LVP);}
 // ---- voice (the browser's speech) for dialogue lines that ask for it, during playback only
@@ -32197,8 +33056,27 @@ function cutTagsDraw(sc){const box=$('stTags');if(STUDIO.playFull||STUDIO.playin
   if(q&&on){el.r.style.display='';el.r.style.left=q[0]+'px';el.r.style.top=q[1]+'px';const s=clamp(60/q[2],0.5,3);el.r.style.transform=`scale(${s})`;}else el.r.style.display='none';}}
 // ---- viewport: select actors by clicking, drag the selected one along the ground (auto-keys when it has keys)
 function cutPickActor(sx,sy){const sc=cutScene();if(!sc)return null;let best=null,bd=46;for(const a of sc.actors){const r=a._rt;if(!r)continue;for(const h of [0.1,0.9,1.6]){const p=stProject(r.x,r.y+h,r.z);if(!p)continue;const d=Math.hypot(p[0]-sx,p[1]-sy);if(d<bd){bd=d;best=a;}}}return best;}
-function cutPointerDown(e){if(CUT.viewScene)return null;const a=cutPickActor(e.clientX,e.clientY);if(!a||!(CUT.sel&&CUT.sel.kind==='actor'&&CUT.sel.id===a.id))return null;
- const sc=cutScene();let pushed=false;return {move(ev){const ray=stRay(ev.clientX,ev.clientY),h=stGroundHit(ray.o,ray.d);if(!h)return;if(!pushed){stPush();pushed=true;}cutMoveActor(sc,a,h[0]-sc.loc.x,h[2]-sc.loc.z);},end(){if(pushed){cutSaveSoon();cutInspector();stTLDraw();}}};}
+function cutHitPlaneY(ray,py){if(Math.abs(ray.d[1])<1e-4)return null;const t=(py-ray.o[1])/ray.d[1];return t>0&&t<800?[ray.o[0]+ray.d[0]*t,py,ray.o[2]+ray.d[2]*t]:null;}
+function cutPointerDown(e){if(CUT.viewScene)return null;const a=cutPickActor(e.clientX,e.clientY);if(!a)return null;
+ const sc=cutScene();if(!sc)return null;
+ const wasSel=CUT.sel&&CUT.sel.kind==='actor'&&CUT.sel.id===a.id;
+ if(!wasSel)cutSelect({kind:'actor',id:a.id});
+ // Grab from the actor's exact current position (never resets or jumps).
+ // Steep camera views track the ground plane at the actor's base; shallow/eye-level views track a camera-facing plane through the actor so rays never blow up near the horizon.
+ const st0=cutActorAt(sc,a,CUT.t),r0=a._rt||{x:cutWX(sc,st0.x),y:stGround(cutWX(sc,st0.x),cutWZ(sc,st0.z))+(a.dy||0),z:cutWZ(sc,st0.z)};
+ const x0=st0.x,z0=st0.z,ray0=stRay(e.clientX,e.clientY),fw=stFwd(STC.yaw,STC.pitch);
+ const steep=ray0.d[1]<-0.24;
+ const c0=[r0.x,r0.y+1.0,r0.z];
+ const h0=steep?(cutHitPlaneY(ray0,r0.y)||[r0.x,r0.y,r0.z]):(rgzRayPlane(ray0,c0,fw)||c0);
+ const sx0=e.clientX,sy0=e.clientY;
+ let pushed=false;
+ return {move(ev){if(!pushed&&Math.hypot(ev.clientX-sx0,ev.clientY-sy0)<3)return;
+   const ray=stRay(ev.clientX,ev.clientY);
+   const h=steep?cutHitPlaneY(ray,r0.y):rgzRayPlane(ray,c0,fw);
+   if(!h)return;
+   if(!pushed){stPush();pushed=true;}
+   cutMoveActor(sc,a,x0+(h[0]-h0[0]),z0+(h[2]-h0[2]));},
+  end(){if(pushed){cutSaveSoon();cutInspector();stTLDraw();}}};}
 function cutDupActor(a){const sc=cutScene();if(!sc||a.type==='player'){if(a.type==='player')stToast('There is only one GEN-07');return;}stPush();
  const b=JSON.parse(JSON.stringify(a,(k,v)=>k[0]==='_'?undefined:v));b.id=cutUid('a');b.name=(a.name||a.type)+' 2';const r=a._rt,yw=r?r.yaw:a.yaw||0;b.x=+((r?r.x-sc.loc.x:a.x)+Math.cos(yw)*1.2).toFixed(2);b.z=+((r?r.z-sc.loc.z:a.z)-Math.sin(yw)*1.2).toFixed(2);
  if(a.type==='soldier')b.seed=(Math.random()*1e9)>>>0,b.face=null;sc.actors.push(b);cutSyncCast();cutSaveSoon();cutSelect({kind:'actor',id:b.id});}
@@ -32260,18 +33138,52 @@ function cutInspector(){const R=$('stRight');if(!R||STUDIO.tool!=='cut')return;R
    {h:'Building the set'},{k:'snap',label:'Snap moves to',type:'select',num:true,opts:[[0,'Off'],[0.25,'25 cm grid'],[0.5,'50 cm grid'],[1,'1 m grid']],get:o=>String(sc.env.snap||0),set:(o,v)=>{sc.env.snap=v;}},
    {note:'Assets → Set pieces has walls, platforms, stairs, arches, screens, trees and studio lights; every piece takes a size and a colour. Backdrop flats and a green screen make a quick stage.'},{note:'Select an actor (name tag, viewport or cast list) or a key on the timeline to edit it. Lighting keys override the time of day.'}],sc,ch);return;}
  if(s.kind==='actor'){const a=sc.actors.find(x=>x.id===s.id);if(!a)return;const F=[{h:({soldier:'Soldier',player:'Player robot',skimmer:'Federation skimmer',airship:'Raider airship',prop:'Prop',light:'Point light'})[a.type]||'Actor'},{k:'name',label:'Name',type:'text'}];
-  if(a.type==='soldier'){F.push({k:'gender',label:'Body',type:'select',opts:[['male','Male'],['female','Female']],set:(o,v)=>{o.gender=v;cutSyncCast();}},
+  if(a.type==='soldier'){F.push(
+    {k:'faction',label:'Organization',type:'select',opts:[['','Default / Random'],['human','Human Coalition (Ivory/Teal/Gold · Cradle Logo)'],['federation','Alien Federation (Obsidian/Crimson · Hex Logo)']],get:o=>o.faction||'',set:(o,v)=>{o.faction=v||null;cutSyncCast();cutInspector();}},
+    {k:'outfit',label:'Clothing / Outfit',type:'select',opts:OUTFIT_LIST,get:o=>o.outfit||'tactical',set:(o,v)=>{o.outfit=v;cutSyncCast();}},
+    {k:'bodyType',label:'Body build',type:'select',opts:Object.entries(BODY_BUILDS).map(([k,v])=>[k,v.label]),get:o=>o.bodyType||'athletic',set:(o,v)=>{o.bodyType=v;cutSyncCast();}},
+    {k:'gender',label:'Gender',type:'select',opts:[['male','Male'],['female','Female']],set:(o,v)=>{o.gender=v;cutSyncCast();}},
     {k:'seed',label:'Face seed',type:'num',set:(o,v)=>{o.seed=v>>>0;o.face=null;cutSyncCast();}},
     {btns:[['🎲 New face',()=>{stPush();a.seed=(Math.random()*1e9)>>>0;a.face=null;cutSyncCast();cutSaveSoon();cutInspector();}],['Use Face Generator face',()=>{stPush();try{a.face=FACELAB.labState();a.gender=a.face.fem?'female':'male';}catch(_){}cutSyncCast();cutSaveSoon();cutInspector();stToast('Face taken from the Face Generator');}],['Edit faces ↗',()=>stOpenFaceLab()]]},
-    {note:a.face?'Using a face from the Face Generator (cleared by a new seed).':'Face generated from the seed (a random hybrid).'},
+    {note:a.face?'Using a face from the Face Generator (LOD 0 automatically used up close).':'Face generated from seed (LOD 0 automatically used up close < 6.5 m).'},
     {k:'helmet',label:'Helmet',type:'check',set:(o,v)=>{o.helmet=v;o.face=null;cutSyncCast();}},{k:'gun',label:'Carries a rifle',type:'check'},
-    {k:'gear',label:'Uniform seed',type:'num',set:(o,v)=>{o.gear=v>>>0;cutSyncCast();}},{btns:[['🎲 Uniform',()=>{stPush();a.gear=(Math.random()*1e6)>>>0;cutSyncCast();cutSaveSoon();cutInspector();}]]});}
+    {k:'gear',label:'Color variant seed',type:'num',set:(o,v)=>{o.gear=v>>>0;cutSyncCast();}},{btns:[['🎲 Theme variant',()=>{stPush();a.gear=(Math.random()*1e6)>>>0;cutSyncCast();cutSaveSoon();cutInspector();}]]});}
   if(a.type==='skimmer'||a.type==='airship')F.push({k:'seed',label:'Design seed',type:'num',set:(o,v)=>{o.seed=v>>>0;o._d=null;o._mesh=null;}},{btns:[['🎲 Design',()=>{stPush();a.seed=(Math.random()*1e9)>>>0;a._d=null;a._mesh=null;CUT.meshDirty=true;cutSaveSoon();cutInspector();}]]});
   if(a.type==='airship')F.push({k:'wreck',label:'Wrecked on the ground',type:'check'});
-  if(a.type==='prop'){F.push({k:'kind',label:'Kind',type:'select',opts:CUT_ASSETS.filter(x=>x.type==='prop').map(x=>[x.kind,x.label]),set:(o,v)=>{o.kind=v;const D=CUT_DIMS[v];if(D){o.w=D.w;o.h=D.h;o.d=D.d;}cutInspector();}},{k:'scale',label:'Scale',type:'range',min:0.3,max:3,step:0.05,def:1,get:o=>o.scale||1},{k:'color',label:a.kind==='softbox'?'Light colour':'Colour',type:'color',get:o=>o.color||'#888888'});
+  if(a.type==='prop'){F.push({k:'kind',label:'Kind',type:'select',opts:CUT_ASSETS.filter(x=>x.type==='prop').map(x=>[x.kind,x.label]),set:(o,v)=>{o.kind=v;const D=CUT_DIMS[v];if(D){o.w=D.w;o.h=D.h;o.d=D.d;}if(CUT_BLDG_MAT[v]&&!o.pbrMat)o.pbrMat=CUT_BLDG_MAT[v];cutInspector();}},{k:'scale',label:'Scale',type:'range',min:0.25,max:4,step:0.05,def:1,get:o=>o.scale||1},{k:'color',label:a.kind==='softbox'?'Light colour':'Tint / Colour',type:'color',get:o=>o.color||'#888888'});
    const D=CUT_DIMS[a.kind];if(D)F.push({k:'w',label:'Width',type:'range',min:0.1,max:Math.max(30,D.w*4),step:0.05,def:D.w,get:o=>o.w||D.w,fmt:v=>v.toFixed(2)+' m'},{k:'h',label:'Height',type:'range',min:0.05,max:Math.max(20,D.h*4),step:0.05,def:D.h,get:o=>o.h||D.h,fmt:v=>v.toFixed(2)+' m'},{k:'d',label:'Depth',type:'range',min:0.05,max:Math.max(20,D.d*4),step:0.05,def:D.d,get:o=>o.d||D.d,fmt:v=>v.toFixed(2)+' m'});
-   if(D&&a.kind!=='softbox')F.push({k:'mat',label:'Finish',type:'select',opts:Object.entries(CUT_FINISH).map(([k,v])=>[k,v.label]),get:o=>o.mat||CUT_FIN_DEF[o.kind]||'plate',set:(o,v)=>{o.mat=v;CUT.meshDirty=true;}});
-   if(a.kind==='softbox')F.push({k:'int',label:'Light',type:'range',min:0,max:16,step:0.1,def:7,get:o=>o.int!=null?o.int:7});}
+   if(a.kind==='gs_doorway')F.push({k:'doorOpen',label:'Door open',type:'check',get:o=>!!o.doorOpen});
+   if(D&&a.kind!=='softbox'&&!CUT_BLDG_MAT[a.kind])F.push({k:'mat',label:'Finish',type:'select',opts:Object.entries(CUT_FINISH).map(([k,v])=>[k,v.label]),get:o=>o.mat||CUT_FIN_DEF[o.kind]||'plate',set:(o,v)=>{o.mat=v;CUT.meshDirty=true;}});
+   if(a.kind==='softbox')F.push({k:'int',label:'Light',type:'range',min:0,max:16,step:0.1,def:7,get:o=>o.int!=null?o.int:7});
+   // Stackable Group Asset controls for crates, barrels, sandbags, cargo containers
+   if(CUT_STACKABLE.has(a.kind)){
+    F.push({h:'Stack / Group Asset'},
+     {k:'stackCount',label:'Count in group',type:'range',min:1,max:48,step:1,dp:0,def:1,get:o=>o.stackCount||1,set:(o,v)=>{o.stackCount=Math.max(1,v|0);CUT.meshDirty=true;}},
+     {btns:[['＋1',()=>{stPush();a.stackCount=Math.min(48,(a.stackCount||1)+1);CUT.meshDirty=true;cutSaveSoon();cutInspector();}],['＋4',()=>{stPush();a.stackCount=Math.min(48,(a.stackCount||1)+4);CUT.meshDirty=true;cutSaveSoon();cutInspector();}],['Reset (1)',()=>{stPush();a.stackCount=1;CUT.meshDirty=true;cutSaveSoon();cutInspector();}]]},
+     {k:'stackType',label:'Stack type',type:'select',opts:CUT_STACK_TYPES,get:o=>o.stackType||'grid',set:(o,v)=>{o.stackType=v;CUT.meshDirty=true;}},
+     {k:'stackShape',label:'Stack shape',type:'select',opts:CUT_STACK_SHAPES,get:o=>o.stackShape||'square',set:(o,v)=>{o.stackShape=v;CUT.meshDirty=true;}},
+     {k:'stackCols',label:'Columns / Base',type:'range',min:1,max:8,step:1,dp:0,def:3,get:o=>o.stackCols||3,set:(o,v)=>{o.stackCols=v|0;CUT.meshDirty=true;}},
+     {k:'stackLayers',label:'Max layers',type:'range',min:1,max:6,step:1,dp:0,def:3,get:o=>o.stackLayers||3,set:(o,v)=>{o.stackLayers=v|0;CUT.meshDirty=true;}},
+     {k:'stackGap',label:'Spacing',type:'range',min:0,max:0.8,step:0.02,def:0.06,get:o=>o.stackGap!=null?o.stackGap:0.06,fmt:v=>v.toFixed(2)+' m',set:(o,v)=>{o.stackGap=v;CUT.meshDirty=true;}},
+     {k:'stackJitter',label:'Jitter / Mess',type:'range',min:0,max:1,step:0.02,def:0.05,get:o=>o.stackJitter!=null?o.stackJitter:0.05,set:(o,v)=>{o.stackJitter=v;CUT.meshDirty=true;}});
+   }
+   // Texture, Normal Map, Bump Map & Parallax Map controls for every prop, building, set piece & craft structure
+   if(a.kind!=='softbox'){
+    const mapStat=[a.texAlb&&'Tex',a.texNorm&&'Normal',a.texBump&&'Bump',a.texPara&&'Parallax'].filter(Boolean);
+    F.push({h:'Textures · Normal · Bump · Parallax'},
+     {k:'pbrMat',label:'Material preset',type:'select',opts:CUT_PBR_MATS,get:o=>o.pbrMat||'none',set:(o,v)=>{o.pbrMat=v;CUT.meshDirty=true;cutInspector();}},
+     {btns:[
+       ['🖼 Texture',()=>cutPickImgFile(u=>{stPush();a.texAlb=u;CUT.meshDirty=true;cutSaveSoon();cutInspector();stToast('Texture applied');})],
+       ['🟦 Normal map',()=>cutPickImgFile(u=>{stPush();a.texNorm=u;CUT.meshDirty=true;cutSaveSoon();cutInspector();stToast('Normal map applied');})],
+       ['⛰ Bump map',()=>cutPickImgFile(u=>{stPush();a.texBump=u;CUT.meshDirty=true;cutSaveSoon();cutInspector();stToast('Bump map applied');})],
+       ['📐 Parallax map',()=>cutPickImgFile(u=>{stPush();a.texPara=u;CUT.meshDirty=true;cutSaveSoon();cutInspector();stToast('Parallax map applied');})]
+     ]},
+     ...(mapStat.length?[{btns:[['Clear uploaded maps ('+mapStat.join(', ')+')',()=>{stPush();a.texAlb=a.texNorm=a.texBump=a.texPara=null;CUT.meshDirty=true;cutSaveSoon();cutInspector();},'dang']]}]:[]),
+     {k:'uvScale',label:'UV tile repeat',type:'range',min:0.25,max:10,step:0.05,def:1,get:o=>o.uvScale!=null?o.uvScale:1,fmt:v=>v.toFixed(2)+'×'},
+     {k:'bumpStr',label:'Normal / Bump',type:'range',min:0,max:3,step:0.05,def:1.25,get:o=>o.bumpStr!=null?o.bumpStr:1.25},
+     {k:'paraDepth',label:'Parallax depth',type:'range',min:0,max:0.14,step:0.002,def:0.045,get:o=>o.paraDepth!=null?o.paraDepth:0.045,fmt:v=>v.toFixed(3)});
+   }
+  }
   if(a.type==='light')F.push({k:'color',label:'Colour',type:'color',get:o=>o.color||'#ffd9a0'},{k:'int',label:'Brightness',type:'range',min:0.5,max:14,step:0.1,get:o=>o.int!=null?o.int:5},{k:'h',label:'Height',type:'range',min:0.2,max:8,step:0.05,get:o=>o.h!=null?o.h:2});
   if(a.type==='prop'&&(a.kind==='lamp'||a.kind==='campfire'))F.push({k:'int',label:'Light',type:'range',min:0,max:14,step:0.1,get:o=>o.int!=null?o.int:(o.kind==='lamp'?5:6)});
   const K=cutActorKeys(sc,a.id);F.push({h:K.length?'Start position (keys move it after)':'Position'},{k:'x',label:'X (m from origin)',type:'range',min:-60,max:60,step:0.05,set:(o,v)=>{if(K.length)K[0].x=v;o.x=v;}},{k:'z',label:'Z (m from origin)',type:'range',min:-60,max:60,step:0.05,set:(o,v)=>{if(K.length)K[0].z=v;o.z=v;}},
@@ -32356,7 +33268,9 @@ function cutAddAsset(as){const sc=cutScene();if(!sc)return;if(as.type==='player'
   x:+(h[0]-sc.loc.x).toFixed(2),z:+(h[2]-sc.loc.z).toFixed(2),yaw,dy:0},as.def||{});
  if(as.type==='soldier'){a.seed=(Math.random()*1e9)>>>0;a.gear=(Math.random()*1e6)>>>0;}
  if(as.type==='skimmer'||as.type==='airship')a.seed=(Math.random()*1e9)>>>0;
- if(as.type==='prop'){a.kind=as.kind;a.scale=1;a.color='#888888';const D=CUT_DIMS[as.kind];if(D){a.w=D.w;a.h=D.h;a.d=D.d;}}
+ if(as.type==='prop'){a.kind=as.kind;a.scale=1;a.color='#888888';const D=CUT_DIMS[as.kind];if(D){a.w=D.w;a.h=D.h;a.d=D.d;}
+  if(CUT_BLDG_MAT[as.kind]){a.pbrMat=CUT_BLDG_MAT[as.kind];a.uvScale=1;a.bumpStr=1.35;a.paraDepth=0.055;}
+  if(CUT_STACKABLE.has(as.kind)){a.stackCount=1;a.stackType='grid';a.stackShape='square';a.stackCols=3;a.stackLayers=3;a.stackGap=0.06;a.stackJitter=0.05;}}
  if(as.type==='light'){a.color='#ffd9a0';a.int=5;a.h=2;}
  sc.actors.push(a);cutSyncCast();cutSaveSoon();CUT.left='cast';cutSelect({kind:'actor',id});}
 function cutDupScene(){const sc=cutScene();if(!sc)return;const d=JSON.parse(JSON.stringify(sc,(k,v)=>k[0]==='_'?undefined:v));d.id=cutUid('s');d.name=sc.name+' copy';CUT.lib.scenes.push(d);cutLeave();CUT.scene=d;CUT.lib.cur=d.id;cutSave();cutSyncCast();cutRefresh();}
@@ -34285,7 +35199,7 @@ $('info').textContent=`X ${P.x.toFixed(1)}  Y ${(P.y-YOFF).toFixed(1)}  Z ${P.z.
 if(!playing){if(worldLoadWanted()){const pct=Math.round(stats.meshedIn/Math.max(1,stats.totalIn)*100);$('progbar').style.width=pct+'%';const stTxt=pct<100?`Shaping terrain · ${pct}%`:'World ready';$('status').textContent=stTxt;if($('startProgBar'))$('startProgBar').style.width=pct+'%';if($('startStatus'))$('startStatus').textContent=stTxt;}else if(ASSET.ready){const hold='Planet loads on landing';$('status').textContent=hold;if($('startStatus'))$('startStatus').textContent=hold;if($('startProgBar'))$('startProgBar').style.width='0%';if($('progbar'))$('progbar').style.width='0%';}}}
 saveT+=dt;if(saveT>5&&playing&&saveDirty){saveT=0;saveWorld();}else if(saveT>15&&playing){saveT=0;saveWorld();}}
 requestAnimationFrame(frame);
-window.TETRA={CJ,studio:{stProject,RGZ,rgzHit,rgzRing,rgzArrows,rgzMode,rgzSolve,rgzPos,RIGED,CUT,STC,STUDIO,RIG_LIB,rigRefresh,stSeek,studioTool,openStudio,closeStudio,cutRefresh,cutSelect,cutShot,cutScene,cutSyncCast,stTogglePlay,cutPlayFull,cutAddAsset,CUT_ASSETS,rigSubject,fhModel,startMelee,meleeSample,MELEE,rigSlotClip,cutActorAt,STL,cutPickLoc,cutCodeOf,cutImportText,stUndo,STW,PANO,PDB,cutCaptureSet,cutBd,cutInspector,cutPickChoice,stwExportPano,cutLeftUI,rigTransUI,cutAddAssetKind:k=>cutAddAsset(CUT_ASSETS.find(a=>a.kind===k||a.type===k)),cutThreePoint,cutDupActor},FACELAB,FH,triggerDistressCall,DISTRESS,stepSfx,stepRender,MID:{dirt:M_DIRT,grass:M_GRASS,stone:M_STONE,ice:M_ICE,snow:M_SNOW,sand:M_SAND,gravel:M_GRAVEL,mud:M_MUD,wood:M_W_OAK,metal:M_METAL},audioInit,wxAudio,getAC:()=>AC,getStepBus:()=>stepBus,WEATHER,ANAT_SKIN,coralsIn,buildWater,creekCols,creekRocks,creekAt,CKI,creekPrep,CREEKC,creekWAt,deepGen,YOFF,applyBrush,rockGravityStep,DRS,drsTick,RDROP,RFALL,RSET,RCHK,rockSupported,rocksAround,trueDen,groundBelow,rockShape,get chunks(){return chunks;},climAt,wlAt,ghAt,surfAt,W_ACT,runWaterAt,wStep,newWorld,findSpawn,unstick,giantsIn,rocksIn,ROCKCUT,rockSolid,getChunk,rockF,rockColInfo,rockColF,rockAabb,rockCage,RUINS,createRuinAt,buildRuinMesh,get Lt(){return L;},get atlas(){return atlasCanvas;},starDump(){if(!STB)return null;const f=new Float32Array(STN*28);gl.bindBuffer(gl.ARRAY_BUFFER,STB.b[stFlip]);gl.getBufferSubData(gl.ARRAY_BUFFER,0,f);gl.bindBuffer(gl.ARRAY_BUFFER,null);return Array.from(f);},treesIn,treeTier,wlAt,flowAt,get fallL(){return fallL;},DT,get SPECIES(){return SPECIES;},climAt,get BIO_NAMES(){return BIO_NAMES;},biomeAtXZ:(x,z)=>BIO_NAMES[biomeAt(x,z,terrainAt(x,z))],get parts(){return parts;},get sparkList(){return sparkList;},get sparkN(){return sparkMesh.n;},smoke,sparks,burst,get splashParts(){return splashParts;},get splN(){return splMesh.n;},get footSplashes(){return footSplashes;},get fsplN(){return fsplMesh.n;},addFootSplash,splash,get fqN(){return fqN;},floodStep,floodLevel,waterAt,waterTop,currentAt,maskPick,get MASKV(){return MASKV;},DBG,set impForce(v){impForce=v;},set tlodForce(v){tlodForce=v;},TLOD0,TLOD1,TIMP0,TIMP1,get impMs(){return impMs;},get IMPU(){return IMPU;},bakeImpostors,updateTarget,surfaceY,saveWorld,get TREESP(){return TREESP;},get GUILDS(){return GUILDS;},doSurvey,toggleSurvey,get surveyMode(){return surveyMode;},nodesNear,soilAt,habAt,balanceOf,canRegrow,LEDGER,FELLED,MARKS,get worldT(){return worldT;},set worldT(v){worldT=v;},regrowTick,harvestLeaf,harvestPlant,harvestRadius,scanFloraRadius,WATER_FX,WAKE_BUF,stampWaterWake,stepWaterFx,TRAIL,trailReset,stampBootPrint,stampSlideFurrow,get joyLocked(){return joyLocked;},unlockJoy,treeAt,plantAt,waterPlantAt,guildAt,patchOf,rebuildFlora,get SPECIES(){return SPECIES;},get botany(){return botany;},harvested,toggleHarvest,openBook,closeBook,get harvestMode(){return harvestMode;},speciesPic,fallen,flying,removedLeaves,treeLeafList,fellTree,snapPiece,propsNear,lodFlush:()=>{lodPlan(true);lodWork(performance.now(),1e9);},get want(){return want;},lodLevels,get lodMs(){return lodMs;},get lodTiles(){return lodTiles;},buildMC,readHDR:(x,y,w,h)=>{gl.bindFramebuffer(gl.FRAMEBUFFER,RT.cFB);const b=new Float32Array(w*h*4);gl.readPixels(x,y,w,h,gl.RGBA,gl.FLOAT,b);gl.bindFramebuffer(gl.FRAMEBUFFER,null);return Array.from(b);},HDR,tilePaintMs,step:stepPlayer,P,S,chunks,tiles,densAt,raycast,applyBrush,useTool,teleportAim,get warpHold(){return warpHold;},terrainAt,biomeAt,genChunk,meshChunk,buildFoliage,buildTreeLOD,treesIn,stats,play,pause,get target(){return target;},get dayT(){return dayT;},setDay:v=>{dayT=v;},get camY(){return camY;},updateCamera,grappleCast,keys,toggleFly,mods,removed,placed,atlasCanvas,lodPlan,setDbg:v=>setDbg(v),get soil(){return soil;},MC_TRI,refreshFlora,applyTexRes,openMap,closeMap,setWaypoint,clearWaypoint,teleportToWaypoint,teleportToXZ,get waypoint(){return waypoint;},get mapOpen(){return mapOpen;},get mapScale(){return mapScale;},set mapScale(v){mapScale=clamp(+v||4,0.5,64);},get mapCX(){return mapCX;},set mapCX(v){mapCX=+v||0;},get mapCZ(){return mapCZ;},set mapCZ(v){mapCZ=+v||0;},mapStats:()=>({tiles:mapTiles.size,gen:mapCacheGen,bpp:mapPickBpp(mapScale),mmPending,mapPending}),gfx(){let leaf=0,card=0,vine=0,tr=0,tl=0,tb=0;for(const c of chunks.values()){if(c.gF)leaf+=c.gF.n;if(c.gPS)card+=c.gPS.n;if(c.gPC)card+=c.gPC.n;if(c.gV)vine+=c.gV.n;if(c.gTr)tr+=c.gTr.n;if(c.gTL)tl+=c.gTL.n;if(c.gTB)tb+=c.gTB.n;}return {leaf,card,vine,tr,tl,tb,tilePx,atlasPx,floraI:S.floraI|0,texI:S.texI|0};},get cam3p(){return S.cam3p;},toggleCamera,camPos,CAM3,CHAR,GUN,GUN_MODES,get gunMode(){return GUN_MODES[GUN.mode];},setGunMode,cycleGunMode,JET,CROUCH,DASH,GRAPPLE,CLIMB,FALL,RAGDOLL,startRagdoll,startBlastRagdoll,stopRagdoll,WALK_NY,probeCliffSurface,findMantleSpot,tryStartClimb,stopClimb,evalGaitLeg,SCAN,PROG,odLevel,addXP,karmaInfo,addKarma,updateKarmaUI,generateFMC,relayFMC,dispatchPendingFmcResponse,onEnemyKilled,RESPAWN_LOAD,fireGrapple,releaseGrapple,triggerScan,triggerDash,startSlide,exportProg,importProg,toolReach,jetMax,grappleRange,scanRadius,charTex,buildCharTextures,renderCharMapsPreview,CMAT,CMAT_NAMES,priWheel,secWheel,syncTouchWheels,get touchMode(){return touchMode;},set touchMode(v){touchMode=!!v;document.body.classList.toggle('touch-ui',touchMode);if(playing)$('touch').hidden=!touchMode;syncMobileLandscapeFS(false);},MOBILE_FS,isMobileLandscape,enterMobileLandscapeFS,exitMobileLandscapeFS,syncMobileLandscapeFS,get joy(){return {x:joyX,y:joyY};},setJoy(x,y){joyX=x;joyY=y;},setTouchInputs(o){if(!o)return;if('jump' in o)touchJump=!!o.jump;if('down' in o)touchDown=!!o.down;if('crouch' in o)touchCrouch=!!o.crouch;if('jumpQ' in o)jumpQ=!!o.jumpQ;},VITAL,DEATH,triggerPlayerDeath,retryAfterDeath,deathToTitle,openStartScreen,closeStartScreen,startNewGame,continueGame,updateStartScreenUI,get startOpen(){return startOpen;},get hasSavedGame(){return hasSavedGame;},openLoreNav,closeLoreNav,get loreNavOpen(){return loreNavOpen;},spendEnergy,damagePlayer,healPlayer,fireMelee,MELEE,meleeSample,chargeFromElements,shieldMax,updateVitalsUI,BUILD,BUILD_TYPES,STRUCTS,setBuildPiece,rotateBuildPiece,toggleBuildDemolish,stepBuildCarousel,computeBuildSnap,placeStructureAtPreview,demolishStructureAtAim,interactStructure,collideStructures,structSolidAt,raycastStructures,get NEAR_INTERACT(){return NEAR_INTERACT;},findNearbyInteractable,updateNearInteract,AUTO_TARGET,AUTO_LASER_RANGE,updateAutoTarget,findNearestLockEnemy,toggleAutoLock,syncLockBtn,checkSectorCleared,seaBody,LASERS,fireLaser,ENEMIES,ENEMY_PARTS,genEnemyGear,biomeGroupCountAt,spawnEnemyGroup,ensureEnemySectors,stepCombat,MISSILES,EXPLOSIONS,SCOUT_RIDE,genScoutDesign,spawnScoutShip,bakeScoutMesh,scoutWeakpointLocal,scoutWeakpointWorld,isPlayerOnScout,raycastScout,raycastScoutWeakpoint,raycastScoutGrapple,raycastEnemyGrapple,mountScoutFromGrapple,dismountScout,spawnMissile,carveMissileCrater,destroyScoutShip,get structMeshN(){return structMesh.n;},get enemyMeshN(){return enemyMesh.n;},get wreckMeshN(){return wreckMesh.n;},get ruinMeshN(){return ruinMesh.n;},get distressShipMeshN(){return distressShipMesh.n;},get distressCharMeshN(){return distressCharMesh.n;},DISTRESS,DISTRESS_PROFILES,triggerDistressCall,startDistressScene,advanceDistressScene,chooseDistressOption,closeDistressScene,resolveDistressEncounter,LORE,LOG_ENTRIES,PROC_LOG,ANCIENT_WRITINGS,BLUEPRINTS,ALCH_RECIPES,UPGRADE_RECIPES,CRAFTS,CRAFT_PART_COUNTS,genCraftDesign,createCraftAt,RUINS,RUIN_STYLES,RUIN_RARITY,ALL_EL,TERRA_WAVE,openLore,closeLore,openAlch,closeAlch,openInv,closeInv,get invOpen(){return invOpen;},openProcLog,closeProcLog,pickEnemyAtScreen,tryTapLockEnemy,SDF_SOLDIER_CACHE,getSdfSoldierBody,wipeAll,getStorageStats,updateStorageStat,runAlchRecipe,runUpgradeRecipe,searchDeadEnemy,searchCrashedCraft,revealNextSpacecraft,ensureCraftSectors,ensureRuinSectors,revealDistantRuinForLog,createRuinAt,scanRuinMonument,activateSpawningPool,interactNearby,unlockBlueprint,unlockLog,exportLore,importLore,unlockedBuildTypes,closeTopPopup,openPicker,closePicker,CINE,CT,CINE_LINES,CINE_MESH,cineAsteroidClearance,shipTex,SMAT,SMAT_NAMES,buildShipTextures,startIntroCutscene,skipIntroCutscene,seekIntroCutscene,get introSeen(){return introSeen;},set introSeen(v){introSeen=!!v;},WEATHER,weatherTarget,genArtifactEgg,collectArtifactEgg,eggHeld,get wxN(){return wxMesh.n;},get headWater(){return headWater;},WEAPONS,CONSUMABLES,WHEEL_GUN_MODES,rotateToolMode,equipWeapon,craftAmmo,craftConsumable,useConsumable,getAmmo,addAmmo,getItemCount,addItem,isWeaponUnlocked,isAmmoRecipeUnlocked,isBuildUnlocked,GRENADES,EMP_MINES,BARRIERS,ROCKETS,ARC_LINKS,raycastBarriers,collideDistress,distressSolidAt,raycastDistress,DISTRESS_BIOME_CHANCE,biomeDistressRoll,isAreaExplored,findUnexploredWaypoint,scoutTerrainCeiling,triggerScoutAggro,generateDroneLoreLog,updateCompass,updateMinimap,updateAmmoUI,enforceZeroEnergyLockout,stepMoveAudio,getMoveAud:()=>moveAud,getLampState:()=>({lampI,lampI2,lampK,lampNightK,near:lampI>=0?LU[lampI*4+3]:0,far:lampI2>=0?LU[lampI2*4+3]:0,hour:(dayT*24)%24}),gatherLights,getGlError:()=>gl.getError(),assetsReady:()=>ASSET.ready,getBoot:()=>{const e=$('bootLoad');return {show:!!(e&&e.classList.contains('show')),ready:ASSET.ready,phase:ASSET.phase,pct:ASSET.pct};},weaponCarry,weaponTwoHand,noteMineLoot,openElInspect,closeElInspect,get elInspect(){return elInspect;},get lootText(){return LOOT.map(r=>EL_LOOT[r.i]+' x '+r.n).join('\n');},blastFlora,spawnExplosion,applySplashDamage,pushShock,absorbWood,get menuPan(){return menuPan;},get spaceMenu(){return spaceMenuDraw;},get menuClock(){return menuClock;},worldLoad:()=>worldLoadWanted(),rockLodStats:()=>({counts:CINE.rockLodCounts.slice(),beltCount:CINE.belt.length,shipsDrawn:CINE.menuShipsDrawn,meshes:ASTEROID_LODS.map((spec,l)=>({lod:l,sg:spec[0],rg:spec[1],oct:spec[2],verts:(CINE_MESH.get('rock0_l'+l)||{n:0}).n}))}),MENU_SPACE_T};
+window.TETRA={CJ,studio:{stProject,RGZ,rgzHit,rgzRing,rgzArrows,rgzMode,rgzSolve,rgzPos,RIGED,CUT,STC,STUDIO,RIG_LIB,rigRefresh,stSeek,studioTool,openStudio,closeStudio,cutRefresh,cutSelect,cutShot,cutScene,cutSyncCast,stTogglePlay,cutPlayFull,cutAddAsset,CUT_ASSETS,rigSubject,fhModel,startMelee,meleeSample,MELEE,rigSlotClip,cutActorAt,STL,cutPickLoc,cutCodeOf,cutImportText,stUndo,STW,PANO,PDB,cutCaptureSet,cutBd,cutInspector,cutPickChoice,stwExportPano,cutLeftUI,rigTransUI,cutAddAssetKind:k=>cutAddAsset(CUT_ASSETS.find(a=>a.kind===k||a.type===k)),cutThreePoint,cutDupActor,cutPointerDown,cutStackOffsets,CUT_PBR_MATS,ORG_THEMES,OUTFIT_LIST,BODY_BUILDS,RIG_RANGE,SMESH,cutBuildPbrPreset},FACELAB,FH,triggerDistressCall,DISTRESS,stepSfx,stepRender,MID:{dirt:M_DIRT,grass:M_GRASS,stone:M_STONE,ice:M_ICE,snow:M_SNOW,sand:M_SAND,gravel:M_GRAVEL,mud:M_MUD,wood:M_W_OAK,metal:M_METAL},audioInit,wxAudio,getAC:()=>AC,getStepBus:()=>stepBus,WEATHER,ANAT_SKIN,coralsIn,buildWater,creekCols,creekRocks,creekAt,CKI,creekPrep,CREEKC,creekWAt,deepGen,YOFF,applyBrush,rockGravityStep,DRS,drsTick,RDROP,RFALL,RSET,RCHK,rockSupported,rocksAround,trueDen,groundBelow,rockShape,get chunks(){return chunks;},climAt,wlAt,ghAt,surfAt,W_ACT,runWaterAt,wStep,newWorld,findSpawn,unstick,giantsIn,rocksIn,ROCKCUT,rockSolid,getChunk,rockF,rockColInfo,rockColF,rockAabb,rockCage,RUINS,createRuinAt,buildRuinMesh,get Lt(){return L;},get atlas(){return atlasCanvas;},starDump(){if(!STB)return null;const f=new Float32Array(STN*28);gl.bindBuffer(gl.ARRAY_BUFFER,STB.b[stFlip]);gl.getBufferSubData(gl.ARRAY_BUFFER,0,f);gl.bindBuffer(gl.ARRAY_BUFFER,null);return Array.from(f);},treesIn,treeTier,wlAt,flowAt,get fallL(){return fallL;},DT,get SPECIES(){return SPECIES;},climAt,get BIO_NAMES(){return BIO_NAMES;},biomeAtXZ:(x,z)=>BIO_NAMES[biomeAt(x,z,terrainAt(x,z))],get parts(){return parts;},get sparkList(){return sparkList;},get sparkN(){return sparkMesh.n;},smoke,sparks,burst,get splashParts(){return splashParts;},get splN(){return splMesh.n;},get footSplashes(){return footSplashes;},get fsplN(){return fsplMesh.n;},addFootSplash,splash,get fqN(){return fqN;},floodStep,floodLevel,waterAt,waterTop,currentAt,maskPick,get MASKV(){return MASKV;},DBG,set impForce(v){impForce=v;},set tlodForce(v){tlodForce=v;},TLOD0,TLOD1,TIMP0,TIMP1,get impMs(){return impMs;},get IMPU(){return IMPU;},bakeImpostors,updateTarget,surfaceY,saveWorld,get TREESP(){return TREESP;},get GUILDS(){return GUILDS;},doSurvey,toggleSurvey,get surveyMode(){return surveyMode;},nodesNear,soilAt,habAt,balanceOf,canRegrow,LEDGER,FELLED,MARKS,get worldT(){return worldT;},set worldT(v){worldT=v;},regrowTick,harvestLeaf,harvestPlant,harvestRadius,scanFloraRadius,WATER_FX,WAKE_BUF,stampWaterWake,stepWaterFx,TRAIL,trailReset,stampBootPrint,stampSlideFurrow,get joyLocked(){return joyLocked;},unlockJoy,treeAt,plantAt,waterPlantAt,guildAt,patchOf,rebuildFlora,get SPECIES(){return SPECIES;},get botany(){return botany;},harvested,toggleHarvest,openBook,closeBook,get harvestMode(){return harvestMode;},speciesPic,fallen,flying,removedLeaves,treeLeafList,fellTree,snapPiece,propsNear,lodFlush:()=>{lodPlan(true);lodWork(performance.now(),1e9);},get want(){return want;},lodLevels,get lodMs(){return lodMs;},get lodTiles(){return lodTiles;},buildMC,readHDR:(x,y,w,h)=>{gl.bindFramebuffer(gl.FRAMEBUFFER,RT.cFB);const b=new Float32Array(w*h*4);gl.readPixels(x,y,w,h,gl.RGBA,gl.FLOAT,b);gl.bindFramebuffer(gl.FRAMEBUFFER,null);return Array.from(b);},HDR,tilePaintMs,step:stepPlayer,P,S,chunks,tiles,densAt,raycast,applyBrush,useTool,teleportAim,get warpHold(){return warpHold;},terrainAt,biomeAt,genChunk,meshChunk,buildFoliage,buildTreeLOD,treesIn,stats,play,pause,get target(){return target;},get dayT(){return dayT;},setDay:v=>{dayT=v;},get camY(){return camY;},updateCamera,grappleCast,keys,toggleFly,mods,removed,placed,atlasCanvas,lodPlan,setDbg:v=>setDbg(v),get soil(){return soil;},MC_TRI,refreshFlora,applyTexRes,openMap,closeMap,setWaypoint,clearWaypoint,teleportToWaypoint,teleportToXZ,get waypoint(){return waypoint;},get mapOpen(){return mapOpen;},get mapScale(){return mapScale;},set mapScale(v){mapScale=clamp(+v||4,0.5,64);},get mapCX(){return mapCX;},set mapCX(v){mapCX=+v||0;},get mapCZ(){return mapCZ;},set mapCZ(v){mapCZ=+v||0;},mapStats:()=>({tiles:mapTiles.size,gen:mapCacheGen,bpp:mapPickBpp(mapScale),mmPending,mapPending}),gfx(){let leaf=0,card=0,vine=0,tr=0,tl=0,tb=0;for(const c of chunks.values()){if(c.gF)leaf+=c.gF.n;if(c.gPS)card+=c.gPS.n;if(c.gPC)card+=c.gPC.n;if(c.gV)vine+=c.gV.n;if(c.gTr)tr+=c.gTr.n;if(c.gTL)tl+=c.gTL.n;if(c.gTB)tb+=c.gTB.n;}return {leaf,card,vine,tr,tl,tb,tilePx,atlasPx,floraI:S.floraI|0,texI:S.texI|0};},get cam3p(){return S.cam3p;},toggleCamera,camPos,CAM3,CHAR,GUN,GUN_MODES,get gunMode(){return GUN_MODES[GUN.mode];},setGunMode,cycleGunMode,JET,CROUCH,DASH,GRAPPLE,CLIMB,FALL,RAGDOLL,startRagdoll,startBlastRagdoll,stopRagdoll,WALK_NY,probeCliffSurface,findMantleSpot,tryStartClimb,stopClimb,evalGaitLeg,SCAN,PROG,odLevel,addXP,karmaInfo,addKarma,updateKarmaUI,generateFMC,relayFMC,dispatchPendingFmcResponse,onEnemyKilled,RESPAWN_LOAD,fireGrapple,releaseGrapple,triggerScan,triggerDash,startSlide,exportProg,importProg,toolReach,jetMax,grappleRange,scanRadius,charTex,buildCharTextures,renderCharMapsPreview,CMAT,CMAT_NAMES,priWheel,secWheel,syncTouchWheels,get touchMode(){return touchMode;},set touchMode(v){touchMode=!!v;document.body.classList.toggle('touch-ui',touchMode);if(playing)$('touch').hidden=!touchMode;syncMobileLandscapeFS(false);},MOBILE_FS,isMobileLandscape,enterMobileLandscapeFS,exitMobileLandscapeFS,syncMobileLandscapeFS,get joy(){return {x:joyX,y:joyY};},setJoy(x,y){joyX=x;joyY=y;},setTouchInputs(o){if(!o)return;if('jump' in o)touchJump=!!o.jump;if('down' in o)touchDown=!!o.down;if('crouch' in o)touchCrouch=!!o.crouch;if('jumpQ' in o)jumpQ=!!o.jumpQ;},VITAL,DEATH,triggerPlayerDeath,retryAfterDeath,deathToTitle,openStartScreen,closeStartScreen,startNewGame,continueGame,updateStartScreenUI,get startOpen(){return startOpen;},get hasSavedGame(){return hasSavedGame;},openLoreNav,closeLoreNav,get loreNavOpen(){return loreNavOpen;},spendEnergy,damagePlayer,healPlayer,fireMelee,MELEE,meleeSample,chargeFromElements,shieldMax,updateVitalsUI,BUILD,BUILD_TYPES,STRUCTS,setBuildPiece,rotateBuildPiece,toggleBuildDemolish,stepBuildCarousel,computeBuildSnap,placeStructureAtPreview,demolishStructureAtAim,interactStructure,collideStructures,structSolidAt,raycastStructures,get NEAR_INTERACT(){return NEAR_INTERACT;},findNearbyInteractable,updateNearInteract,AUTO_TARGET,AUTO_LASER_RANGE,updateAutoTarget,findNearestLockEnemy,toggleAutoLock,syncLockBtn,checkSectorCleared,seaBody,LASERS,fireLaser,ENEMIES,ENEMY_PARTS,genEnemyGear,biomeGroupCountAt,spawnEnemyGroup,ensureEnemySectors,stepCombat,MISSILES,EXPLOSIONS,SCOUT_RIDE,genScoutDesign,spawnScoutShip,bakeScoutMesh,scoutWeakpointLocal,scoutWeakpointWorld,isPlayerOnScout,raycastScout,raycastScoutWeakpoint,raycastScoutGrapple,raycastEnemyGrapple,mountScoutFromGrapple,dismountScout,spawnMissile,carveMissileCrater,destroyScoutShip,get structMeshN(){return structMesh.n;},get enemyMeshN(){return enemyMesh.n;},get wreckMeshN(){return wreckMesh.n;},get ruinMeshN(){return ruinMesh.n;},get distressShipMeshN(){return distressShipMesh.n;},get distressCharMeshN(){return distressCharMesh.n;},DISTRESS,DISTRESS_PROFILES,triggerDistressCall,startDistressScene,advanceDistressScene,chooseDistressOption,closeDistressScene,resolveDistressEncounter,LORE,LOG_ENTRIES,PROC_LOG,ANCIENT_WRITINGS,BLUEPRINTS,ALCH_RECIPES,UPGRADE_RECIPES,CRAFTS,CRAFT_PART_COUNTS,genCraftDesign,createCraftAt,RUINS,RUIN_STYLES,RUIN_RARITY,ALL_EL,TERRA_WAVE,openLore,closeLore,openAlch,closeAlch,openInv,closeInv,get invOpen(){return invOpen;},openProcLog,closeProcLog,pickEnemyAtScreen,tryTapLockEnemy,SDF_SOLDIER_CACHE,getSdfSoldierBody,wipeAll,getStorageStats,updateStorageStat,runAlchRecipe,runUpgradeRecipe,searchDeadEnemy,searchCrashedCraft,revealNextSpacecraft,ensureCraftSectors,ensureRuinSectors,revealDistantRuinForLog,createRuinAt,scanRuinMonument,activateSpawningPool,interactNearby,unlockBlueprint,unlockLog,exportLore,importLore,unlockedBuildTypes,closeTopPopup,openPicker,closePicker,CINE,CT,CINE_LINES,CINE_MESH,cineAsteroidClearance,shipTex,SMAT,SMAT_NAMES,buildShipTextures,startIntroCutscene,skipIntroCutscene,seekIntroCutscene,get introSeen(){return introSeen;},set introSeen(v){introSeen=!!v;},WEATHER,weatherTarget,genArtifactEgg,collectArtifactEgg,eggHeld,get wxN(){return wxMesh.n;},get headWater(){return headWater;},WEAPONS,CONSUMABLES,WHEEL_GUN_MODES,rotateToolMode,equipWeapon,craftAmmo,craftConsumable,useConsumable,getAmmo,addAmmo,getItemCount,addItem,isWeaponUnlocked,isAmmoRecipeUnlocked,isBuildUnlocked,GRENADES,EMP_MINES,BARRIERS,ROCKETS,ARC_LINKS,raycastBarriers,collideDistress,distressSolidAt,raycastDistress,DISTRESS_BIOME_CHANCE,biomeDistressRoll,isAreaExplored,findUnexploredWaypoint,scoutTerrainCeiling,triggerScoutAggro,generateDroneLoreLog,updateCompass,updateMinimap,updateAmmoUI,enforceZeroEnergyLockout,stepMoveAudio,getMoveAud:()=>moveAud,getLampState:()=>({lampI,lampI2,lampK,lampNightK,near:lampI>=0?LU[lampI*4+3]:0,far:lampI2>=0?LU[lampI2*4+3]:0,hour:(dayT*24)%24}),gatherLights,getGlError:()=>gl.getError(),assetsReady:()=>ASSET.ready,getBoot:()=>{const e=$('bootLoad');return {show:!!(e&&e.classList.contains('show')),ready:ASSET.ready,phase:ASSET.phase,pct:ASSET.pct};},weaponCarry,weaponTwoHand,noteMineLoot,openElInspect,closeElInspect,get elInspect(){return elInspect;},get lootText(){return LOOT.map(r=>EL_LOOT[r.i]+' x '+r.n).join('\n');},blastFlora,spawnExplosion,applySplashDamage,pushShock,absorbWood,get menuPan(){return menuPan;},get spaceMenu(){return spaceMenuDraw;},get menuClock(){return menuClock;},worldLoad:()=>worldLoadWanted(),rockLodStats:()=>({counts:CINE.rockLodCounts.slice(),beltCount:CINE.belt.length,shipsDrawn:CINE.menuShipsDrawn,meshes:ASTEROID_LODS.map((spec,l)=>({lod:l,sg:spec[0],rg:spec[1],oct:spec[2],verts:(CINE_MESH.get('rock0_l'+l)||{n:0}).n}))}),MENU_SPACE_T};
 }
 }
 }
