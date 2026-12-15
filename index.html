@@ -32085,7 +32085,7 @@ function openStudio(tool){stBuildDOM();if(typeof playing!=='undefined'&&playing)
   if(document.pointerLockElement)document.exitPointerLock();for(const k in keys)keys[k]=false;
   stCamOrbit(P.x,P.y+1.0,P.z,P.yaw+Math.PI,-0.08,3.4);}
  studioTool(tool||STUDIO.tool||'rig');}
-function closeStudio(){if(!STUDIO.open)return;stStopPlay();CUT.stopVoice();
+function closeStudio(){if(!STUDIO.open)return;stStopPlay();CUT.stopVoice();audStopAll();audPreviewStop();
  if(STUDIO.tool==='cut')cutLeave();else rigLeave();
  STUDIO.open=false;STUDIO.camOn=false;STUDIO.dofOn=false;STUDIO.roll=0;STUDIO.grade=[1,1,1,1];STUDIO.sky=null;STUDIO.actors.length=0;STUDIO.lights.length=0;STUDIO.hideWorld=false;STUDIO.hidePlayer=false;
  RIGP.on=false;WX_FORCE=null;CAM3.photo=null;stLensReset();if(STW.cap)stwCapCancel();stwReset();
@@ -32225,6 +32225,7 @@ function stTLDraw(){const cv=$('stTL');if(!cv||!STUDIO.open)return;const r=cv.ge
     if(k.trimmable&&bw>=14){const hw=Math.min(5,bw*0.2);
      x.fillStyle=(k.trimIn||0)>0.01?'#ffd37a':(on?'rgba(21,36,10,.55)':'rgba(0,0,0,.35)');x.fillRect(X+1,y+3,hw,rowH-6);
      x.fillStyle=(k.trimOut||0)>0.01?'#ffd37a':(on?'rgba(21,36,10,.55)':'rgba(0,0,0,.35)');x.fillRect(X+bw-1-hw,y+3,hw,rowH-6);}
+    if(k.wave&&bw>8){const wv=k.wave,n=wv.b-wv.a,cy2=y+rowH/2,hh=(rowH-8)/2;x.fillStyle=on?'rgba(21,36,10,.5)':'rgba(0,0,0,.38)';for(let i=0;i<bw;i+=2){const u=(i/bw*wv.rep)%1,p=wv.p[Math.min(wv.p.length-1,wv.a+Math.floor(u*n))]||0,h=Math.max(1,p*hh*2);x.fillRect(X+i,cy2-h/2,1.5,h);}}
     x.fillStyle=on?'#15240a':'#08100d';if(k.label&&bw>24){const pad=k.trimmable?7:2;x.save();x.beginPath();x.rect(X+pad,y,Math.max(0,bw-pad*2),rowH);x.clip();x.fillText(k.label,X+pad+2,cy);x.restore();}continue;}
    const s=on?6:5;x.beginPath();x.moveTo(X,cy-s);x.lineTo(X+s,cy);x.lineTo(X,cy+s);x.lineTo(X-s,cy);x.closePath();x.fillStyle=on?'#b4e36a':(row.color||'#7fe8de');x.fill();x.strokeStyle='rgba(0,0,0,.6)';x.lineWidth=1;x.stroke();
    if(k.label&&rowH>=18){x.fillStyle='rgba(214,222,214,.7)';x.fillText(k.label,X+8,cy);}}});
@@ -33268,6 +33269,7 @@ function cutMovieResetTrim(id){
  cutMovieSyncAt(mv,CUT.mt,0);cutSaveSoon();cutRefresh();stToast('Trim reset');
 }
 function cutTLTrim(key,edge,origIn,origOut,dt){
+ if(key&&(key.kind==='aud'||key.kind==='maud')){audTLTrim(key,edge,origIn,origOut,dt);return;}
  if(!key||key.kind!=='mclip')return;
  const mv=cutMovie(),cl=key.ref,sc=cutSceneById(cl.sceneId);if(!sc)return;
  const sp=clamp(+cl.speed||1,0.1,4),dSc=dt*sp;
@@ -33298,7 +33300,7 @@ function cutMovieCodeOf(mv){
 }
 function cutMovieImportText(txt){
  const j=JSON.parse(txt);if(!j.movie||!Array.isArray(j.scenes))throw new Error('not a movie file');
- if(j.panos)cutImportPanos(j.panos);
+ if(j.panos)cutImportPanos(j.panos);if(j.audio)audUnpack(j.audio);
  if(j.clips&&Object.keys(j.clips).length)rigImportText(JSON.stringify({clips:j.clips}));
  const idMap={};
  for(const raw of j.scenes){
@@ -33319,6 +33321,7 @@ async function cutMovieExport(){
  if(ids.length){stProg('Packing panoramas…');const b2d=b=>new Promise(r=>{const f=new FileReader();f.onload=()=>r(f.result);f.readAsDataURL(b);});j.panos={};
   for(const id of ids){const r=await PDB.get(id.slice(3));if(!r)continue;const o={id:r.id,name:r.name,kind:r.kind,size:r.size,meta:r.meta,w:r.w,h:r.h,thumb:r.thumb,created:r.created};
    if(r.kind==='cube')o.faces=await Promise.all(r.faces.map(b2d));else o.img=await b2d(r.img);j.panos[r.id]=o;}stProg('');}
+ stProg('Packing sounds…');await audPack(j,(mv.aud||[]).concat(...j.scenes.map(s=>s.aud||[])));stProg('');
  stDownload(mv.name.replace(/[^\w-]+/g,'_')+'.movie.json',JSON.stringify(j));
 }
 function cutMovieImport(){stPickFile(t=>{try{const m=cutMovieImportText(t);stToast('Imported movie '+m.name);}catch(err){stToast('Not a movie file: '+err.message);}});}
@@ -33365,7 +33368,7 @@ function cutEnter(){cutLoad();let sc=cutScene();if(!sc)sc=cutNewScene('First sce
  // start the free camera on the scene's opening shot
  const c=cutCamAt(sc,CUT.t);if(c){STC.pos=c.pos.slice();STC.yaw=Math.atan2(-c.fwd[0],-c.fwd[2]);STC.pitch=Math.asin(clamp(c.fwd[1],-1,1));STC.mode='fly';}
  STC.fov=c?c.fov:45;CUT.needCam=P.ready?0:1;cutRefresh();stHint('Drag to look · W A S D Q E to fly (Shift: fast) · click an actor to select, drag it to move · C: scene camera · Space: play');}
-function cutLeave(){CUT.rig=null;CUT.prig=null;if(PRIG.svg)PRIG.svg.innerHTML='';CUT.subOp=0;RIGP.on=false;STUDIO.clr.fill(0);STUDIO.actors.length=0;STUDIO.lights.length=0;STUDIO.sky=null;WX_FORCE=null;STUDIO.dofOn=false;STUDIO.grade=[1,1,1,1];STUDIO.hidePlayer=false;STUDIO.hideWorld=false;
+function cutLeave(){audStopAll();audPreviewStop();CUT.rig=null;CUT.prig=null;if(PRIG.svg)PRIG.svg.innerHTML='';CUT.subOp=0;RIGP.on=false;STUDIO.clr.fill(0);STUDIO.actors.length=0;STUDIO.lights.length=0;STUDIO.sky=null;WX_FORCE=null;STUDIO.dofOn=false;STUDIO.grade=[1,1,1,1];STUDIO.hidePlayer=false;STUDIO.hideWorld=false;
  cutSetFade(0,'#000');$('stTags').innerHTML='';$('stSub').classList.remove('on');$('stBars').classList.remove('on');$('stFrame').classList.remove('on');CUT.stopVoice();if(CUT.saveT){CUT.saveT=0;cutSave();}}
 // ---- evaluation at a time
 const CUT_EZ={smooth:s=>s*s*(3-2*s),linear:s=>s,in:s=>s*s,out:s=>1-(1-s)*(1-s),cut:s=>0};
@@ -33468,7 +33471,7 @@ function cutApply(sc,t,dt){const gy=CUT.groundY=cutGroundAtLoc(sc);STUDIO.lights
  else{sub.classList.remove('on');CUT.subOp=0;sub.style.opacity='0';}}
 const CUT_GRADES={none:[1,1,1],warm:[1.06,1.0,0.9],cool:[0.92,0.98,1.08],noir:[0.9,0.9,0.92],dusk:[1.08,0.94,0.98],toxic:[0.95,1.07,0.9]};
 // ---- per-frame
-function cutTick(dt,time){if(CUT.saveT&&performance.now()>CUT.saveT){CUT.saveT=0;cutSave();}
+function cutTick(dt,time){audTick();if(CUT.saveT&&performance.now()>CUT.saveT){CUT.saveT=0;cutSave();}
  if(CUT.movieMode){
   const mv=cutMovie(),tot=cutMovieDur(mv);
   if(STUDIO.playing&&tot>0){
@@ -34118,7 +34121,7 @@ function cutVoiceStep(sc,t0,t1){if(!sc.env.voice)return;for(const d of sc.dlg){i
   u.pitch=a&&a.gender==='female'?1.15+(h%20)/100:0.8+(h%25)/100;u.rate=Math.min(1.25,Math.max(0.85,(d.text||'').length/14/Math.max(0.8,d.len)));const vs=speechSynthesis.getVoices();
   if(vs.length){const en=vs.filter(v=>/^en/i.test(v.lang));const pool=en.length?en:vs;u.voice=pool[h%pool.length];}speechSynthesis.speak(u);}catch(_){}}}}
 function cutPlayStart(){const sc=cutScene();if(!sc)return;cutFacesPending(true);}
-function cutPlayStop(){CUT.stopVoice();}
+function cutPlayStop(){CUT.stopVoice();audStopAll();}
 function cutFacesPending(show){const sc=cutScene();if(!sc)return 0;let n=0,m=0;for(const a of sc.actors){if(a.type!=='soldier')continue;m++;const e=CUT.ents[a.id];if(e&&!fhModel(e))n++;}
  stProg(n?`Generating faces ${m-n}/${m}…`:'');return n;}
 // ---- name tags over the cast (click to select), selection ring at the feet
@@ -34188,6 +34191,7 @@ function cutLightForm(R,k,maxT,onCh,movieKey){stForm(R,[{h:movieKey?'Movie light
  {btns:[['Copy',()=>cutCopyLight(k)],['Paste',()=>cutPasteLight()],...(movieKey?[]:[['On whole movie',()=>cutLightToMovie(k)]]),['Delete key',cutDelSel,'dang']]}],k,onCh);}
 function cutDelSel(){const sc=cutScene(),s=CUT.sel;if(!sc||!s)return;
  if(s.kind==='mclip'){cutMovieDelClip(s.id);return;}
+ if(s.kind==='aud'||s.kind==='maud'){stPush();audRemove(s);return;}
  if(s.kind==='mlit'){const mv=cutMovie();stPush();mv.lit=(mv.lit||[]).filter(k=>k.id!==s.id);CUT.sel=null;cutSaveSoon();cutRefresh();return;}
  stPush();
  if(s.kind==='actor'){if(!confirm('Remove this actor and its keys from the scene?')){STX.undo.pop();return;}sc.actors=sc.actors.filter(a=>a.id!==s.id);sc.act=sc.act.filter(k=>k.a!==s.id);sc.dlg=sc.dlg.filter(d=>d.a!==s.id);for(const k of sc.cam)if(k.look===s.id)k.look='';cutSyncCast();}
@@ -34250,7 +34254,7 @@ function cutRigPanel(R,sc){const a=sc.actors.find(x=>x.id===CUT.rig.id),c=rigCli
  if(!c){R.appendChild(stEl('p','stNote','This key has no clip.'));return;}
  R.appendChild(stEl('p','stNote','The pose at the scene playhead. Drag the joints in the view, or these sliders. A built-in clip is copied the moment you change it, and this key switches to the copy.'));
  rigChannelBox(R);}
-function cutInspector(){const R=$('stRight');if(!R||STUDIO.tool!=='cut')return;R.innerHTML='';const sc=cutScene();if(!sc)return;if(CUT.rig){cutRigSyncTime();cutRigPanel(R,sc);return;}if(CUT.prig){prigPanel(R,sc);return;}if(CUT.left==='opening'){openingPanel(R);return;}const s=CUT.sel,ch=()=>{cutSaveSoon();stTLDraw();CUT.meshDirty=true;};
+function cutInspector(){const R=$('stRight');if(!R||STUDIO.tool!=='cut')return;R.innerHTML='';const sc=cutScene();if(!sc)return;if(CUT.rig){cutRigSyncTime();cutRigPanel(R,sc);return;}if(CUT.prig){prigPanel(R,sc);return;}if(CUT.left==='opening'){openingPanel(R);return;}if(CUT.sel&&(CUT.sel.kind==='aud'||CUT.sel.kind==='maud')){audPanel(R);return;}const s=CUT.sel,ch=()=>{cutSaveSoon();stTLDraw();CUT.meshDirty=true;};
  if(s&&s.kind==='mclip'){
   const mv=cutMovie(),idx=mv.clips.findIndex(c=>c.id===s.id),cl=mv.clips[idx];if(!cl){CUT.sel=null;cutInspector();return;}
   const cSc=cutSceneById(cl.sceneId),L=cutMovieLayout(mv),hit=L.find(x=>x.cl===cl),maxDur=cSc?cSc.dur:10;
@@ -34524,7 +34528,7 @@ function cutDupScene(){const sc=cutScene();if(!sc)return;const d=JSON.parse(JSON
 function cutDelScene(){const sc=cutScene();if(!sc)return;if(!confirm(`Delete the scene “${sc.name}”?`))return;CUT.lib.scenes=CUT.lib.scenes.filter(s=>s!==sc);for(const m of CUT.lib.movies||[])m.clips=(m.clips||[]).filter(c=>c.sceneId!==sc.id);cutLeave();CUT.scene=null;if(!CUT.lib.scenes.length)cutNewScene('Scene 1');CUT.lib.cur=CUT.lib.scenes[0].id;cutSave();cutEnter();}
 function cutCodeOf(sc){const used={};for(const k of sc.act)if(k.clip&&RIG_LIB.clips[k.clip]&&!RIG_LIB.clips[k.clip].builtin)used[k.clip]=RIG_LIB.clips[k.clip];
  return JSON.stringify({type:'tetra-cutscene',v:1,scene:sc,clips:used},(k,v)=>k[0]==='_'?undefined:v);}
-function cutImportText(txt){const j=JSON.parse(txt),sc=j.scene||(j.actors&&j.cam?j:null);if(!sc)throw new Error('no scene found');if(j.panos)cutImportPanos(j.panos);if(j.clips&&Object.keys(j.clips).length)rigImportText(JSON.stringify({clips:j.clips}));
+function cutImportText(txt){const j=JSON.parse(txt),sc=j.scene||(j.actors&&j.cam?j:null);if(!sc)throw new Error('no scene found');if(j.panos)cutImportPanos(j.panos);if(j.audio)audUnpack(j.audio);if(j.clips&&Object.keys(j.clips).length)rigImportText(JSON.stringify({clips:j.clips}));
  sc.id=cutUid('s');sc.env=Object.assign({time:0.4,weather:'live',hideWorld:true,letterbox:true,voice:false,grade:'none'},sc.env||{});for(const k of ['actors','cam','act','dlg','lit'])if(!Array.isArray(sc[k]))sc[k]=[];
  CUT.lib.scenes.push(sc);cutLeave();CUT.scene=sc;CUT.lib.cur=sc.id;CUT.t=0;cutSave();cutGo(sc,true);cutSyncCast();cutRefresh();return sc;}
 // a scene file carries its stored panoramas too (scene code stays small: it leaves them out)
@@ -34535,6 +34539,7 @@ async function cutExport(){const sc=cutScene();if(!sc)return;const j=JSON.parse(
  if(ids.length){stProg('Packing the panorama…');const b2d=b=>new Promise(r=>{const f=new FileReader();f.onload=()=>r(f.result);f.readAsDataURL(b);});j.panos={};
   for(const id of ids){const r=await PDB.get(id.slice(3));if(!r)continue;const o={id:r.id,name:r.name,kind:r.kind,size:r.size,meta:r.meta,w:r.w,h:r.h,thumb:r.thumb,created:r.created};
    if(r.kind==='cube')o.faces=await Promise.all(r.faces.map(b2d));else o.img=await b2d(r.img);j.panos[r.id]=o;}stProg('');}
+ stProg('Packing sounds…');await audPack(j,sc.aud||[]);stProg('');
  stDownload(sc.name.replace(/[^\w-]+/g,'_')+'.scene.json',JSON.stringify(j));}
 function cutImport(){stPickFile(t=>{try{const s=cutImportText(t);stToast('Imported '+s.name);}catch(err){stToast('Not a scene file: '+err.message);}});}
 function cutCode(){const sc=cutScene();stCodeModal('Scene code (paste code here to import it as a new scene)',sc?cutCodeOf(sc):'',t=>{const s=cutImportText(t);stToast('Loaded '+s.name);});}
@@ -34565,12 +34570,13 @@ function cutTransUI(){const T=$('stTrans');T.innerHTML='';const add=(lab,fn,tt,i
   add('✂ Trim Out',()=>cutMovieTrimAt('out'),'Trim the end of the clip under the playhead');
   add('✂ Split',()=>cutMovieSplitAt(),'Split the clip under the playhead into two trimmed clips');
   add('✎ Edit scene',()=>{const mv=cutMovie(),hit=CUT.sel&&CUT.sel.kind==='mclip'?cutMovieLayout(mv).find(x=>x.cl.id===CUT.sel.id):cutMovieAt(mv,CUT.mt);if(hit&&hit.sc){CUT.scene=hit.sc;CUT.lib.cur=hit.sc.id;CUT.t=hit.localT!=null?hit.localT:(hit.trimIn||0);cutGo(hit.sc,false);cutSyncCast();}cutMovieSetMode(false);CUT.left='cast';cutRefresh();},'Switch into editing the active scene');
+  add('＋ Music',()=>audAdd('music',CUT.mt,true),'Music across the whole movie, at the playhead');
   add('＋ Light',()=>cutAddMovieLight(CUT.mt),'Add a lighting key on the whole movie timeline at the playhead');
   add('Remove',cutDelSel,'Remove the selected scene clip from the movie (Del)');
   stTransSync();return;
  }
  add('＋ Shot',()=>cutAddCamKey(CUT.t),'Camera key from the current view (K)');add('＋ Actor key',()=>{const sc=cutScene();const a=sc.actors.find(x=>CUT.sel&&CUT.sel.kind==='actor'&&x.id===CUT.sel.id)||sc.actors.find(x=>x.type==='soldier'||x.type==='player');if(a)cutAddActKey(a,CUT.t);else stToast('Add a soldier or GEN-07 first');},'Key the selected actor');
- add('＋ Line',()=>cutAddLine(CUT.t),'Dialogue line');add('＋ Light',()=>cutAddLight(CUT.t),'Lighting key');add('Delete',cutDelSel,'Delete the selection (Del)');
+ add('＋ Line',()=>cutAddLine(CUT.t),'Dialogue line');add('＋ Music',()=>audAdd('music',CUT.t),'Music from a link or a file, at the playhead');add('＋ SFX',()=>audAdd('sfx',CUT.t),'A sound effect at the playhead: a game sound, a link or a file');add('＋ Light',()=>cutAddLight(CUT.t),'Lighting key');add('Delete',cutDelSel,'Delete the selection (Del)');
  const sh=document.createElement('select');sh.style.width='128px';for(const [v,l] of [['','Shot preset…'],['wide','Wide'],['medium','Medium'],['close','Close-up'],['extreme','Extreme close-up'],['ots','Over the shoulder'],['low','Low angle'],['high','High angle'],['profile','Profile'],['orbit','Orbit 360°']]){const o=document.createElement('option');o.value=v;o.textContent=l;sh.appendChild(o);}
  sh.addEventListener('change',()=>{if(sh.value==='orbit')cutOrbitShot();else if(sh.value)cutShot(sh.value);sh.value='';});T.appendChild(sh);stTransSync();}
 function cutTLRows(){
@@ -34587,12 +34593,14 @@ function cutTLRows(){
    {id:'movie',label:'🎬 Movie Scenes',color:'#78ece0',keys:sceneKeys},
    {id:'mcam',label:'🎥 Combined Shots',color:'#ffd37a',keys:camKeys},
    {id:'mdlg',label:'💬 Combined Dialogue',color:'#c9a6ff',keys:dlgKeys},
+   ...audRows(true),
    {id:'mlit',label:'☀ Movie lighting',color:'#ffb36b',keys:(mv.lit||[]).map(k=>({t:k.t,sel:S.kind==='mlit'&&S.id===k.id,ref:k,kind:'mlit',label:clock(k.time)}))}
   ];
  }
  const sc=cutScene();if(!sc)return [];const S=CUT.sel||{},on=(k,id)=>S.kind===k&&S.id===id;
  const rows=[{id:'cam',label:'🎥 Camera',color:'#ffd37a',keys:sc.cam.map(k=>({t:k.t,sel:on('cam',k.id),ref:k,kind:'cam',label:k.look?'→ '+((sc.actors.find(a=>a.id===k.look)||{}).name||''):''}))},
   {id:'dlg',label:'💬 Dialogue',color:'#c9a6ff',keys:sc.dlg.map(d=>({t:d.t,len:d.len,sel:on('dlg',d.id),ref:d,kind:'dlg',label:((sc.actors.find(a=>a.id===d.a)||{}).name||'')+': '+(d.text||'')}))},
+  ...audRows(false),
   {id:'lit',label:'☀ Lighting',color:'#ffb36b',keys:sc.lit.map(k=>({t:k.t,sel:on('lit',k.id),ref:k,kind:'lit',label:clock(k.time)}))}];
  for(const a of sc.actors){if(a.type!=='soldier'&&a.type!=='player')continue;rows.push({id:'a:'+a.id,actor:a,label:(a.type==='player'?'🤖 ':'👤 ')+(a.name||a.type),color:'#7fe8de',
   keys:sc.act.filter(k=>k.a===a.id).map(k=>({t:k.t,sel:on('act',k.id),ref:k,kind:'act',label:(k.clip?rigLabel(k.clip):'')+(k.expr&&k.expr!=='neutral'?' · '+k.expr:'')+(k.state&&k.state!=='alive'?' · '+k.state:'')}))});}
@@ -34601,9 +34609,11 @@ function cutTLRows(){
   rows.push({id:'a:'+a.id,actor:a,label:'📦 '+(a.name||a.kind),color:'#ffd66e',keys:K.map(k=>({t:k.t,sel:on('act',k.id),ref:k,kind:'act',label:Object.keys(k.bp||{}).length?Object.keys(k.bp).length+' bone'+(Object.keys(k.bp).length>1?'s':''):''}))});}
  return rows;}
 function cutTLSelect(row,key){
- if(CUT.movieMode){if(key&&key.kind==='mlit'){cutSelect({kind:'mlit',id:key.ref.id});return;}if(key&&key.ref){CUT.sel={kind:'mclip',id:key.ref.id};CUT.mt=key.t;cutMovieSyncAt(cutMovie(),CUT.mt,0);cutInspector();cutLeftUI();stTransTime();}return;}
+ if(CUT.movieMode){if(key&&key.kind==='mlit'){cutSelect({kind:'mlit',id:key.ref.id});return;}if(key&&key.kind==='maud'){cutSelect({kind:'maud',id:key.ref.id});return;}if(key&&key.ref){CUT.sel={kind:'mclip',id:key.ref.id};CUT.mt=key.t;cutMovieSyncAt(cutMovie(),CUT.mt,0);cutInspector();cutLeftUI();stTransTime();}return;}
  if(key){cutSelect({kind:key.kind,id:key.ref.id});return;}if(row&&row.actor)cutSelect({kind:'actor',id:row.actor.id});}
 function cutTLMove(row,key,t){
+ if(key&&(key.kind==='aud'||key.kind==='maud'))AUDS.dirty=true;
+ if(key&&key.kind==='maud'){key.ref.t=+t.toFixed(2);key.t=key.ref.t;CUT.mt=key.ref.t;cutMovieSyncAt(cutMovie(),CUT.mt,0);stTransTime();return;}
  if(key&&key.kind==='mlit'){const mv=cutMovie();key.ref.t=+clamp(t,0,Math.max(0,cutMovieDur(mv))).toFixed(2);key.t=key.ref.t;CUT.mt=key.ref.t;stTransTime();return;}
  if(CUT.movieMode&&key&&key.kind==='mclip'){
   const mv=cutMovie(),lay=cutMovieLayout(mv),from=mv.clips.findIndex(c=>c.id===key.ref.id);
@@ -34615,8 +34625,8 @@ function cutTLMove(row,key,t){
  key.ref.t=+t.toFixed(2);key.t=key.ref.t;CUT.t=key.ref.t;stTransTime();}
 function cutTLMoved(){cutSaveSoon();cutInspector();if(CUT.movieMode)cutLeftUI();}
 function cutTLAdd(row,t){
- if(CUT.movieMode){if(row&&row.id==='mlit'){cutAddMovieLight(t);return;}cutMovieAddScene(CUT.scene?CUT.scene.id:null);return;}
- CUT.t=t;if(row.id==='cam')cutAddCamKey(t);else if(row.id==='dlg')cutAddLine(t);else if(row.id==='lit')cutAddLight(t);else if(row.actor)cutAddActKey(row.actor,t);}
+ if(CUT.movieMode){if(row&&row.id==='mlit'){cutAddMovieLight(t);return;}if(row&&row.id==='maud'){audAdd('music',t,true);return;}cutMovieAddScene(CUT.scene?CUT.scene.id:null);return;}
+ CUT.t=t;if(row.id==='mus'||row.id==='sfx'){audAdd(row.id==='mus'?'music':'sfx',t);return;}if(row.id==='cam')cutAddCamKey(t);else if(row.id==='dlg')cutAddLine(t);else if(row.id==='lit')cutAddLight(t);else if(row.actor)cutAddActKey(row.actor,t);}
 function cutSeek(t){
  if(CUT.movieMode){CUT.mt=t;cutMovieSyncAt(cutMovie(),CUT.mt,0);return;}
  CUT.t=t;const sc=cutScene();if(sc&&!STUDIO.playing){/* a selected key that no longer sits under the playhead stays selected */}}
@@ -35630,6 +35640,168 @@ function openingPanel(R){R.appendChild(stEl('h4','','The opening · '+CINE_DUR.t
    tSlider('Starts at',()=>a.t0,v=>{a.t0=Math.min(v,a.t1-0.2);}),tSlider('Ends at',()=>a.t1,v=>{a.t1=Math.max(v,a.t0+0.2);}),
    {btns:[['▶ Play from here',()=>openPreview(Math.max(0,a.t0-0.4))],['Delete',()=>{CINE_ALERTS.splice(sel.i,1);CUT.opSel={kind:'alert',i:Math.max(0,sel.i-1)};openingSave();cutLeftUI();cutInspector();},'dang']]}],a,()=>{});}
  requestAnimationFrame(openStrip);}
+
+// ================= DEV STUDIO: music and sound FX (clips from a URL, an uploaded file or the game's own sounds) =================
+// A clip sits on a scene's 🎵 Music or 🔊 Sound FX row (or on the movie's audio row, running across scenes):
+//  t = where it starts on the timeline · in/out = the part of the file it plays (trim; out 0 = to the end) · vol 0–2 · fi/fo fades ·
+//  rate (speed and pitch) · pan · loop (repeat in→out to fill len) · duck (music dips under dialogue lines).
+// Files that allow cross-origin reads, uploads and game sounds are decoded (waveform, exact timing, volume past 100%);
+// a URL that refuses cross-origin reads still plays through an <audio> element (no waveform, volume up to 100%).
+const AUDS={cache:new Map(),live:[],lastT:null,lastWall:0,sig:'',dirty:false,bus:null,prev:null,
+ GAME:['laser','sniper','missile','grenade','explode','ricochet','arc','emp','cryo','scatter','barrier','bubble','dash','grapple','morph','hurt','heal','death','fall','dig','place','pick','build','craft','scan','ping','discover','splash','empty']};
+const AUD_MAX_UPLOAD=40*1024*1024;
+// ---- uploaded files live in their own IndexedDB store
+const ADB={p:null,open(){if(!this.p)this.p=new Promise((res,rej)=>{try{const r=indexedDB.open('tetra.studio.audio',1);r.onupgradeneeded=()=>r.result.createObjectStore('files',{keyPath:'id'});r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error);}catch(e){rej(e);}});return this.p;},
+ tx(mode,fn){return this.open().then(db=>new Promise((res,rej)=>{const t=db.transaction('files',mode),r=fn(t.objectStore('files'));let out;if(r)r.onsuccess=()=>{out=r.result;};t.oncomplete=()=>res(out);t.onerror=t.onabort=()=>rej(t.error);}));},
+ put(rec){return this.tx('readwrite',s=>s.put(rec));},get(id){return this.tx('readonly',s=>s.get(id)).catch(()=>null);}};
+// ---- clip helpers
+function audEntry(c){return c&&c.src?AUDS.cache.get(c.src):null;}
+function audFileDur(c){const e=audEntry(c);return e&&e.dur>0?e.dur:(c.dur>0?c.dur:0);}
+function audOut(c){const d=audFileDur(c);return c.out>0?(d?Math.min(c.out,d):c.out):(d||c.in+4);}
+function audLen(c){if(c.loop)return Math.max(0.1,c.len||8);return Math.max(0.05,(audOut(c)-(c.in||0))/Math.max(0.05,c.rate||1));}
+function audLabel(c){const e=audEntry(c),st=!c.src?' (no sound yet)':e&&e.state==='loading'?' (loading…)':e&&e.state==='err'?' (could not load)':'';return (c.name||'Sound')+st;}
+function audNameOf(src){if(src.startsWith('game:'))return 'Game · '+src.slice(5);if(src.startsWith('idb:'))return 'Uploaded sound';try{const u=new URL(src);return decodeURIComponent(u.pathname.split('/').pop()||u.hostname).replace(/\.[a-z0-9]+$/i,'').slice(0,40)||'Sound';}catch(_){return 'Sound';}}
+// ---- loading
+function audPeaks(buf,n=600){const ch=buf.getChannelData(0),ch2=buf.numberOfChannels>1?buf.getChannelData(1):null,step=Math.max(1,Math.floor(ch.length/n)),out=new Float32Array(n);
+ for(let i=0;i<n;i++){let m=0;const a=i*step,b=Math.min(ch.length,a+step);for(let j=a;j<b;j+=4){const v=Math.abs(ch[j])+(ch2?Math.abs(ch2[j]):0);if(v>m)m=v;}out[i]=Math.min(1,ch2?m/2:m);}return out;}
+function audDone(src,e){AUDS.cache.set(src,e);stTLDraw();if(CUT.sel&&(CUT.sel.kind==='aud'||CUT.sel.kind==='maud'))cutInspector();}
+function audLoad(src){if(!src)return null;let e=AUDS.cache.get(src);if(e)return e;e={state:'loading'};AUDS.cache.set(src,e);audioInit();
+ const ok=buf=>audDone(src,{state:'ok',buffer:buf,dur:buf.duration,peaks:audPeaks(buf)}),fail=msg=>{audDone(src,{state:'err',msg});};
+ const decode=ab=>new Promise((res,rej)=>{if(!AC){rej(new Error('Audio is off'));return;}AC.decodeAudioData(ab,res,rej);});
+ if(src.startsWith('game:')){audRenderGame(src.slice(5)).then(ok).catch(err=>fail('Could not render that game sound'));return e;}
+ if(src.startsWith('idb:')){ADB.get(src.slice(4)).then(r=>{if(!r)throw new Error('missing');return r.blob.arrayBuffer();}).then(decode).then(ok).catch(()=>fail('The uploaded file is not in this browser any more'));return e;}
+ fetch(src,{mode:'cors'}).then(r=>{if(!r.ok)throw new Error('HTTP '+r.status);return r.arrayBuffer();}).then(decode).then(ok).catch(()=>{
+  // no cross-origin read: an <audio> element can still play it
+  const el=new Audio();el.preload='auto';let done=false;const to=setTimeout(()=>{if(!done){done=true;fail('That link did not answer with a sound file');}},15000);
+  el.addEventListener('loadedmetadata',()=>{if(done)return;done=true;clearTimeout(to);audDone(src,{state:'el',dur:isFinite(el.duration)?el.duration:0,peaks:null});});
+  el.addEventListener('error',()=>{if(done)return;done=true;clearTimeout(to);fail('That link is not a playable sound (or the site blocks it)');});el.src=src;});
+ return e;}
+// the game's own synthesised effects, rendered offline into a clip (S.sound and the context are swapped in for the moment)
+async function audRenderGame(kind){audioInit();if(!AC)throw new Error('no audio');const sr=AC.sampleRate,off=new OfflineAudioContext(2,Math.round(sr*3),sr);
+ const P_=new Proxy(off,{get(o,k){if(k==='state')return 'running';const v=o[k];return typeof v==='function'?v.bind(o):v;}});
+ const sA=AC,sS=S.sound;AC=P_;S.sound=true;try{sfx(kind);}finally{AC=sA;S.sound=sS;}
+ const buf=await off.startRendering();let end=buf.length;const a=buf.getChannelData(0),b=buf.getChannelData(1);while(end>sr*0.05&&Math.abs(a[end-1])<1e-4&&Math.abs(b[end-1])<1e-4)end--;
+ const L=Math.min(buf.length,end+Math.round(sr*0.05)),out=AC.createBuffer(2,L,sr);out.copyToChannel(a.subarray(0,L),0);out.copyToChannel(b.subarray(0,L),1);return out;}
+// ---- the clips on the timeline right now (scene mode, or movie mode with every scene's clips plus the movie's own)
+function audEvents(){const out=[];
+ if(CUT.movieMode){const mv=cutMovie(),lay=cutMovieLayout(mv);
+  for(const it of lay)for(const c of it.sc.aud||[]){if(!c.src)continue;const m0=it.t0+(c.t-it.trimIn)/it.speed,m1=Math.min(it.t1,m0+audLen(c)/it.speed);if(m1<=it.t0||m0>=it.t1)continue;
+   const t0=Math.max(m0,it.t0);out.push({key:it.cl.id+'/'+c.id,c,t0,t1:m1,skip:(t0-m0)*it.speed,rm:it.speed});}
+  for(const c of mv.aud||[])if(c.src)out.push({key:'m/'+c.id,c,t0:c.t,t1:c.t+audLen(c),skip:0,rm:1});
+  return out;}
+ const sc=cutScene();for(const c of (sc&&sc.aud)||[])if(c.src)out.push({key:c.id,c,t0:c.t,t1:c.t+audLen(c),skip:0,rm:1});return out;}
+// dialogue intervals on the same timeline (music ducks under them)
+function audDlg(){const out=[];if(CUT.movieMode){for(const it of cutMovieLayout(cutMovie()))for(const d of it.sc.dlg){const a=it.t0+(d.t-it.trimIn)/it.speed,b=it.t0+(d.t+d.len-it.trimIn)/it.speed;if(b>it.t0&&a<it.t1)out.push([Math.max(a,it.t0),Math.min(b,it.t1)]);}}
+ else{const sc=cutScene();for(const d of (sc&&sc.dlg)||[])out.push([d.t,d.t+d.len]);}return out;}
+function audEnv(ev,T,dl){const c=ev.c,u=T-ev.t0,left=ev.t1-T,fi=Math.max(0,c.fi||0),fo=Math.max(0,c.fo||0);let g=Math.max(0,c.vol!=null?+c.vol:1);
+ if(fi>0&&ev.skip<=0.001)g*=clamp(u/fi,0,1);if(fo>0)g*=clamp(left/fo,0,1);
+ if(c.duck>0){let k=0;for(const [a,b] of dl){const w=clamp(Math.min(T-(a-0.3),(b+0.4)-T)/0.3,0,1);if(w>k)k=w;}g*=1-c.duck*k;}return g;}
+// file position for a point in the clip (loops wrap between in and out)
+function audFilePos(c,clipT){const a=c.in||0,b=audOut(c),p=a+clipT*(c.rate||1);if(!c.loop||b-a<0.02)return Math.min(p,b);return a+((p-a)%(b-a));}
+function audBus(){if(!AUDS.bus&&AC){AUDS.bus=AC.createGain();AUDS.bus.gain.value=1;AUDS.bus.connect(AC.destination);}return AUDS.bus;}
+function audStopAll(){for(const L of AUDS.live){try{if(L.src)L.src.stop();}catch(_){}try{if(L.el){L.el.pause();clearTimeout(L.to);}}catch(_){}try{L.g&&L.g.disconnect();}catch(_){}}AUDS.live.length=0;AUDS.lastT=null;}
+function audStart(T){audStopAll();audioInit();if(!AC)return;const now=AC.currentTime,bus=audBus(),dl=audDlg();
+ for(const ev of audEvents()){if(ev.t1<=T+0.01)continue;const e=audLoad(ev.c.src);if(!e||(e.state!=='ok'&&e.state!=='el'))continue;
+  const c=ev.c,delay=Math.max(0,ev.t0-T),clipT=ev.skip+Math.max(0,T-ev.t0)*ev.rm,real=ev.t1-Math.max(ev.t0,T),rate=(c.rate||1)*ev.rm;
+  if(e.state==='ok'){const src=AC.createBufferSource();src.buffer=e.buffer;src.playbackRate.value=rate;
+   if(c.loop){src.loop=true;src.loopStart=c.in||0;src.loopEnd=audOut(c);}
+   const g=AC.createGain(),p=AC.createStereoPanner?AC.createStereoPanner():null;g.gain.value=audEnv(ev,Math.max(T,ev.t0),dl);src.connect(g);if(p){p.pan.value=clamp(c.pan||0,-1,1);g.connect(p);p.connect(bus);}else g.connect(bus);
+   try{src.start(now+delay,audFilePos(c,clipT));src.stop(now+delay+real+0.02);}catch(_){continue;}AUDS.live.push({ev,src,g});}
+  else{const el=new Audio(c.src);el.preload='auto';el.playbackRate=rate;el.volume=clamp(audEnv(ev,Math.max(T,ev.t0),dl),0,1);
+   const L={ev,el,to:0};L.to=setTimeout(()=>{try{el.currentTime=audFilePos(c,clipT);el.play().catch(()=>{});}catch(_){}},delay*1000);AUDS.live.push(L);}}
+ AUDS.lastT=T;AUDS.lastWall=performance.now();AUDS.dirty=false;}
+// every frame: (re)start on play, a jump or an edit; stop when paused; ride the fades and ducking
+function audTick(){const playing=STUDIO.playing,T=CUT.movieMode?CUT.mt:CUT.t;
+ if(!playing){if(AUDS.live.length||AUDS.lastT!=null)audStopAll();return;}
+ const wall=performance.now(),exp=AUDS.lastT==null?null:AUDS.lastT+(wall-AUDS.lastWall)/1000;
+ const sig=audEvents().map(e=>e.key+':'+e.c.src+':'+(audEntry(e.c)||{}).state).join('|');
+ if(exp==null||Math.abs(T-exp)>0.3||AUDS.dirty||sig!==AUDS.sig){AUDS.sig=sig;audStart(T);return;}
+ AUDS.lastT=T;AUDS.lastWall=wall;const dl=audDlg(),now=AC?AC.currentTime:0;
+ for(const L of AUDS.live){const ev=L.ev;if(T<ev.t0-0.05)continue;const g=audEnv(ev,T,dl);
+  if(L.g)L.g.gain.setTargetAtTime(g,now,0.02);
+  else if(L.el){L.el.volume=clamp(g,0,1);if(T>=ev.t1){L.el.pause();continue;}const c=ev.c;if(c.loop&&L.el.currentTime>=audOut(c)-0.02)L.el.currentTime=c.in||0;else if(!c.loop&&L.el.currentTime>=audOut(c))L.el.pause();}}}
+// ---- previewing one clip by itself
+function audPreview(c){audPreviewStop();const e=audLoad(c.src);if(!e||(e.state!=='ok'&&e.state!=='el')){stToast(e&&e.state==='loading'?'Still loading…':'Load a sound first');return;}audioInit();
+ if(e.state==='ok'){const src=AC.createBufferSource(),g=AC.createGain();src.buffer=e.buffer;src.playbackRate.value=c.rate||1;g.gain.value=c.vol!=null?c.vol:1;src.connect(g);g.connect(audBus());const dur=Math.min(audOut(c)-(c.in||0),30);src.start(AC.currentTime,c.in||0,dur);AUDS.prev={src};src.onended=()=>{if(AUDS.prev&&AUDS.prev.src===src)AUDS.prev=null;};}
+ else{const el=new Audio(c.src);el.playbackRate=c.rate||1;el.volume=clamp(c.vol!=null?c.vol:1,0,1);el.currentTime=c.in||0;el.play().catch(()=>{});AUDS.prev={el,iv:setInterval(()=>{if(el.currentTime>=audOut(c))audPreviewStop();},100)};}}
+function audPreviewStop(){const p=AUDS.prev;AUDS.prev=null;if(!p)return;try{p.src&&p.src.stop();}catch(_){}if(p.el){p.el.pause();clearInterval(p.iv);}}
+// ---- editing
+function audList(movie){if(movie){const mv=cutMovie();if(!Array.isArray(mv.aud))mv.aud=[];return mv.aud;}const sc=cutScene();if(!Array.isArray(sc.aud))sc.aud=[];return sc.aud;}
+function audFind(s){const L=audList(s&&s.kind==='maud');return L.find(c=>c.id===s.id)||null;}
+function audAdd(kind,t,movie){stPush();const c={id:cutUid('au'),kind,name:kind==='music'?'Music':'Sound',src:'',t:+(+t||0).toFixed(2),in:0,out:0,vol:kind==='music'?0.7:1,fi:kind==='music'?1:0,fo:kind==='music'?1.5:0,rate:1,pan:0,loop:false,len:0,duck:kind==='music'?0.5:0};
+ audList(movie).push(c);CUT.sel={kind:movie?'maud':'aud',id:c.id};AUDS.dirty=true;cutSaveSoon();stTLDraw();cutInspector();stToast(kind==='music'?'Music clip added — paste a link, upload a file, then trim it':'Sound clip added — pick a game sound, paste a link or upload a file');return c;}
+function audRemove(s){const L=audList(s.kind==='maud'),i=L.findIndex(c=>c.id===s.id);if(i>=0)L.splice(i,1);CUT.sel=null;AUDS.dirty=true;cutSaveSoon();stTLDraw();cutInspector();}
+function audSetSrc(c,src,name){c.src=src;c.in=0;c.out=0;c.dur=0;if(name||!c.name||/^(Music|Sound|Uploaded sound|Game · )/.test(c.name))c.name=name||audNameOf(src);AUDS.dirty=true;audLoad(src);cutSaveSoon();stTLDraw();cutInspector();}
+function audUpload(c){const inp=document.createElement('input');inp.type='file';inp.accept='audio/*,.mp3,.ogg,.wav,.m4a,.flac,.webm';inp.addEventListener('change',async()=>{const f=inp.files&&inp.files[0];if(!f)return;
+  if(f.size>AUD_MAX_UPLOAD){stToast('That file is over 40 MB');return;}const id=cutUid('af');try{await ADB.put({id,name:f.name,type:f.type,blob:f,size:f.size,created:Date.now()});}catch(_){stToast('This browser would not store the file');return;}
+  stPush();audSetSrc(c,'idb:'+id,f.name.replace(/\.[a-z0-9]+$/i,'').slice(0,40));});inp.click();}
+// when a decoded file's length is known, remember it on the clip (for the timeline before it loads next time)
+function audNote(c){const e=audEntry(c);if(e&&e.dur>0&&Math.abs((c.dur||0)-e.dur)>0.01)c.dur=+e.dur.toFixed(3);}
+// timeline trim of an audio block: the left edge trims the start (and moves the clip so the sound stays in place), the right edge the end
+function audTLTrim(key,edge,origIn,origOut,dt){const c=key.ref;if(!c)return;const rate=c.rate||1,d=audFileDur(c)||audOut(c);
+ if(c.loop){if(edge==='in'){const L0=key.len;const nt=clamp(key.t+dt,0,key.t+L0-0.1);c.t=+nt.toFixed(2);c.len=+(L0-(nt-key.t)).toFixed(2);}else c.len=+Math.max(0.1,key.len+dt).toFixed(2);}
+ else if(edge==='in'){const ni=clamp(origIn+dt*rate,0,audOut(c)-0.05);c.t=+Math.max(0,key.t+(ni-origIn)/rate).toFixed(2);c.in=+ni.toFixed(3);}
+ else{const no=clamp((d-origOut)+dt*rate,(c.in||0)+0.05,d);c.out=no>=d-0.001?0:+no.toFixed(3);}
+ AUDS.dirty=true;stTransTime();}
+// ---- timeline rows
+function audRows(movie){const S=CUT.sel||{},mk=(c,kind)=>{if(c.src)audLoad(c.src);audNote(c);const e=audEntry(c),d=audFileDur(c),len=audLen(c);let wave=null;
+  if(e&&e.peaks&&d>0){const n=e.peaks.length,a=Math.floor((c.in||0)/d*n),b=Math.max(a+1,Math.ceil(audOut(c)/d*n));wave=c.loop?{p:e.peaks,a,b,rep:len*(c.rate||1)/Math.max(0.05,audOut(c)-(c.in||0))}:{p:e.peaks,a,b,rep:1};}
+  return {t:c.t,len,sel:S.kind===kind&&S.id===c.id,ref:c,kind,trimmable:true,trimIn:c.loop?0:(c.in||0),trimOut:c.loop?0:(d?Math.max(0,d-audOut(c)):0),wave,label:audLabel(c)+(c.loop?' ⟲':'')};};
+ if(movie){const L=audList(true);return [{id:'maud',label:'🎵 Movie audio',color:'#ff9bd2',keys:L.map(c=>mk(c,'maud'))}];}
+ const L=audList(false);return [{id:'mus',label:'🎵 Music',color:'#ff9bd2',keys:L.filter(c=>c.kind==='music').map(c=>mk(c,'aud'))},{id:'sfx',label:'🔊 Sound FX',color:'#8fd0ff',keys:L.filter(c=>c.kind!=='music').map(c=>mk(c,'aud'))}];}
+// ---- inspector
+function audPanel(R){const s=CUT.sel,c=audFind(s);if(!c){CUT.sel=null;return;}const movie=s.kind==='maud',e=c.src?audLoad(c.src):null,d=audFileDur(c),pct=v=>Math.round(v*100)+'%';
+ R.appendChild(stEl('h4','',stEsc((c.kind==='music'?'🎵 ':'🔊 ')+(c.name||'Sound'))+(movie?' · movie':'')));
+ // source
+ const box=stEl('div','');box.style.cssText='display:flex;flex-direction:column;gap:6px;margin-bottom:8px';
+ const url=document.createElement('input');url.type='text';url.placeholder='Paste a link to an .mp3 / .ogg / .wav…';url.value=c.src&&/^(https?:|data:)/.test(c.src)?c.src:'';url.style.cssText='width:100%';
+ const row=stEl('div','stRow');const b1=stEl('button','sb acc','Load link');b1.type='button';b1.addEventListener('click',()=>{const v=url.value.trim();if(!/^(https?:\/\/|data:audio)/i.test(v)){stToast('Paste a full link (https://…)');return;}stPush();AUDS.cache.delete(v);audSetSrc(c,v);});
+ url.addEventListener('keydown',ev=>{if(ev.key==='Enter'){ev.preventDefault();b1.click();}});
+ const b2=stEl('button','sb','Upload file…');b2.type='button';b2.addEventListener('click',()=>audUpload(c));row.appendChild(b1);row.appendChild(b2);
+ const gs=document.createElement('select');const o0=document.createElement('option');o0.value='';o0.textContent='Game sound…';gs.appendChild(o0);for(const k of AUDS.GAME){const o=document.createElement('option');o.value=k;o.textContent=k[0].toUpperCase()+k.slice(1);gs.appendChild(o);}
+ if(c.src&&c.src.startsWith('game:'))gs.value=c.src.slice(5);gs.addEventListener('change',()=>{if(!gs.value)return;stPush();audSetSrc(c,'game:'+gs.value,'Game · '+gs.value);});row.appendChild(gs);
+ box.appendChild(url);box.appendChild(row);
+ const st=!c.src?'No sound yet.':e&&e.state==='loading'?'Loading…':e&&e.state==='err'?(e.msg||'Could not load it.')+' If the site blocks other pages, download the file and upload it.':e&&e.state==='el'?`Playing straight from the link (the site does not allow reading the file, so there is no waveform and volume stops at 100%). ${d?d.toFixed(1)+' s long.':''}`:d?`${d.toFixed(2)} s · ${e&&e.buffer?e.buffer.numberOfChannels+' ch · '+(e.buffer.sampleRate/1000).toFixed(1)+' kHz':''}`:'';
+ box.appendChild(stEl('p','stNote',stEsc(st)));R.appendChild(box);
+ // waveform with trim handles
+ if(e&&(e.state==='ok'||e.state==='el')&&d>0){const cv=document.createElement('canvas');cv.style.cssText='width:100%;height:74px;display:block;border-radius:8px;background:rgba(0,0,0,.35);cursor:ew-resize;touch-action:none;margin-bottom:4px';R.appendChild(cv);
+  const draw=()=>{const W=cv.clientWidth||280,H=74,dpr=Math.min(2,devicePixelRatio||1);cv.width=W*dpr;cv.height=H*dpr;const x=cv.getContext('2d');x.setTransform(dpr,0,0,dpr,0,0);x.clearRect(0,0,W,H);
+   const X=s=>s/d*W,a=X(c.in||0),b=X(audOut(c));
+   if(e.peaks){const n=e.peaks.length;x.fillStyle=c.kind==='music'?'#ff9bd2':'#8fd0ff';for(let i=0;i<W;i++){const p=e.peaks[Math.min(n-1,Math.floor(i/W*n))],h=Math.max(1,p*(H-12));x.globalAlpha=i>=a&&i<=b?0.9:0.25;x.fillRect(i,H/2-h/2,1,h);}x.globalAlpha=1;}
+   else{x.fillStyle='rgba(255,255,255,.12)';x.fillRect(0,H/2-1,W,2);x.fillStyle='#c8d6dc';x.font='11px system-ui';x.fillText('No waveform for this link',8,14);}
+   x.fillStyle='rgba(0,0,0,.45)';x.fillRect(0,0,a,H);x.fillRect(b,0,W-b,H);
+   x.fillStyle='#ffd37a';x.fillRect(a-1,0,3,H);x.fillRect(b-2,0,3,H);x.font='10px system-ui';x.fillText((c.in||0).toFixed(2)+'s',Math.min(W-40,a+4),11);x.fillText(audOut(c).toFixed(2)+'s',Math.max(2,b-44),H-4);
+   if(c.fi>0){x.strokeStyle='rgba(255,255,255,.6)';x.beginPath();x.moveTo(a,H);x.lineTo(Math.min(b,a+X(c.fi*(c.rate||1))),0);x.stroke();}
+   if(c.fo>0&&!c.loop){x.strokeStyle='rgba(255,255,255,.6)';x.beginPath();x.moveTo(Math.max(a,b-X(c.fo*(c.rate||1))),0);x.lineTo(b,H);x.stroke();}};
+  let drag=null;cv.addEventListener('pointerdown',ev=>{const r=cv.getBoundingClientRect(),s_=(ev.clientX-r.left)/r.width*d;drag=Math.abs(s_-(c.in||0))<Math.abs(s_-audOut(c))?'in':'out';cv.setPointerCapture(ev.pointerId);stPush();mv(ev);});
+  const mv=ev=>{if(!drag)return;const r=cv.getBoundingClientRect(),s_=clamp((ev.clientX-r.left)/r.width*d,0,d);if(drag==='in')c.in=+Math.min(s_,audOut(c)-0.05).toFixed(3);else{const o=Math.max(s_,(c.in||0)+0.05);c.out=o>=d-0.005?0:+o.toFixed(3);}AUDS.dirty=true;draw();stTLDraw();};
+  cv.addEventListener('pointermove',mv);cv.addEventListener('pointerup',()=>{if(drag){drag=null;cutSaveSoon();cutInspector();}});requestAnimationFrame(draw);
+  R.appendChild(stEl('p','stNote','Drag the yellow handles to trim the start and end (also the ends of its block on the timeline).'));}
+ const T=movie?Math.max(0.5,cutMovieDur(cutMovie())):cutScene().dur,ch=()=>{AUDS.dirty=true;cutSaveSoon();stTLDraw();};
+ const F=[{k:'name',label:'Name',type:'text',get:()=>c.name,set:(o,v)=>{c.name=String(v).slice(0,40);ch();}},
+  {k:'kind',label:'Row',type:'select',opts:[['music','🎵 Music'],['sfx','🔊 Sound FX']],get:()=>c.kind,set:(o,v)=>{c.kind=v;ch();cutInspector();}},
+  {k:'t',label:'Starts at (s)',type:'range',min:0,max:T,step:0.01,dp:2,get:()=>c.t,set:(o,v)=>{c.t=+v;ch();}}];
+ if(d>0)F.push({k:'in',label:'Trim start (s)',type:'range',min:0,max:d,step:0.01,dp:2,get:()=>c.in||0,set:(o,v)=>{c.in=+Math.min(+v,audOut(c)-0.05).toFixed(3);ch();}},
+  {k:'out',label:'Trim end (s)',type:'range',min:0,max:d,step:0.01,dp:2,get:()=>audOut(c),set:(o,v)=>{const o_=Math.max(+v,(c.in||0)+0.05);c.out=o_>=d-0.005?0:+o_.toFixed(3);ch();}});
+ F.push({note:`Plays ${(audOut(c)-(c.in||0)).toFixed(2)} s of the file`+(c.loop?`, looped to fill ${audLen(c).toFixed(2)} s`:'')+` · on the timeline ${c.t.toFixed(2)}–${(c.t+audLen(c)).toFixed(2)} s.`},
+  {k:'vol',label:'Volume',type:'range',min:0,max:2,step:0.01,fmt:pct,get:()=>c.vol!=null?c.vol:1,set:(o,v)=>{c.vol=+v;ch();}},
+  {k:'fi',label:'Fade in (s)',type:'range',min:0,max:10,step:0.05,dp:2,get:()=>c.fi||0,set:(o,v)=>{c.fi=+v;ch();}},
+  {k:'fo',label:'Fade out (s)',type:'range',min:0,max:10,step:0.05,dp:2,get:()=>c.fo||0,set:(o,v)=>{c.fo=+v;ch();}},
+  {k:'rate',label:'Speed / pitch',type:'range',min:0.25,max:3,step:0.01,fmt:v=>'×'+(+v).toFixed(2),get:()=>c.rate||1,set:(o,v)=>{c.rate=+v;ch();}},
+  {k:'pan',label:'Pan (left ↔ right)',type:'range',min:-1,max:1,step:0.05,dp:2,get:()=>c.pan||0,set:(o,v)=>{c.pan=+v;ch();}},
+  {k:'loop',label:'Loop the trimmed part',type:'check',get:()=>!!c.loop,set:(o,v)=>{c.loop=!!v;if(c.loop&&!(c.len>0))c.len=+Math.max(audLen(Object.assign({},c,{loop:false}))*2,4).toFixed(2);ch();cutInspector();}});
+ if(c.loop)F.push({k:'len',label:'Loop length on timeline (s)',type:'range',min:0.1,max:Math.max(T,c.len||8),step:0.05,dp:2,get:()=>c.len||8,set:(o,v)=>{c.len=+v;ch();}});
+ if(c.kind==='music')F.push({k:'duck',label:'Duck under dialogue',type:'range',min:0,max:1,step:0.05,fmt:pct,get:()=>c.duck||0,set:(o,v)=>{c.duck=+v;ch();}},{note:'Ducking lowers this clip while a dialogue line is on screen, so the line can be heard.'});
+ F.push({btns:[['▶ Preview',()=>audPreview(c)],['■',()=>audPreviewStop()],['Play from here',()=>{if(movie){CUT.mt=Math.max(0,c.t-0.3);cutMovieSyncAt(cutMovie(),CUT.mt,0);}else CUT.t=Math.max(0,c.t-0.3);stTransTime();if(!STUDIO.playing)stTogglePlay();}],
+  ['Duplicate',()=>{stPush();const n=Object.assign({},c,{id:cutUid('au'),t:+(c.t+audLen(c)).toFixed(2)});audList(movie).push(n);CUT.sel={kind:s.kind,id:n.id};ch();cutInspector();}],['Delete',()=>{stPush();audRemove(s);},'dang']]});
+ stForm(R,F,c,()=>{});}
+// ---- export/import: uploaded files travel inside exported scene and movie files
+async function audPack(j,clips){const ids=[...new Set(clips.filter(c=>c&&c.src&&c.src.startsWith('idb:')).map(c=>c.src.slice(4)))];if(!ids.length)return;j.audio={};let total=0;
+ for(const id of ids){const r=await ADB.get(id);if(!r)continue;if(total+r.size>60*1024*1024){stToast('Some uploaded sounds were left out: the file would be over 60 MB');break;}total+=r.size;
+  j.audio[id]={name:r.name,type:r.type,data:await new Promise(res=>{const f=new FileReader();f.onload=()=>res(f.result);f.readAsDataURL(r.blob);})};}}
+async function audUnpack(audio){if(!audio)return;for(const id in audio){const a=audio[id];if(!a||!a.data)continue;try{const blob=await (await fetch(a.data)).blob();await ADB.put({id,name:a.name,type:a.type,blob,size:blob.size,created:Date.now()});AUDS.cache.delete('idb:'+id);}catch(_){}}stTLDraw();}
+// warm the cache for the clips of what is on screen (so blocks show their length and waveform)
+function audWarm(){for(const ev of (CUT.movieMode?(cutMovie().aud||[]).concat(...cutMovieLayout(cutMovie()).map(it=>it.sc.aud||[])):(cutScene()&&cutScene().aud)||[]))if(ev.src)audLoad(ev.src);}
 
 
 $('bOpenFaceLab').addEventListener('click',()=>FACELAB.open());
@@ -37524,7 +37696,7 @@ $('info').textContent=`X ${P.x.toFixed(1)}  Y ${(P.y-YOFF).toFixed(1)}  Z ${P.z.
 if(!playing){if(worldLoadWanted()){const pct=Math.round(stats.meshedIn/Math.max(1,stats.totalIn)*100);$('progbar').style.width=pct+'%';const stTxt=pct<100?`Shaping terrain · ${pct}%`:'World ready';$('status').textContent=stTxt;if($('startProgBar'))$('startProgBar').style.width=pct+'%';if($('startStatus'))$('startStatus').textContent=stTxt;}else if(ASSET.ready){const hold='Planet loads on landing';$('status').textContent=hold;if($('startStatus'))$('startStatus').textContent=hold;if($('startProgBar'))$('startProgBar').style.width='0%';if($('progbar'))$('progbar').style.width='0%';}}}
 saveT+=dt;if(saveT>5&&playing&&saveDirty){saveT=0;saveWorld();}else if(saveT>15&&playing){saveT=0;saveWorld();}}
 requestAnimationFrame(frame);
-window.TETRA={CINE,seekIntroCutscene,skipIntroCutscene,openPreview,OPEN,CINE_LINES,CINE_ALERTS,CINE_TITLE,startOpening,openingFrom,openingData,openingResetText,CJ,CJP,CLOTH,clothReset,clothSpecs,studio:{CUT_ASSETS,cutAddAsset,prigStart,prigPreset,prigSetBone,prigSetRoot,prigHit,prigKeyAt,cutPropAt,PRIG,rigSetCh,rgzSwitchCast,stProject,RGZ,rgzHit,rgzRing,rgzArrows,rgzMode,rgzSolve,rgzPos,RIGED,CUT,STC,STUDIO,RIG_LIB,rigRefresh,stSeek,studioTool,openStudio,closeStudio,cutRefresh,cutSelect,cutShot,cutScene,cutRigStart,cutRigStop,cutSyncCast,stTogglePlay,cutPlayFull,cutAddAsset,CUT_ASSETS,rigSubject,fhModel,startMelee,meleeSample,MELEE,rigSlotClip,cutActorAt,STL,cutPickLoc,cutCodeOf,cutImportText,stUndo,STW,PANO,PDB,cutCaptureSet,cutBd,cutInspector,cutPickChoice,stwExportPano,cutLeftUI,rigTransUI,cutAddAssetKind:k=>cutAddAsset(CUT_ASSETS.find(a=>a.kind===k||a.type===k)),cutThreePoint,cutDupActor,cutPointerDown,cutStackOffsets,CUT_PBR_MATS,ORG_THEMES,OUTFIT_LIST,BODY_BUILDS,RIG_RANGE,SMESH,cutBuildPbrPreset,cutNewScene,cutMovie,cutNewMovie,cutMovieAddScene,cutMovieAddAllScenes,cutMovieMoveClip,cutMovieDelClip,cutMovieLayout,cutMovieDur,cutMovieAt,cutMovieSetMode,cutPlayMovieFull,cutMovieCodeOf,cutMovieImportText,cutMovieTrimClip,cutMovieTrimAt,cutMovieSplitAt,cutMovieResetTrim,cutAiDirect,cutAiApplyPlan,cutAiPromptContext,cutAiOpenModal},FACELAB,FH,triggerDistressCall,DISTRESS,stepSfx,stepRender,MID:{dirt:M_DIRT,grass:M_GRASS,stone:M_STONE,ice:M_ICE,snow:M_SNOW,sand:M_SAND,gravel:M_GRAVEL,mud:M_MUD,wood:M_W_OAK,metal:M_METAL},audioInit,wxAudio,getAC:()=>AC,getStepBus:()=>stepBus,WEATHER,ANAT_SKIN,coralsIn,buildWater,creekCols,creekRocks,creekAt,CKI,creekPrep,CREEKC,creekWAt,deepGen,YOFF,applyBrush,rockGravityStep,DRS,drsTick,RDROP,RFALL,RSET,RCHK,rockSupported,rocksAround,trueDen,groundBelow,rockShape,get chunks(){return chunks;},climAt,wlAt,ghAt,surfAt,W_ACT,runWaterAt,wStep,newWorld,findSpawn,unstick,giantsIn,rocksIn,ROCKCUT,rockSolid,getChunk,rockF,rockColInfo,rockColF,rockAabb,rockCage,RUINS,createRuinAt,buildRuinMesh,get Lt(){return L;},get atlas(){return atlasCanvas;},starDump(){if(!STB)return null;const f=new Float32Array(STN*28);gl.bindBuffer(gl.ARRAY_BUFFER,STB.b[stFlip]);gl.getBufferSubData(gl.ARRAY_BUFFER,0,f);gl.bindBuffer(gl.ARRAY_BUFFER,null);return Array.from(f);},treesIn,treeTier,wlAt,flowAt,get fallL(){return fallL;},DT,get SPECIES(){return SPECIES;},climAt,get BIO_NAMES(){return BIO_NAMES;},biomeAtXZ:(x,z)=>BIO_NAMES[biomeAt(x,z,terrainAt(x,z))],get parts(){return parts;},get sparkList(){return sparkList;},get sparkN(){return sparkMesh.n;},smoke,sparks,burst,get splashParts(){return splashParts;},get splN(){return splMesh.n;},get footSplashes(){return footSplashes;},get fsplN(){return fsplMesh.n;},addFootSplash,splash,get fqN(){return fqN;},floodStep,floodLevel,waterAt,waterTop,currentAt,maskPick,get MASKV(){return MASKV;},DBG,set impForce(v){impForce=v;},set tlodForce(v){tlodForce=v;},TLOD0,TLOD1,TIMP0,TIMP1,get impMs(){return impMs;},get IMPU(){return IMPU;},bakeImpostors,updateTarget,surfaceY,saveWorld,get TREESP(){return TREESP;},get GUILDS(){return GUILDS;},doSurvey,toggleSurvey,get surveyMode(){return surveyMode;},nodesNear,soilAt,habAt,balanceOf,canRegrow,LEDGER,FELLED,MARKS,get worldT(){return worldT;},set worldT(v){worldT=v;},regrowTick,harvestLeaf,harvestPlant,harvestRadius,scanFloraRadius,WATER_FX,WAKE_BUF,stampWaterWake,stepWaterFx,TRAIL,trailReset,stampBootPrint,stampSlideFurrow,get joyLocked(){return joyLocked;},unlockJoy,treeAt,plantAt,waterPlantAt,guildAt,patchOf,rebuildFlora,get SPECIES(){return SPECIES;},get botany(){return botany;},harvested,toggleHarvest,openBook,closeBook,get harvestMode(){return harvestMode;},speciesPic,fallen,flying,removedLeaves,treeLeafList,fellTree,snapPiece,propsNear,lodFlush:()=>{lodPlan(true);lodWork(performance.now(),1e9);},get want(){return want;},lodLevels,get lodMs(){return lodMs;},get lodTiles(){return lodTiles;},buildMC,readHDR:(x,y,w,h)=>{gl.bindFramebuffer(gl.FRAMEBUFFER,RT.cFB);const b=new Float32Array(w*h*4);gl.readPixels(x,y,w,h,gl.RGBA,gl.FLOAT,b);gl.bindFramebuffer(gl.FRAMEBUFFER,null);return Array.from(b);},HDR,tilePaintMs,step:stepPlayer,P,S,chunks,tiles,densAt,raycast,applyBrush,useTool,teleportAim,get warpHold(){return warpHold;},terrainAt,biomeAt,genChunk,meshChunk,buildFoliage,buildTreeLOD,treesIn,stats,play,pause,get target(){return target;},get dayT(){return dayT;},setDay:v=>{dayT=v;},get camY(){return camY;},updateCamera,grappleCast,keys,toggleFly,mods,removed,placed,atlasCanvas,lodPlan,setDbg:v=>setDbg(v),get soil(){return soil;},MC_TRI,refreshFlora,applyTexRes,openMap,closeMap,setWaypoint,clearWaypoint,teleportToWaypoint,teleportToXZ,get waypoint(){return waypoint;},get mapOpen(){return mapOpen;},get mapScale(){return mapScale;},set mapScale(v){mapScale=clamp(+v||4,0.5,64);},get mapCX(){return mapCX;},set mapCX(v){mapCX=+v||0;},get mapCZ(){return mapCZ;},set mapCZ(v){mapCZ=+v||0;},mapStats:()=>({tiles:mapTiles.size,gen:mapCacheGen,bpp:mapPickBpp(mapScale),mmPending,mapPending}),gfx(){let leaf=0,card=0,vine=0,tr=0,tl=0,tb=0;for(const c of chunks.values()){if(c.gF)leaf+=c.gF.n;if(c.gPS)card+=c.gPS.n;if(c.gPC)card+=c.gPC.n;if(c.gV)vine+=c.gV.n;if(c.gTr)tr+=c.gTr.n;if(c.gTL)tl+=c.gTL.n;if(c.gTB)tb+=c.gTB.n;}return {leaf,card,vine,tr,tl,tb,tilePx,atlasPx,floraI:S.floraI|0,texI:S.texI|0};},get cam3p(){return S.cam3p;},toggleCamera,camPos,CAM3,CHAR,GUN,GUN_MODES,get gunMode(){return GUN_MODES[GUN.mode];},setGunMode,cycleGunMode,JET,CROUCH,DASH,GRAPPLE,CLIMB,FALL,RAGDOLL,startRagdoll,startBlastRagdoll,stopRagdoll,WALK_NY,probeCliffSurface,findMantleSpot,tryStartClimb,stopClimb,evalGaitLeg,SCAN,PROG,odLevel,addXP,karmaInfo,addKarma,updateKarmaUI,generateFMC,relayFMC,dispatchPendingFmcResponse,onEnemyKilled,RESPAWN_LOAD,fireGrapple,releaseGrapple,triggerScan,triggerDash,startSlide,exportProg,importProg,toolReach,jetMax,grappleRange,scanRadius,charTex,buildCharTextures,renderCharMapsPreview,CMAT,CMAT_NAMES,priWheel,secWheel,syncTouchWheels,get touchMode(){return touchMode;},set touchMode(v){touchMode=!!v;document.body.classList.toggle('touch-ui',touchMode);if(playing)$('touch').hidden=!touchMode;syncMobileLandscapeFS(false);},MOBILE_FS,isMobileLandscape,enterMobileLandscapeFS,exitMobileLandscapeFS,syncMobileLandscapeFS,get joy(){return {x:joyX,y:joyY};},setJoy(x,y){joyX=x;joyY=y;},setTouchInputs(o){if(!o)return;if('jump' in o)touchJump=!!o.jump;if('down' in o)touchDown=!!o.down;if('crouch' in o)touchCrouch=!!o.crouch;if('jumpQ' in o)jumpQ=!!o.jumpQ;},VITAL,DEATH,triggerPlayerDeath,retryAfterDeath,deathToTitle,openStartScreen,closeStartScreen,startNewGame,continueGame,updateStartScreenUI,get startOpen(){return startOpen;},get hasSavedGame(){return hasSavedGame;},openLoreNav,closeLoreNav,get loreNavOpen(){return loreNavOpen;},spendEnergy,damagePlayer,healPlayer,fireMelee,MELEE,meleeSample,chargeFromElements,shieldMax,updateVitalsUI,BUILD,BUILD_TYPES,STRUCTS,setBuildPiece,rotateBuildPiece,toggleBuildDemolish,stepBuildCarousel,computeBuildSnap,placeStructureAtPreview,demolishStructureAtAim,interactStructure,collideStructures,structSolidAt,raycastStructures,get NEAR_INTERACT(){return NEAR_INTERACT;},findNearbyInteractable,updateNearInteract,AUTO_TARGET,AUTO_LASER_RANGE,updateAutoTarget,findNearestLockEnemy,toggleAutoLock,syncLockBtn,checkSectorCleared,seaBody,LASERS,fireLaser,ENEMIES,ENEMY_PARTS,genEnemyGear,biomeGroupCountAt,spawnEnemyGroup,ensureEnemySectors,stepCombat,MISSILES,EXPLOSIONS,SCOUT_RIDE,genScoutDesign,spawnScoutShip,bakeScoutMesh,scoutWeakpointLocal,scoutWeakpointWorld,isPlayerOnScout,raycastScout,raycastScoutWeakpoint,raycastScoutGrapple,raycastEnemyGrapple,mountScoutFromGrapple,dismountScout,spawnMissile,carveMissileCrater,destroyScoutShip,get structMeshN(){return structMesh.n;},get enemyMeshN(){return enemyMesh.n;},get charMeshN(){return charMesh.n;},get nearTrunkN(){return NEAR_TR.size;},nearTrunkVerts(){let n=0;for(const rec of NEAR_TR.values())n+=rec.m.n;return n;},TNEAR,get wreckMeshN(){return wreckMesh.n;},get ruinMeshN(){return ruinMesh.n;},get distressShipMeshN(){return distressShipMesh.n;},get distressCharMeshN(){return distressCharMesh.n;},DISTRESS,DISTRESS_PROFILES,triggerDistressCall,startDistressScene,advanceDistressScene,chooseDistressOption,closeDistressScene,resolveDistressEncounter,LORE,LOG_ENTRIES,PROC_LOG,ANCIENT_WRITINGS,BLUEPRINTS,ALCH_RECIPES,UPGRADE_RECIPES,CRAFTS,CRAFT_PART_COUNTS,genCraftDesign,createCraftAt,RUINS,RUIN_STYLES,RUIN_RARITY,ALL_EL,TERRA_WAVE,openLore,closeLore,openAlch,closeAlch,openInv,closeInv,get invOpen(){return invOpen;},openProcLog,closeProcLog,pickEnemyAtScreen,tryTapLockEnemy,SDF_SOLDIER_CACHE,getSdfSoldierBody,wipeAll,getStorageStats,updateStorageStat,runAlchRecipe,runUpgradeRecipe,searchDeadEnemy,searchCrashedCraft,revealNextSpacecraft,ensureCraftSectors,ensureRuinSectors,revealDistantRuinForLog,createRuinAt,scanRuinMonument,activateSpawningPool,interactNearby,unlockBlueprint,unlockLog,exportLore,importLore,unlockedBuildTypes,closeTopPopup,openPicker,closePicker,CINE,CT,CINE_LINES,CINE_MESH,cineAsteroidClearance,shipTex,SMAT,SMAT_NAMES,buildShipTextures,startIntroCutscene,skipIntroCutscene,seekIntroCutscene,get introSeen(){return introSeen;},set introSeen(v){introSeen=!!v;},WEATHER,weatherTarget,genArtifactEgg,collectArtifactEgg,eggHeld,get wxN(){return wxMesh.n;},get headWater(){return headWater;},WEAPONS,CONSUMABLES,WHEEL_GUN_MODES,rotateToolMode,equipWeapon,craftAmmo,craftConsumable,useConsumable,getAmmo,addAmmo,getItemCount,addItem,isWeaponUnlocked,isAmmoRecipeUnlocked,isBuildUnlocked,GRENADES,EMP_MINES,BARRIERS,ROCKETS,ARC_LINKS,raycastBarriers,collideDistress,distressSolidAt,raycastDistress,DISTRESS_BIOME_CHANCE,biomeDistressRoll,isAreaExplored,findUnexploredWaypoint,scoutTerrainCeiling,triggerScoutAggro,generateDroneLoreLog,updateCompass,updateMinimap,updateAmmoUI,enforceZeroEnergyLockout,stepMoveAudio,getMoveAud:()=>moveAud,getLampState:()=>({lampI,lampI2,lampK,lampNightK,near:lampI>=0?LU[lampI*4+3]:0,far:lampI2>=0?LU[lampI2*4+3]:0,hour:(dayT*24)%24}),gatherLights,getGlError:()=>gl.getError(),assetsReady:()=>ASSET.ready,getBoot:()=>{const e=$('bootLoad');return {show:!!(e&&e.classList.contains('show')),ready:ASSET.ready,phase:ASSET.phase,pct:ASSET.pct,terrain:terrainLinked,world:worldLoadWanted()};},weaponCarry,weaponTwoHand,noteMineLoot,openElInspect,closeElInspect,get elInspect(){return elInspect;},get lootText(){return LOOT.map(r=>EL_LOOT[r.i]+' x '+r.n).join('\n');},blastFlora,spawnExplosion,applySplashDamage,pushShock,absorbWood,get menuPan(){return menuPan;},get spaceMenu(){return spaceMenuDraw;},get menuClock(){return menuClock;},worldLoad:()=>worldLoadWanted(),rockLodStats:()=>({counts:CINE.rockLodCounts.slice(),beltCount:CINE.belt.length,shipsDrawn:CINE.menuShipsDrawn,meshes:ASTEROID_LODS.map((spec,l)=>({lod:l,sg:spec[0],rg:spec[1],oct:spec[2],verts:(CINE_MESH.get('rock0_l'+l)||{n:0}).n}))}),MENU_SPACE_T};
+window.TETRA={CINE,seekIntroCutscene,skipIntroCutscene,openPreview,OPEN,CINE_LINES,CINE_ALERTS,CINE_TITLE,startOpening,openingFrom,openingData,openingResetText,CJ,CJP,CLOTH,clothReset,clothSpecs,studio:{AUDS,audPack,audUnpack,audStopAll,audAdd,audSetSrc,audFind,audLoad,audEvents,audTLTrim,ADB,CUT_ASSETS,cutAddAsset,prigStart,prigPreset,prigSetBone,prigSetRoot,prigHit,prigKeyAt,cutPropAt,PRIG,rigSetCh,rgzSwitchCast,stProject,RGZ,rgzHit,rgzRing,rgzArrows,rgzMode,rgzSolve,rgzPos,RIGED,CUT,STC,STUDIO,RIG_LIB,rigRefresh,stSeek,studioTool,openStudio,closeStudio,cutRefresh,cutSelect,cutShot,cutScene,cutRigStart,cutRigStop,cutSyncCast,stTogglePlay,cutPlayFull,cutAddAsset,CUT_ASSETS,rigSubject,fhModel,startMelee,meleeSample,MELEE,rigSlotClip,cutActorAt,STL,cutPickLoc,cutCodeOf,cutImportText,stUndo,STW,PANO,PDB,cutCaptureSet,cutBd,cutInspector,cutPickChoice,stwExportPano,cutLeftUI,rigTransUI,cutAddAssetKind:k=>cutAddAsset(CUT_ASSETS.find(a=>a.kind===k||a.type===k)),cutThreePoint,cutDupActor,cutPointerDown,cutStackOffsets,CUT_PBR_MATS,ORG_THEMES,OUTFIT_LIST,BODY_BUILDS,RIG_RANGE,SMESH,cutBuildPbrPreset,cutNewScene,cutMovie,cutNewMovie,cutMovieAddScene,cutMovieAddAllScenes,cutMovieMoveClip,cutMovieDelClip,cutMovieLayout,cutMovieDur,cutMovieAt,cutMovieSetMode,cutPlayMovieFull,cutMovieCodeOf,cutMovieImportText,cutMovieTrimClip,cutMovieTrimAt,cutMovieSplitAt,cutMovieResetTrim,cutAiDirect,cutAiApplyPlan,cutAiPromptContext,cutAiOpenModal},FACELAB,FH,triggerDistressCall,DISTRESS,stepSfx,stepRender,MID:{dirt:M_DIRT,grass:M_GRASS,stone:M_STONE,ice:M_ICE,snow:M_SNOW,sand:M_SAND,gravel:M_GRAVEL,mud:M_MUD,wood:M_W_OAK,metal:M_METAL},audioInit,wxAudio,getAC:()=>AC,getStepBus:()=>stepBus,WEATHER,ANAT_SKIN,coralsIn,buildWater,creekCols,creekRocks,creekAt,CKI,creekPrep,CREEKC,creekWAt,deepGen,YOFF,applyBrush,rockGravityStep,DRS,drsTick,RDROP,RFALL,RSET,RCHK,rockSupported,rocksAround,trueDen,groundBelow,rockShape,get chunks(){return chunks;},climAt,wlAt,ghAt,surfAt,W_ACT,runWaterAt,wStep,newWorld,findSpawn,unstick,giantsIn,rocksIn,ROCKCUT,rockSolid,getChunk,rockF,rockColInfo,rockColF,rockAabb,rockCage,RUINS,createRuinAt,buildRuinMesh,get Lt(){return L;},get atlas(){return atlasCanvas;},starDump(){if(!STB)return null;const f=new Float32Array(STN*28);gl.bindBuffer(gl.ARRAY_BUFFER,STB.b[stFlip]);gl.getBufferSubData(gl.ARRAY_BUFFER,0,f);gl.bindBuffer(gl.ARRAY_BUFFER,null);return Array.from(f);},treesIn,treeTier,wlAt,flowAt,get fallL(){return fallL;},DT,get SPECIES(){return SPECIES;},climAt,get BIO_NAMES(){return BIO_NAMES;},biomeAtXZ:(x,z)=>BIO_NAMES[biomeAt(x,z,terrainAt(x,z))],get parts(){return parts;},get sparkList(){return sparkList;},get sparkN(){return sparkMesh.n;},smoke,sparks,burst,get splashParts(){return splashParts;},get splN(){return splMesh.n;},get footSplashes(){return footSplashes;},get fsplN(){return fsplMesh.n;},addFootSplash,splash,get fqN(){return fqN;},floodStep,floodLevel,waterAt,waterTop,currentAt,maskPick,get MASKV(){return MASKV;},DBG,set impForce(v){impForce=v;},set tlodForce(v){tlodForce=v;},TLOD0,TLOD1,TIMP0,TIMP1,get impMs(){return impMs;},get IMPU(){return IMPU;},bakeImpostors,updateTarget,surfaceY,saveWorld,get TREESP(){return TREESP;},get GUILDS(){return GUILDS;},doSurvey,toggleSurvey,get surveyMode(){return surveyMode;},nodesNear,soilAt,habAt,balanceOf,canRegrow,LEDGER,FELLED,MARKS,get worldT(){return worldT;},set worldT(v){worldT=v;},regrowTick,harvestLeaf,harvestPlant,harvestRadius,scanFloraRadius,WATER_FX,WAKE_BUF,stampWaterWake,stepWaterFx,TRAIL,trailReset,stampBootPrint,stampSlideFurrow,get joyLocked(){return joyLocked;},unlockJoy,treeAt,plantAt,waterPlantAt,guildAt,patchOf,rebuildFlora,get SPECIES(){return SPECIES;},get botany(){return botany;},harvested,toggleHarvest,openBook,closeBook,get harvestMode(){return harvestMode;},speciesPic,fallen,flying,removedLeaves,treeLeafList,fellTree,snapPiece,propsNear,lodFlush:()=>{lodPlan(true);lodWork(performance.now(),1e9);},get want(){return want;},lodLevels,get lodMs(){return lodMs;},get lodTiles(){return lodTiles;},buildMC,readHDR:(x,y,w,h)=>{gl.bindFramebuffer(gl.FRAMEBUFFER,RT.cFB);const b=new Float32Array(w*h*4);gl.readPixels(x,y,w,h,gl.RGBA,gl.FLOAT,b);gl.bindFramebuffer(gl.FRAMEBUFFER,null);return Array.from(b);},HDR,tilePaintMs,step:stepPlayer,P,S,chunks,tiles,densAt,raycast,applyBrush,useTool,teleportAim,get warpHold(){return warpHold;},terrainAt,biomeAt,genChunk,meshChunk,buildFoliage,buildTreeLOD,treesIn,stats,play,pause,get target(){return target;},get dayT(){return dayT;},setDay:v=>{dayT=v;},get camY(){return camY;},updateCamera,grappleCast,keys,toggleFly,mods,removed,placed,atlasCanvas,lodPlan,setDbg:v=>setDbg(v),get soil(){return soil;},MC_TRI,refreshFlora,applyTexRes,openMap,closeMap,setWaypoint,clearWaypoint,teleportToWaypoint,teleportToXZ,get waypoint(){return waypoint;},get mapOpen(){return mapOpen;},get mapScale(){return mapScale;},set mapScale(v){mapScale=clamp(+v||4,0.5,64);},get mapCX(){return mapCX;},set mapCX(v){mapCX=+v||0;},get mapCZ(){return mapCZ;},set mapCZ(v){mapCZ=+v||0;},mapStats:()=>({tiles:mapTiles.size,gen:mapCacheGen,bpp:mapPickBpp(mapScale),mmPending,mapPending}),gfx(){let leaf=0,card=0,vine=0,tr=0,tl=0,tb=0;for(const c of chunks.values()){if(c.gF)leaf+=c.gF.n;if(c.gPS)card+=c.gPS.n;if(c.gPC)card+=c.gPC.n;if(c.gV)vine+=c.gV.n;if(c.gTr)tr+=c.gTr.n;if(c.gTL)tl+=c.gTL.n;if(c.gTB)tb+=c.gTB.n;}return {leaf,card,vine,tr,tl,tb,tilePx,atlasPx,floraI:S.floraI|0,texI:S.texI|0};},get cam3p(){return S.cam3p;},toggleCamera,camPos,CAM3,CHAR,GUN,GUN_MODES,get gunMode(){return GUN_MODES[GUN.mode];},setGunMode,cycleGunMode,JET,CROUCH,DASH,GRAPPLE,CLIMB,FALL,RAGDOLL,startRagdoll,startBlastRagdoll,stopRagdoll,WALK_NY,probeCliffSurface,findMantleSpot,tryStartClimb,stopClimb,evalGaitLeg,SCAN,PROG,odLevel,addXP,karmaInfo,addKarma,updateKarmaUI,generateFMC,relayFMC,dispatchPendingFmcResponse,onEnemyKilled,RESPAWN_LOAD,fireGrapple,releaseGrapple,triggerScan,triggerDash,startSlide,exportProg,importProg,toolReach,jetMax,grappleRange,scanRadius,charTex,buildCharTextures,renderCharMapsPreview,CMAT,CMAT_NAMES,priWheel,secWheel,syncTouchWheels,get touchMode(){return touchMode;},set touchMode(v){touchMode=!!v;document.body.classList.toggle('touch-ui',touchMode);if(playing)$('touch').hidden=!touchMode;syncMobileLandscapeFS(false);},MOBILE_FS,isMobileLandscape,enterMobileLandscapeFS,exitMobileLandscapeFS,syncMobileLandscapeFS,get joy(){return {x:joyX,y:joyY};},setJoy(x,y){joyX=x;joyY=y;},setTouchInputs(o){if(!o)return;if('jump' in o)touchJump=!!o.jump;if('down' in o)touchDown=!!o.down;if('crouch' in o)touchCrouch=!!o.crouch;if('jumpQ' in o)jumpQ=!!o.jumpQ;},VITAL,DEATH,triggerPlayerDeath,retryAfterDeath,deathToTitle,openStartScreen,closeStartScreen,startNewGame,continueGame,updateStartScreenUI,get startOpen(){return startOpen;},get hasSavedGame(){return hasSavedGame;},openLoreNav,closeLoreNav,get loreNavOpen(){return loreNavOpen;},spendEnergy,damagePlayer,healPlayer,fireMelee,MELEE,meleeSample,chargeFromElements,shieldMax,updateVitalsUI,BUILD,BUILD_TYPES,STRUCTS,setBuildPiece,rotateBuildPiece,toggleBuildDemolish,stepBuildCarousel,computeBuildSnap,placeStructureAtPreview,demolishStructureAtAim,interactStructure,collideStructures,structSolidAt,raycastStructures,get NEAR_INTERACT(){return NEAR_INTERACT;},findNearbyInteractable,updateNearInteract,AUTO_TARGET,AUTO_LASER_RANGE,updateAutoTarget,findNearestLockEnemy,toggleAutoLock,syncLockBtn,checkSectorCleared,seaBody,LASERS,fireLaser,ENEMIES,ENEMY_PARTS,genEnemyGear,biomeGroupCountAt,spawnEnemyGroup,ensureEnemySectors,stepCombat,MISSILES,EXPLOSIONS,SCOUT_RIDE,genScoutDesign,spawnScoutShip,bakeScoutMesh,scoutWeakpointLocal,scoutWeakpointWorld,isPlayerOnScout,raycastScout,raycastScoutWeakpoint,raycastScoutGrapple,raycastEnemyGrapple,mountScoutFromGrapple,dismountScout,spawnMissile,carveMissileCrater,destroyScoutShip,get structMeshN(){return structMesh.n;},get enemyMeshN(){return enemyMesh.n;},get charMeshN(){return charMesh.n;},get nearTrunkN(){return NEAR_TR.size;},nearTrunkVerts(){let n=0;for(const rec of NEAR_TR.values())n+=rec.m.n;return n;},TNEAR,get wreckMeshN(){return wreckMesh.n;},get ruinMeshN(){return ruinMesh.n;},get distressShipMeshN(){return distressShipMesh.n;},get distressCharMeshN(){return distressCharMesh.n;},DISTRESS,DISTRESS_PROFILES,triggerDistressCall,startDistressScene,advanceDistressScene,chooseDistressOption,closeDistressScene,resolveDistressEncounter,LORE,LOG_ENTRIES,PROC_LOG,ANCIENT_WRITINGS,BLUEPRINTS,ALCH_RECIPES,UPGRADE_RECIPES,CRAFTS,CRAFT_PART_COUNTS,genCraftDesign,createCraftAt,RUINS,RUIN_STYLES,RUIN_RARITY,ALL_EL,TERRA_WAVE,openLore,closeLore,openAlch,closeAlch,openInv,closeInv,get invOpen(){return invOpen;},openProcLog,closeProcLog,pickEnemyAtScreen,tryTapLockEnemy,SDF_SOLDIER_CACHE,getSdfSoldierBody,wipeAll,getStorageStats,updateStorageStat,runAlchRecipe,runUpgradeRecipe,searchDeadEnemy,searchCrashedCraft,revealNextSpacecraft,ensureCraftSectors,ensureRuinSectors,revealDistantRuinForLog,createRuinAt,scanRuinMonument,activateSpawningPool,interactNearby,unlockBlueprint,unlockLog,exportLore,importLore,unlockedBuildTypes,closeTopPopup,openPicker,closePicker,CINE,CT,CINE_LINES,CINE_MESH,cineAsteroidClearance,shipTex,SMAT,SMAT_NAMES,buildShipTextures,startIntroCutscene,skipIntroCutscene,seekIntroCutscene,get introSeen(){return introSeen;},set introSeen(v){introSeen=!!v;},WEATHER,weatherTarget,genArtifactEgg,collectArtifactEgg,eggHeld,get wxN(){return wxMesh.n;},get headWater(){return headWater;},WEAPONS,CONSUMABLES,WHEEL_GUN_MODES,rotateToolMode,equipWeapon,craftAmmo,craftConsumable,useConsumable,getAmmo,addAmmo,getItemCount,addItem,isWeaponUnlocked,isAmmoRecipeUnlocked,isBuildUnlocked,GRENADES,EMP_MINES,BARRIERS,ROCKETS,ARC_LINKS,raycastBarriers,collideDistress,distressSolidAt,raycastDistress,DISTRESS_BIOME_CHANCE,biomeDistressRoll,isAreaExplored,findUnexploredWaypoint,scoutTerrainCeiling,triggerScoutAggro,generateDroneLoreLog,updateCompass,updateMinimap,updateAmmoUI,enforceZeroEnergyLockout,stepMoveAudio,getMoveAud:()=>moveAud,getLampState:()=>({lampI,lampI2,lampK,lampNightK,near:lampI>=0?LU[lampI*4+3]:0,far:lampI2>=0?LU[lampI2*4+3]:0,hour:(dayT*24)%24}),gatherLights,getGlError:()=>gl.getError(),assetsReady:()=>ASSET.ready,getBoot:()=>{const e=$('bootLoad');return {show:!!(e&&e.classList.contains('show')),ready:ASSET.ready,phase:ASSET.phase,pct:ASSET.pct,terrain:terrainLinked,world:worldLoadWanted()};},weaponCarry,weaponTwoHand,noteMineLoot,openElInspect,closeElInspect,get elInspect(){return elInspect;},get lootText(){return LOOT.map(r=>EL_LOOT[r.i]+' x '+r.n).join('\n');},blastFlora,spawnExplosion,applySplashDamage,pushShock,absorbWood,get menuPan(){return menuPan;},get spaceMenu(){return spaceMenuDraw;},get menuClock(){return menuClock;},worldLoad:()=>worldLoadWanted(),rockLodStats:()=>({counts:CINE.rockLodCounts.slice(),beltCount:CINE.belt.length,shipsDrawn:CINE.menuShipsDrawn,meshes:ASTEROID_LODS.map((spec,l)=>({lod:l,sg:spec[0],rg:spec[1],oct:spec[2],verts:(CINE_MESH.get('rock0_l'+l)||{n:0}).n}))}),MENU_SPACE_T};
 }
 }
 }
