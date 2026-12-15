@@ -33302,9 +33302,10 @@ function cutActorKeys(sc,id){return cutSorted(sc.act.filter(k=>k.a===id));}
 function cutActorAt(sc,a,t){const K=cutActorKeys(sc,a.id),base={x:a.x,z:a.z,yaw:a.yaw||0,clip:'',speed:1,loop:true,expr:'neutral',look:'',state:'alive',aim:0,walk:true,moving:0,dist:0,k0:null,kp:null,tIn:9};
  if(!K.length)return base;let i=cutSpan(K,t);const k0=K[Math.max(0,i)],k1=i>=0?K[i+1]:K[0];const st=Object.assign({},base,k0);st.k0=i>=0?k0:null;st.kp=i>0?K[i-1]:null;st.tIn=i>=0?t-k0.t:9;
  // distance walked up to the start of this key (drives the gait phase so scrubbing looks like walking)
- let dist=0;for(let j=1;j<=Math.max(0,i);j++)dist+=Math.hypot(K[j].x-K[j-1].x,K[j].z-K[j-1].z);
+ let dist=0;for(let j=1;j<=Math.max(0,i);j++)if(K[j-1].walk!==false)dist+=Math.hypot(K[j].x-K[j-1].x,K[j].z-K[j-1].z);
  if(i>=0&&k1){const L=Math.hypot(k1.x-k0.x,k1.z-k0.z),T=Math.max(0.05,k1.t-k0.t),u=clamp((t-k0.t)/T,0,1);
-  if(L>0.05){if(k1.walk!==false){st.x=k0.x+(k1.x-k0.x)*u;st.z=k0.z+(k1.z-k0.z)*u;const hd=Math.atan2(-(k1.x-k0.x),-(k1.z-k0.z)),tin=clamp((t-k0.t)/0.35,0,1),tout=clamp((k1.t-t)/0.4,0,1);
+  // This key's Walk checkbox is the trip to the next key: legs step, or the body glides.
+  if(L>0.05){if(k0.walk!==false){st.x=k0.x+(k1.x-k0.x)*u;st.z=k0.z+(k1.z-k0.z)*u;const hd=Math.atan2(-(k1.x-k0.x),-(k1.z-k0.z)),tin=clamp((t-k0.t)/0.35,0,1),tout=clamp((k1.t-t)/0.4,0,1);
     st.yaw=angLerp(angLerp(k0.yaw,hd,tin),k1.yaw,1-tout);st.moving=L/T;dist+=L*u;}
    else{const s=CUT_EZ.smooth(u);st.x=k0.x+(k1.x-k0.x)*s;st.z=k0.z+(k1.z-k0.z)*s;st.yaw=angLerp(k0.yaw,k1.yaw,s);}}
   else{st.x=k0.x;st.z=k0.z;st.yaw=angLerp(k0.yaw,k1.yaw,CUT_EZ.smooth(clamp((t-(k1.t-0.5))/0.5,0,1)));}}
@@ -33365,11 +33366,13 @@ function cutApply(sc,t,dt){const gy=CUT.groundY=cutGroundAtLoc(sc);STUDIO.lights
   if(a.type==='soldier'){const e=CUT.ents[a.id];if(!e)continue;e.x=x;e.y=y;e.z=z;e.yaw=st.yaw;e.ax=x;e.az=z;e.noGun=a.gun===false;e.spdS=st.moving;e.walkPhase=st.dist*2.2;
    e.aimS=st.aim||0;e.dead=st.state==='dead';e.deadT=e.dead?st.tIn:0;e.neutralised=st.state==='down';e.stunT=0;
    if(!e.mlPose)e.mlPose=blankMeleePose();cutPose(st,e.mlPose);
+   // A walk owns the legs. Arms, torso and head of whatever clip is playing stay on.
+   if(st.moving>0.22)e.mlPose.legW=0;
    if(st.state==='down'){const cc=RIG_LIB.clips.collapse;if(cc){rigSampleInto(cc,Math.min(1,st.tIn/cc.dur),e.mlPose);e.mlPose.w=1;}e.neutralised=false;e.stunT=0;e._ko=true;}else e._ko=false;
    const lp=st.look?cutLookPoint(sc,st.look,t):null;if(lp){const dx=lp[0]-x,dz=lp[2]-z,dy=lp[1]-(y+1.58);e.lookYaw=clamp(wrapAng(Math.atan2(-dx,-dz)-st.yaw),-0.78,0.78);e.lookPitch=clamp(Math.atan2(dy,Math.hypot(dx,dz)),-0.5,0.5);}else{e.lookYaw*=0.8;e.lookPitch*=0.8;}
    cutFaceW(sc,a,st,t,e._fhW);}
   else if(a.type==='player'){P.x=x;P.z=z;P.y=y;P.yaw=st.yaw;CHAR.bodyYaw=st.yaw;const sp=st.moving,hx=-Math.sin(st.yaw),hz=-Math.cos(st.yaw);P.vx=hx*sp;P.vz=hz*sp;
-   const pose=cutPose(st,{});RIGP.on=pose.w>0.01;RIGP.clip={keys:[rigKey(0,pose),rigKey(1,pose)],dur:1,upper:pose.legW<0.5};RIGP.u=0;RIGP.w=pose.w;}
+   const pose=cutPose(st,{});if(st.moving>0.22)pose.legW=0;RIGP.on=pose.w>0.01;RIGP.clip={keys:[rigKey(0,pose),rigKey(1,pose)],dur:1,upper:pose.legW<0.5};RIGP.u=0;RIGP.w=pose.w;}
   else if(a.type==='prop'&&a.kind==='softbox'){const sc_=a.scale||1,hh=(a.h||CUT_DIMS.softbox.h)*sc_,fx=-Math.sin(st.yaw),fz=-Math.cos(st.yaw),v=parseInt((a.color&&a.color!=='#888888'?a.color:'#fff2e0').slice(1),16);
    STUDIO.lights.push({x:x+fx*0.6*sc_,y:y+hh-0.15,z:z+fz*0.6*sc_,c:[(v>>16&255)/255,(v>>8&255)/255,(v&255)/255,a.int!=null?a.int:7]});}
   else if(a.type==='light'||(a.type==='prop'&&(a.kind==='lamp'||a.kind==='campfire'))){const col=a.type==='light'?(a.color||'#ffd9a0'):a.kind==='lamp'?'#cfe6ff':'#ff9a4a',v=parseInt(col.slice(1),16);
@@ -34087,7 +34090,7 @@ function cutKeyFromView(k,live){const sc=cutScene(),gy=CUT.groundY!=null?CUT.gro
 function cutAddCamKey(t){const sc=cutScene();stPush();const prev=cutSorted(sc.cam).filter(k=>k.t<=t).pop();const k={id:cutUid('c'),t:+t.toFixed(2),p:[0,0,0],yaw:0,pitch:0,roll:0,fov:STC.fov||40,fstop:prev?prev.fstop:4,focus:0,dof:prev?prev.dof!==false:true,look:'',ease:'smooth',shake:0};
  cutKeyFromView(k,true);const ex=sc.cam.find(x=>Math.abs(x.t-k.t)<1e-3);if(ex)Object.assign(ex,k,{id:ex.id});else sc.cam.push(k);cutSelect({kind:'cam',id:(ex||k).id});cutSaveSoon();stTLDraw();return ex||k;}
 function cutAddActKey(a,t,silent){const sc=cutScene();if(!silent)stPush();const st=cutActorAt(sc,a,t);const k={id:cutUid('k'),t:+t.toFixed(2),a:a.id,x:+st.x.toFixed(2),z:+st.z.toFixed(2),yaw:+(st.yaw||0).toFixed(3),clip:st.k0?st.k0.clip||'':'',speed:st.speed||1,loop:st.k0?st.k0.loop!==false:true,
- expr:st.expr||'neutral',look:st.look||'',state:st.state||'alive',aim:st.aim||0,walk:true};sc.act.push(k);if(!silent){cutSelect({kind:'act',id:k.id});cutSaveSoon();stTLDraw();}return k;}
+ expr:st.expr||'neutral',look:st.look||'',state:st.state||'alive',aim:st.aim||0,walk:st.walk!==false};sc.act.push(k);if(!silent){cutSelect({kind:'act',id:k.id});cutSaveSoon();stTLDraw();}return k;}
 function cutAddLine(t){const sc=cutScene();stPush();const sp=(CUT.sel&&CUT.sel.kind==='actor')?CUT.sel.id:(sc.actors.find(a=>a.type==='soldier')||sc.actors[0]||{}).id||'';const d={id:cutUid('d'),t:+t.toFixed(2),len:3,a:sp,text:'New line'};sc.dlg.push(d);cutSelect({kind:'dlg',id:d.id});cutSaveSoon();stTLDraw();}
 function cutAddLight(t){const sc=cutScene();stPush();const cur=cutLightAt(sc,t);const k={id:cutUid('l'),t:+t.toFixed(2),time:+cur.time.toFixed(3),sun:+cur.sun.toFixed(2),amb:+cur.amb.toFixed(2),expo:+cur.expo.toFixed(2),tint:'#ffffff'};sc.lit.push(k);cutSelect({kind:'lit',id:k.id});cutSaveSoon();stTLDraw();}
 function cutDelSel(){const sc=cutScene(),s=CUT.sel;if(!sc||!s)return;
@@ -34256,7 +34259,7 @@ function cutInspector(){const R=$('stRight');if(!R||STUDIO.tool!=='cut')return;R
    {k:'yaw',label:'Facing',type:'range',min:-3.1416,max:3.1416,step:0.01,fmt:v=>Math.round(v*57.3)+'°',get:o=>o.yaw||0,set:(o,v)=>{if(K.length)K[0].yaw=v;o.yaw=v;}},{k:'dy',label:'Height offset',type:'range',min:-2,max:6,step:0.02,def:0,get:o=>o.dy||0},
    {btns:[['Face the camera',()=>{stPush();const r=a._rt;if(!r)return;const v=Math.atan2(-(camPos[0]-r.x),-(camPos[2]-r.z));a.yaw=+v.toFixed(3);if(K.length)K[0].yaw=a.yaw;cutSaveSoon();cutInspector();}],['Bring here',()=>{const ray=stRay(innerWidth/2,innerHeight/2),h=stGroundHit(ray.o,ray.d);if(h){stPush();cutMoveActor(sc,a,h[0]-sc.loc.x,h[2]-sc.loc.z);cutSaveSoon();cutInspector();}}]]});
   F.push({btns:[['Duplicate',()=>cutDupActor(a)],...(a.type==='soldier'||a.type==='player'?[['＋ 3-point lights',()=>cutThreePoint(a)]]:[])]});
-  if(a.type==='soldier'||a.type==='player')F.push({h:'Animate'},{btns:[['Edit rig in scene',()=>cutRigStart(a)],['＋ Key at playhead',()=>cutAddActKey(a,CUT.t)],['＋ Line',()=>{CUT.sel={kind:'actor',id:a.id};cutAddLine(CUT.t);}]]},{note:'Keys set where the actor stands or walks to, the clip it plays, its expression and gaze. Edit rig in scene poses that clip here, with the scene still around them.'});
+  if(a.type==='soldier'||a.type==='player')F.push({h:'Animate'},{btns:[['Edit rig in scene',()=>cutRigStart(a)],['＋ Key at playhead',()=>cutAddActKey(a,CUT.t)],['＋ Line',()=>{CUT.sel={kind:'actor',id:a.id};cutAddLine(CUT.t);}]]},{note:'Keys set where the actor stands and, if Legs walk is on, steps to the next key. The clip’s arms, torso and head keep playing either way. Edit rig in scene poses that clip here, with the scene still around them.'});
   F.push({h:'Shots on this actor'},{btns:[['Wide',()=>cutShot('wide')],['Medium',()=>cutShot('medium')],['Close-up',()=>cutShot('close')],['Extreme CU',()=>cutShot('extreme')]]},{btns:[['Over shoulder',()=>cutShot('ots')],['Low angle',()=>cutShot('low')],['High angle',()=>cutShot('high')],['Profile',()=>cutShot('profile')],['Orbit 360°',cutOrbitShot]]},
    {btns:[['Remove actor',cutDelSel,'dang']]});
   stForm(R,F,a,(k)=>{ch();if(k==='name'){CUT.tagN=-1;cutLeftUI();}});return;}
@@ -34281,7 +34284,8 @@ function cutInspector(){const R=$('stRight');if(!R||STUDIO.tool!=='cut')return;R
    {k:'look',label:'Looks at',type:'select',opts:actorOpts([['cam','The camera']])},
    {k:'state',label:'State',type:'select',opts:[['alive','Alive'],['down','Knocked out (eyes shut)'],['dead','Dead (collapses, eyes shut)']]},
    {k:'aim',label:'Weapon raised',type:'range',min:0,max:1,step:0.01,def:0},
-   {k:'walk',label:'Walk to the next key (off: glide)',type:'check'},
+   {k:'walk',label:'Legs walk to the next key',type:'check'},
+   {note:'On: the legs step the distance and any upper-body rig keeps playing. Off: the body glides, and a full-body clip can pose the legs.'},
    {k:'x',label:'X',type:'range',min:-60,max:60,step:0.05},{k:'z',label:'Z',type:'range',min:-60,max:60,step:0.05},{k:'yaw',label:'Facing',type:'range',min:-3.1416,max:3.1416,step:0.01,fmt:v=>Math.round(v*57.3)+'°'},
    {note:'Drag the actor in the view to set where it stands at this key.'},{btns:[['Delete key',cutDelSel,'dang']]}],k,(kk)=>{ch();if(kk==='t')CUT.t=k.t;});return;}
  if(s.kind==='dlg'){const d=sc.dlg.find(x=>x.id===s.id);if(!d)return;
