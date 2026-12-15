@@ -10987,6 +10987,8 @@ return lodVisG;}
 const LU=new Float32Array(48),LCu=new Float32Array(36);let nLights=0,lightTick=0;
 const VENTS=[];   // vent throats near the player, which send up streams of bubbles
 function gatherLights(){const pcx=Math.floor(P.x/16),pcz=Math.floor(P.z/16),cand=[];
+const hideW=STUDIO.open&&(STUDIO.hideWorld||STW.hideAll);
+if(!hideW){
 for(let dz=-2;dz<=2;dz++)for(let dx=-2;dx<=2;dx++){const c=chunks.get(ck(pcx+dx,pcz+dz));if(!c||!c.meshed)continue;const Lt=c.lights;for(let i=0;i<Lt.length;i+=4){const x=Lt[i]-P.x,y=Lt[i+1]-camY,z=Lt[i+2]-P.z,d=x*x+y*y+z*z;if(d<1600)cand.push([d,Lt[i],Lt[i+1],Lt[i+2],Lt[i+3]]);}}
 VENTS.length=0;for(const q of cand)if(q[4]===3&&q[0]<900)VENTS.push(q);
 if(typeof STRUCTS!=='undefined'&&STRUCTS.length){
@@ -11015,12 +11017,13 @@ if(typeof MISSILES!=='undefined'&&MISSILES.length){
     if(d<2500)cand.push([d*0.5,m.x,m.y,m.z,2]);
   }
 }
+}else{VENTS.length=0;}
 if(STUDIO.open)for(const l of STUDIO.lights){const x=l.x-P.x,y=l.y-camY,z=l.z-P.z;cand.push([(x*x+y*y+z*z)*0.2,l.x,l.y,l.z,1,l.c]);}
-cand.sort((a,b)=>a[0]-b[0]);nLights=Math.min(11,cand.length);for(let i=0;i<nLights;i++){const c=cand[i],lc=c[5]||LIGHTCOL[c[4]];LU[i*4]=c[1];LU[i*4+1]=c[2];LU[i*4+2]=c[3];LU[i*4+3]=lc[3];LCu[i*3]=lc[0];LCu[i*3+1]=lc[1];LCu[i*3+2]=lc[2];}
+cand.sort((a,b)=>a[0]-b[0]);nLights=Math.min(STUDIO.open?12:11,cand.length);for(let i=0;i<nLights;i++){const c=cand[i],lc=c[5]||LIGHTCOL[c[4]];LU[i*4]=c[1];LU[i*4+1]=c[2];LU[i*4+2]=c[3];LU[i*4+3]=lc[3];LCu[i*3]=lc[0];LCu[i*3+1]=lc[1];LCu[i*3+2]=lc[2];}
 const depth=colTopAt(Math.floor(P.x),Math.floor(P.z))-camY;
 const hour=(dayT*24)%24;
 const nightLamp=(hour>=19||hour<5)?1:0;
-const lan=Math.max(smooth(1,5,depth),headWater?0.35+0.65*(hour>=19||hour<5?1:0):0,nightLamp);
+const lan=STUDIO.open?0:Math.max(smooth(1,5,depth),headWater?0.35+0.65*(hour>=19||hour<5?1:0):0,nightLamp);
 lampI=-1;lampI2=-1;
 if(lan>0.01){
   if(nLights>10)nLights=10;
@@ -25796,22 +25799,23 @@ ${FOGFN}
 ${shared}
 float dith(){return fract(sin(dot(gl_FragCoord.xy,vec2(12.9898,78.233)))*43758.5453);}
 vec3 V;float SH;
-// Same key, fill and practicals as the body. The old wrap kept a lamp on the back of the head and
-// the sky fill sat on top of a full sun, so a generated face blew out white against the costume.
-vec3 faceLamps(vec3 W,vec3 n){vec3 lt=vec3(0.0);for(int i=0;i<12;i++){if(i>=uNL)break;vec3 d=uLights[i].xyz-W;float d2=dot(d,d);float att=uLights[i].w*max(0.0,1.0-d2/120.0)/(1.0+d2*0.22);float nd=dot(n,d*inversesqrt(d2+0.0001));lt+=uLCol[i]*att*clamp(nd*0.92+0.08,0.0,1.0);}return lt;}
-vec3 faceKnee(vec3 c){float pk=max(c.r,max(c.g,c.b));if(pk>0.98){float x=pk-0.98;c*=(0.98+0.18*(1.0-exp(-x/0.32)))/pk;}return c;}
-vec3 lit(vec3 al,vec3 n,float ao,float spec,float pw){float ndlRaw=dot(n,uSunDir),ndl=max(ndlRaw,0.0);
+// Match generated head reflectance and practical falloff to the body shader so faces stay sculpted
+// under close scene lamps and never clip past the bloom knee like a lightbulb.
+vec3 faceLamps(vec3 W,vec3 n){vec3 lt=vec3(0.0);for(int i=0;i<12;i++){if(i>=uNL)break;vec3 d=uLights[i].xyz-W;float d2=dot(d,d);float att=uLights[i].w*max(0.0,1.0-d2/120.0)/(1.0+d2*0.22);float e=1.05*(1.0-exp(-att*0.72));float nd=max(dot(n,d*inversesqrt(d2+0.0001)),0.0);lt+=uLCol[i]*e*nd;}return lt;}
+vec3 faceKnee(vec3 c){float pk=max(c.r,max(c.g,c.b));if(pk>0.64){float x=pk-0.64;c*=(0.64+0.14*(1.0-exp(-x/0.30)))/pk;}return c;}
+vec3 lit(vec3 al,vec3 n,float ao,float spec,float pw){vec3 a=al*0.78;float gao=ao*mix(0.76,0.96,clamp(n.y*0.5+0.5,0.0,1.0));
+ float ndlRaw=dot(n,uSunDir),ndl=max(ndlRaw,0.0);
  float keyK=clamp(ndlRaw*0.75+0.25,0.0,1.0),shFill=mix(0.32,1.0,SH)*mix(0.48,1.0,keyK);
  vec3 amb=mix(uGndCol*1.12,uSkyCol*1.18,n.y*0.5+0.5)*shFill;
- vec3 c=al*(uSunCol*ndl*SH+amb*0.55)*ao;
- vec3 H=normalize(uSunDir+V);c+=uSunCol*pow(max(dot(n,H),0.0),pw)*spec*ndl*SH*ao;
- c+=mix(uSkyCol,uSunCol,0.6)*pow(1.0-max(dot(n,V),0.0),3.0)*0.08*ao*shFill;
- vec3 pl=faceLamps(vW,n)*ao;float pk=max(pl.r,max(pl.g,pl.b));
- if(pk>0.85){float x=pk-0.85;pl*=(0.85+0.22*(1.0-exp(-x/0.36)))/pk;}
- c+=al*pl;return faceKnee(liftDark(c,1.0,pl));}
-vec3 strandLit(vec3 al,vec3 n,vec3 sd,float ao,float id,float rt){vec3 c=lit(al,n,ao,0.0,8.0);vec3 H=normalize(uSunDir+V);float ndl=max(dot(n,uSunDir)*0.5+0.5,0.0);
+ vec3 c=a*(uSunCol*ndl*SH+amb*0.62)*gao;
+ vec3 H=normalize(uSunDir+V);c+=uSunCol*pow(max(dot(n,H),0.0),pw)*spec*ndl*SH*gao;
+ c+=mix(uSkyCol,uSunCol,0.5)*pow(1.0-max(dot(n,V),0.0),3.0)*0.06*gao*shFill*clamp(ndlRaw*0.5+0.5,0.0,1.0);
+ vec3 pl=faceLamps(vW,n)*gao;float pk=max(pl.r,max(pl.g,pl.b));
+ pl/=1.0+pk*0.75;
+ c+=a*pl;return faceKnee(liftDark(c,1.0,pl));}
+vec3 strandLit(vec3 al,vec3 n,vec3 sd,float ao,float id,float rt){vec3 c=lit(al,n,ao,0.0,8.0);vec3 H=normalize(uSunDir+V);float ndl=max(dot(n,uSunDir),0.0);
  float t1=dot(normalize(sd+n*(0.06+0.16*id)),H),t2=dot(normalize(sd-n*(0.1+0.22*rt)),H);
- c+=(uSunCol*pow(sqrt(max(0.0,1.0-t1*t1)),mix(90.0,230.0,id))*0.18+al*uSunCol*pow(sqrt(max(0.0,1.0-t2*t2)),30.0)*0.28)*ndl*SH*ao;return faceKnee(c);}
+ c+=(uSunCol*pow(sqrt(max(0.0,1.0-t1*t1)),mix(90.0,230.0,id))*0.14+al*0.78*uSunCol*pow(sqrt(max(0.0,1.0-t2*t2)),30.0)*0.22)*ndl*SH*ao;return faceKnee(c);}
 void main(){V=normalize(uCam-vW);SH=uShadowOn==1?shadowF(vL):1.0;
  vec3 N=normalize(vN);if(!gl_FrontFacing)N=-N;
  vec3 T=vT.xyz-N*dot(N,vT.xyz);T=length(T)>1e-4?normalize(T):vec3(1.0,0.0,0.0);vec3 B=cross(N,T)*vT.w;
@@ -33978,7 +33982,7 @@ function cutEmitProp(kind,F,col,time,sky,a){const M=CMAT,dark=[52,56,62],steel=[
   const fl=0.85+0.2*Math.sin(time*13);emitEllipsoid(F,0,0.32,0,0.16,0.3*fl,0.16,7,5,M.CORE,[255,140,50],255,255,sky,255);emitEllipsoid(F,0.05,0.5,0.02,0.08,0.16*fl,0.08,6,4,M.CORE,[255,220,120],255,255,sky,255);}
  else if(kind==='lamp'){emitLathe(F,0,0,0,[[0,0.07,0.07,170],[0.12,0.05,0.05,200],[2.8,0.04,0.04,230]],8,'y',M.METAL,dark,sky);emitChamferBox(F,0,2.86,-0.12,0.1,0.18,0.1,0.18,0.08,0.02,M.METAL,dark,200,240,sky);
   emitChamferBox(F,0,2.81,-0.12,0.08,0.15,0.08,0.15,0.02,0.005,M.CORE,[210,236,255],255,255,sky,255);}
- else if(kind==='bulb'){emitEllipsoid(F,0,2,0,0.08,0.08,0.08,6,4,M.CORE,c[0]===136?[255,220,160]:c,255,255,sky,255);}}
+ else if(kind==='bulb'){emitEllipsoid(F,0,a&&a.h!=null?a.h:2,0,0.08,0.08,0.08,6,4,M.CORE,c[0]===136?[255,220,160]:c,255,255,sky,255);}}
 function cutEmitSet(kind,F,D,dv,M,time,sky,steel,dark,wood,FN){const w=D.w,h=D.h,d=D.d,FM=FN?M[FN.m]:null,FE=FN?FN.e||0:0,box=(x,y,z,bx,bz,hh,mat,col,emi)=>emitChamferBox(F,x,y,z,bx,bz,bx,bz,hh,Math.min(0.03,hh*0.1,bx*0.2,bz*0.2),FM!=null&&mat!==M.METAL?FM:mat,col,185,245,sky,FM!=null&&mat!==M.METAL?FE:(emi||0));
  if(kind==='wall'){box(0,h/2,0,w/2,d/2,h,M.ARMOR,dv([178,180,176]));box(0,0.06,-d/2-0.005,w/2,0.012,0.12,M.METAL,dark);}
  else if(kind==='screen'){box(0,h/2,0,w/2,d/2,h,M.FABRIC,dv([46,176,74]));for(const x of [-w/2+0.2,w/2-0.2])box(x,0.04,0.5,0.05,0.5,0.08,M.METAL,dark);}
