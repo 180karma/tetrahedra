@@ -11971,6 +11971,18 @@ function stepCharacterAnim(dt,time){
     CHAR.aimS+=(wantGun-CHAR.aimS)*mk;
     return;
   }
+  // Studio preview stands still unless a cutscene key is actually moving GEN-07.
+  // Leftover run velocity, and treading because the body was in the sea, otherwise
+  // keep the walk cycle going in both the Cutscene Maker and the Rig Animator.
+  if(STUDIO.open){
+    if(STW.hideAll){P.water=false;P.ground=true;P.fly=false;P.slopeSlide=false;P.steepSlope=false;}
+    const scripted=STUDIO.tool==='cut'&&Math.hypot(P.vx,P.vz)>0.3;
+    if(!scripted){
+      P.vx=P.vy=P.vz=0;
+      CHAR.speedS=0;CHAR.airS=0;CHAR.ctrlFallS=0;CHAR.fallS=0;CHAR.swimS=0;CHAR.treadS=0;
+      CHAR.slideS=0;CHAR.jetS=0;CHAR.slopeS=0;CHAR.turnRoll=0;CHAR.slopePitch=0;
+    }
+  }
   // Smoothly update transforming gun morph weights
   const want=gunDesiredMode();
   if(want!==GUN.mode){GUN.mode=want;GUN.morphBurst=1.0;updateGunDockUI();}
@@ -32011,6 +32023,7 @@ function stToast(t){try{toast(t);}catch(_){}}
 const STX={saved:null,undo:[],redo:[],lastT:0,view:{drag:null}};
 function openStudio(tool){stBuildDOM();if(typeof playing!=='undefined'&&playing)pause();
  if(!STUDIO.open){STUDIO.open=true;STX.saved={x:P.x,y:P.y,z:P.z,yaw:P.yaw,pitch:P.pitch,dayT,cam3p:S.cam3p,photo:CAM3.photo};
+  P.vx=P.vy=P.vz=0;
   $('menu').classList.remove('show');try{closeStartScreen();}catch(_){}document.body.classList.add('studio-on');$('studio').classList.add('show');
   if(document.pointerLockElement)document.exitPointerLock();for(const k in keys)keys[k]=false;
   stCamOrbit(P.x,P.y+1.0,P.z,P.yaw+Math.PI,-0.08,3.4);}
@@ -32070,6 +32083,8 @@ function stGroundHit(o,d,maxT=220){if(STW.flatY!=null){if(d[1]>-1e-4)return null
 function stGroundHitRaw(o,d,maxT){let prev=0;for(let t=0.3;t<=maxT;t+=0.35){const x=o[0]+d[0]*t,y=o[1]+d[1]*t,z=o[2]+d[2]*t;if(densAt(x,y,z)>0||y<SEA-60){let a=prev,b=t;for(let i=0;i<8;i++){const m=(a+b)/2;if(densAt(o[0]+d[0]*m,o[1]+d[1]*m,o[2]+d[2]*m)>0)b=m;else a=m;}return [o[0]+d[0]*b,o[1]+d[1]*b,o[2]+d[2]*b];}prev=t;}return null;}
 function stGround(x,z){return STW.flatY!=null?STW.flatY:stGroundRaw(x,z);}
 function stGroundRaw(x,z){let y=surfaceY(x,z);if(!(y>0))y=terrainAt(x,z);for(let i=0;i<24&&densAt(x,y+0.05,z)>0;i++)y+=0.25;for(let i=0;i<16&&densAt(x,y-0.1,z)<=0;i++)y-=0.1;return y;}
+// A dry studio stage stands on the water, not on the seabed under it.
+function studioStandY(x,z){const g=stGroundRaw(x,z),top=waterTop(x,z,g+4);return top>g+0.2?top+0.4:g;}
 // ---- viewport input: orbit / look / pan / zoom, clicks pass to the tool (select, place)
 function stViewInput(){const v=$('stView');
  v.addEventListener('contextmenu',e=>e.preventDefault());
@@ -32568,8 +32583,12 @@ function rigClipDur(){const c=rigClip();return c?c.dur:1;}
 function rigSnap(){const c=rigClip();return c?JSON.stringify({name:RIGED.clip,c}):null;}
 function rigRestore(s){const o=JSON.parse(s);RIG_LIB.clips[o.name]=o.c;RIGED.clip=o.name;rigSaveSoon();rigRefresh();}
 function rigSaveSoon(){RIGED.saveT=performance.now()+600;}
-function rigEnter(){if(!RIG_LIB.clips[RIGED.clip])RIGED.clip='wave';STUDIO.hideWorld=false;stCamOrbit(P.x,P.y+0.95,P.z,(CHAR.bodyYaw||P.yaw)+Math.PI+0.5,-0.12,3.6);STC.fov=40;RIGED.camPy=P.y;RIGED.userCam=false;
- P.vx=P.vz=0;rigSubject(RIGED.subject);rigRefresh();stHint('Drag to orbit · right-drag to pan · wheel to zoom · sliders key the pose at the playhead');}
+function rigEnter(){if(!RIG_LIB.clips[RIGED.clip])RIGED.clip='wave';STUDIO.hideWorld=false;
+ const bd=RIGED.bd,blank=bd&&(bd.type==='studio'||bd.type==='pano'||bd.type==='planet');
+ if(blank){P.y=studioStandY(P.x,P.z);P.water=false;P.ground=true;}
+ P.vx=P.vy=P.vz=0;CHAR.speedS=0;CHAR.swimS=0;CHAR.treadS=0;
+ stCamOrbit(P.x,P.y+0.95,P.z,(CHAR.bodyYaw||P.yaw)+Math.PI+0.5,-0.12,3.6);STC.fov=40;RIGED.camPy=P.y;RIGED.userCam=false;
+ rigSubject(RIGED.subject);rigRefresh();stHint('Drag to orbit · right-drag to pan · wheel to zoom · sliders key the pose at the playhead');}
 function rigLeave(){if(RGZ.svg)RGZ.svg.innerHTML='';RIGP.on=false;STUDIO.clr.fill(0);WX_FORCE=null;rigDropSoldier();STUDIO.hidePlayer=false;if(RIGED.saveT){rigSave();RIGED.saveT=0;}}
 function rigDropSoldier(){if(RIGED.soldier){const i=STUDIO.actors.indexOf(RIGED.soldier);if(i>=0)STUDIO.actors.splice(i,1);RIGED.soldier=null;}}
 function rigSubject(s){RIGED.subject=s;rigDropSoldier();
@@ -32578,6 +32597,7 @@ function rigSubject(s){RIGED.subject=s;rigDropSoldier();
  else{STUDIO.hidePlayer=false;}
  rigLeftUI();}
 function rigTick(dt,time){const c=rigClip(),bd=RIGED.bd,blank=bd.type==='studio'||bd.type==='pano'||bd.type==='planet';
+ if(blank){const y=studioStandY(P.x,P.z);if(Math.abs(P.y-y)>0.02)P.y=y;P.water=false;P.ground=true;}
  stwFrame(bd.type==='set'?Object.assign({},bd,{type:'world'}):bd,P.y,P.x,P.z,[[P.x,P.z,0.62,0.55]]);WX_FORCE=blank?CUT_WEATHER.still:null;if(blank&&bd.sunOn)dayT=0.42;
  {const cl=STUDIO.clr,sb=RIGED.subject==='soldier'&&RIGED.soldier?RIGED.soldier:P;cl[0]=sb.x;cl[1]=sb.z;cl[2]=RIGED.clearGrass===false||blank?0:3.2;cl[3]=sb.y+2.6;}
  if(!RIGED.userCam&&STC.mode==='orbit'&&Math.abs(P.y-(RIGED.camPy==null?P.y:RIGED.camPy))>1.2){RIGED.camPy=P.y;STC.piv[0]=P.x;STC.piv[1]=P.y+0.95;STC.piv[2]=P.z;}
@@ -32587,7 +32607,7 @@ function rigTick(dt,time){const c=rigClip(),bd=RIGED.bd,blank=bd.type==='studio'
  const u=c?RIGED.t/Math.max(0.05,c.dur):0;
  P.vx=P.vz=0;
  if(RIGED.subject==='player'){RIGP.on=!!c;RIGP.clip=c;RIGP.u=c&&c.loop?Math.min(u,0.9999):u;RIGP.w=1;}
- else if(RIGED.soldier){RIGP.on=false;const e=RIGED.soldier;e.x=P.x;e.z=P.z;e.y=P.y;e.yaw=CHAR.bodyYaw||P.yaw;if(!e.mlPose)e.mlPose=blankMeleePose();rigSampleInto(c,u,e.mlPose);e.mlPose.w=1;}
+ else if(RIGED.soldier){RIGP.on=false;const e=RIGED.soldier;e.x=P.x;e.z=P.z;e.y=P.y;e.yaw=CHAR.bodyYaw||P.yaw;e.spdS=0;if(!e.mlPose)e.mlPose=blankMeleePose();rigSampleInto(c,u,e.mlPose);e.mlPose.w=1;}
  stFlyStep(dt);stCamCalc();const f=STC.mode==='orbit'?stFwd(STC.yaw,STC.pitch):stFwd(STC.yaw,STC.pitch);stCamApply(STC.pos,f,STC.fov,0);STUDIO.dofOn=false;STUDIO.grade=[1,1,1,1];rgzInit();rgzDraw();
  if(!STUDIO.playing&&RIGED.liveT!==((RIGED.t*1000)|0)){RIGED.liveT=(RIGED.t*1000)|0;rigSliderSync();}}
 // ---- left: clip library, attack slots, preview subject
@@ -33228,14 +33248,9 @@ function cutScene(){if(!CUT.scene||!CUT.lib.scenes.includes(CUT.scene)){CUT.scen
 const cutWX=(sc,x)=>sc.loc.x+x,cutWZ=(sc,z)=>sc.loc.z+z;
 function cutGroundAtLoc(sc){
   const g=stGroundRaw(sc.loc.x,sc.loc.z);
-  // A blank cove, panorama or planet has no sea. The terrain under an ocean scene is the seabed, so a
-  // stage built there sits under the surface: the camera is underwater and every costume below sea level
-  // picks up caustics. Stand the dry stage on the water instead.
   const t=sc&&sc.env&&sc.env.bd&&sc.env.bd.type;
   if(t!=='studio'&&t!=='pano'&&t!=='planet')return g;
-  const top=waterTop(sc.loc.x,sc.loc.z,g+4);
-  if(top>g+0.2)return top+0.4;
-  return g;
+  return studioStandY(sc.loc.x,sc.loc.z);
 }
 // the scene's backdrop (scenes made before backdrops existed keep the live world)
 function cutBd(sc){if(!sc)return null;if(!sc.env.bd)sc.env.bd=Object.assign(stwDefault('cut'),{type:'world'});else if(!sc.env.bd._fixed){sc.env.bd=stwFix(sc.env.bd,'cut');sc.env.bd._fixed=1;}return sc.env.bd;}
