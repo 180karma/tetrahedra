@@ -25784,14 +25784,22 @@ ${FOGFN}
 ${shared}
 float dith(){return fract(sin(dot(gl_FragCoord.xy,vec2(12.9898,78.233)))*43758.5453);}
 vec3 V;float SH;
-vec3 lit(vec3 al,vec3 n,float ao,float spec,float pw){float ndl=max(dot(n,uSunDir),0.0),wr=max(dot(n,uSunDir)*0.5+0.5,0.0);
- vec3 amb=mix(uGndCol*1.12,uSkyCol*1.18,n.y*0.5+0.5);vec3 c=al*(uSunCol*mix(ndl,wr*wr,0.35)*SH+amb*0.85)*ao;
+// Same key, fill and practicals as the body. The old wrap kept a lamp on the back of the head and
+// the sky fill sat on top of a full sun, so a generated face blew out white against the costume.
+vec3 faceLamps(vec3 W,vec3 n){vec3 lt=vec3(0.0);for(int i=0;i<12;i++){if(i>=uNL)break;vec3 d=uLights[i].xyz-W;float d2=dot(d,d);float att=uLights[i].w*max(0.0,1.0-d2/120.0)/(1.0+d2*0.22);float nd=dot(n,d*inversesqrt(d2+0.0001));lt+=uLCol[i]*att*clamp(nd*0.92+0.08,0.0,1.0);}return lt;}
+vec3 faceKnee(vec3 c){float pk=max(c.r,max(c.g,c.b));if(pk>0.98){float x=pk-0.98;c*=(0.98+0.18*(1.0-exp(-x/0.32)))/pk;}return c;}
+vec3 lit(vec3 al,vec3 n,float ao,float spec,float pw){float ndlRaw=dot(n,uSunDir),ndl=max(ndlRaw,0.0);
+ float keyK=clamp(ndlRaw*0.75+0.25,0.0,1.0),shFill=mix(0.32,1.0,SH)*mix(0.48,1.0,keyK);
+ vec3 amb=mix(uGndCol*1.12,uSkyCol*1.18,n.y*0.5+0.5)*shFill;
+ vec3 c=al*(uSunCol*ndl*SH+amb*0.55)*ao;
  vec3 H=normalize(uSunDir+V);c+=uSunCol*pow(max(dot(n,H),0.0),pw)*spec*ndl*SH*ao;
- c+=mix(uSkyCol,uSunCol,0.6)*pow(1.0-max(dot(n,V),0.0),3.0)*0.12*ao;
- vec3 pl=pointLights(vW,n,0.08)*ao;c+=al*pl;return liftDark(c,1.0,pl);}
+ c+=mix(uSkyCol,uSunCol,0.6)*pow(1.0-max(dot(n,V),0.0),3.0)*0.08*ao*shFill;
+ vec3 pl=faceLamps(vW,n)*ao;float pk=max(pl.r,max(pl.g,pl.b));
+ if(pk>0.85){float x=pk-0.85;pl*=(0.85+0.22*(1.0-exp(-x/0.36)))/pk;}
+ c+=al*pl;return faceKnee(liftDark(c,1.0,pl));}
 vec3 strandLit(vec3 al,vec3 n,vec3 sd,float ao,float id,float rt){vec3 c=lit(al,n,ao,0.0,8.0);vec3 H=normalize(uSunDir+V);float ndl=max(dot(n,uSunDir)*0.5+0.5,0.0);
  float t1=dot(normalize(sd+n*(0.06+0.16*id)),H),t2=dot(normalize(sd-n*(0.1+0.22*rt)),H);
- c+=(uSunCol*pow(sqrt(max(0.0,1.0-t1*t1)),mix(90.0,230.0,id))*0.18+al*uSunCol*pow(sqrt(max(0.0,1.0-t2*t2)),30.0)*0.28)*ndl*SH*ao;return c;}
+ c+=(uSunCol*pow(sqrt(max(0.0,1.0-t1*t1)),mix(90.0,230.0,id))*0.18+al*uSunCol*pow(sqrt(max(0.0,1.0-t2*t2)),30.0)*0.28)*ndl*SH*ao;return faceKnee(c);}
 void main(){V=normalize(uCam-vW);SH=uShadowOn==1?shadowF(vL):1.0;
  vec3 N=normalize(vN);if(!gl_FrontFacing)N=-N;
  vec3 T=vT.xyz-N*dot(N,vT.xyz);T=length(T)>1e-4?normalize(T):vec3(1.0,0.0,0.0);vec3 B=cross(N,T)*vT.w;
@@ -25812,7 +25820,7 @@ void main(){V=normalize(uCam-vW);SH=uShadowOn==1?shadowF(vL):1.0;
  else{vec4 A=texture(tA,vUV);vec3 al=A.rgb;bool skin=vM==0||vM==5||vM==14;
   if(skin&&uHasUnder>0.5&&!(vUV.x>0.75&&vUV.y>0.626)){vec4 s0=textureLod(tHA,scalpUV(vP),0.0);vec3 pn=vP;if(vUV.x<0.75)pn=vec3((0.5-vUV.x/0.75)*1.10,1.05-vUV.y*1.5,vP.z);
    float wb=(vP.z<0.12&&pn.y<0.475&&pn.y>-0.075&&abs(pn.x)<0.395)?1.0:0.0;vec4 b0=wb>0.0?textureLod(tHA,beardUV(pn),0.0):vec4(0.0);vec4 U=b0.a>s0.a?b0:s0;al=mix(al,U.rgb,U.a);}
-  if(vM==1)col=al*mix(0.55,1.0,max(dot(N,uSunDir)*0.5+0.5,0.0))*(0.6+0.4*SH)+uSunCol*pow(max(dot(reflect(-V,N),uSunDir),0.0),60.0)*0.5*SH;
+  if(vM==1)col=lit(al,N,0.92,0.28,56.0);
   else if(vM==2)col=lit(al*0.7,N,0.6,0.0,8.0);
   else col=lit(al,N,1.0,0.12,24.0);}
  col=mix(col,vec3(1.0,0.86,0.86),uFlash*0.55);
