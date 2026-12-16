@@ -4690,16 +4690,80 @@ function stepPaintTiles(budgetMs=16){
     if(performance.now()-t0>=budgetMs)return {done:false,p:lastP};
   }
 }
-// GLSL lookup tables generated from the JS material tables
-const MATGLSL=`const ivec2 ML[${NMAT}]=ivec2[${NMAT}](${MLT.map(a=>`ivec2(${a[0]},${a[1]})`).join(',')});
-const vec4 MP[${NMAT}]=vec4[${NMAT}](${MPR.map(a=>`vec4(${a.map(v=>(+v).toFixed(3)).join(',')})`).join(',')});`;
+// Material & variant lookup texture (replaces 282-element GLSL const arrays & 40-branch POM/softGround ladders in mkTFS)
+const LUT_W=Math.max(128,NTX,NMAT);
+const _rockPomJS=(m,up)=>{
+  if(m===M_STONE||m===M_COAL||m===M_GOLD||m===M_COPPER||m===M_IRON||m===M_SULFUR||m===M_APATITE)return 0.074;
+  if(m===M_BASALT||m===M_BEDROCK)return 0.080;
+  if(m===M_SANDSTONE||m===M_GRAVEL||m===M_CORAL||m===M_CORAL_P||m===M_CORAL_O)return 0.070;
+  if(m===M_CLAY||m===M_TERRA_O||m===M_TERRA_R||m===M_TERRA_W||m===M_TERRA_B||m===M_OBSIDIAN)return 0.058;
+  if(m===M_MARBLE)return 0.038;
+  if(!up&&(m===M_MOSS||m===M_SNOW||m===M_ALGAE))return 0.070;
+  return 0.0;
+};
+const _texPomJS=(m,up)=>{
+  const r=_rockPomJS(m,up);if(r>0)return r;
+  if(m===M_GRASS||m===M_LUSHGRASS||m===M_DRYGRASS||(up&&(m===M_MOSS||m===M_ALGAE)))return 0.026;
+  if(m===M_DIRT||m===M_PODZOL||m===M_LITTER||m===M_MYCEL)return 0.036;
+  if(m===M_SAND||m===M_REDSAND)return 0.052;
+  if(m===M_SNOW)return 0.062;
+  if(m===M_MUD)return 0.058;
+  if(m===M_ICE)return 0.016;
+  if(m>=M_BARK0&&m<M_BARK0+NBARK)return 0.050;
+  if(m>=M_W_OAK&&m<=M_W_CACTUS)return 0.044;
+  if(m===M_STEM)return 0.036;
+  if(m===M_CRYSTAL)return 0.034;
+  if(m===M_METAL)return 0.022;
+  return 0.018;
+};
+const _softGroundJS=m=>(m===M_SNOW?1.0:m===M_MUD?0.90:(m===M_SAND||m===M_REDSAND)?0.78:(m===M_DIRT||m===M_PODZOL||m===M_LITTER||m===M_CLAY)?0.42:0.0);
+const matLutTex=(()=>{
+  const buf=new Float32Array(LUT_W*3*4);
+  for(let m=0;m<NMAT;m++){
+    const o0=m*4,o1=(LUT_W+m)*4,o2=(LUT_W*2+m)*4;
+    buf[o0]=MLT[m][0];buf[o0+1]=MLT[m][1];buf[o0+2]=_texPomJS(m,true);buf[o0+3]=_texPomJS(m,false);
+    buf[o1]=MPR[m][0];buf[o1+1]=MPR[m][1];buf[o1+2]=MPR[m][2];buf[o1+3]=MPR[m][3];
+    buf[o2+2]=_softGroundJS(m);
+  }
+  for(let t=0;t<NTX;t++){const o2=(LUT_W*2+t)*4;buf[o2]=VARPAIR[t][0];buf[o2+1]=VARPAIR[t][1];}
+  const at=gl.getParameter(gl.ACTIVE_TEXTURE),tex=gl.createTexture();
+  gl.activeTexture(gl.TEXTURE15);gl.bindTexture(gl.TEXTURE_2D,tex);
+  gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA32F,LUT_W,3,0,gl.RGBA,gl.FLOAT,buf);
+  gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);
+  gl.activeTexture(at);return tex;
+})();
 
 // ================= GL setup =================
+const PAR_SH=gl.getExtension('KHR_parallel_shader_compile');
 function sh(type,src){const s=gl.createShader(type);gl.shaderSource(s,src);gl.compileShader(s);if(!gl.getShaderParameter(s,gl.COMPILE_STATUS))throw new Error(gl.getShaderInfoLog(s)+'\n'+src);return s;}
-function progTF(vs,fs,vary){const p=gl.createProgram();gl.attachShader(p,sh(gl.VERTEX_SHADER,vs));gl.attachShader(p,sh(gl.FRAGMENT_SHADER,fs));gl.transformFeedbackVaryings(p,vary,gl.INTERLEAVED_ATTRIBS);gl.linkProgram(p);if(!gl.getProgramParameter(p,gl.LINK_STATUS))throw new Error(gl.getProgramInfoLog(p));
-const u={},n=gl.getProgramParameter(p,gl.ACTIVE_UNIFORMS);for(let i=0;i<n;i++){const info=gl.getActiveUniform(p,i);u[info.name.replace(/\[0\]$/,'')]=gl.getUniformLocation(p,info.name);}return {p,u};}
-function prog(vs,fs){const p=gl.createProgram();gl.attachShader(p,sh(gl.VERTEX_SHADER,vs));gl.attachShader(p,sh(gl.FRAGMENT_SHADER,fs));gl.linkProgram(p);if(!gl.getProgramParameter(p,gl.LINK_STATUS))throw new Error(gl.getProgramInfoLog(p));
-const u={},n=gl.getProgramParameter(p,gl.ACTIVE_UNIFORMS);for(let i=0;i<n;i++){const info=gl.getActiveUniform(p,i);u[info.name.replace(/\[0\]$/,'')]=gl.getUniformLocation(p,info.name);}return {p,u};}
+function progStart(vs,fs,vary){
+  const v=gl.createShader(gl.VERTEX_SHADER),f=gl.createShader(gl.FRAGMENT_SHADER),p=gl.createProgram();
+  gl.shaderSource(v,vs);gl.compileShader(v);
+  gl.shaderSource(f,fs);gl.compileShader(f);
+  gl.attachShader(p,v);gl.attachShader(p,f);
+  if(vary)gl.transformFeedbackVaryings(p,vary,gl.INTERLEAVED_ATTRIBS);
+  gl.linkProgram(p);
+  return {p,v,f,vs,fs};
+}
+function progReady(job){return !PAR_SH||!!gl.getProgramParameter(job.p,PAR_SH.COMPLETION_STATUS_KHR);}
+function progFinish(job){
+  const {p,v,f,vs,fs}=job;
+  if(!gl.getProgramParameter(p,gl.LINK_STATUS)){
+    const vOk=gl.getShaderParameter(v,gl.COMPILE_STATUS),fOk=gl.getShaderParameter(f,gl.COMPILE_STATUS);
+    const log=(!vOk?'VS:\n'+gl.getShaderInfoLog(v)+'\n':'')+(!fOk?'FS:\n'+gl.getShaderInfoLog(f)+'\n':'')+(gl.getProgramInfoLog(p)||'link failed');
+    gl.deleteProgram(p);gl.deleteShader(v);gl.deleteShader(f);
+    throw new Error(log);
+  }
+  gl.detachShader(p,v);gl.detachShader(p,f);gl.deleteShader(v);gl.deleteShader(f);
+  const u={},n=gl.getProgramParameter(p,gl.ACTIVE_UNIFORMS);
+  for(let i=0;i<n;i++){const info=gl.getActiveUniform(p,i);u[info.name.replace(/\[0\]$/,'')]=gl.getUniformLocation(p,info.name);}
+  return {p,u};
+}
+function progTF(vs,fs,vary){return progFinish(progStart(vs,fs,vary));}
+function prog(vs,fs){return progFinish(progStart(vs,fs,null));}
 const MASKFN=`uniform highp sampler2D uMask;uniform vec2 uMaskO;
 bool inFull(vec2 p){ivec2 c=ivec2(floor(p/16.0))-ivec2(uMaskO);if(c.x<0||c.y<0||c.x>=48||c.y>=48)return false;return texelFetch(uMask,c,0).r>0.5;}`;
 const BAYER=`float bayer8(vec2 p){ivec2 q=ivec2(p)&7;int xy=q.x^q.y;int v=((xy&1)<<5)|((q.y&1)<<4)|((xy&2)<<2)|((q.y&2)<<1)|((xy&4)>>1)|((q.y&4)>>2);return (float(v)+0.5)/64.0;}`;
@@ -4790,7 +4854,7 @@ const mkTFS=()=>`#version 300 es
 precision highp float;precision highp sampler2DShadow;precision highp sampler2DArray;
 in vec3 vN;in vec3 vC;centroid in vec2 vB;in float vAO;in float vSky;in vec3 vW;in vec4 vL;flat in vec3 vNF;flat in int vF;flat in ivec3 vM;
 uniform vec3 uCam,uSunDir,uSunCol,uSkyCol,uGndCol,uFogCol;uniform vec2 uFog;uniform int uShadowOn,uInMask,uAlphaFade,uStipple;uniform vec2 uFadeIn,uFadeOut;uniform vec3 uTint;uniform sampler2DShadow uShadow;uniform float uTexel,uTime,uUnder;
-uniform vec4 uLights[12];uniform vec3 uLCol[12];uniform int uNL;uniform sampler2DArray uTex,uDet;uniform highp int uObj;uniform int uTreeMask;uniform mat3 uOR;uniform vec4 uOT;uniform vec3 uOO;uniform vec4 uBark[${NBARK}];uniform sampler2D uTrail;uniform vec4 uTrailC;
+uniform vec4 uLights[12];uniform vec3 uLCol[12];uniform int uNL;uniform sampler2DArray uTex,uDet;uniform highp sampler2D uMatLUT;uniform highp int uObj;uniform int uTreeMask;uniform mat3 uOR;uniform vec4 uOT;uniform vec3 uOO;uniform vec4 uBark[${NBARK}];uniform sampler2D uTrail;uniform vec4 uTrailC;
 ${MASKFN}
 out vec4 o;
 ${RAINFN}
@@ -4801,120 +4865,69 @@ ${BAYER}
 ${OCCLUDE90}
 ${FOGFN}
 ${H21}
-${MATGLSL}
-${VARGLSL}
 const float TSC=0.3;
 uniform float uPom;
 // triplanar sample of one material: its top layer on upward faces, side layer elsewhere
 vec3 TW;   // texture-space position: world, or a moving object's own frame (so bark doesn't slide over a falling trunk)
 vec2 uvX,uvZ,uvY,gxX,gyX,gxZ,gyZ,gxY,gyY;
-float rockPom(int m,bool up){
-  if(m==${M_STONE}||m==${M_COAL}||m==${M_GOLD}||m==${M_COPPER}||m==${M_IRON}||m==${M_SULFUR}||m==${M_APATITE})return 0.074;
-  if(m==${M_BASALT}||m==${M_BEDROCK})return 0.080;
-  if(m==${M_SANDSTONE}||m==${M_GRAVEL}||m==${M_CORAL}||m==${M_CORAL_P}||m==${M_CORAL_O})return 0.070;
-  if(m==${M_CLAY}||m==${M_TERRA_O}||m==${M_TERRA_R}||m==${M_TERRA_W}||m==${M_TERRA_B}||m==${M_OBSIDIAN})return 0.058;
-  if(m==${M_MARBLE})return 0.038;
-  if(!up&&(m==${M_MOSS}||m==${M_SNOW}||m==${M_ALGAE}))return 0.070;
-  return 0.0;
-}
-// Every terrain texture's detail map stores height in B. Stone uses the depths above; soil, sand,
-// snow, grass and wood get a shallower offset so the same parallax map reads on the ground too.
-float texPom(int m,bool up){
-  float r=rockPom(m,up);if(r>0.0)return r;
-  if(m==${M_GRASS}||m==${M_LUSHGRASS}||m==${M_DRYGRASS}||(up&&(m==${M_MOSS}||m==${M_ALGAE})))return 0.026;
-  if(m==${M_DIRT}||m==${M_PODZOL}||m==${M_LITTER}||m==${M_MYCEL})return 0.036;
-  if(m==${M_SAND}||m==${M_REDSAND})return 0.052;
-  if(m==${M_SNOW})return 0.062;
-  if(m==${M_MUD})return 0.058;
-  if(m==${M_ICE})return 0.016;
-  if(m>=${M_BARK0}&&m<${M_BARK0+NBARK})return 0.050;
-  if(m>=${M_W_OAK}&&m<=${M_W_CACTUS})return 0.044;
-  if(m==${M_STEM})return 0.036;
-  if(m==${M_CRYSTAL})return 0.034;
-  if(m==${M_METAL})return 0.022;
-  return 0.018;
-}
-vec2 pHash2(vec2 p){
-  float a=fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453)*6.2831853;
-  return vec2(cos(a),sin(a));
-}
-float perlin2(vec2 p){
-  vec2 i=floor(p),f=fract(p);
-  vec2 u=f*f*f*(f*(f*6.0-15.0)+10.0);
-  float a=dot(pHash2(i),f);
-  float b=dot(pHash2(i+vec2(1.0,0.0)),f-vec2(1.0,0.0));
-  float c=dot(pHash2(i+vec2(0.0,1.0)),f-vec2(0.0,1.0));
-  float d=dot(pHash2(i+vec2(1.0,1.0)),f-vec2(1.0,1.0));
-  return mix(mix(a,b,u.x),mix(c,d,u.x),u.y)*0.7071+0.5;
-}
+vec4 mRow0(int m){return texelFetch(uMatLUT,ivec2(m,0),0);}
+vec4 mRow1(int m){return texelFetch(uMatLUT,ivec2(m,1),0);}
+vec4 mRow2(int i){return texelFetch(uMatLUT,ivec2(i,2),0);}
+float texPom(int m,bool up){vec4 r=mRow0(m);return up?r.b:r.a;}
+float softGround(int m){return mRow2(m).b;}
+// Hardware-filtered 2-tap FBM from seamless TX.MACRO layer (explicit LOD 0 safe in any branch, zero trig/Perlin compiler bloat)
 float fbmP2(vec2 p){
-  return clamp(perlin2(p)*0.62+perlin2(p*2.03+vec2(17.3,9.1))*0.28+perlin2(p*4.07+vec2(-5.7,23.4))*0.10,0.0,1.0);
+  return clamp(textureLod(uTex,vec3(p*0.35,${TX.MACRO}.0),0.0).r*0.72+textureLod(uTex,vec3(p*0.87+vec2(0.31,0.73),${TX.MACRO}.0),0.0).r*0.28,0.0,1.0);
 }
 void mixLay(int lay,out int lA,out int lB,out float t){
   lA=lay;lB=lay;t=0.0;
   if(lay==${TX.GRASS}){
-    // Broad cohesive meadow grass with gradual Perlin transitions to neighboring grass tones
     float g=clamp((fbmP2(TW.xz*0.016+vec2(3.1,7.4))-0.5)*1.45+0.5,0.0,1.0);
     if(g<0.34){lA=${TX.DRYGRASS};lB=${TX.GRASS};t=smoothstep(0.18,0.34,g);}
-    else if(g<0.64){lA=${TX.GRASS};lB=${TX.GRASS};t=0.0;}
+    else if(g<0.64){lA=${TX.GRASS};lB=${TX.GRASS};}
     else if(g<0.80){lA=${TX.GRASS};lB=${TX.TUFT};t=smoothstep(0.64,0.78,g);}
     else{lA=${TX.TUFT};lB=${TX.LUSHGRASS};t=smoothstep(0.80,0.92,g);}
     return;
   }
   if(lay==${TX.ROCK}){
-    // Mountains use schist; lower rocky ground gradually blends normal rock with schist, gravel, and basalt via Perlin noise
     float elevN=fbmP2(TW.xz*0.014+vec2(41.2,-19.7));
     float mtn=smoothstep(${SEA+24}.0,${SEA+34}.0,TW.y+(elevN-0.5)*10.0);
     float r=clamp((fbmP2(TW.xz*0.019+vec2(TW.y*0.008,-TW.y*0.006)+vec2(11.3,-27.9))-0.5)*1.48+0.5,0.0,1.0);
     float u=mix(r,0.70,mtn);
-    if(u<0.24){lA=${TX.BASALT};lB=${TX.BASALT};t=0.0;}
+    if(u<0.24){lA=${TX.BASALT};lB=${TX.BASALT};}
     else if(u<0.36){lA=${TX.BASALT};lB=${TX.ROCK};t=smoothstep(0.24,0.36,u);}
-    else if(u<0.54){lA=${TX.ROCK};lB=${TX.ROCK};t=0.0;}
+    else if(u<0.54){lA=${TX.ROCK};lB=${TX.ROCK};}
     else if(u<0.66){lA=${TX.ROCK};lB=${TX.SCHIST};t=smoothstep(0.54,0.66,u);}
-    else if(u<0.74){lA=${TX.SCHIST};lB=${TX.SCHIST};t=0.0;}
+    else if(u<0.74){lA=${TX.SCHIST};lB=${TX.SCHIST};}
     else if(u<0.84){lA=${TX.SCHIST};lB=${TX.GRAVEL};t=smoothstep(0.74,0.84,u);}
-    else{lA=${TX.GRAVEL};lB=${TX.GRAVEL};t=0.0;}
+    else{lA=${TX.GRAVEL};lB=${TX.GRAVEL};}
     return;
   }
+  ivec2 v=ivec2(mRow2(lay).rg+0.5);
   if(lay==${TX.SNOW}){
-    ivec2 v=VAR[lay];
     float p=clamp(fbmP2(TW.xz*0.052+vec2(TW.y*0.018,-TW.y*0.014)+vec2(14.7,7.6))*0.68+fbmP2(TW.xz*0.017+vec2(-9.3,21.1))*0.32,0.0,1.0);
     if(p<0.5){lA=v.x;lB=lay;t=smoothstep(0.08,0.48,p);}
     else{lA=lay;lB=v.x+1;t=smoothstep(0.52,0.92,p);}
     return;
   }
-  ivec2 v=VAR[lay];
   if(v.y>=2){
     float p=clamp((fbmP2(TW.xz*0.020+vec2(TW.y*0.008,0.0)+vec2(float(lay)*3.7,float(lay)*1.9))-0.5)*1.4+0.5,0.0,1.0);
     if(p<0.34){lA=v.x;lB=lay;t=smoothstep(0.18,0.34,p);}
-    else if(p<0.66){lA=lay;lB=lay;t=0.0;}
-    else{lA=lay;lB=v.x+1;t=smoothstep(0.66,0.82,p);}
+    else if(p>=0.66){lA=lay;lB=v.x+1;t=smoothstep(0.66,0.82,p);}
   }
 }
 int pickLay(int lay){int a,b;float t;mixLay(lay,a,b,t);return t>0.5?b:a;}
-vec4 texMix(vec2 uv,vec2 gx,vec2 gy,int lay){
-  int a,b;float t;mixLay(lay,a,b,t);
+vec4 texPair(vec2 uv,vec2 gx,vec2 gy,int a,int b,float t){
   vec4 sA=textureGrad(uTex,vec3(uv,float(a)),gx,gy);
-  if(a==b||t<=0.005)return sA;
-  return mix(sA,textureGrad(uTex,vec3(uv,float(b)),gx,gy),t);
+  return (a==b||t<=0.005)?sA:mix(sA,textureGrad(uTex,vec3(uv,float(b)),gx,gy),t);
 }
-vec4 detMix(vec2 uv,vec2 gx,vec2 gy,int lay){
-  int a,b;float t;mixLay(lay,a,b,t);
+vec4 detPair(vec2 uv,vec2 gx,vec2 gy,int a,int b,float t){
   vec4 dA=textureGrad(uDet,vec3(uv,float(a)),gx,gy);
-  if(a==b||t<=0.005)return dA;
-  return mix(dA,textureGrad(uDet,vec3(uv,float(b)),gx,gy),t);
+  return (a==b||t<=0.005)?dA:mix(dA,textureGrad(uDet,vec3(uv,float(b)),gx,gy),t);
 }
-ivec2 rawLay(int m){ivec2 L=ML[m];
-  if(m>=${M_BARK0}&&m<${M_BARK0+NBARK}){vec4 b=uBark[m-${M_BARK0}];int f=int(b.w+0.5);bool cac=f>=64;L=ivec2(cac?f-64:${TX.ENDGRAIN},cac?f-64:f);}
-  return L;
-}
-ivec2 pomLay(int m){ivec2 L=rawLay(m);return ivec2(pickLay(L.x),pickLay(L.y));}
-float softGround(int m){
-  if(m==${M_SNOW})return 1.0;
-  if(m==${M_MUD})return 0.90;
-  if(m==${M_SAND}||m==${M_REDSAND})return 0.78;
-  if(m==${M_DIRT}||m==${M_PODZOL}||m==${M_LITTER}||m==${M_CLAY})return 0.42;
-  return 0.0;
+ivec2 rawLay(int m){
+  if(m>=${M_BARK0}&&m<${M_BARK0+NBARK}){vec4 b=uBark[m-${M_BARK0}];int f=int(b.w+0.5);bool cac=f>=64;return ivec2(cac?f-64:${TX.ENDGRAIN},cac?f-64:f);}
+  return ivec2(mRow0(m).rg+0.5);
 }
 // Rolling world-space ground displacement map (R: signed height dH, G: compaction, B: slide glaze, A: wrapped Y gate).
 float gFoot=0.0,gFootY=0.0,gTrailH=0.0,gTrailComp=0.0;
@@ -4928,8 +4941,6 @@ float trailMask(vec2 xz){
   int res=int(uTrailC.w+0.5);
   ivec2 tc=clamp(ivec2(floor(fract(tuv)*uTrailC.w)),ivec2(0),ivec2(res-1));
   float aRaw=texelFetch(uTrail,tc,0).a;
-  // Alpha is written only where a print exists. Empty ground used to fall through and
-  // still take the five lighting samples, which is what dropped the frame rate.
   if(aRaw<=0.002)return 0.0;
   float ty=((aRaw*255.0-1.0)/254.0)*64.0;
   float dy=abs(fract((gFootY-ty)/64.0+0.5)-0.5)*64.0;
@@ -4943,62 +4954,67 @@ vec3 trailAt(vec2 xz){
   vec4 t=texture(uTrail,xz/uTrailC.z);
   return vec3((t.r-128.0/255.0)*2.0,t.g,t.b)*m;
 }
-float detH(vec2 uv,vec2 ddx,vec2 ddy,int lA,int lB,float lT){
-  float h=textureGrad(uDet,vec3(uv,float(lA)),ddx,ddy).b;
-  if(lA!=lB&&lT>0.005)h=mix(h,textureGrad(uDet,vec3(uv,float(lB)),ddx,ddy).b,lT);
-  // Trail height is sampled once per fragment. Calling trailAt here would fetch the
-  // displacement map on every parallax step and stall shader compile and the first frames.
+float detH1(vec2 uv,vec2 ddx,vec2 ddy,int lay){
+  float h=textureGrad(uDet,vec3(uv,float(lay)),ddx,ddy).b;
   if(gTrailComp>0.001||abs(gTrailH)>0.001){
     float hBase=mix(h,0.72,clamp(gTrailComp*0.65,0.0,0.75));
     h=clamp(hBase+gTrailH*0.72,0.0,1.0);
   }
   return h;
 }
-// Steep Parallax Occlusion Mapping with linear refinement on one triplanar projection plane
-vec2 pomPlane(vec2 uv,vec2 duv,vec2 ddx,vec2 ddy,int lA,int lB,float lT,int steps,out float hitH){
+// Steep Parallax Occlusion Mapping with linear refinement on one triplanar projection plane (1 tap/step)
+vec2 pomPlane(vec2 uv,vec2 duv,vec2 ddx,vec2 ddy,int lay,int steps,out float hitH){
   float dL=1.0/float(steps);
   vec2 dP=duv*dL,curUV=uv;
-  float curD=1.0-detH(curUV,ddx,ddy,lA,lB,lT);
+  float curD=1.0-detH1(curUV,ddx,ddy,lay);
   float layer=0.0,prevD=curD,prevL=0.0;vec2 prevUV=curUV;
-  for(int i=0;i<14;i++){
+  for(int i=0;i<${isTouch?'7':'10'};i++){
     if(i>=steps||layer>=curD)break;
     prevUV=curUV;prevD=curD;prevL=layer;
     curUV+=dP;layer+=dL;
-    curD=1.0-detH(curUV,ddx,ddy,lA,lB,lT);
+    curD=1.0-detH1(curUV,ddx,ddy,lay);
   }
   float afterDiff=curD-layer,beforeDiff=prevD-prevL;
   float w=clamp(afterDiff/min(afterDiff-beforeDiff,-1e-5),0.0,1.0);
   hitH=1.0-mix(curD,prevD,w);
   return mix(curUV,prevUV,w);
 }
-vec4 tri(int m,vec3 w,bool up){ivec2 L=ML[m];vec4 ts=vec4(1.0),tt=vec4(1.0);
-if(m>=${M_BARK0}&&m<${M_BARK0+NBARK}){vec4 b=uBark[m-${M_BARK0}];int f=int(b.w+0.5);bool cac=f>=64;L=ivec2(cac?f-64:${TX.ENDGRAIN},cac?f-64:f);ts=vec4(b.rgb,1.0);tt=cac?ts:vec4(1.55,1.18,0.78,1.0);}
-vec4 s=vec4(0.0);
-if(w.x>0.01)s+=texMix(uvX,gxX,gyX,L.y)*ts*w.x;
-if(w.z>0.01)s+=texMix(uvZ,gxZ,gyZ,L.y)*ts*w.z;
-if(w.y>0.01)s+=texMix(uvY,gxY,gyY,up?L.x:L.y)*(up?tt:ts)*w.y;return s;}
-// the dominant material's normal and occlusion maps, triplanar: each projection's tangent-space normal is blended onto
-// the surface normal with the whiteout blend (so relief follows the surface on every face); k scales the relief
+vec4 tri(int m,vec3 w,bool up){
+  ivec2 L=ivec2(mRow0(m).rg+0.5);vec4 ts=vec4(1.0),tt=vec4(1.0);
+  if(m>=${M_BARK0}&&m<${M_BARK0+NBARK}){vec4 b=uBark[m-${M_BARK0}];int f=int(b.w+0.5);bool cac=f>=64;L=ivec2(cac?f-64:${TX.ENDGRAIN},cac?f-64:f);ts=vec4(b.rgb,1.0);tt=cac?ts:vec4(1.55,1.18,0.78,1.0);}
+  int sA=L.y,sB=L.y;float sT=0.0;
+  if(w.x>0.01||w.z>0.01||(!up&&w.y>0.01)||L.x==L.y)mixLay(L.y,sA,sB,sT);
+  vec4 s=vec4(0.0);
+  if(w.x>0.01)s+=texPair(uvX,gxX,gyX,sA,sB,sT)*ts*w.x;
+  if(w.z>0.01)s+=texPair(uvZ,gxZ,gyZ,sA,sB,sT)*ts*w.z;
+  if(w.y>0.01){
+    int tA=sA,tB=sB;float tT=sT;
+    if(up&&L.x!=L.y)mixLay(L.x,tA,tB,tT);
+    s+=texPair(uvY,gxY,gyY,tA,tB,tT)*(up?tt:ts)*w.y;
+  }
+  return s;
+}
 float dAO=1.0;
-vec3 triN(int m,vec3 N,vec3 w,bool up,float k){ivec2 L=ML[m];
-if(m>=${M_BARK0}&&m<${M_BARK0+NBARK}){vec4 b=uBark[m-${M_BARK0}];int f=int(b.w+0.5);bool cac=f>=64;L=ivec2(cac?f-64:${TX.ENDGRAIN},cac?f-64:f);}
-vec3 r=vec3(0.0);float ao=0.0;
-if(w.x>0.01){vec4 d=detMix(uvX,gxX,gyX,L.y);vec2 t=(d.rg*2.0-1.0)*k;vec3 q=vec3(t+N.zy,sqrt(max(1.0-dot(t,t),0.0))*N.x);r+=q.zyx*w.x;ao+=d.a*w.x;}
-if(w.z>0.01){vec4 d=detMix(uvZ,gxZ,gyZ,L.y);vec2 t=(d.rg*2.0-1.0)*k;vec3 q=vec3(t+N.xy,sqrt(max(1.0-dot(t,t),0.0))*N.z);r+=q*w.z;ao+=d.a*w.z;}
-if(w.y>0.01){vec4 d=detMix(uvY,gxY,gyY,up?L.x:L.y);vec2 t=(d.rg*2.0-1.0)*k;vec3 q=vec3(t+N.xz,sqrt(max(1.0-dot(t,t),0.0))*N.y);r+=q.xzy*w.y;ao+=d.a*w.y;}
-dAO=ao;return normalize(r);}
+vec3 triN(int m,vec3 N,vec3 w,bool up,float k){
+  ivec2 L=rawLay(m);
+  int sA=L.y,sB=L.y;float sT=0.0;
+  if(w.x>0.01||w.z>0.01||(!up&&w.y>0.01)||L.x==L.y)mixLay(L.y,sA,sB,sT);
+  vec3 r=vec3(0.0);float ao=0.0;
+  if(w.x>0.01){vec4 d=detPair(uvX,gxX,gyX,sA,sB,sT);vec2 t=(d.rg*2.0-1.0)*k;vec3 q=vec3(t+N.zy,sqrt(max(1.0-dot(t,t),0.0))*N.x);r+=q.zyx*w.x;ao+=d.a*w.x;}
+  if(w.z>0.01){vec4 d=detPair(uvZ,gxZ,gyZ,sA,sB,sT);vec2 t=(d.rg*2.0-1.0)*k;vec3 q=vec3(t+N.xy,sqrt(max(1.0-dot(t,t),0.0))*N.z);r+=q*w.z;ao+=d.a*w.z;}
+  if(w.y>0.01){
+    int tA=sA,tB=sB;float tT=sT;
+    if(up&&L.x!=L.y)mixLay(L.x,tA,tB,tT);
+    vec4 d=detPair(uvY,gxY,gyY,tA,tB,tT);vec2 t=(d.rg*2.0-1.0)*k;vec3 q=vec3(t+N.xz,sqrt(max(1.0-dot(t,t),0.0))*N.y);r+=q.xzy*w.y;ao+=d.a*w.y;
+  }
+  dAO=ao;return normalize(r);
+}
 float lum(vec3 c){return dot(c,vec3(0.3,0.59,0.11));}
-// bump mapping without tangents: perturb the normal by the screen-space gradient of the texture height
-vec3 bumpN(vec3 N,float h,float k){vec3 dpx=dFdx(vW),dpy=dFdy(vW);float hx=dFdx(h),hy=dFdy(h);vec3 r1=cross(dpy,N),r2=cross(N,dpx);float det=dot(dpx,r1);
-vec3 g=sign(det)*(hx*r1+hy*r2);return normalize(abs(det)*N-k*g);}
 // animated caustics (interference of distorted sine fields)
 float caust(vec2 p,float t){vec2 i=p;float c=1.0;for(int n=0;n<4;n++){float tt=t*(1.0-(3.5/float(n+1)));i=p+vec2(cos(tt-i.x)+sin(tt+i.y),sin(tt-i.y)+cos(tt+i.x));
 float sx=sin(i.x+tt),sy=cos(i.y+tt);sx=abs(sx)<1e-4?1e-4:sx;sy=abs(sy)<1e-4?1e-4:sy;c+=1.0/max(length(vec2(p.x/(sx/0.005),p.y/(sy/0.005))),1e-4);}c/=4.0;c=1.17-pow(max(c,0.0),1.4);return clamp(pow(abs(c),8.0),0.0,1.5);}
 void main(){float keepA=1.0;
 if(uTreeMask==1&&occlCamPlayer(vW))discard;
-// fading out: a stipple, or (uAlphaFade, the near terrain over the first far ring drawn solid beneath it) a true
-// transparency, so the hand-over is a smooth blend with no holes where the two versions of a slope don't line up.
-// uStipple is 0 on the solid near mesh, 1 on the far rings and the near band that fades into them.
 if(uStipple==1){
 float hd=length(vW.xz-uCam.xz),th=bayer8(gl_FragCoord.xy);float inK=smoothstep(uFadeIn.x,uFadeIn.y,hd);if(uInMask==1&&!inFull(vW.xz))inK=1.0;
 float outK=1.0-smoothstep(uFadeOut.x,uFadeOut.y,hd);if(uAlphaFade==1){keepA=outK*outK*(3.0-2.0*outK);if(keepA<0.004)discard;}else if(th>=outK)discard;
@@ -5012,62 +5028,41 @@ uvX=TW.zy*TSC;uvZ=TW.xy*TSC;uvY=TW.xz*TSC;
 gxX=dFdx(uvX);gyX=dFdy(uvX);gxZ=dFdx(uvZ);gyZ=dFdy(uvZ);gxY=dFdx(uvY);gyY=dFdy(uvY);
 float pomFade=1.0-smoothstep(14.0,40.0,dist);
 bool singleM=(vM.y==vM.x&&vM.z==vM.x);
-float pk0=uPom*(singleM?texPom(vM.x,up)*pomFade:0.0);
-if(pk0>0.002){
-  // One material up close: steep parallax on its height map before albedo and normals are sampled
-  ivec2 Lr=rawLay(vM.x),L=ivec2(pickLay(Lr.x),pickLay(Lr.y));float hAcc=0.0,wAcc=0.0,shAcc=0.0;
-  float stepHi=pk0<0.045?${isTouch?'5.0':'7.0'}:${isTouch?'9.0':'14.0'};
-  float stepLo=pk0<0.045?${isTouch?'3.0':'4.0'}:${isTouch?'5.0':'7.0'};
+vec3 b=vec3(clamp(vB,0.0,1.0),max(1.0-vB.x-vB.y,0.0));
+int pomM=singleM?vM.x:(b.x>=b.y&&b.x>=b.z?vM.x:(b.y>=b.z?vM.y:vM.z));
+float pk=uPom*texPom(pomM,up)*pomFade;
+if(pk>0.002){
+  // Single unified 3-plane POM pass before albedo & normal lookup (replaces duplicated singleM / multi-material passes)
+  ivec2 Lr=rawLay(pomM);int lySide=pickLay(Lr.y),lyTop=(up&&Lr.x!=Lr.y)?pickLay(Lr.x):lySide;
+  float hAcc=0.0,wAcc=0.0,shAcc=0.0;
+  float stepHi=pk<0.045?${isTouch?'4.0':'6.0'}:${isTouch?'7.0':'10.0'};
+  float stepLo=pk<0.045?${isTouch?'3.0':'4.0'}:${isTouch?'4.0':'5.0'};
   int steps=int(mix(stepHi,stepLo,clamp(abs(dot(nT,vT)),0.0,1.0)));
-  if(w.x>0.08){float sx=nT.x>=0.0?1.0:-1.0,hh=0.5;vec2 du=(-vT.zy/(max(vT.x*sx,0.0)+0.35))*pk0;uvX=pomPlane(uvX,du,gxX,gyX,L.y,L.y,0.0,steps,hh);hAcc+=hh*w.x;wAcc+=w.x;if(lT.x*sx>0.05){vec2 su=uvX+(lT.zy/(lT.x*sx+0.35))*pk0*0.72;float hs=textureGrad(uDet,vec3(su,float(L.y)),gxX,gyX).b;shAcc+=clamp((hs-hh)*2.2,0.0,0.56)*w.x;}}
-  if(w.z>0.08){float sz=nT.z>=0.0?1.0:-1.0,hh=0.5;vec2 du=(-vT.xy/(max(vT.z*sz,0.0)+0.35))*pk0;uvZ=pomPlane(uvZ,du,gxZ,gyZ,L.y,L.y,0.0,steps,hh);hAcc+=hh*w.z;wAcc+=w.z;if(lT.z*sz>0.05){vec2 su=uvZ+(lT.xy/(lT.z*sz+0.35))*pk0*0.72;float hs=textureGrad(uDet,vec3(su,float(L.y)),gxZ,gyZ).b;shAcc+=clamp((hs-hh)*2.2,0.0,0.56)*w.z;}}
-  gFoot=float(up&&uObj==0)*softGround(vM.x);gFootY=vW.y;
+  if(w.x>0.08){float sx=nT.x>=0.0?1.0:-1.0,hh=0.5;vec2 du=(-vT.zy/(max(vT.x*sx,0.0)+0.35))*pk;uvX=pomPlane(uvX,du,gxX,gyX,lySide,steps,hh);hAcc+=hh*w.x;wAcc+=w.x;if(lT.x*sx>0.05){vec2 su=uvX+(lT.zy/(lT.x*sx+0.35))*pk*0.72;float hs=textureGrad(uDet,vec3(su,float(lySide)),gxX,gyX).b;shAcc+=clamp((hs-hh)*2.2,0.0,0.56)*w.x;}}
+  if(w.z>0.08){float sz=nT.z>=0.0?1.0:-1.0,hh=0.5;vec2 du=(-vT.xy/(max(vT.z*sz,0.0)+0.35))*pk;uvZ=pomPlane(uvZ,du,gxZ,gyZ,lySide,steps,hh);hAcc+=hh*w.z;wAcc+=w.z;if(lT.z*sz>0.05){vec2 su=uvZ+(lT.xy/(lT.z*sz+0.35))*pk*0.72;float hs=textureGrad(uDet,vec3(su,float(lySide)),gxZ,gyZ).b;shAcc+=clamp((hs-hh)*2.2,0.0,0.56)*w.z;}}
+  gFoot=float(up&&uObj==0)*softGround(pomM);gFootY=vW.y;
   gTrailH=0.0;gTrailComp=0.0;
-  if(uTrailC.w>0.5){if(gFoot>0.01){vec3 tr=trailAt(uvY/TSC);gTrailH=tr.x;gTrailComp=tr.y;}}
-  if(w.y>0.08){float sy=nT.y>=0.0?1.0:-1.0,hh=0.5;int pyA,pyB;float pyT;mixLay(up?Lr.x:Lr.y,pyA,pyB,pyT);vec2 du=(-vT.xz/(max(vT.y*sy,0.0)+0.35))*pk0;uvY=pomPlane(uvY,du,gxY,gyY,pyA,pyB,pyT,steps,hh);hAcc+=hh*w.y;wAcc+=w.y;if(lT.y*sy>0.05){vec2 sunDirUV=(lT.xz/(lT.y*sy+0.35))*pk0;float hs1=detH(uvY+sunDirUV*0.58,gxY,gyY,pyA,pyB,pyT);float hs=hs1;if(gFoot>0.01)hs=max(hs1,detH(uvY+sunDirUV*1.02,gxY,gyY,pyA,pyB,pyT));shAcc+=clamp((hs-hh)*2.2,0.0,0.56)*w.y;}}
+  if(uTrailC.w>0.5&&gFoot>0.01){vec3 tr=trailAt(uvY/TSC);gTrailH=tr.x;gTrailComp=tr.y;}
+  if(w.y>0.08){float sy=nT.y>=0.0?1.0:-1.0,hh=0.5;vec2 du=(-vT.xz/(max(vT.y*sy,0.0)+0.35))*pk;uvY=pomPlane(uvY,du,gxY,gyY,lyTop,steps,hh);hAcc+=hh*w.y;wAcc+=w.y;if(lT.y*sy>0.05){vec2 sunDirUV=(lT.xz/(lT.y*sy+0.35))*pk;float hs1=detH1(uvY+sunDirUV*0.58,gxY,gyY,lyTop);float hs=hs1;if(gFoot>0.01)hs=max(hs1,detH1(uvY+sunDirUV*1.02,gxY,gyY,lyTop));shAcc+=clamp((hs-hh)*2.2,0.0,0.56)*w.y;}}
   gFoot=0.0;gTrailH=0.0;gTrailComp=0.0;
   if(wAcc>0.01){pomH=hAcc/wAcc;pomSh=1.0-shAcc/wAcc;pomOn=pomFade;}
 }
 vec4 s0=tri(vM.x,w,up);vec4 s1=vM.y==vM.x?s0:tri(vM.y,w,up);vec4 s2=vM.z==vM.x?s0:(vM.z==vM.y?s1:tri(vM.z,w,up));
-// gradual Perlin-softened height blend between the triangle's corner materials so rock and grass transition smoothly
-vec3 b=vec3(clamp(vB,0.0,1.0),max(1.0-vB.x-vB.y,0.0)),h=vec3(lum(s0.rgb),lum(s1.rgb),lum(s2.rgb));
+vec3 h=vec3(lum(s0.rgb),lum(s1.rgb),lum(s2.rgb));
 float pEdge=(fbmP2(TW.xz*0.16+vec2(TW.y*0.08,-TW.y*0.06))-0.5)*0.45;
 vec3 hb=b+(h*0.30+vec3(pEdge,-pEdge,pEdge*0.5))*smoothstep(0.0,0.18,b);float mx=max(hb.x,max(hb.y,hb.z))-0.36;
 vec3 wt=max(hb-mx,0.0);wt/=wt.x+wt.y+wt.z+1e-5;
 md=wt.x>=wt.y&&wt.x>=wt.z?vM.x:(wt.y>=wt.z?vM.y:vM.z);
-if(!singleM&&pomFade>0.002){
-  float rockW=(texPom(vM.x,up)>0.0?wt.x:0.0)+(texPom(vM.y,up)>0.0?wt.y:0.0)+(texPom(vM.z,up)>0.0?wt.z:0.0);
-  float pk=uPom*texPom(md,up)*pomFade*rockW;
-  if(pk>0.003){
-    ivec2 Lr=rawLay(md),L=ivec2(pickLay(Lr.x),pickLay(Lr.y));float hAcc=0.0,wAcc=0.0,shAcc=0.0;
-    float stepHi=pk<0.045?${isTouch?'4.0':'6.0'}:${isTouch?'8.0':'11.0'};
-    float stepLo=pk<0.045?${isTouch?'3.0':'4.0'}:${isTouch?'4.0':'6.0'};
-    int steps=int(mix(stepHi,stepLo,clamp(abs(dot(nT,vT)),0.0,1.0)));
-    if(w.x>0.08){float sx=nT.x>=0.0?1.0:-1.0,hh=0.5;vec2 du=(-vT.zy/(max(vT.x*sx,0.0)+0.35))*pk;uvX=pomPlane(uvX,du,gxX,gyX,L.y,L.y,0.0,steps,hh);hAcc+=hh*w.x;wAcc+=w.x;if(lT.x*sx>0.05){vec2 su=uvX+(lT.zy/(lT.x*sx+0.35))*pk*0.72;float hs=textureGrad(uDet,vec3(su,float(L.y)),gxX,gyX).b;shAcc+=clamp((hs-hh)*2.2,0.0,0.56)*w.x;}}
-    if(w.z>0.08){float sz=nT.z>=0.0?1.0:-1.0,hh=0.5;vec2 du=(-vT.xy/(max(vT.z*sz,0.0)+0.35))*pk;uvZ=pomPlane(uvZ,du,gxZ,gyZ,L.y,L.y,0.0,steps,hh);hAcc+=hh*w.z;wAcc+=w.z;if(lT.z*sz>0.05){vec2 su=uvZ+(lT.xy/(lT.z*sz+0.35))*pk*0.72;float hs=textureGrad(uDet,vec3(su,float(L.y)),gxZ,gyZ).b;shAcc+=clamp((hs-hh)*2.2,0.0,0.56)*w.z;}}
-    gFoot=float(up&&uObj==0)*softGround(md);gFootY=vW.y;
-    gTrailH=0.0;gTrailComp=0.0;
-    if(uTrailC.w>0.5){if(gFoot>0.01){vec3 tr=trailAt(uvY/TSC);gTrailH=tr.x;gTrailComp=tr.y;}}
-    if(w.y>0.08){float sy=nT.y>=0.0?1.0:-1.0,hh=0.5;int pyA,pyB;float pyT;mixLay(up?Lr.x:Lr.y,pyA,pyB,pyT);vec2 du=(-vT.xz/(max(vT.y*sy,0.0)+0.35))*pk;uvY=pomPlane(uvY,du,gxY,gyY,pyA,pyB,pyT,steps,hh);hAcc+=hh*w.y;wAcc+=w.y;if(lT.y*sy>0.05){vec2 sunDirUV=(lT.xz/(lT.y*sy+0.35))*pk;float hs1=detH(uvY+sunDirUV*0.58,gxY,gyY,pyA,pyB,pyT);float hs=hs1;if(gFoot>0.01)hs=max(hs1,detH(uvY+sunDirUV*1.02,gxY,gyY,pyA,pyB,pyT));shAcc+=clamp((hs-hh)*2.2,0.0,0.56)*w.y;}}
-    gFoot=0.0;gTrailH=0.0;gTrailComp=0.0;
-    if(wAcc>0.01){pomH=hAcc/wAcc;pomSh=1.0-shAcc/wAcc;pomOn=pomFade*rockW;}
-    if(texPom(vM.x,up)>0.0)s0=tri(vM.x,w,up);
-    if(vM.y==vM.x)s1=s0;else if(texPom(vM.y,up)>0.0)s1=tri(vM.y,w,up);
-    if(vM.z==vM.x)s2=s0;else if(vM.z==vM.y)s2=s1;else if(texPom(vM.z,up)>0.0)s2=tri(vM.z,w,up);
-  }
-}
-alb=s0.rgb*wt.x+s1.rgb*wt.y+s2.rgb*wt.z;float sm=s0.a*wt.x+s1.a*wt.y+s2.a*wt.z,hgt=dot(h,wt);
-vec4 mp=MP[md];spec=mp.x*sm;spw=mp.y;metal=mp.z;
+alb=s0.rgb*wt.x+s1.rgb*wt.y+s2.rgb*wt.z;float sm=s0.a*wt.x+s1.a*wt.y+s2.a*wt.z;
+vec4 mp=mRow1(md);spec=mp.x*sm;spw=mp.y;metal=mp.z;
 float isSnow=float(md==${M_SNOW});
 float mac=texture(uTex,vec3(TW.xz*0.021,${TX.MACRO}.0)).r;
 float macK=mix(0.84+0.32*mac,0.95+0.10*mac,isSnow);
 float vcK=mix(vC.r*2.0,1.0+(vC.r*2.0-1.0)*0.28,isSnow);
 alb*=macK*vcK;
-// normal and occlusion maps: full relief close by, easing off with distance (the mipmaps flatten it further out)
 {float fd=1.0-smoothstep(28.0,90.0,dist),k=clamp(mp.w*16.0,0.25,1.35)*fd*(1.0+0.25*pomOn);vec3 nm=triN(md,nT,w,up,k);n=uObj==1?normalize(uOR*nm):nm;
 float pomAO=mix(mix(0.74,1.08,pomH),mix(0.92,1.03,pomH),isSnow);
 dAO=mix(1.0,dAO,mix(0.85,0.40,isSnow)*(0.35+0.65*fd))*mix(1.0,pomAO,pomOn);
-// Unified ground displacement at the exact parallax-hit world XZ (smooth central-difference gradient, zero dFdx artifacts)
 gFoot=float(uObj==0&&up)*softGround(md);gFootY=vW.y;
 if(gFoot>0.01&&uTrailC.w>0.5){
   vec2 trXZ=uvY/TSC;
@@ -5110,19 +5105,15 @@ if(gFoot>0.01&&uTrailC.w>0.5){
 gFoot=0.0;
 }
 }else{n=normalize(vN);alb=vC;}
-// wet sand and soil along the waterline
 float wet=0.0;if(md==${M_SAND}||md==${M_DIRT}||md==${M_MUD}||md==${M_GRAVEL}||md==${M_REDSAND}||md==${M_CLAY}){wet=1.0-smoothstep(${SEA}.0-0.1,${SEA}.0+0.8,vW.y);alb*=1.0-0.38*wet;spec+=wet*0.7;spw=mix(spw,70.0,wet);}
-// rain: ground open to the sky darkens and turns glossy as it soaks, puddles pool on flat terrain,
-// and while it rains every drop stamps crisp expanding impact rings and bright splash pops on land
 if((uRain.x>0.003||uRain.z>0.01)&&vM.x>0&&vW.y>${SEA}.0-0.05&&md!=${M_SNOW}&&md!=${M_ICE}){float sk2=smoothstep(0.55,0.90,vSky);
  float por=(md==${M_STONE}||md==${M_MARBLE}||md==${M_OBSIDIAN}||md==${M_BASALT}||md==${M_BEDROCK}||md==${M_GOLD}||md==${M_METAL}||md==${M_CRYSTAL}||md==${M_SANDSTONE})?0.52:(md==${M_SAND}||md==${M_REDSAND})?0.86:1.0;
  float wetAmt=max(uRain.x,uRain.z*0.42);
  float wk=wetAmt*sk2,fl=smoothstep(0.72,0.93,normalize(vNF).y),pud=fl*smoothstep(0.38,0.66,fbmP2(vW.xz*0.20))*wk*max(uRain.y,uRain.z*0.45);
  alb*=mix(1.0,0.54,wk*por);alb*=1.0-0.24*pud;spec=mix(spec,1.25,clamp(wk*0.72+pud,0.0,1.0));spw=mix(spw,112.0,clamp(wk*0.72+pud,0.0,1.0));
  n=normalize(mix(n,normalize(vNF),pud*0.88));
- ${TLITE?'/*':''}if(uRain.z>0.01&&n.y>0.38&&dist<46.0){float fk=uRain.z*sk2*(1.0-smoothstep(20.0,46.0,dist));vec4 rr=rainRip(vW.xz*1.45,uTime*1.12)+rainRip(vW.xz*2.35+vec2(5.3,1.7),uTime*1.32+0.41)*0.85;
+ ${TLITE?'/*':''}if(uRain.z>0.01&&n.y>0.38&&dist<46.0){float fk=uRain.z*sk2*(1.0-smoothstep(20.0,46.0,dist));vec4 rr=rainRip(vW.xz*1.85,uTime*1.18)*1.25;
   n=normalize(n+vec3(rr.x,0.0,rr.y)*(0.55+0.85*pud)*fk);
-  // the splash flash is 70% see-through (at most 30% of the way to white); the ring outline fades to nothing as it spreads
   float rFl=clamp(rr.z,0.0,1.0)*0.30,rOl=clamp(rr.w*0.8,0.0,1.0)*(0.26+0.22*pud);
   alb=mix(alb,vec3(0.84,0.92,1.0),(1.0-(1.0-rFl)*(1.0-rOl))*fk);
   spec+=clamp(rr.w*0.8+rr.z*0.3,0.0,1.0)*fk;}${TLITE?'*/':''}}
@@ -5133,27 +5124,21 @@ float pomShEff=mix(pomSh,mix(1.0,pomSh,0.42+0.50*clamp(trCav+trComp*0.5,0.0,1.0)
 float shd=((uShadowOn==1&&ndlLit>0.0)?shadowF(vL):1.0)*pomShEff;
 float sk=vSky;vec3 amb=mix(uGndCol,uSkyCol,n.y*0.5+0.5);
 if(isSnowL>0.5)amb=mix(amb,uSkyCol*vec3(0.92,0.96,1.05)+vec3(0.14,0.16,0.20),0.36);
-vec3 lit=amb*vAO*dAO*((0.15+0.85*sk)*sk+0.06*(1.0-sk))+uSunCol*ndlLit*shd*smoothstep(0.08,0.55,sk)*mix(0.7,1.0,vAO)*mix(1.0,dAO,isSnowL>0.5?0.24:0.45)+vec3(0.0245,0.028,0.035)*vAO*dAO;   // (some of the sky's light bounces even into caves and tunnels)
+vec3 lit=amb*vAO*dAO*((0.15+0.85*sk)*sk+0.06*(1.0-sk))+uSunCol*ndlLit*shd*smoothstep(0.08,0.55,sk)*mix(0.7,1.0,vAO)*mix(1.0,dAO,isSnowL>0.5?0.24:0.45)+vec3(0.0245,0.028,0.035)*vAO*dAO;
 if(vW.y<${SEA}.0)lit*=uwAtt(vW.y,0.85);
-// headlamp shade: deep parallax crevices and the detail occlusion count far more than they do for the sky
 gLampSh=dAO*dAO*mix(1.0,0.4+0.6*pomH,pomOn);
 {vec3 plc=pointLights(vW,n,0.0)*vAO;lit+=plc;lit=liftDark(lit,sk,plc);}
 vec3 col=alb*lit*(1.0-metal*0.45);
-// specular: Blinn-Phong, tinted by the albedo for metals (gold, hematite, iron)
-// specular: Blinn-Phong scaled to keep its energy as it tightens (so polished stone and ice flash and matt soil only
-// sheens), brighter toward grazing angles (Schlick's Fresnel), tinted by the albedo for metals (gold, hematite, iron)
 vec3 Hh=normalize(uSunDir+V);float nh=max(dot(n,Hh),0.0),Fs=0.04+0.96*pow(1.0-max(dot(V,Hh),0.0),5.0);
 float sp=pow(nh,spw)*(spw+8.0)*0.07*spec*(0.6+Fs*1.2)*shd*smoothstep(0.0,0.15,ndl)*smoothstep(0.08,0.55,sk);
-sp+=pow(nh,max(spw*0.25,4.0))*spec*0.12*shd*ndl*smoothstep(0.08,0.55,sk);   // a broad soft sheen round the highlight
+sp+=pow(nh,max(spw*0.25,4.0))*spec*0.12*shd*ndl*smoothstep(0.08,0.55,sk);
 col+=uSunCol*sp*mix(vec3(1.0),alb*1.8,metal)*(vW.y<${SEA}.0?0.25:1.0);
 float fres=pow(1.0-max(dot(n,V),0.0),4.0);col+=uSkyCol*fres*min(spec,1.0)*0.35*sk;
-// glints on snow, ice and sand
 if(md==${M_SNOW}||md==${M_ICE}||md==${M_SAND}||md==${M_REDSAND}){vec3 q=floor(vW*22.0);float gl=step(0.985,h21(q.xz+q.y*7.31))*step(0.55,fract(h21(q.zx)*9.0+dot(V,vec3(2.1,1.3,1.7))));
 float tw=sin(uTime*(1.3+h21(q.xz+3.1)*2.2)+h21(q.zx+q.y)*40.0)*0.5+0.5;
 col+=uSunCol*gl*shd*ndl*2.6*(0.25+0.75*tw*tw)*(1.0-smoothstep(5.0,24.0,dist))*exp(-max(${SEA}.0-vW.y,0.0)*0.6)*smoothstep(0.08,0.55,sk);}
-// caustics dancing on anything under the sea
-if(vW.y<${SEA}.0){float dp=${SEA}.0-vW.y;float c=caust(mod(vW.xz*0.55+n.xz*0.3,6.2832)-250.0,uTime*0.6);col+=alb*uSunCol*c*shd*max(n.y,0.0)*exp(-dp*0.22)*smoothstep(0.0,0.4,dp)*1.6*smoothstep(0.08,0.55,sk);}   // (none in a cave or tunnel: no sun reaches it)
-if(md==${M_ICE})col+=alb*(uSkyCol*0.55+uSunCol*0.3+uFogCol*uUnder*0.8)*(n.y<0.0?1.0:0.35)*(0.08+0.92*smoothstep(0.08,0.55,sk));   // ice lets light through (if there is light to let through)
+if(vW.y<${SEA}.0){float dp=${SEA}.0-vW.y;float c=caust(mod(vW.xz*0.55+n.xz*0.3,6.2832)-250.0,uTime*0.6);col+=alb*uSunCol*c*shd*max(n.y,0.0)*exp(-dp*0.22)*smoothstep(0.0,0.4,dp)*1.6*smoothstep(0.08,0.55,sk);}
+if(md==${M_ICE})col+=alb*(uSkyCol*0.55+uSunCol*0.3+uFogCol*uUnder*0.8)*(n.y<0.0?1.0:0.35)*(0.08+0.92*smoothstep(0.08,0.55,sk));
 if(emi){col=alb*(vM.x>0?2.2:2.0)*(0.9+0.12*sin(uTime*2.0+vW.x+vW.z))+fres*alb*1.5;}
 o=vec4(fogApply(col*uTint,vW),keepA);}`;
 // ---- water: waves, refraction of the scene behind it, depth absorption, sky reflection, sun glints, shoreline foam, interactive wakes/ripples
@@ -7334,52 +7319,88 @@ const PSPACE=prog(KVS,SPACEFS),PCHAR=prog(CHARVS,CHARFS),PFX=prog(FXVS,FXFS),PDN
 let PT=null,PTS=null,PIBT=null,terrainLinked=false;
 let PMI=null,PDR=null,PSP=null,PSPL=null,PFSPL=null,PPART=null,PSPARK=null,PWAT=null,PF=null,PTL=null,PTB=null,PS=null,PSF=null,PG=null,PCD=null,PVB=null,PVD=null,PI=null,PK=null,PL=null,PB=null,PIBF=null;
 let PBEAM=null,PGLOW=null,PRING=null,PSKIN=null,PSKINS=null,PST=null,PSTU=null,PUW=null,PMP=null;
-let worldShadersReady=false,_wshIdx=0;
+let worldShadersReady=false,_wshKick=0,_wshDone=0,_wshJobs=null;
 function _bindU(P_,names){if(!P_||!names)return;gl.useProgram(P_.p);for(let i=0;i<names.length;i+=2)if(P_.u[names[i]])gl.uniform1i(P_.u[names[i]],names[i+1]);}
 const _WORLD_SH=[
-  ()=>{PK=prog(KVS,KFS);},
-  ()=>{PL=prog(LVS,LFS);},
-  ()=>{PS=prog(SVS,SFS);},
-  ()=>{PB=prog(BVS,SFS);},
-  ()=>{PSF=prog(SFVS,SFFS);_bindU(PSF,['uAtlas',3]);},
-  ()=>{PF=prog(FVS,FFS);_bindU(PF,['uShadow',1,'uAtlas',3,'uAtN',13]);},
-  ()=>{PTL=prog(TLVS,TLFS);_bindU(PTL,['uShadow',1,'uAtlas',3,'uAtN',13]);},
-  ()=>{PTB=prog(TBVS,TBFS);_bindU(PTB,['uShadow',1,'uTex',4,'uDet',12]);},
-  ()=>{PG=prog(GVS,GFS);_bindU(PG,['uMask',2]);},
-  ()=>{PCD=prog(CVS,CFS);_bindU(PCD,['uMask',2,'uAtlas',3,'uAtN',13]);},
-  ()=>{PVB=prog(VBVS,VBFS);_bindU(PVB,['uAtlas',3,'uAtN',13,'uVL',14]);},
-  ()=>{PVD=prog(VDVS,VDFS);_bindU(PVD,['uMask',2,'uVL',14]);},
-  ()=>{PI=prog(IVS,IFS);_bindU(PI,['uMask',2,'uImpTex',10]);},
-  ()=>{PIBF=prog(FVS,IBFFS);},
-  ()=>{PWAT=prog(WVS,WFS);_bindU(PWAT,['uMask',2,'uScene',5,'uDepth',6,'uShadow',1,'uWMap',7,'uRipN',4]);},
-  ()=>{PMI=prog(MIVS,MIFS);_bindU(PMI,['uDep',6]);},
-  ()=>{PDR=prog(DRVS,DRFS);},
-  ()=>{PSP=prog(SPVS,SPFS);_bindU(PSP,['uDep',6]);},
-  ()=>{PSPL=prog(SPLVS,SPLFS);},
-  ()=>{PFSPL=prog(FSPLVS,FSPLFS);},
-  ()=>{PPART=prog(PARTVS,PARTFS);},
-  ()=>{PSPARK=prog(SPARKVS,SPARKFS);},
-  ()=>{PBEAM=prog(BEAMVS,FXFS);},
-  ()=>{PGLOW=prog(GLOWVS,FXFS);},
-  ()=>{PRING=prog(RINGVS,FXFS);},
-  ()=>{PSKIN=prog(SKINVS,CHARFS);_bindU(PSKIN,['uShadow',1,'uCharAlb',0,'uCharNorm',7,'uCharORM',15]);},
-  ()=>{PSKINS=prog(SKINSVS,SFS);},
-  ()=>{PST=prog(STVS,STFS);},
-  ()=>{PSTU=progTF(STUVS,STUFS,['oA','oB','oC','oD','oE','oF','oG']);_bindU(PSTU,['uDep',6,'uLevT',11,'uShadow',1]);},
-  ()=>{PUW=prog(QVS,UWFS);_bindU(PUW,['uDepth',6,'uShadow',1]);},
-  ()=>{PMP=prog(MPVS,MPFS);}
+  [KVS,KFS,null,null,p=>{PK=p;}],
+  [LVS,LFS,null,null,p=>{PL=p;}],
+  [SVS,SFS,null,null,p=>{PS=p;}],
+  [BVS,SFS,null,null,p=>{PB=p;}],
+  [SFVS,SFFS,null,['uAtlas',3],p=>{PSF=p;}],
+  [FVS,FFS,null,['uShadow',1,'uAtlas',3,'uAtN',13],p=>{PF=p;}],
+  [TLVS,TLFS,null,['uShadow',1,'uAtlas',3,'uAtN',13],p=>{PTL=p;}],
+  [TBVS,TBFS,null,['uShadow',1,'uTex',4,'uDet',12],p=>{PTB=p;}],
+  [GVS,GFS,null,['uMask',2],p=>{PG=p;}],
+  [CVS,CFS,null,['uMask',2,'uAtlas',3,'uAtN',13],p=>{PCD=p;}],
+  [VBVS,VBFS,null,['uAtlas',3,'uAtN',13,'uVL',14],p=>{PVB=p;}],
+  [VDVS,VDFS,null,['uMask',2,'uVL',14],p=>{PVD=p;}],
+  [IVS,IFS,null,['uMask',2,'uImpTex',10],p=>{PI=p;}],
+  [FVS,IBFFS,null,null,p=>{PIBF=p;}],
+  [WVS,WFS,null,['uMask',2,'uScene',5,'uDepth',6,'uShadow',1,'uWMap',7,'uRipN',4],p=>{PWAT=p;}],
+  [MIVS,MIFS,null,['uDep',6],p=>{PMI=p;}],
+  [DRVS,DRFS,null,null,p=>{PDR=p;}],
+  [SPVS,SPFS,null,['uDep',6],p=>{PSP=p;}],
+  [SPLVS,SPLFS,null,null,p=>{PSPL=p;}],
+  [FSPLVS,FSPLFS,null,null,p=>{PFSPL=p;}],
+  [PARTVS,PARTFS,null,null,p=>{PPART=p;}],
+  [SPARKVS,SPARKFS,null,null,p=>{PSPARK=p;}],
+  [BEAMVS,FXFS,null,null,p=>{PBEAM=p;}],
+  [GLOWVS,FXFS,null,null,p=>{PGLOW=p;}],
+  [RINGVS,FXFS,null,null,p=>{PRING=p;}],
+  [SKINVS,CHARFS,null,['uShadow',1,'uCharAlb',0,'uCharNorm',7,'uCharORM',15],p=>{PSKIN=p;}],
+  [SKINSVS,SFS,null,null,p=>{PSKINS=p;}],
+  [STVS,STFS,null,null,p=>{PST=p;}],
+  [STUVS,STUFS,['oA','oB','oC','oD','oE','oF','oG'],['uDep',6,'uLevT',11,'uShadow',1],p=>{PSTU=p;}],
+  [QVS,UWFS,null,['uDepth',6,'uShadow',1],p=>{PUW=p;}],
+  [MPVS,MPFS,null,null,p=>{PMP=p;}]
 ];
-function stepWorldShaders(budgetMs=12){
+function kickWorldShaders(budgetMs=4){
+  if(worldShadersReady)return true;
+  if(!_wshJobs)_wshJobs=new Array(_WORLD_SH.length);
+  const t0=performance.now();
+  while(_wshKick<_WORLD_SH.length){
+    const s=_WORLD_SH[_wshKick];
+    _wshJobs[_wshKick++]=progStart(s[0],s[1],s[2]);
+    if(performance.now()-t0>=budgetMs)return false;
+  }
+  return true;
+}
+function stepWorldShaders(budgetMs=12,forceSync=false){
   if(worldShadersReady)return {done:true,p:1};
   const t0=performance.now();
-  while(_wshIdx<_WORLD_SH.length){
-    _WORLD_SH[_wshIdx++]();
-    if(performance.now()-t0>=budgetMs)break;
+  if(PAR_SH&&!forceSync){
+    if(_wshKick<_WORLD_SH.length){
+      kickWorldShaders(Math.min(budgetMs,6));
+    }
+    if(_wshJobs){
+      for(let i=0;i<_wshKick;i++){
+        const j=_wshJobs[i];if(!j)continue;
+        if(progReady(j)){
+          const s=_WORLD_SH[i],pr=progFinish(j);
+          if(s[3])_bindU(pr,s[3]);
+          s[4](pr);_wshJobs[i]=null;_wshDone++;
+          if(performance.now()-t0>=budgetMs)break;
+        }
+      }
+    }
+    if(_wshDone>=_WORLD_SH.length){worldShadersReady=true;_wshJobs=null;return {done:true,p:1};}
+    return {done:false,p:(_wshKick*0.25+_wshDone*0.75)/_WORLD_SH.length};
   }
-  if(_wshIdx>=_WORLD_SH.length){worldShadersReady=true;return {done:true,p:1};}
-  return {done:false,p:_wshIdx/_WORLD_SH.length};
+  if(!_wshJobs)_wshJobs=new Array(_WORLD_SH.length);
+  for(let i=0;i<_WORLD_SH.length;i++){
+    if(i<_wshKick&&!_wshJobs[i])continue;
+    const s=_WORLD_SH[i];
+    const j=(i<_wshKick)?_wshJobs[i]:progStart(s[0],s[1],s[2]);
+    if(i>=_wshKick)_wshKick=i+1;
+    const pr=progFinish(j);
+    if(s[3])_bindU(pr,s[3]);
+    s[4](pr);_wshJobs[i]=null;_wshDone++;
+    if(!forceSync&&performance.now()-t0>=budgetMs)break;
+  }
+  if(_wshDone>=_WORLD_SH.length){worldShadersReady=true;_wshJobs=null;return {done:true,p:1};}
+  return {done:false,p:_wshDone/_WORLD_SH.length};
 }
-function ensureWorldShadersSync(){while(!stepWorldShaders(1e9).done);}
+function ensureWorldShadersSync(){stepWorldShaders(1e9,true);}
 function makeMesh(){const vao=gl.createVertexArray(),vbo=gl.createBuffer();gl.bindVertexArray(vao);gl.bindBuffer(gl.ARRAY_BUFFER,vbo);
 gl.enableVertexAttribArray(0);gl.vertexAttribPointer(0,3,gl.FLOAT,false,24,0);
 gl.enableVertexAttribArray(1);gl.vertexAttribPointer(1,4,gl.BYTE,true,24,12);
@@ -26137,7 +26158,7 @@ function drawAnatSkins(vp,shadowOn,fogNear,fogFar,time){if(!SKIN_DRAWS.length)re
 function drawAnatShadow(){if(!SKIN_DRAWS.length)return;gl.useProgram(PSKINS.p);for(const d of SKIN_DRAWS){gl.uniformMatrix4fv(PSKINS.u.uLVP,false,LVP);gl.uniformMatrix4fv(PSKINS.u.uBones,false,d.mats);gl.bindVertexArray(d.vao);gl.drawArrays(gl.TRIANGLES,0,d.n);}gl.useProgram(PS.p);gl.uniformMatrix4fv(PS.u.uLVP,false,LVP);if(PS.u.uSkin)gl.uniform1f(PS.u.uSkin,0);if(PS.u.uObj)gl.uniform1i(PS.u.uObj,0);}
 function setOcclU(u){if(u&&u.uOcclPl)gl.uniform4f(u.uOcclPl,P.x,P.y+1.08,P.z,(S.cam3p&&P.ready)?1:0);}
 function setSssU(u){if(u&&u.uSSS)gl.uniform1f(u.uSSS,S.sss?1:0);}
-function setTerrainU(u,vp,lod,shadowOn,fogNear,fogFar,time,stipple){const ta=gl.getParameter(gl.ACTIVE_TEXTURE);gl.activeTexture(gl.TEXTURE4);gl.bindTexture(gl.TEXTURE_2D_ARRAY,tileTex);gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,trailTex);gl.activeTexture(ta);gl.uniformMatrix4fv(u.uVP,false,vp);gl.uniformMatrix4fv(u.uLVP,false,LVP);gl.uniform3fv(u.uCam,camPos);gl.uniform3fv(u.uSunDir,L.light);gl.uniform3fv(u.uSunCol,L.sunCol);
+function setTerrainU(u,vp,lod,shadowOn,fogNear,fogFar,time,stipple){const ta=gl.getParameter(gl.ACTIVE_TEXTURE);gl.activeTexture(gl.TEXTURE4);gl.bindTexture(gl.TEXTURE_2D_ARRAY,tileTex);gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,trailTex);gl.activeTexture(gl.TEXTURE15);gl.bindTexture(gl.TEXTURE_2D,matLutTex);gl.activeTexture(ta);gl.uniformMatrix4fv(u.uVP,false,vp);gl.uniformMatrix4fv(u.uLVP,false,LVP);gl.uniform3fv(u.uCam,camPos);gl.uniform3fv(u.uSunDir,L.light);gl.uniform3fv(u.uSunCol,L.sunCol);
 gl.uniform3fv(u.uSkyCol,L.sky);gl.uniform3fv(u.uGndCol,L.gnd);gl.uniform3fv(u.uFogCol,L.fog);gl.uniform2f(u.uFog,fogNear,fogFar);gl.uniform1f(u.uFogK,fogKv);gl.uniform3fv(u.uFogG,fogG);gl.uniform3fv(u.uFogS,L.sun);gl.uniform4fv(u.uFogP,fogP);gl.uniform1i(u.uShadowOn,shadowOn?1:0);
 gl.uniform1f(u.uTexel,1/SM);gl.uniform1f(u.uTime,time);gl.uniform1f(u.uUnder,headWater?1:0);gl.uniform4fv(u.uLights,LU);if(u.uLampSrc)gl.uniform4fv(u.uLampSrc,LAMPSRC);gl.uniform3fv(u.uLCol,LCu);gl.uniform1i(u.uNL,lod?0:nLights);gl.uniform1f(u.uLift,LIFTV[S.gam]);gl.uniform2f(u.uMaskO,maskOX,maskOZ);gl.uniform3fv(u.uTint,TINT[0]);if(u.uObj)gl.uniform1i(u.uObj,0);if(u.uPom)gl.uniform1f(u.uPom,(S.pom&&!lod)?1:0);if(u.uRain)gl.uniform3f(u.uRain,WEATHER.wetS,WEATHER.wetS*WEATHER.wetS,lod?0:WEATHER.rainNow);if(u.uTrailC)gl.uniform4f(u.uTrailC,TRAIL.cx/TRAIL_PPM,TRAIL.cz/TRAIL_PPM,TRAIL_W,(S.foot&&TRAIL.active&&!lod)?TRAIL_N:0);if(u.uAlphaFade)gl.uniform1i(u.uAlphaFade,0);if(u.uStipple)gl.uniform1i(u.uStipple,stipple?1:0);if(u.uTreeMask)gl.uniform1i(u.uTreeMask,0);setOcclU(u);}
 function setFadeU(u,F,Lv=0){gl.uniform2f(u.uFadeIn,F.i[0],F.i[1]);gl.uniform2f(u.uFadeOut,F.o[0],F.o[1]);gl.uniform1i(u.uInMask,F.m);gl.uniform3fv(u.uTint,TINT[dbgLOD?Math.min(Lv,TINT.length-1):0]);}
@@ -36783,10 +36804,12 @@ function bootSet(pct,msg){
 }
 function stepAssetLoad(){
   // Menu and the opening (orbital) cutscene only. World textures, shaders and terrain stay deferred until landing or Continue.
-  if(!shipTex.alb){const r=stepShipTextures(16);bootSet(12+r.p*52,'Forging orbital hull atlases…');if(!r.done)return;}
+  if(!shipTex.alb){const r=stepShipTextures(40);bootSet(12+r.p*52,'Forging orbital hull atlases…');if(!r.done)return;}
   if(!CINE_MESH.has('rock0_l3')||!CINE_MESH.has('pl')||!CINE_MESH.has('dread')||!CINE_MESH.has('fed0')){bootSet(78,'Baking the opening cutscene…');initCine();return;}
   ASSET.ready=true;bootSet(100,'Systems Online');
   setBootLoadVisible(false);
+  // Pre-compile terrain & impostor-bake shaders on background driver threads while the Start Screen is open (0ms main-thread stall)
+  if(PAR_SH)kickTerrainCompile();
   const w=ASSET.want;ASSET.want=null;
   if(w==='new')beginNewGamePan();
   else if(w==='cont')continueGame();
@@ -36797,27 +36820,49 @@ function snapCineCam(){return {pos:CINE.camPos.slice(),tgt:CINE.camTarget.slice(
 // Deferred world pipeline: pre-warms silently in small frame slices during orbital flight,
 // or loads behind the opaque #bootLoad screen the moment Continue / Skip Intro / Play / Studio is chosen.
 const TERRAIN_LEAD=46;
-const WORLD_LOAD={pct:0,cover:false,linkArmed:false,waitFrames:0};
+const WORLD_LOAD={pct:0,cover:false,linkArmed:false,waitFrames:0,ptJob:null,ibtJob:null};
+function kickTerrainCompile(){
+  if(PT||WORLD_LOAD.ptJob)return;
+  WORLD_LOAD.ptJob=progStart(TVS,mkTFS(),null);
+  WORLD_LOAD.ibtJob=progStart(TVS,IBTFS,null);
+}
+function pollTerrainCompile(){
+  if(PT)return true;
+  if(!WORLD_LOAD.ptJob)kickTerrainCompile();
+  return progReady(WORLD_LOAD.ptJob)&&progReady(WORLD_LOAD.ibtJob);
+}
 function linkTerrainCore(){
   if(PT)return;
-  try{PT=prog(TVS,mkTFS());}catch(e){if(!TLITE){try{localStorage.setItem('tetrahedria.terrainLite','1');}catch(_){}console.warn('[terrain] shader would not link on this GPU; reloading with the lighter terrain shader');setTimeout(()=>location.reload(),60);}throw e;}
-  PTS=PT;PIBT=prog(TVS,IBTFS);
-  const names=['uShadow',1,'uMask',2,'uTex',4,'uDet',12,'uTrail',0];
+  if(!WORLD_LOAD.ptJob)kickTerrainCompile();
+  try{PT=progFinish(WORLD_LOAD.ptJob);}catch(e){
+    WORLD_LOAD.ptJob=null;
+    if(!TLITE){try{localStorage.setItem('tetrahedria.terrainLite','1');}catch(_){}console.warn('[terrain] shader would not link on this GPU; reloading with the lighter terrain shader');setTimeout(()=>location.reload(),60);}
+    throw e;
+  }
+  PTS=PT;
+  PIBT=progFinish(WORLD_LOAD.ibtJob);
+  WORLD_LOAD.ptJob=null;WORLD_LOAD.ibtJob=null;
+  const names=['uShadow',1,'uMask',2,'uTex',4,'uDet',12,'uTrail',0,'uMatLUT',15];
   gl.useProgram(PT.p);for(let i=0;i<names.length;i+=2)if(PT.u[names[i]])gl.uniform1i(PT.u[names[i]],names[i+1]);
   if(PIBT.u.uTex){gl.useProgram(PIBT.p);gl.uniform1i(PIBT.u.uTex,4);}
   setBarkU();
 }
-function stepWorldInit(){
+function stepWorldInit(forceSync=false){
   if(terrainLinked)return true;
   const stalledCine=!!(CINE.active&&CINE.t>=CT.W-0.15);
   const cover=!CINE.active||stalledCine;
   if(cover)WORLD_LOAD.cover=true;
-  const bud=cover?20:8;
+  const bud=forceSync?1e9:(cover?48:8);
   const show=(pct,msg)=>{
     WORLD_LOAD.pct=Math.max(WORLD_LOAD.pct,pct);
     if(cover){bootSet(WORLD_LOAD.pct,msg);setBootLoadVisible(true);}
     else _bootNote(msg);
   };
+  // Kick off async background shader compilation BEFORE CPU texture generation so GPU driver threads work in parallel
+  if(PAR_SH&&!forceSync){
+    if(!PT&&!WORLD_LOAD.ptJob)kickTerrainCompile();
+    if(!worldShadersReady&&_wshKick<_WORLD_SH.length)kickWorldShaders(4);
+  }
   if(!tileTex||!detTex){
     const r=stepPaintTiles(bud);
     show(5+r.p*35,'Painting terrain materials…');
@@ -36845,12 +36890,21 @@ function stepWorldInit(){
     return false;
   }
   if(!worldShadersReady){
-    const r=stepWorldShaders(bud);
+    const r=stepWorldShaders(bud,forceSync);
     show(70+r.p*14,'Compiling world shaders…');
     return false;
   }
   if(!PT){
-    if(!WORLD_LOAD.linkArmed){
+    if(PAR_SH&&!forceSync){
+      if(!pollTerrainCompile()){
+        show(86,'Compiling terrain…');
+        return false;
+      }
+      linkTerrainCore();
+      show(88,'Baking distant tree silhouettes…');
+      return false;
+    }
+    if(!WORLD_LOAD.linkArmed&&!forceSync){
       WORLD_LOAD.linkArmed=true;
       show(86,'Compiling terrain…');
       return false;
@@ -36879,7 +36933,7 @@ function stepWorldInit(){
 function linkTerrain(){
   if(terrainLinked)return;
   WORLD_LOAD.linkArmed=true;
-  while(!stepWorldInit());
+  while(!stepWorldInit(true));
 }
 function worldLoadWanted(){
   if(playing||DEATH.active||DISTRESS.scene.on||STUDIO.open)return true;   // Continue and the dev studio work on the live world
