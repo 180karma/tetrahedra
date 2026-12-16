@@ -4613,8 +4613,9 @@ float k=(1.0-ex)*(1.0-smoothstep(0.02,0.25,dot(lit,vec3(0.3,0.59,0.11))));return
 // is shaded from the lamp itself on the robot's head, with no ambient floor, so bumps, parallax crevices and the far sides of
 // objects fall into real shade. gLampSh is the extra shadowing a shader works out for the lamp (parallax, cavities).
 const LIGHTSFN=`uniform vec4 uLampSrc;float gLampSh=1.0;
-float lampK(int i,vec3 W,vec3 n,float wrapK){if(uLampSrc.w<0.5||i<int(uLampSrc.w)-1)return -1.0;float nl=max(dot(n,normalize(uLampSrc.xyz-W)),0.0);return mix(pow(nl,1.4),nl*0.5+0.5,wrapK)*gLampSh;}
-vec3 pointLights(vec3 W,vec3 n,float wrapK){vec3 lt=vec3(0.0);for(int i=0;i<12;i++){if(i>=uNL)break;vec3 d=uLights[i].xyz-W;float d2=dot(d,d);float att=uLights[i].w*max(0.0,1.0-d2/120.0)/(1.0+d2*0.22);float lk=lampK(i,W,n,wrapK);float w=lk>=0.0?lk:mix(max(dot(n,d*inversesqrt(d2+0.0001)),0.0)*0.75+0.25,1.0,wrapK);lt+=uLCol[i]*att*w;}return lt;}`;
+int lampFrom(){return uLampSrc.w>0.5?int(uLampSrc.w)-1:99;}
+float lampW(vec3 W,vec3 n,float wrapK){float nl=max(dot(n,normalize(uLampSrc.xyz-W)),0.0);return mix(nl*nl,nl*0.5+0.5,wrapK)*gLampSh;}
+vec3 pointLights(vec3 W,vec3 n,float wrapK){vec3 lt=vec3(0.0);int li=lampFrom();float lw=lampW(W,n,wrapK);for(int i=0;i<12;i++){if(i>=uNL)break;vec3 d=uLights[i].xyz-W;float d2=dot(d,d);float att=uLights[i].w*max(0.0,1.0-d2/120.0)/(1.0+d2*0.22);float w=i>=li?lw:mix(max(dot(n,d*inversesqrt(d2+0.0001)),0.0)*0.75+0.25,1.0,wrapK);lt+=uLCol[i]*att*w;}return lt;}`;
 // fog with sun-tinted in-scattering and a thin layer of haze hugging the water and lowlands
 // colour of the air itself looking along v: the horizon sky, greyed by haze (dust and droplets scatter every colour alike),
 // plus the sunset glow and a forward-scattering (Mie) aureole round the sun or moon. The sky dome turns into exactly this
@@ -4657,6 +4658,9 @@ vN=nrm;vNF=nrm;vC=aC.rgb;vB=aC.gb;vAO=aC.a;vSky=aE.x;vW=p;vL=uLVP*vec4(p+nrm*0.0
 // ripple ring's slope (xy), a short splash flash (z) and the ring outline (w), which fades out as it spreads. uRain = (how soaked the ground is, how much water pools, rain falling now)
 // The ring reuses env. A second exp/smoothstep inside this loop is inlined twice into the terrain shader and was enough
 // to fail the link (empty info log, then CONTEXT_LOST_WEBGL) on the one shared mkTFS program.
+// If the terrain shader ever fails to link on this GPU (some drivers give up on its size and lose the context), the page
+// reloads once with this flag set and builds it without the raindrop rings, so the world still loads.
+const TLITE=(()=>{try{return +(localStorage.getItem('tetrahedria.terrainLite')||0);}catch(_){return 0;}})();
 const RAINFN=`uniform vec3 uRain;
 float rnH(vec2 p){return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453);}
 vec4 rainRip(vec2 p,float t){vec2 g=floor(p),acc=vec2(0.0);float sp=0.0,ro=0.0;
@@ -4866,8 +4870,6 @@ if(w.z>0.01){vec4 d=detMix(uvZ,gxZ,gyZ,L.y);vec2 t=(d.rg*2.0-1.0)*k;vec3 q=vec3(
 if(w.y>0.01){vec4 d=detMix(uvY,gxY,gyY,up?L.x:L.y);vec2 t=(d.rg*2.0-1.0)*k;vec3 q=vec3(t+N.xz,sqrt(max(1.0-dot(t,t),0.0))*N.y);r+=q.xzy*w.y;ao+=d.a*w.y;}
 dAO=ao;return normalize(r);}
 float lum(vec3 c){return dot(c,vec3(0.3,0.59,0.11));}
-// how far a parallax point sits in the shade of the relief between it and the headlamp
-float pomLS(vec2 uv,vec2 gx,vec2 gy,int lay,float hh){return clamp((textureGrad(uDet,vec3(uv,float(lay)),gx,gy).b-hh)*3.0,0.0,0.8);}
 // bump mapping without tangents: perturb the normal by the screen-space gradient of the texture height
 vec3 bumpN(vec3 N,float h,float k){vec3 dpx=dFdx(vW),dpy=dFdy(vW);float hx=dFdx(h),hy=dFdy(h);vec3 r1=cross(dpy,N),r2=cross(N,dpx);float det=dot(dpx,r1);
 vec3 g=sign(det)*(hx*r1+hy*r2);return normalize(abs(det)*N-k*g);}
@@ -4885,8 +4887,8 @@ float outK=1.0-smoothstep(uFadeOut.x,uFadeOut.y,hd);if(uAlphaFade==1){keepA=outK
 if(th<1.0-inK)discard;
 }
 bool emi=(vF&1)!=0;vec3 V=normalize(uCam-vW);float dist=length(vW-uCam);
-vec3 n,alb;float spec=0.0,spw=16.0,metal=0.0,pomSh=1.0,lPomSh=1.0,pomH=0.5,pomOn=0.0,trCav=0.0,trComp=0.0;int md=0;
-if(vM.x>0){n=normalize(vNF);TW=vW;vec3 nT=n;bool up=n.y>0.0;vec3 vT=V,lT=uSunDir,lL=normalize(uLampSrc.xyz-vW);bool lmp=uLampSrc.w>0.5;if(uObj==1){mat3 Rt=transpose(uOR);TW=Rt*(vW-uOT.xyz)/uOT.w+uOO;nT=Rt*n;vT=normalize(Rt*V);lT=normalize(Rt*uSunDir);lL=normalize(Rt*lL);up=true;}
+vec3 n,alb;float spec=0.0,spw=16.0,metal=0.0,pomSh=1.0,pomH=0.5,pomOn=0.0,trCav=0.0,trComp=0.0;int md=0;
+if(vM.x>0){n=normalize(vNF);TW=vW;vec3 nT=n;bool up=n.y>0.0;vec3 vT=V,lT=uSunDir;if(uObj==1){mat3 Rt=transpose(uOR);TW=Rt*(vW-uOT.xyz)/uOT.w+uOO;nT=Rt*n;vT=normalize(Rt*V);lT=normalize(Rt*uSunDir);up=true;}
 vec3 w=pow(abs(nT),vec3(4.0));w/=w.x+w.y+w.z;
 uvX=TW.zy*TSC;uvZ=TW.xy*TSC;uvY=TW.xz*TSC;
 gxX=dFdx(uvX);gyX=dFdy(uvX);gxZ=dFdx(uvZ);gyZ=dFdy(uvZ);gxY=dFdx(uvY);gyY=dFdy(uvY);
@@ -4895,18 +4897,18 @@ bool singleM=(vM.y==vM.x&&vM.z==vM.x);
 float pk0=uPom*(singleM?texPom(vM.x,up)*pomFade:0.0);
 if(pk0>0.002){
   // One material up close: steep parallax on its height map before albedo and normals are sampled
-  ivec2 Lr=rawLay(vM.x),L=ivec2(pickLay(Lr.x),pickLay(Lr.y));float hAcc=0.0,wAcc=0.0,shAcc=0.0,lsh=0.0;
+  ivec2 Lr=rawLay(vM.x),L=ivec2(pickLay(Lr.x),pickLay(Lr.y));float hAcc=0.0,wAcc=0.0,shAcc=0.0;
   float stepHi=pk0<0.045?${isTouch?'5.0':'7.0'}:${isTouch?'9.0':'14.0'};
   float stepLo=pk0<0.045?${isTouch?'3.0':'4.0'}:${isTouch?'5.0':'7.0'};
   int steps=int(mix(stepHi,stepLo,clamp(abs(dot(nT,vT)),0.0,1.0)));
-  if(w.x>0.08){float sx=nT.x>=0.0?1.0:-1.0,hh=0.5;vec2 du=(-vT.zy/(max(vT.x*sx,0.0)+0.35))*pk0;uvX=pomPlane(uvX,du,gxX,gyX,L.y,L.y,0.0,steps,hh);hAcc+=hh*w.x;wAcc+=w.x;if(lT.x*sx>0.05){vec2 su=uvX+(lT.zy/(lT.x*sx+0.35))*pk0*0.72;float hs=textureGrad(uDet,vec3(su,float(L.y)),gxX,gyX).b;shAcc+=clamp((hs-hh)*2.2,0.0,0.56)*w.x;}if(lmp&&lL.x*sx>0.05)lsh+=pomLS(uvX+(lL.zy/(lL.x*sx+0.35))*pk0*0.72,gxX,gyX,L.y,hh)*w.x;}
-  if(w.z>0.08){float sz=nT.z>=0.0?1.0:-1.0,hh=0.5;vec2 du=(-vT.xy/(max(vT.z*sz,0.0)+0.35))*pk0;uvZ=pomPlane(uvZ,du,gxZ,gyZ,L.y,L.y,0.0,steps,hh);hAcc+=hh*w.z;wAcc+=w.z;if(lT.z*sz>0.05){vec2 su=uvZ+(lT.xy/(lT.z*sz+0.35))*pk0*0.72;float hs=textureGrad(uDet,vec3(su,float(L.y)),gxZ,gyZ).b;shAcc+=clamp((hs-hh)*2.2,0.0,0.56)*w.z;}if(lmp&&lL.z*sz>0.05)lsh+=pomLS(uvZ+(lL.xy/(lL.z*sz+0.35))*pk0*0.72,gxZ,gyZ,L.y,hh)*w.z;}
+  if(w.x>0.08){float sx=nT.x>=0.0?1.0:-1.0,hh=0.5;vec2 du=(-vT.zy/(max(vT.x*sx,0.0)+0.35))*pk0;uvX=pomPlane(uvX,du,gxX,gyX,L.y,L.y,0.0,steps,hh);hAcc+=hh*w.x;wAcc+=w.x;if(lT.x*sx>0.05){vec2 su=uvX+(lT.zy/(lT.x*sx+0.35))*pk0*0.72;float hs=textureGrad(uDet,vec3(su,float(L.y)),gxX,gyX).b;shAcc+=clamp((hs-hh)*2.2,0.0,0.56)*w.x;}}
+  if(w.z>0.08){float sz=nT.z>=0.0?1.0:-1.0,hh=0.5;vec2 du=(-vT.xy/(max(vT.z*sz,0.0)+0.35))*pk0;uvZ=pomPlane(uvZ,du,gxZ,gyZ,L.y,L.y,0.0,steps,hh);hAcc+=hh*w.z;wAcc+=w.z;if(lT.z*sz>0.05){vec2 su=uvZ+(lT.xy/(lT.z*sz+0.35))*pk0*0.72;float hs=textureGrad(uDet,vec3(su,float(L.y)),gxZ,gyZ).b;shAcc+=clamp((hs-hh)*2.2,0.0,0.56)*w.z;}}
   gFoot=float(up&&uObj==0)*softGround(vM.x);gFootY=vW.y;
   gTrailH=0.0;gTrailComp=0.0;
   if(uTrailC.w>0.5){if(gFoot>0.01){vec3 tr=trailAt(uvY/TSC);gTrailH=tr.x;gTrailComp=tr.y;}}
-  if(w.y>0.08){float sy=nT.y>=0.0?1.0:-1.0,hh=0.5;int pyA,pyB;float pyT;mixLay(up?Lr.x:Lr.y,pyA,pyB,pyT);vec2 du=(-vT.xz/(max(vT.y*sy,0.0)+0.35))*pk0;uvY=pomPlane(uvY,du,gxY,gyY,pyA,pyB,pyT,steps,hh);hAcc+=hh*w.y;wAcc+=w.y;if(lT.y*sy>0.05){vec2 sunDirUV=(lT.xz/(lT.y*sy+0.35))*pk0;float hs1=detH(uvY+sunDirUV*0.58,gxY,gyY,pyA,pyB,pyT);float hs=hs1;if(gFoot>0.01)hs=max(hs1,detH(uvY+sunDirUV*1.02,gxY,gyY,pyA,pyB,pyT));shAcc+=clamp((hs-hh)*2.2,0.0,0.56)*w.y;}if(lmp&&lL.y*sy>0.05)lsh+=clamp((detH(uvY+(lL.xz/(lL.y*sy+0.35))*pk0*0.62,gxY,gyY,pyA,pyB,pyT)-hh)*3.0,0.0,0.8)*w.y;}
+  if(w.y>0.08){float sy=nT.y>=0.0?1.0:-1.0,hh=0.5;int pyA,pyB;float pyT;mixLay(up?Lr.x:Lr.y,pyA,pyB,pyT);vec2 du=(-vT.xz/(max(vT.y*sy,0.0)+0.35))*pk0;uvY=pomPlane(uvY,du,gxY,gyY,pyA,pyB,pyT,steps,hh);hAcc+=hh*w.y;wAcc+=w.y;if(lT.y*sy>0.05){vec2 sunDirUV=(lT.xz/(lT.y*sy+0.35))*pk0;float hs1=detH(uvY+sunDirUV*0.58,gxY,gyY,pyA,pyB,pyT);float hs=hs1;if(gFoot>0.01)hs=max(hs1,detH(uvY+sunDirUV*1.02,gxY,gyY,pyA,pyB,pyT));shAcc+=clamp((hs-hh)*2.2,0.0,0.56)*w.y;}}
   gFoot=0.0;gTrailH=0.0;gTrailComp=0.0;
-  if(wAcc>0.01){pomH=hAcc/wAcc;pomSh=1.0-shAcc/wAcc;lPomSh=1.0-lsh/wAcc;pomOn=pomFade;}
+  if(wAcc>0.01){pomH=hAcc/wAcc;pomSh=1.0-shAcc/wAcc;pomOn=pomFade;}
 }
 vec4 s0=tri(vM.x,w,up);vec4 s1=vM.y==vM.x?s0:tri(vM.y,w,up);vec4 s2=vM.z==vM.x?s0:(vM.z==vM.y?s1:tri(vM.z,w,up));
 // gradual Perlin-softened height blend between the triangle's corner materials so rock and grass transition smoothly
@@ -4919,18 +4921,18 @@ if(!singleM&&pomFade>0.002){
   float rockW=(texPom(vM.x,up)>0.0?wt.x:0.0)+(texPom(vM.y,up)>0.0?wt.y:0.0)+(texPom(vM.z,up)>0.0?wt.z:0.0);
   float pk=uPom*texPom(md,up)*pomFade*rockW;
   if(pk>0.003){
-    ivec2 Lr=rawLay(md),L=ivec2(pickLay(Lr.x),pickLay(Lr.y));float hAcc=0.0,wAcc=0.0,shAcc=0.0,lsh=0.0;
+    ivec2 Lr=rawLay(md),L=ivec2(pickLay(Lr.x),pickLay(Lr.y));float hAcc=0.0,wAcc=0.0,shAcc=0.0;
     float stepHi=pk<0.045?${isTouch?'4.0':'6.0'}:${isTouch?'8.0':'11.0'};
     float stepLo=pk<0.045?${isTouch?'3.0':'4.0'}:${isTouch?'4.0':'6.0'};
     int steps=int(mix(stepHi,stepLo,clamp(abs(dot(nT,vT)),0.0,1.0)));
-    if(w.x>0.08){float sx=nT.x>=0.0?1.0:-1.0,hh=0.5;vec2 du=(-vT.zy/(max(vT.x*sx,0.0)+0.35))*pk;uvX=pomPlane(uvX,du,gxX,gyX,L.y,L.y,0.0,steps,hh);hAcc+=hh*w.x;wAcc+=w.x;if(lT.x*sx>0.05){vec2 su=uvX+(lT.zy/(lT.x*sx+0.35))*pk*0.72;float hs=textureGrad(uDet,vec3(su,float(L.y)),gxX,gyX).b;shAcc+=clamp((hs-hh)*2.2,0.0,0.56)*w.x;}if(lmp&&lL.x*sx>0.05)lsh+=pomLS(uvX+(lL.zy/(lL.x*sx+0.35))*pk*0.72,gxX,gyX,L.y,hh)*w.x;}
-    if(w.z>0.08){float sz=nT.z>=0.0?1.0:-1.0,hh=0.5;vec2 du=(-vT.xy/(max(vT.z*sz,0.0)+0.35))*pk;uvZ=pomPlane(uvZ,du,gxZ,gyZ,L.y,L.y,0.0,steps,hh);hAcc+=hh*w.z;wAcc+=w.z;if(lT.z*sz>0.05){vec2 su=uvZ+(lT.xy/(lT.z*sz+0.35))*pk*0.72;float hs=textureGrad(uDet,vec3(su,float(L.y)),gxZ,gyZ).b;shAcc+=clamp((hs-hh)*2.2,0.0,0.56)*w.z;}if(lmp&&lL.z*sz>0.05)lsh+=pomLS(uvZ+(lL.xy/(lL.z*sz+0.35))*pk*0.72,gxZ,gyZ,L.y,hh)*w.z;}
+    if(w.x>0.08){float sx=nT.x>=0.0?1.0:-1.0,hh=0.5;vec2 du=(-vT.zy/(max(vT.x*sx,0.0)+0.35))*pk;uvX=pomPlane(uvX,du,gxX,gyX,L.y,L.y,0.0,steps,hh);hAcc+=hh*w.x;wAcc+=w.x;if(lT.x*sx>0.05){vec2 su=uvX+(lT.zy/(lT.x*sx+0.35))*pk*0.72;float hs=textureGrad(uDet,vec3(su,float(L.y)),gxX,gyX).b;shAcc+=clamp((hs-hh)*2.2,0.0,0.56)*w.x;}}
+    if(w.z>0.08){float sz=nT.z>=0.0?1.0:-1.0,hh=0.5;vec2 du=(-vT.xy/(max(vT.z*sz,0.0)+0.35))*pk;uvZ=pomPlane(uvZ,du,gxZ,gyZ,L.y,L.y,0.0,steps,hh);hAcc+=hh*w.z;wAcc+=w.z;if(lT.z*sz>0.05){vec2 su=uvZ+(lT.xy/(lT.z*sz+0.35))*pk*0.72;float hs=textureGrad(uDet,vec3(su,float(L.y)),gxZ,gyZ).b;shAcc+=clamp((hs-hh)*2.2,0.0,0.56)*w.z;}}
     gFoot=float(up&&uObj==0)*softGround(md);gFootY=vW.y;
     gTrailH=0.0;gTrailComp=0.0;
     if(uTrailC.w>0.5){if(gFoot>0.01){vec3 tr=trailAt(uvY/TSC);gTrailH=tr.x;gTrailComp=tr.y;}}
-    if(w.y>0.08){float sy=nT.y>=0.0?1.0:-1.0,hh=0.5;int pyA,pyB;float pyT;mixLay(up?Lr.x:Lr.y,pyA,pyB,pyT);vec2 du=(-vT.xz/(max(vT.y*sy,0.0)+0.35))*pk;uvY=pomPlane(uvY,du,gxY,gyY,pyA,pyB,pyT,steps,hh);hAcc+=hh*w.y;wAcc+=w.y;if(lT.y*sy>0.05){vec2 sunDirUV=(lT.xz/(lT.y*sy+0.35))*pk;float hs1=detH(uvY+sunDirUV*0.58,gxY,gyY,pyA,pyB,pyT);float hs=hs1;if(gFoot>0.01)hs=max(hs1,detH(uvY+sunDirUV*1.02,gxY,gyY,pyA,pyB,pyT));shAcc+=clamp((hs-hh)*2.2,0.0,0.56)*w.y;}if(lmp&&lL.y*sy>0.05)lsh+=clamp((detH(uvY+(lL.xz/(lL.y*sy+0.35))*pk*0.62,gxY,gyY,pyA,pyB,pyT)-hh)*3.0,0.0,0.8)*w.y;}
+    if(w.y>0.08){float sy=nT.y>=0.0?1.0:-1.0,hh=0.5;int pyA,pyB;float pyT;mixLay(up?Lr.x:Lr.y,pyA,pyB,pyT);vec2 du=(-vT.xz/(max(vT.y*sy,0.0)+0.35))*pk;uvY=pomPlane(uvY,du,gxY,gyY,pyA,pyB,pyT,steps,hh);hAcc+=hh*w.y;wAcc+=w.y;if(lT.y*sy>0.05){vec2 sunDirUV=(lT.xz/(lT.y*sy+0.35))*pk;float hs1=detH(uvY+sunDirUV*0.58,gxY,gyY,pyA,pyB,pyT);float hs=hs1;if(gFoot>0.01)hs=max(hs1,detH(uvY+sunDirUV*1.02,gxY,gyY,pyA,pyB,pyT));shAcc+=clamp((hs-hh)*2.2,0.0,0.56)*w.y;}}
     gFoot=0.0;gTrailH=0.0;gTrailComp=0.0;
-    if(wAcc>0.01){pomH=hAcc/wAcc;pomSh=1.0-shAcc/wAcc;lPomSh=1.0-lsh/wAcc;pomOn=pomFade*rockW;}
+    if(wAcc>0.01){pomH=hAcc/wAcc;pomSh=1.0-shAcc/wAcc;pomOn=pomFade*rockW;}
     if(texPom(vM.x,up)>0.0)s0=tri(vM.x,w,up);
     if(vM.y==vM.x)s1=s0;else if(texPom(vM.y,up)>0.0)s1=tri(vM.y,w,up);
     if(vM.z==vM.x)s2=s0;else if(vM.z==vM.y)s2=s1;else if(texPom(vM.z,up)>0.0)s2=tri(vM.z,w,up);
@@ -5000,12 +5002,12 @@ if((uRain.x>0.003||uRain.z>0.01)&&vM.x>0&&vW.y>${SEA}.0-0.05&&md!=${M_SNOW}&&md!
  float wk=wetAmt*sk2,fl=smoothstep(0.72,0.93,normalize(vNF).y),pud=fl*smoothstep(0.38,0.66,fbmP2(vW.xz*0.20))*wk*max(uRain.y,uRain.z*0.45);
  alb*=mix(1.0,0.54,wk*por);alb*=1.0-0.24*pud;spec=mix(spec,1.25,clamp(wk*0.72+pud,0.0,1.0));spw=mix(spw,112.0,clamp(wk*0.72+pud,0.0,1.0));
  n=normalize(mix(n,normalize(vNF),pud*0.88));
- if(uRain.z>0.01&&n.y>0.38&&dist<46.0){float fk=uRain.z*sk2*(1.0-smoothstep(20.0,46.0,dist));vec4 rr=rainRip(vW.xz*1.45,uTime*1.12)+rainRip(vW.xz*2.35+vec2(5.3,1.7),uTime*1.32+0.41)*0.85;
+ ${TLITE?'/*':''}if(uRain.z>0.01&&n.y>0.38&&dist<46.0){float fk=uRain.z*sk2*(1.0-smoothstep(20.0,46.0,dist));vec4 rr=rainRip(vW.xz*1.45,uTime*1.12)+rainRip(vW.xz*2.35+vec2(5.3,1.7),uTime*1.32+0.41)*0.85;
   n=normalize(n+vec3(rr.x,0.0,rr.y)*(0.55+0.85*pud)*fk);
   // the splash flash is 70% see-through (at most 30% of the way to white); the ring outline fades to nothing as it spreads
   float rFl=clamp(rr.z,0.0,1.0)*0.30,rOl=clamp(rr.w*0.8,0.0,1.0)*(0.26+0.22*pud);
   alb=mix(alb,vec3(0.84,0.92,1.0),(1.0-(1.0-rFl)*(1.0-rOl))*fk);
-  spec+=clamp(rr.w*0.8+rr.z*0.3,0.0,1.0)*fk;}}
+  spec+=clamp(rr.w*0.8+rr.z*0.3,0.0,1.0)*fk;}${TLITE?'*/':''}}
 float isSnowL=float(md==${M_SNOW});
 float ndlRaw=dot(n,uSunDir),ndl=max(ndlRaw,0.0);
 float ndlLit=mix(ndl,clamp((ndlRaw+0.24)/1.24,0.0,1.0),isSnowL*0.52);
@@ -5015,8 +5017,8 @@ float sk=vSky;vec3 amb=mix(uGndCol,uSkyCol,n.y*0.5+0.5);
 if(isSnowL>0.5)amb=mix(amb,uSkyCol*vec3(0.92,0.96,1.05)+vec3(0.14,0.16,0.20),0.36);
 vec3 lit=amb*vAO*dAO*((0.15+0.85*sk)*sk+0.06*(1.0-sk))+uSunCol*ndlLit*shd*smoothstep(0.08,0.55,sk)*mix(0.7,1.0,vAO)*mix(1.0,dAO,isSnowL>0.5?0.24:0.45)+vec3(0.0245,0.028,0.035)*vAO*dAO;   // (some of the sky's light bounces even into caves and tunnels)
 if(vW.y<${SEA}.0)lit*=uwAtt(vW.y,0.85);
-// headlamp shade: the relief's own shadow toward the lamp, deep parallax crevices and the detail occlusion, all much stronger than for the sky
-gLampSh=lPomSh*pow(clamp(dAO,0.0,1.1),1.8)*mix(1.0,0.4+0.6*smoothstep(0.05,0.7,pomH),pomOn);
+// headlamp shade: deep parallax crevices and the detail occlusion count far more than they do for the sky
+gLampSh=dAO*dAO*mix(1.0,0.4+0.6*pomH,pomOn);
 {vec3 plc=pointLights(vW,n,0.0)*vAO;lit+=plc;lit=liftDark(lit,sk,plc);}
 vec3 col=alb*lit*(1.0-metal*0.45);
 // specular: Blinn-Phong, tinted by the albedo for metals (gold, hematite, iron)
@@ -5659,7 +5661,7 @@ vec3 n=normalize(N0+T*nt.x+B*nt.y);float dAO=mix(1.0,dt.a,0.85*(0.35+0.65*fd)),v
 float ndl=max(dot(n,uSunDir),0.0),shd=(uShadowOn==1&&ndl>0.0)?shadowF(uLVP*vec4(wp+n*0.09,1.0)):1.0;
 vec3 amb=mix(uGndCol,uSkyCol,n.y*0.5+0.5);
 vec3 lit=amb*vAO*dAO*((0.15+0.85*sk)*sk+0.06*(1.0-sk))+uSunCol*ndl*shd*smoothstep(0.08,0.55,sk)*mix(0.7,1.0,vAO)*mix(1.0,dAO,0.45)+vec3(0.0245,0.028,0.035)*vAO*dAO;
-if(wp.y<${SEA}.0)lit*=uwAtt(wp.y,0.85);gLampSh=pow(clamp(dAO,0.0,1.1),1.8);{vec3 plc=pointLights(wp,n,0.0)*vAO;lit+=plc;lit=liftDark(lit,sk,plc);}
+if(wp.y<${SEA}.0)lit*=uwAtt(wp.y,0.85);gLampSh=dAO*dAO;{vec3 plc=pointLights(wp,n,0.0)*vAO;lit+=plc;lit=liftDark(lit,sk,plc);}
 vec3 col=alb*lit,V=normalize(uCam-wp),Hh=normalize(uSunDir+V);float nh=max(dot(n,Hh),0.0),spec=0.06*tx.a;
 col+=uSunCol*pow(nh,16.0)*1.68*spec*shd*smoothstep(0.0,0.15,ndl)*smoothstep(0.08,0.55,sk);
 o=vec4(fogApply(col,wp),1.0);}`;
@@ -6285,7 +6287,7 @@ vec3 envRefl(vec3 R,float rgh,float sunVis){
 }
 // Scene lamps shade the side they face. The shared point-light wrap keeps a quarter of every lamp
 // on the back of a model, which flattens a costume under a key, fill or practical.
-vec3 sceneLamps(vec3 W,vec3 n){vec3 lt=vec3(0.0);for(int i=0;i<12;i++){if(i>=uNL)break;vec3 d=uLights[i].xyz-W;float d2=dot(d,d);float att=uLights[i].w*max(0.0,1.0-d2/120.0)/(1.0+d2*0.22);float nd=dot(n,d*inversesqrt(d2+0.0001)),lk=lampK(i,W,n,0.0);lt+=uLCol[i]*att*(lk>=0.0?lk:clamp(nd*0.92+0.08,0.0,1.0));}return lt;}
+vec3 sceneLamps(vec3 W,vec3 n){vec3 lt=vec3(0.0);int li=lampFrom();float lw=lampW(W,n,0.0);for(int i=0;i<12;i++){if(i>=uNL)break;vec3 d=uLights[i].xyz-W;float d2=dot(d,d);float att=uLights[i].w*max(0.0,1.0-d2/120.0)/(1.0+d2*0.22);float nd=dot(n,d*inversesqrt(d2+0.0001));lt+=uLCol[i]*att*(i>=li?lw:clamp(nd*0.92+0.08,0.0,1.0));}return lt;}
 float rH2(vec2 p){return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453);}
 float rN2(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*(3.0-2.0*f);return mix(mix(rH2(i),rH2(i+vec2(1,0)),f.x),mix(rH2(i+vec2(0,1)),rH2(i+vec2(1,1)),f.x),f.y);}
 // Multi-scale procedural bump heightfield for ancient ruins (ashlar mortar grooves, chiseled bevels, weathered pitting & carved glyphs)
@@ -25818,7 +25820,7 @@ float dith(){return fract(sin(dot(gl_FragCoord.xy,vec2(12.9898,78.233)))*43758.5
 vec3 V;float SH;
 // Match generated head reflectance and practical falloff to the body shader so faces stay sculpted
 // under close scene lamps and never clip past the bloom knee like a lightbulb.
-vec3 faceLamps(vec3 W,vec3 n){vec3 lt=vec3(0.0);for(int i=0;i<12;i++){if(i>=uNL)break;vec3 d=uLights[i].xyz-W;float d2=dot(d,d);float att=uLights[i].w*max(0.0,1.0-d2/120.0)/(1.0+d2*0.22);float e=1.05*(1.0-exp(-att*0.72));float nd=max(dot(n,d*inversesqrt(d2+0.0001)),0.0),lk=lampK(i,W,n,0.15);lt+=uLCol[i]*e*(lk>=0.0?lk:nd);}return lt;}
+vec3 faceLamps(vec3 W,vec3 n){vec3 lt=vec3(0.0);int li=lampFrom();float lw=lampW(W,n,0.15);for(int i=0;i<12;i++){if(i>=uNL)break;vec3 d=uLights[i].xyz-W;float d2=dot(d,d);float att=uLights[i].w*max(0.0,1.0-d2/120.0)/(1.0+d2*0.22);float e=1.05*(1.0-exp(-att*0.72));float nd=max(dot(n,d*inversesqrt(d2+0.0001)),0.0);lt+=uLCol[i]*e*(i>=li?lw:nd);}return lt;}
 vec3 faceKnee(vec3 c){float pk=max(c.r,max(c.g,c.b));if(pk>0.64){float x=pk-0.64;c*=(0.64+0.14*(1.0-exp(-x/0.30)))/pk;}return c;}
 vec3 lit(vec3 al,vec3 n,float ao,float spec,float pw){vec3 a=al*0.78;float gao=ao*mix(0.76,0.96,clamp(n.y*0.5+0.5,0.0,1.0));
  float ndlRaw=dot(n,uSunDir),ndl=max(ndlRaw,0.0);
@@ -36597,7 +36599,8 @@ function linkTerrain(){
   const cover=!CINE.active;
   if(cover){bootSet(96,'Compiling terrain…');setBootLoadVisible(true);}
   else _bootNote('Compiling terrain…');
-  PT=prog(TVS,mkTFS());PTS=PT;PIBT=prog(TVS,IBTFS);
+  try{PT=prog(TVS,mkTFS());}catch(e){if(!TLITE){try{localStorage.setItem('tetrahedria.terrainLite','1');}catch(_){}console.warn('[terrain] shader would not link on this GPU; reloading with the lighter terrain shader');setTimeout(()=>location.reload(),60);}throw e;}
+  PTS=PT;PIBT=prog(TVS,IBTFS);
   const names=['uShadow',1,'uMask',2,'uTex',4,'uDet',12,'uTrail',0];
   gl.useProgram(PT.p);for(let i=0;i<names.length;i+=2)if(PT.u[names[i]])gl.uniform1i(PT.u[names[i]],names[i+1]);
   if(PIBT.u.uTex){gl.useProgram(PIBT.p);gl.uniform1i(PIBT.u.uTex,4);}
