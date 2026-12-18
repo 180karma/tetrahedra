@@ -828,6 +828,7 @@ body.distress-active #cross,body.distress-active #bar,body.distress-active #info
   <span id="compassDeg">000° N</span>
 </div>
 <div id="info"></div>
+<div id="wildHint" hidden style="position:fixed;top:59%;left:50%;transform:translateX(-50%);pointer-events:none;background:#091a21df;border:1px solid #89d9b655;border-radius:9px;padding:7px 12px;color:#d5faed;font:600 12px system-ui;text-align:center;max-width:80vw"></div>
 <div id="brushchip">Mine · medium brush</div>
 <div id="minimapWrap" hidden>
   <div id="minimapBox" role="button" tabindex="0" aria-label="Open world map">
@@ -2364,7 +2365,7 @@ let lv=g;const rl=SEA+n.wl[k];if(n.gh[k]<rl&&rl<w-0.3&&rl>lv)lv=rl;if(n.cw&&n.cw
 // sea. These columns hold their level for the running water: a creek feeds ground dug open beside or under it.
 function creekCols(c){const ox=c.cx*16,oz=c.cz*16;creekPrep(ox,oz,ox+16,oz+16);const cw=c.cw||new Float32Array(256);let any=false;
 for(let k=0;k<256;k++){cw[k]=-1e9;if(!creekAt(ox+(k&15),oz+(k>>4))||CKI.d>CKI.hw+0.15)continue;const L=CKI.lev,g=wGround(c,k,L);
- if(g>=L-0.02||g<L-CKI.dep-0.55)continue;const rl=SEA+c.wl[k];if(c.gh[k]<rl&&rl>L-0.05)continue;cw[k]=L;any=true;}
+ if(c.gh[k]>=L-0.02||g>=L-0.02||g<L-CKI.dep-0.55)continue;const rl=SEA+c.wl[k];if(c.gh[k]<rl&&rl>L-0.05)continue;cw[k]=L;any=true;}
 c.cw=any?cw:null;
 if(c.ws)for(let k=0;k<256;k++){const L=SEA+c.wl[k];c.ws[k]=Math.max(c.gh[k]<L?L:-1e9,any?cw[k]:-1e9);}
 // a creek next to ground dug open: let the water start running (once the chunk is in the world)
@@ -2546,7 +2547,7 @@ const foot=[];for(const C of coralsIn(ox,oz,ox+16,oz+16)){if(removed.has(C.id))c
  list.push({id:C.id,type:'coral',x:C.x,z:C.z,y:sh-0.25,dr:sh-lo,S:C.S,s:sc,rot:C.rot,seed:C.seed});const fr=C3FOOT[C.S.form]*C.S.h*C.S.wr*sc;if(fr>0)foot.push(C.x,C.z,fr*fr);}
 c.cfoot=foot.length?foot:null;
 const pl=placed.get(ck(c.cx,c.cz));if(pl)for(const p of pl)list.push(p);c.props=list;}
-function propCyl(p){return p.type==='rock'?[p.R*0.85,Math.max(0.3,p.top)]:p.type==='tree'?(p.T.sp===SP_CACTUS?[0.55,p.T.th]:p.T.sp===SP_BAMBOO?[p.T.R*0.8+0.1,p.T.th]:[Math.max(0.45,TS(p.T).tr+0.08),p.T.th]):p.type==='crystal'?[1.0,2.6]:p.type==='coral'?coralCyl(p):[0.3,1.4];}
+function propCyl(p){return p.type==='rock'?[p.R*0.85,Math.max(0.3,p.top)]:p.type==='tree'?(p.T.sp===SP_CACTUS?[0.55,p.T.th]:p.T.sp===SP_BAMBOO?[p.T.R*0.8+0.1,p.T.th]:[Math.max(0.45,TS(p.T).tr*(p.T.sp===SP_SHROOM?1:1.5)+0.08),p.T.th]):p.type==='crystal'?[1.0,2.6]:p.type==='coral'?coralCyl(p):[0.3,1.4];}
 // gaussian splats that stand in for a whole tree further out
 // one impostor instance: tree base, its size against the baked model, species, and a random turn and mirror for variety
 function impW(i,T,y){const S_=TS(T),a=S_.arch;let sc,cc;
@@ -2936,13 +2937,13 @@ return to;}
 // so enclosed ponds, swamp pools, pits and narrow inlets stay calm and adjacent chunks always agree.
 function seaBody(px,pz){let far=0;for(let k=0;k<8;k++){const a=k*0.785398163,cs=Math.cos(a),sn=Math.sin(a);if(terrainAt(px+cs*12,pz+sn*12)<SEA-0.25&&terrainAt(px+cs*26,pz+sn*26)<SEA-0.3&&terrainAt(px+cs*52,pz+sn*52)<SEA-0.35&&terrainAt(px+cs*92,pz+sn*92)<SEA-0.4&&terrainAt(px+cs*140,pz+sn*140)<SEA-0.4)far++;}return far>=2;}
 function buildWater(c){const ox=c.cx*16,oz=c.cz*16,ws=SEA>>4,G_=c.gh,obC=new Map();let to=0,lo=SEA-1,hiW=SEA+1;
-// Account for actual voxel surface dips below SEA (overhangs, marshes, craters, edits) as well as generated gh
-const colSeaH=(px,pz)=>{const n=(px>=ox&&px<ox+16&&pz>=oz&&pz<oz+16)?c:getChunk(px>>4,pz>>4);if(!n)return terrainAt(px,pz);const k=((pz&15)<<4)+(px&15),g=n.gh[k];if(!(n.roof&&n.roof[k])&&n.top[k]<SEA&&n.surf[k]>=0&&n.surf[k]<g)return n.surf[k];return g;};
+// Only natural basins emit sea geometry. Connected floods and runoff draw separately.
+const colSeaH=(px,pz)=>ghAt(px,pz);
 // Shared 17×17 corners so adjacent triangles reuse the same vertex (position, shore gradient, ocean flag).
 // Both triangles of a cell copy those four corners instead of emitting unique face verts.
 const SH=new Float32Array(17*17),SU=new Uint8Array(17*17);
 for(let z=0;z<=16;z++)for(let x=0;x<=16;x++)SH[z*17+x]=colSeaH(ox+x,oz+z);
-for(let z=0;z<16;z++)for(let x=0;x<16;x++){if(Math.min(SH[z*17+x],SH[z*17+x+1],SH[(z+1)*17+x],SH[(z+1)*17+x+1])>=SEA+0.35)continue;SU[z*17+x]=SU[z*17+x+1]=SU[(z+1)*17+x]=SU[(z+1)*17+x+1]=1;}
+for(let z=0;z<16;z++)for(let x=0;x<16;x++){if(Math.min(SH[z*17+x],SH[z*17+x+1],SH[(z+1)*17+x],SH[(z+1)*17+x+1])>=SEA)continue;SU[z*17+x]=SU[z*17+x+1]=SU[(z+1)*17+x]=SU[(z+1)*17+x+1]=1;}
 const SN=new Int8Array(17*17*3),SC=new Uint8Array(17*17*4);
 for(let z=0;z<=16;z++)for(let x=0;x<=16;x++){if(!SU[z*17+x])continue;const px=ox+x,pz=oz+z,gv=SH[z*17+x],q=z*17+x,K=climAt(px,pz),tr=Math.round(clamp(0.5+K.t*1.35,0,1)*255),dv=clamp((SEA-gv)/10,0,1)*255|0;
 if(K.riv>0.3&&K.wl===SEA){const f=flowAt(px,pz);SN[q*3]=0;SN[q*3+1]=127;SN[q*3+2]=0;SC[q*4]=angB(f[0],f[1]);SC[q*4+1]=tr;SC[q*4+2]=K.sw>0.4?164:101;SC[q*4+3]=dv;}
@@ -2950,7 +2951,7 @@ else{const ix=px|0,iz=pz|0,ok=ix*131071+iz;let ob=obC.get(ok);if(ob==null){ob=se
 const e=2,dep=(qx,qz)=>Math.max(0,SEA-colSeaH(qx,qz)),gx=(dep(px+e,pz)-dep(px-e,pz))/(e*2),gz=(dep(px,pz+e)-dep(px,pz-e))/(e*2);
 SN[q*3]=Math.round(clamp(gx/3.2,-1,1)*127);SN[q*3+1]=127;SN[q*3+2]=Math.round(clamp(gz/3.2,-1,1)*127);
 SC[q*4]=38+Math.round(clamp(K.sw*1.5-0.25,0,1)*200);SC[q*4+1]=tr;SC[q*4+2]=ob;SC[q*4+3]=dv;}}
-for(let z=0;z<16;z++)for(let x=0;x<16;x++){if(Math.min(SH[z*17+x],SH[z*17+x+1],SH[(z+1)*17+x],SH[(z+1)*17+x+1])>=SEA+0.35)continue;if(to+144>ST.byteLength)growT();
+for(let z=0;z<16;z++)for(let x=0;x<16;x++){if(Math.min(SH[z*17+x],SH[z*17+x+1],SH[(z+1)*17+x],SH[(z+1)*17+x+1])>=SEA)continue;if(to+144>ST.byteLength)growT();
 const cvR=c.roof&&c.roof[(z<<4)+x]?127:0,W=(ix,iz)=>{const q=iz*17+ix;vtx(STf,STi,STu,to,ox+ix,SEA,oz+iz,SN[q*3],SN[q*3+1],SN[q*3+2],SC[q*4],SC[q*4+1],SC[q*4+2],SC[q*4+3],255,2,cvR);to+=24;};
 W(x,z);W(x,z+1);W(x+1,z+1);W(x,z);W(x+1,z+1);W(x+1,z);}
 if(c.fl)for(let lz=0;lz<16;lz++)for(let lx=0;lx<16;lx++){if(colSeaH(ox+lx,oz+lz)<SEA)continue;let yt=-1;
@@ -3223,7 +3224,7 @@ function emitLianas(p,put){
 }
 function emitProp(p,putO,lights){
 if(p.type==='coral'){if(!(p.S&&(p.S.form==='tabular'||p.S.form==='freeliving')))emitCoral(p,putO);return;}
-if(p.type==='tree'){const T=p.T,lc=TS(T).bark,r0=TS(T).tr*(T.sp===SP_CACTUS||T.sp===SP_SHROOM?1:1.3);
+if(p.type==='tree'){const T=p.T,lc=TS(T).bark,r0=TS(T).tr*(T.sp===SP_CACTUS||T.sp===SP_SHROOM?1:1.5);
 if(T.sp===SP_CACTUS){ringSeg(putO,p.x,p.y-0.5,p.z,r0,p.x,p.y+T.th,p.z,r0*0.86,5,0.3,lc,0,true);
 if(T.th>2){const a=T.r*6.28,ex=p.x+Math.cos(a)*0.75,ez=p.z+Math.sin(a)*0.75;ringSeg(putO,ex,p.y+T.th*0.45,ez,0.26,ex,p.y+T.th*0.85,ez,0.22,4,0,lc,0,true);ringSeg(putO,p.x,p.y+T.th*0.4,p.z,0.24,ex,p.y+T.th*0.5,ez,0.24,4,0,lc,0,false);}return;}
 if(T.sp===SP_SHROOM){ringSeg(putO,p.x,p.y-0.5,p.z,r0*1.15,p.x,p.y+T.th-0.15,p.z,r0*0.9,5,T.r2*3,M_STEM,0,false);shroomCap(putO,p.x,p.y+T.th,p.z,T,lc);return;}
@@ -3248,9 +3249,9 @@ for(const f of F)putO(...V[f[0]],...V[f[1]],...V[f[2]],hx,hy,hz,255,214,140,255,
 
 // Close trunk: a rounder, finer mesh than the chunk's 4-sided trunk, built only for trees within about 2 m of the player.
 // Side counts are multiples of the coarse trunk so its corners sit on this surface and the coarse mesh stays hidden inside.
-const TNEAR=2,TNEAR_KEEP=2.75,NEAR_TR=new Map();
-function trunkGap(p){const T=p.T,r=T.sp===SP_BAMBOO?(T.R||0.4):(TS(T).tr||0.3);return Math.hypot(P.x-p.x,P.z-p.z)-r;}
-function emitNearTrunk(p){const T=p.T,lc=TS(T).bark,r0=TS(T).tr*(T.sp===SP_CACTUS||T.sp===SP_SHROOM?1:1.3),put=dbPut;
+const TNEAR=3.5,TNEAR_KEEP=4.5,NEAR_TR=new Map();
+function trunkGap(p){const T=p.T,r=T.sp===SP_BAMBOO?(T.R||0.4):(TS(T).tr||0.3)*(T.sp===SP_CACTUS||T.sp===SP_SHROOM?1:1.5);return Math.hypot(P.x-p.x,P.z-p.z)-r;}
+function emitNearTrunk(p){const T=p.T,lc=TS(T).bark,r0=TS(T).tr*(T.sp===SP_CACTUS||T.sp===SP_SHROOM?1:1.5),put=dbPut;
 if(T.sp===SP_CACTUS){ringSeg(put,p.x,p.y-0.5,p.z,r0,p.x,p.y+T.th,p.z,r0*0.86,10,0.3,lc,0,true);
 if(T.th>2){const a=T.r*6.28,ex=p.x+Math.cos(a)*0.75,ez=p.z+Math.sin(a)*0.75;ringSeg(put,ex,p.y+T.th*0.45,ez,0.26,ex,p.y+T.th*0.85,ez,0.22,8,0,lc,0,true);ringSeg(put,p.x,p.y+T.th*0.4,p.z,0.24,ex,p.y+T.th*0.5,ez,0.24,8,0,lc,0,false);}return;}
 if(T.sp===SP_SHROOM){ringSeg(put,p.x,p.y-0.5,p.z,r0*1.15,p.x,p.y+T.th-0.15,p.z,r0*0.9,10,T.r2*3,M_STEM,0,false);return;}
@@ -3298,11 +3299,15 @@ for(let i=0;i<L.length;i+=7){const kind=L[i],x=L[i+1],y=L[i+2],z=L[i+3];
 if(kind===0){const inner=L[i+4],seed=L[i+5],T=L[i+6].T;o=leafQuads(o,T,x,y,z,inner,seed,skyFor(c,Math.floor(x),Math.floor(z),y),20);continue;}
 // a shrub: three crossed billboards (they fade with the leaves, not the grass), swaying gently at the top
 if(kind===3){const j=L[i+5],B=c.bush[j],key=8192+j;if((hv&&hv.has(key))||!floraKeep(B.key|0))continue;const Sp=SPECIES[B.sp],hg=Sp.h*B.s,wd=hg*Sp.wr,hb=hash3(Math.floor(x*7),5,Math.floor(z*7)),tr=Math.min(255,128*(0.85+hb*0.3))|0,sky=skyFor(c,Math.floor(x),Math.floor(z),y+hg*0.5),yaw=hb*Math.PI;
-for(let p=0,nq=floraQuads(3);p<nq;p++){const a=yaw+p*1.0472;o=quad(o,x,y-0.08,z,Math.cos(a),0,Math.sin(a),0,1,0,wd,hg,1,Sp.tile,(p+(B.f?1:0))&1,tr,tr,tr,255,sky,0,0,70,(j*37)&255);}
-if(Sp.ear)for(let b=0;b<6;b++){
-  const a=yaw+b*Math.PI/3,dx=Math.cos(a),dz=Math.sin(a),lift=b%2?.36:.72,reach=Math.sqrt(1-lift*lift);
-  o=quad(o,x+dx*wd*.22,y-.08+hg*.61,z+dz*wd*.22,-dz,0,dx,dx*reach,lift,dz*reach,
-    wd*.38,hg*.52,1,Sp.blade,b&1,tr,tr,tr,255,sky,0,36,85,(j*37)&255);
+const planes=Sp.ear?Math.max(1,floraQuads(3)):floraQuads(3);
+for(let p=0,nq=planes;p<nq;p++){const a=yaw+p*(Sp.ear?Math.PI/planes:1.0472);o=quad(o,x,y-0.08,z,Math.cos(a),0,Math.sin(a),0,1,0,wd,hg,1,Sp.ear?Sp.stem:Sp.tile,(p+(B.f?1:0))&1,tr,tr,tr,255,sky,0,0,70,(j*37)&255);}
+// Two stems per plane, each ending at one blade. Distant cards use the composite tile.
+if(Sp.ear)for(let b=0;b<planes*2;b++){
+  const a=yaw+b*Math.PI/planes,dx=Math.cos(a),dz=Math.sin(a);
+  const r=hash3(B.key|0,71,b),lift=.38+.48*r,reach=Math.sqrt(1-lift*lift),len=hg*(.38+.22*r);
+  const offset=wd*34/122-len*.22*reach;
+  o=quad(o,x+dx*offset,y-.08+hg*82/122-len*.22*lift,z+dz*offset,-dz,0,dx,dx*reach,lift,dz*reach,
+    len*(.7+.19*r),len,1,Sp.blades[b%3],b&1,tr,tr,tr,255,sky,0,56,85,(j*37)&255);
 }
 PL.push(x,y,z,hg,Math.min(0.9,wd*0.32),B.sp,key);PK.push(treePK(x,y,z));continue;}
 // a vine: a card lying on the rock face, hanging from where it grips; the bottom sways, the top does not
@@ -3359,7 +3364,7 @@ const ph=(h5*255)|0,flp=((h1*16)|0)&1,tl=noTilt?128:clamp(Math.round(h2*255),0,2
 if((nl+1)*24>SPB.byteLength)growSP();const q=nl*6,b=nl*24;
 SPBf[q]=x;SPBf[q+1]=y;SPBf[q+2]=z;SPBf[q+3]=sz;SPBf[q+4]=sky+ph*256+(flp?65536:0);
 SPBu[b+20]=tile&255;SPBu[b+21]=tileG(tile,m);SPBu[b+22]=ao;SPBu[b+23]=tl;nl++;});
-if(T.sp!==SP_SHROOM){const r0=Sp.tr,bk=Sp.k,sky=skyFor(c,Math.floor(p.x),Math.floor(p.z),p.y+T.th*0.5),sd=(T.r2*255)|0;
+if(T.sp!==SP_SHROOM){const r0=Sp.tr*(T.sp===SP_CACTUS||T.sp===SP_BAMBOO?1:1.5),bk=Sp.bark-M_BARK0,sky=skyFor(c,Math.floor(p.x),Math.floor(p.z),p.y+T.th*0.5),sd=(T.r2*255)|0;
 if(T.sp===SP_CACTUS){tbW(nt++,p.x,p.y-0.5,p.z,0,T.th+0.5,0,r0,r0*0.86,bk,0,sky,sd);
 if(T.th>2){const a=T.r*6.28,ex=p.x+Math.cos(a)*0.75,ez=p.z+Math.sin(a)*0.75;
 tbW(nt++,ex,p.y+T.th*0.45,ez,0,T.th*0.4,0,0.26,0.22,bk,0,sky,(sd+73)&255);
@@ -3641,26 +3646,40 @@ S.desc=`A rare ${{ivy:'clinging ivy',creeper:'rock creeper',liana:'woody liana',
 S.traits=[['Habitat',HABN[hab]+' cliffs'],['Rarity',RARN[S.rar]],['Length','up to '+S.h.toFixed(0)+' m'],['Form',type]];assignFood(S,R);return S;}
 // a shrub: woody stems fanning from the base under a crown of overlapping leaves, darker inside and below, lit from
 // above; flowers or berries on the outer layer. Shape by type: dome, column, low spread, cone, giant fanned leaves, twigs.
-function paintEarBlade(g){
+function paintEarBlade(g,S,b){
+  const R=mulberry32(S.seed+b*7919),h=S.hue+R()*18-9,v=S.variety;
+  const ink=(angle,s,l)=>'hsl('+angle+','+s+'%,'+l+'%)';
   g.save();
-  const grad=g.createLinearGradient(10,0,110,0);
-  grad.addColorStop(0,'#215d43');grad.addColorStop(.5,'#509960');grad.addColorStop(1,'#123c30');
-  g.beginPath();g.moveTo(64,7);g.bezierCurveTo(55,28,-7,58,15,107);
-  g.bezierCurveTo(31,133,53,112,64,95);g.bezierCurveTo(75,112,97,133,113,107);
-  g.bezierCurveTo(135,58,73,28,64,7);g.fillStyle=grad;g.fill();g.clip();
-  g.strokeStyle='#b9db90';g.lineWidth=3;g.beginPath();g.moveTo(64,99);g.lineTo(64,9);g.stroke();
-  g.lineWidth=1.6;
-  for(const s of [-1,1])for(let y=36;y<=96;y+=14){
-    g.beginPath();g.moveTo(64,y);g.quadraticCurveTo(64+s*28,y-10,64+s*49,y-31);g.stroke();
+  const grad=g.createLinearGradient(20,112,98,12),accent=h+[34,-28,49,-150,66][v];
+  grad.addColorStop(0,ink(h,52,14));grad.addColorStop(.52,ink(h,v===1?26:57,28+R()*18));
+  grad.addColorStop(1,ink(accent,55,48+R()*22));
+  const w=[49,39,32,51,45][v]*(.86+.14*R()),notch=89+14*R();
+  g.beginPath();g.moveTo(64,6);
+  for(const side of [-1,1]){
+    g.save();g.translate(64,0);g.scale(side,1);
+    const shoulder=v===2?72:40+R()*19;
+    if(side<0){g.bezierCurveTo(9,28,w+12,shoulder,w,97);g.bezierCurveTo(w-4,133,13,121,0,notch);}
+    else{g.bezierCurveTo(13,121,w-4,133,w,97);g.bezierCurveTo(w+12,shoulder,9,28,0,6);}
+    g.restore();
+  }
+  g.fillStyle=grad;g.fill();g.clip();
+  g.fillStyle=ink(accent,60,74);g.globalAlpha=.32;
+  for(let i=0;i<32;i++){
+    g.beginPath();g.ellipse(14+R()*100,20+R()*100,1+R()*(v===4?15:4),1+R()*(v===1?11:5),R()*3,0,Math.PI*2);g.fill();
+  }
+  g.globalAlpha=.8;g.strokeStyle=ink(accent,48,76);g.lineWidth=2.6;
+  g.beginPath();g.moveTo(64,notch);g.lineTo(64,8);g.stroke();g.lineWidth=v===1?2:1.2;
+  for(const side of [-1,1])for(let y=34;y<=notch;y+=11+v){
+    g.beginPath();g.moveTo(64,y);g.quadraticCurveTo(64+side*24,y-5,64+side*w,y-29);g.stroke();
   }
   g.restore();
 }
-function pBush(g,S,R){const rr=(a,b)=>a+R()*(b-a),L=S.leaf,t=S.type,cx=64;
+function pBush(g,S,R,stemsOnly=false){const rr=(a,b)=>a+R()*(b-a),L=S.leaf,t=S.type,cx=64;
 if(S.ear){
   for(const side of [-1,1]){
     g.beginPath();g.moveTo(64,125);g.quadraticCurveTo(64+side*3,76,64+side*34,43);
     g.strokeStyle='#315e32';g.lineWidth=6;g.stroke();g.strokeStyle='#9cc862';g.lineWidth=2;g.stroke();
-    g.save();g.translate(64+side*34,43);g.scale(.44,.34);g.translate(-64,-117);paintEarBlade(g);g.restore();
+    if(stemsOnly)continue;g.save();g.translate(64+side*34,43);g.scale(.44,.34);g.translate(-64,-96);paintEarBlade(g,S,side+1);g.restore();
   }
   return;
 }
@@ -3718,11 +3737,19 @@ for(const [arch,height,radius] of [[SP_JUNGLE,18,4.8],[SP_MAPLE,14,4.2]]){
   Object.assign(tree,{th0:height,thv:6,R0:radius,tr:0.66,lsz:1.85,liana:true,tile:tile++,w:1.6});
   SPECIES.push(tree);TREESP.push(tree);TBIO[BIO_RAINFOREST].push(k++);id++;
 }
-const ear=genBush(id,HAB_JUNGLE,'broadleaf',mulberry32(xmur3(seedStr+'|alocasia')()),used);
-Object.assign(ear,{name:'Jade elephant ear',latin:'Alocasia viridis',desc:'A rainforest rosette with pale veins and shield-shaped leaves.',ear:true,h:1.65,wr:1.18,w:1.2,tile:tile++,blade:tile++});
-SPECIES.push(ear);BUSHSP.push(ear);id++;
+for(let variety=0;variety<5;variety++){
+  const R=mulberry32(xmur3(seedStr+'|alocasia|'+variety)());
+  const ear=genBush(id,HAB_JUNGLE,'broadleaf',R,used);
+  const hue=[145,172,95,315,127][variety]+R()*22-11;
+  Object.assign(ear,{name:['Jade','Silver','Lime','Plum','Mosaic'][variety]+' elephant ear',
+    latin:'Alocasia '+['viridis','argentea','aurea','rubra','picta'][variety],
+    desc:'A rainforest rosette with patterned shield leaves.',ear:true,variety,hue,
+    h:1.05+R()*1.15,wr:1.06+R()*.27,w:variety?.68:1.1,tile:tile++,stem:tile++,
+    blades:[tile++,tile++,tile++]});
+  SPECIES.push(ear);BUSHSP.push(ear);id++;
+}
 if(tile>ACOLS*ACOLS)console.warn('atlas full',tile);
-{const usedT=new Set();for(const S of SPECIES){usedT.add(S.tile);if(S.ear)usedT.add(S.blade);if(S.tile2!=null)usedT.add(S.tile2);}CAP_TILE=-1;for(let t=ACOLS*ACOLS-1;t>=16;t--)if(!usedT.has(t)){CAP_TILE=t;break;}}
+{const usedT=new Set();for(const S of SPECIES){usedT.add(S.tile);if(S.ear)for(const t of [S.stem,...S.blades])usedT.add(t);if(S.tile2!=null)usedT.add(S.tile2);}CAP_TILE=-1;for(let t=ACOLS*ACOLS-1;t>=16;t--)if(!usedT.has(t)){CAP_TILE=t;break;}}
 for(const S of SPECIES)S.nOff=[hash3(S.id,5,77)*900+40,hash3(S.id,9,79)*900+40];assembleGuilds();}
 // ---------- painters (128-unit tile, ground at y=124) ----------
 const qpt=(x0,y0,cx,cy,x1,y1,t)=>{const u=1-t;return [u*u*x0+2*u*t*cx+t*t*x1,u*u*y0+2*u*t*cy+t*t*y1];};
@@ -3906,7 +3933,7 @@ function paintSpecies(g,S){const R=mulberry32(S.seed);g.save();g.lineCap='round'
 switch(S.form){case 'tree':pTreeTile(g,S,R);break;case 'filament':pFilament(g,S,R);break;case 'sheet':pSheet(g,S,R);break;case 'cyano':pCyano(g,S,R);break;case 'kelp':pKelp(g,S,R);break;case 'glow':pGlow(g,S,R);break;case 'ribbon':pRibbon(g,S,R);break;case 'pondweed':pPondweed(g,S,R);break;
 case 'lily':case 'rosette':case 'duckweed':case 'mat':pPad(g,S,R);break;case 'grass':pGrass(g,S,R);break;case 'fern':pFern(g,S,R);break;case 'mushroom':pMush(g,S,R);break;case 'succulent':case 'ball':pSucc(g,S,R);break;case 'reed':pReed(g,S,R);break;case 'cushion':pCushion(g,S,R);break;case 'horsetail':pHorsetail(g,S,R);break;case 'shoot':pShoot(g,S,R);break;case 'clubmoss':pClubmoss(g,S,R);break;case 'berry':pBerry(g,S,R);break;case 'staghorn':case 'brain':case 'fan':case 'tube':case 'table':case 'soft':case 'pillar':pCoral(g,S,R);break;case 'arborescent':case 'corymbose':case 'columnar':case 'digitate':case 'foliose':case 'freeliving':case 'massive':case 'tabular':case 'encrusting':pCoral3(g,S,R);break;case 'frond':pFrond(g,S,R);break;case 'grape':pGrape(g,S,R);break;case 'moss':pMoss(g,S,R);break;case 'bloom':pSeaBloom(g,S,R);break;case 'bush':pBush(g,S,R);break;case 'vine':pVine(g,S,R);break;default:pHerb(g,S,R);}g.restore();}
 function paintFlora(cv){const g=cv.getContext('2d'),one=(tile,fn)=>{const x=(tile%ACOLS)*AT,y=((tile/ACOLS)|0)*AT;g.clearRect(x,y,AT,AT);g.save();g.beginPath();g.rect(x+3,y+3,AT-6,AT-6);g.clip();g.translate(x,y);g.lineCap='round';g.lineJoin='round';fn();g.restore();};
-for(const S of SPECIES){if(S.ear)one(S.blade,()=>paintEarBlade(g));one(S.tile,()=>paintSpecies(g,S));if(S.tile2!=null)one(S.tile2,()=>pBloom(g,S,mulberry32(S.seed^77)));}
+for(const S of SPECIES){if(S.ear){one(S.stem,()=>pBush(g,S,null,true));S.blades.forEach((t,i)=>one(t,()=>paintEarBlade(g,S,i)));}one(S.tile,()=>paintSpecies(g,S));if(S.tile2!=null)one(S.tile2,()=>pBloom(g,S,mulberry32(S.seed^77)));}
 if(CAP_TILE>=0)one(CAP_TILE,()=>{const grd=g.createRadialGradient(64,64,1,64,64,56);grd.addColorStop(0,'#ffffff');grd.addColorStop(0.5,'#fbfbfa');grd.addColorStop(0.78,'#f3f1ee');grd.addColorStop(0.93,'rgba(232,226,218,.94)');grd.addColorStop(1,'rgba(210,204,196,0)');g.fillStyle=grd;g.beginPath();g.arc(64,64,56,0,6.2832);g.fill();});}
 // encyclopedia pictures: each species painted once per size and kept as a canvas, so the book copies them onto its own
 // little canvases (no image encoding or decoding); an undiscovered species' silhouette is cut from the same painting
@@ -3988,7 +4015,7 @@ n:arch===SP_BIRCH?130:80,bl:arch===SP_CHERRY?pick(pref&&pref.bl||['blush','snow'
 if(S.lf.bl){const f=FC[S.lf.bl];S.blc={h:f[0],s:f[1],l:f[2]};}
 S.barkFam=bb?TX.PALM:gi?TX.SPRUCE:arch===SP_BIRCH?TX.BIRCH:arch===SP_CHERRY?TX.CHERRY:arch===SP_PALM?TX.PALM:arch===SP_CACTUS?TX.CACTUS:arch===SP_SHROOM?TX.CAP:arch===SP_DARKOAK?TX.SPRUCE:arch===SP_ACACIA?pick([TX.OAK,TX.MAPLE]):arch===SP_PINE?pick([TX.SPRUCE,TX.OAK]):pick([TX.OAK,TX.MAPLE,TX.SPRUCE]);
 const bark=bb?pick([{h:rng(70,88),s:rng(0.35,0.5),l:rng(0.4,0.5)},{h:rng(48,58),s:rng(0.5,0.65),l:rng(0.5,0.58)}]):gi?{h:rng(8,18),s:rng(0.4,0.55),l:rng(0.26,0.34)}:arch===SP_BIRCH?pick([{h:40,s:0.12,l:0.88},{h:20,s:0.25,l:0.82},{h:210,s:0.06,l:0.8}]):arch===SP_CACTUS?{h:S.lh.h,s:S.lh.s,l:S.lh.l*1.15}:arch===SP_SHROOM?{h:S.lh.h,s:S.lh.s,l:S.lh.l}:arch===SP_DARKOAK?{h:rng(20,32),s:rng(0.2,0.35),l:rng(0.14,0.22)}:arch===SP_ACACIA?{h:rng(20,32),s:rng(0.08,0.18),l:rng(0.36,0.46)}:arch===SP_CHERRY?{h:rng(2,16),s:rng(0.3,0.45),l:rng(0.26,0.34)}:
-R()<0.2?{h:rng(25,40),s:rng(0.04,0.1),l:rng(0.38,0.5)}:{h:rng(18,34),s:rng(0.25,0.45),l:rng(0.22,0.38)};S.barkC=bark;S.bc=hslRgb(bark);S.bark=M_BARK0+k;
+R()<0.2?{h:rng(25,40),s:rng(0.04,0.1),l:rng(0.38,0.5)}:{h:rng(18,34),s:rng(0.25,0.45),l:rng(0.22,0.38)};S.barkC=bark;S.bc=hslRgb(bark);S.bark=k<NBARK?M_BARK0+k:TREESP.find(t=>t.arch===arch).bark;
 S.dome=arch===SP_SHROOM?(R()<0.5?1:0.42):1;S.c1=S.blc||S.lh;S.cname=S.lf.bl||null;S.pc=S.lc;S.h=S.th0+S.thv*0.5+(arch===SP_PINE||arch===SP_CACTUS||bb?0.5:arch===SP_SHROOM?S.R0*0.12:S.R0);
 const barkW=arch===SP_BIRCH?'white':bark.s<0.12?'grey':bark.h<14?'red':'brown',leafW=mood==='autumn'?'autumn':mood==='purple'?'copper':mood==='golden'?'golden':mood==='blue'?'blue':mood==='dark'?'black':mood==='cap'?colourWord(S.lh).replace(/^(deep|pale) /,''):mood==='lush'?'emerald':'green';
 let com,lat;for(let t=0;t<12;t++){const adj=S.lf.bl?cap1(S.lf.bl):arch===SP_BIRCH?cap1(pick([barkW==='white'?'silver':barkW,'paper',leafW])):cap1(pick([leafW,leafW,barkW,S.lf.fruit?'fruiting':leafW]));
@@ -4346,7 +4373,7 @@ else{strokeQ(g,64,124,65,90,64,40,2,hslS(S.leaf,1,0.8));for(let k=0;k<16;k++){co
 function pFloatPic(g,S,R){const gr=g.createLinearGradient(0,70,0,128);gr.addColorStop(0,'rgba(80,150,190,.0)');gr.addColorStop(0.3,'rgba(80,150,190,.55)');gr.addColorStop(1,'rgba(40,100,140,.85)');g.fillStyle=gr;g.fillRect(0,70,128,58);
 if(atlasCanvas){const tx=(S.tile%ACOLS)*AT,ty=((S.tile/ACOLS)|0)*AT;g.drawImage(atlasCanvas,tx,ty,AT,AT,4,78,120,44);if(S.tile2!=null){const bx=(S.tile2%ACOLS)*AT,by=((S.tile2/ACOLS)|0)*AT;g.drawImage(atlasCanvas,bx,by,AT,AT,22,24,84,84);}}}
 
-function setBarkU(){const a=new Float32Array(NBARK*4);for(const t of TREESP){const c=t.bc,i=t.k*4;a[i]=c[0]/255/0.55;a[i+1]=c[1]/255/0.55;a[i+2]=c[2]/255/0.55;a[i+3]=t.barkFam+(t.barkFam===TX.CACTUS||t.barkFam===TX.CAP?64:0);COL[t.bark*3]=c[0];COL[t.bark*3+1]=c[1];COL[t.bark*3+2]=c[2];}
+function setBarkU(){const a=new Float32Array(NBARK*4);for(const t of TREESP){if(t.k>=NBARK)continue;const c=t.bc,i=t.k*4;a[i]=c[0]/255/0.55;a[i+1]=c[1]/255/0.55;a[i+2]=c[2]/255/0.55;a[i+3]=t.barkFam+(t.barkFam===TX.CACTUS||t.barkFam===TX.CAP?64:0);COL[t.bark*3]=c[0];COL[t.bark*3+1]=c[1];COL[t.bark*3+2]=c[2];}
 for(const P_ of [PT,PTS,PTB,PIBT]){if(!P_||!P_.u||!P_.u.uBark)continue;gl.useProgram(P_.p);gl.uniform4fv(P_.u.uBark,a);}}
 
 let floraAtlasReady=false,floraAtlasDirty=true,_impGen=null;
@@ -4363,7 +4390,7 @@ function rebuildFlora(forceAtlas=false){
 // Far trees are camera-facing cards showing the species' own model, rendered once per world from 8 directions around
 // at two heights (5 and 48 degrees). Each card blends the two nearest directions (and heights), so a tree turns as you
 // walk around it. The bake keeps albedo and leaf occlusion; light, fog and fades are applied live like the real leaves.
-const IMPV=8,IMPE=[0.1,0.84],IMP_CAP=40,IMPU=new Float32Array(IMP_CAP*8);let IMPC=(isTouch||GPU_LOW)?96:128;let impTex=null,impRows=1,impMs=0;
+const IMPV=8,IMPE=[0.1,0.84],IMP_CAP=40,IMPU=new Float32Array(IMP_CAP*8);let IMPC=GPU_SAFE?64:(isTouch||GPU_LOW)?96:128;let impTex=null,impRows=1,impMs=0;
 function* bakeImpostorsGen(){
   if(!PIBT||!PIBF)return;
   const limit=gl.getParameter(gl.MAX_TEXTURE_SIZE);
@@ -5592,6 +5619,28 @@ col=mix(col,(uSkyCol*0.9+uSunCol*0.7)*0.8,foam*0.45*fade);col=mix(col,uwCol(norm
 if(uLift>0.0&&!below&&vCov>0.0){float k=vCov*(1.0-smoothstep(0.02,0.25,dot(col,vec3(0.3,0.59,0.11))));col=mix(col,pow(max(col,vec3(1e-4)),vec3(1.0-uLift)),k);}
 o=vec4(fogApply(col*uTint,vW),a);}`;
 const ATNFN=`uniform sampler2D uAtN;
+// The blue channel stores the atlas height field. Keep samples inside each tile.
+vec2 reliefUV(vec2 uv,vec3 W,vec3 cam){
+  vec3 x=dFdx(W),y=dFdy(W),eye=cam-W;
+  vec2 dx=dFdx(uv),dy=dFdy(uv);
+  float d=length(eye);
+  if(d>18.)return uv;
+  vec3 normal=cross(x,y);
+  float area=length(normal);
+  if(area<1e-12)return uv;
+  normal/=area;
+  vec3 T=cross(y,normal)*dx.x+cross(normal,x)*dy.x;
+  vec3 B=cross(y,normal)*dx.y+cross(normal,x)*dy.y;
+  vec2 dir=vec2(dot(T,eye),dot(B,eye))*inversesqrt(max(max(dot(T,T),dot(B,B)),1e-20));
+  vec2 shift=dir/max(abs(dot(normal,eye)),.45*d+.001)*.0011*(1.-smoothstep(5.,18.,d));
+  vec2 lo=floor(uv*${ACOLS}.0)/${ACOLS}.0;
+  vec2 q=uv;
+  for(int i=0;i<2;i++){
+    float h=textureGrad(uAtN,q,dx,dy).b;
+    q=clamp(uv+shift*(h-.5),lo+.0006,lo+1./${ACOLS}.0-.0006);
+  }
+  return q;
+}
 // the atlas detail at this pixel: a normal facing the viewer (billboards are two-sided), bent by the normal map in the
 // sprite's own frame (worked out from how position and texture coordinates change across the screen), and occlusion
 vec4 atDetail(vec3 W,vec2 uv,vec3 cam,float k){vec4 d=texture(uAtN,uv);vec2 t=d.rg*2.0-1.0;vec3 p1=dFdx(W),p2=dFdy(W);vec2 u1=dFdx(uv),u2=dFdy(uv);vec3 N0=cross(p1,p2);
@@ -5730,14 +5779,14 @@ vec3 coralDisc(vec2 e,vec2 wp,float zSign,vec3 n0,inout float dao,out float rim)
   return normalize(n0*0.12+n);
 }
 uniform vec4 uClr;
-void main(){if(uClr.z>0.0&&vW.y<uClr.w&&distance(vW.xz,uClr.xy)<uClr.z)discard;vec4 tx=texture(uAtlas,vUV);if(tx.a<0.5)discard;
+void main(){if(uClr.z>0.0&&vW.y<uClr.w&&distance(vW.xz,uClr.xy)<uClr.z)discard;vec2 relief=reliefUV(vUV,vW,uCam);vec4 tx=texture(uAtlas,relief);if(tx.a<0.5)discard;
 if(occlCamPlayer(vW))discard;
 float hd=length(vW.xz-uCam.xz),far=1.0-smoothstep(uFadeOut.x,uFadeOut.y,hd);bool grass=(vF&32)!=0,nearL=(vF&4)!=0;
 vec2 fd=grass?uFadeGrass:nearL?uFadeTree:uFadeLeaf;if(bayer8(gl_FragCoord.xy)>=(1.0-smoothstep(fd.x,fd.y,hd))*far)discard;
 float sl=clamp(uSunDir.y*1.6,0.0,1.0);float shd=uShadowOn==1?shadowF(vL):1.0;float sk=vSky;
 vec3 amb=mix(uGndCol,uSkyCol,0.78);vec3 V=normalize(vW-uCam);float tr=pow(max(dot(V,uSunDir),0.0),5.0)*0.9;
 // normal and occlusion maps: the sun wraps round each sprite's bulge, and its crevices take less of the sky
-vec4 dn=atDetail(vW,vUV,uCam,1.15);float dif=clamp(dot(dn.xyz,uSunDir)*0.5+0.5,0.0,1.0),dao=mix(1.0,dn.w,0.55);
+vec4 dn=atDetail(vW,relief,uCam,1.15);float dif=clamp(dot(dn.xyz,uSunDir)*0.5+0.5,0.0,1.0),dao=mix(1.0,dn.w,0.55);
 float capRim=0.0;if((vF&1)!=0)dn.xyz=capDome(vCap,-1.0,dn.xyz,dao,capRim);else if(vCoral>0.5)dn.xyz=coralDisc(vCap,vW.xz,-1.0,dn.xyz,dao,capRim);dif=clamp(dot(dn.xyz,uSunDir)*0.5+0.5,0.0,1.0);
 vec3 lit=amb*vAO*dao*((0.15+0.85*sk)*sk+0.06*(1.0-sk))+uSunCol*((0.45+0.55*sl)*vAO*mix(0.68,1.22,dif)*mix(1.0,dao,0.5)+tr)*shd*smoothstep(0.08,0.55,sk)+vec3(0.021,0.0245,0.0315)*vAO*dao;if(vW.y<${SEA}.0)lit*=uwAtt(vW.y,0.75);
 {vec3 plc=pointLights(vW,dn.xyz,0.6)*vAO;lit+=plc;lit=liftDark(lit,sk,plc);}
@@ -5793,14 +5842,14 @@ ${BAYER}
 ${OCCLUDE90}
 ${FOGFN}
 ${ATNFN}
-void main(){vec4 tx=texture(uAtlas,vUV);if(tx.a<0.5)discard;
+void main(){vec2 relief=reliefUV(vUV,vW,uCam);vec4 tx=texture(uAtlas,relief);if(tx.a<0.5)discard;
 if(occlCamPlayer(vW))discard;
 float hd=length(vW.xz-uCam.xz),th=bayer8(gl_FragCoord.xy),inK=smoothstep(uFadeIn.x,uFadeIn.y,hd);
 float outK=min(1.0-smoothstep(uFadeOut.x,uFadeOut.y,hd),1.0-smoothstep(uChunkOut.x,uChunkOut.y,hd));
 if(th>=outK||th<1.0-inK)discard;
 float sl=clamp(uSunDir.y*1.6,0.0,1.0),shd=uShadowOn==1?shadowF(vL):1.0,sk=vSky;
 vec3 amb=mix(uGndCol,uSkyCol,0.78),V=normalize(vW-uCam);float tr=pow(max(dot(V,uSunDir),0.0),5.0)*0.9;
-vec4 dn=atDetail(vW,vUV,uCam,1.15);float dif=clamp(dot(dn.xyz,uSunDir)*0.5+0.5,0.0,1.0),dao=mix(1.0,dn.w,0.55);
+vec4 dn=atDetail(vW,relief,uCam,1.15);float dif=clamp(dot(dn.xyz,uSunDir)*0.5+0.5,0.0,1.0),dao=mix(1.0,dn.w,0.55);
 vec3 lit=amb*vAO*dao*((0.15+0.85*sk)*sk+0.06*(1.0-sk))+uSunCol*((0.45+0.55*sl)*vAO*mix(0.68,1.22,dif)*mix(1.0,dao,0.5)+tr)*shd*smoothstep(0.08,0.55,sk)+vec3(0.021,0.0245,0.0315)*vAO*dao;
 if(vW.y<${SEA}.0)lit*=uwAtt(vW.y,0.75);{vec3 plc=pointLights(vW,dn.xyz,0.6)*vAO;lit+=plc;lit=liftDark(lit,sk,plc);}
 vec3 baseLeaf=tx.rgb*vM;
@@ -6470,6 +6519,7 @@ precision highp float;precision highp sampler2DShadow;
 in vec3 vW,vN,vCol;in vec2 vUV,vMat;in float vAO,vSky,vEmi,vRep;in vec4 vL;
 uniform vec3 uCam,uSunDir,uSunCol,uSkyCol,uGndCol,uFogCol,uZen,uHor,uGlow;uniform vec2 uFog,uNFade;
 uniform int uShadowOn,uNL,uRuinStone,uShip;uniform sampler2DShadow uShadow;uniform float uTexel,uTime,uUnder,uNight,uSunset,uNormK,uAlpha,uPom,uSkin;
+uniform float uSuitRain;
 uniform vec4 uLights[12];uniform vec3 uLCol[12];uniform vec4 uCustomTex;
 uniform sampler2D uCharAlb,uCharNorm,uCharORM;
 out vec4 o;
@@ -6708,6 +6758,19 @@ void main(){
     ao=clamp(ao*(0.58+0.42*clamp(hC+0.4,0.0,1.0)),0.16,1.0);
   }
   float sk=vSky;
+  if(uSuitRain>.001){
+    float wet=clamp(uSuitRain,0.,1.)*smoothstep(.18,.82,sk);
+    // Moving beads in the suit's tangent space, elongated on vertical panels.
+    vec2 cells=vUV*vec2(132.,104.);
+    cells.y+=uTime*(1.-abs(N.y))*1.65;
+    vec2 id=floor(cells);
+    vec2 rnd=fract(sin(vec2(dot(id,vec2(17.1,91.7)),dot(id,vec2(37.2,13.5))))*4375.5);
+    vec2 bead=(fract(cells)-.25-.5*rnd)*vec2(1.,.74);
+    float mask=(1.-smoothstep(.07,.225,length(bead)))*smoothstep(.2,.7,rnd.x);
+    if(m2>1e-10)n=normalize(n+wet*mask*(T*bead.x+B*bead.y)*inversesqrt(m2)*2.6);
+    rough=mix(rough,min(rough,.24-.12*mask),wet*.85);
+    baseCol*=1.-.10*wet;
+  }
   vec3 L=normalize(uSunDir),H=normalize(V+L);
   float ndlRaw=dot(n,L);
   // Ships and meteorites are often backlit by the sun behind the planet. A little wrap keeps
@@ -7563,7 +7626,7 @@ const charMesh=makeCharMesh(),fpGunMesh=makeCharMesh(),structMesh=makeCharMesh()
 function makeFxMesh(){const vao=gl.createVertexArray(),vbo=gl.createBuffer();gl.bindVertexArray(vao);gl.bindBuffer(gl.ARRAY_BUFFER,vbo);gl.enableVertexAttribArray(0);gl.vertexAttribPointer(0,3,gl.FLOAT,false,16,0);gl.enableVertexAttribArray(1);gl.vertexAttribPointer(1,4,gl.UNSIGNED_BYTE,true,16,12);gl.bindVertexArray(null);return {vao,vbo,n:0};}
 const fxMesh=makeFxMesh(),cineFxMesh=makeFxMesh();
 const MD=gl.getExtension('WEBGL_multi_draw');const MDF=new Int32Array(NSEC*NBK+8),MDC=new Int32Array(NSEC*NBK+8);
-const SM=isTouch?1024:2048,SHR=isTouch?48:72;
+const SM=(isTouch||GPU_LOW)?1024:2048,SHR=isTouch?48:72;
 gl.activeTexture(gl.TEXTURE1);const shadowTex=gl.createTexture();gl.bindTexture(gl.TEXTURE_2D,shadowTex);gl.texStorage2D(gl.TEXTURE_2D,1,gl.DEPTH_COMPONENT24,SM,SM);
 gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.LINEAR);
 gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);
@@ -7573,9 +7636,15 @@ const shadowOK=gl.checkFramebufferStatus(gl.FRAMEBUFFER)===gl.FRAMEBUFFER_COMPLE
 const MS=48,maskData=new Uint8Array(MS*MS);let maskOX=0,maskOZ=0;
 gl.activeTexture(gl.TEXTURE2);const maskTex=gl.createTexture();gl.bindTexture(gl.TEXTURE_2D,maskTex);gl.texImage2D(gl.TEXTURE_2D,0,gl.R8,MS,MS,0,gl.RED,gl.UNSIGNED_BYTE,maskData);
 gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.NEAREST);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.NEAREST);
-const TRAIL_N=isTouch?1024:Math.min(2048,gl.getParameter(gl.MAX_TEXTURE_SIZE)||1024);
+// Keep the CPU trail map and GPU texture in sync if allocation falls back.
+let TRAIL_N=GPU_SAFE?512:(isTouch||GPU_LOW)?1024:Math.min(2048,gl.getParameter(gl.MAX_TEXTURE_SIZE)||1024);
+let TRAIL_DATA;
+for(;;){
+  try{TRAIL_DATA=new Uint8Array(TRAIL_N*TRAIL_N*4);break;}
+  catch(err){if(!(err instanceof RangeError)||TRAIL_N<=256)throw err;TRAIL_N>>=1;}
+}
 const TRAIL_W=TRAIL_N>=2048?52.0:34.0,TRAIL_PPM=TRAIL_N/TRAIL_W;
-const TRAIL_DATA=new Uint8Array(TRAIL_N*TRAIL_N*4),TRAIL_U32=new Uint32Array(TRAIL_DATA.buffer);
+const TRAIL_U32=new Uint32Array(TRAIL_DATA.buffer);
 const TRAIL_NEUT32=new Uint32Array(new Uint8Array([128,0,0,0]).buffer)[0];
 TRAIL_U32.fill(TRAIL_NEUT32);
 gl.activeTexture(gl.TEXTURE0);const trailTex=gl.createTexture();gl.bindTexture(gl.TEXTURE_2D,trailTex);
@@ -7645,7 +7714,7 @@ const fl=[];for(const F of fallen.values()){const T=F.T;fl.push({id:F.id,T:{x:T.
 const rlv={};for(const [k,st] of removedLeaves)if(st.size)rlv[k]=[...st];
 const hvs={};for(const [k,mp] of harvested)if(mp.size){const a=[];for(const [key,v] of mp)a.push(key,v[0],v[1],v[2]);hvs[k]=a;}
 const rc={};for(const [k,a] of ROCKCUT)if(a.length)rc[k]=a;const rd={};for(const [k,v] of RDROP)if(v)rd[k]=v;
-storageOK=saveJSON(SAVE_KEY,{yv:2,seed:seedStr,introSeen:!!introSeen,mods:m,removed:[...removed],rockcut:rc,rockdrop:rd,rsv:1,placed:pl,fallen:fl,leaves:rlv,harvested:hvs,botany,botanyV:2,worldT:Math.round(worldT),p:[+P.x.toFixed(2),+P.y.toFixed(2),+P.z.toFixed(2),+P.yaw.toFixed(3),+P.pitch.toFixed(3),P.fly?1:0],wp:waypoint?[+waypoint.x.toFixed(1),+waypoint.z.toFixed(1)]:null,day:dayT,soil:Math.round(soil),crystals,prog:exportProg(),structs:STRUCTS.slice(0,400),respawnPos:VITAL.respawnPos,vitals:{hp:+VITAL.hp.toFixed(1),en:+VITAL.energy.toFixed(1),sh:+(VITAL.shield||0).toFixed(1)},been:[...BEEN].slice(-6000),lore:typeof exportLore==='function'?exportLore():null});saveDirty=false;if(storageOK&&typeof hasSavedGame!=='undefined'){hasSavedGame=true;if(typeof updateStartScreenUI==='function')updateStartScreenUI();}
+storageOK=saveJSON(SAVE_KEY,{wild,yv:2,seed:seedStr,introSeen:!!introSeen,mods:m,removed:[...removed],rockcut:rc,rockdrop:rd,rsv:1,placed:pl,fallen:fl,leaves:rlv,harvested:hvs,botany,botanyV:2,worldT:Math.round(worldT),p:[+P.x.toFixed(2),+P.y.toFixed(2),+P.z.toFixed(2),+P.yaw.toFixed(3),+P.pitch.toFixed(3),P.fly?1:0],wp:waypoint?[+waypoint.x.toFixed(1),+waypoint.z.toFixed(1)]:null,day:dayT,soil:Math.round(soil),crystals,prog:exportProg(),structs:STRUCTS.slice(0,400),respawnPos:VITAL.respawnPos,vitals:{hp:+VITAL.hp.toFixed(1),en:+VITAL.energy.toFixed(1),sh:+(VITAL.shield||0).toFixed(1)},been:[...BEEN].slice(-6000),lore:typeof exportLore==='function'?exportLore():null});saveDirty=false;if(storageOK&&typeof hasSavedGame!=='undefined'){hasSavedGame=true;if(typeof updateStartScreenUI==='function')updateStartScreenUI();}
 $('saveHint').textContent=storageOK?'Your edits and position are kept in this browser.':'This browser is not letting the game save (or its storage is full), so recent edits last until you close the page.';if(typeof updateStorageStat==='function')updateStorageStat();}
 
 // ================= explorer progression & overdrive upgrades =================
@@ -9948,7 +10017,7 @@ else{
       const upDot=mx*(-hx)+mz*(-hz);
       if(upDot>0){mx+=hx*upDot;mz+=hz*upDot;}
     }
-    const spBase=P.water?(sprint&&!down?4.4:3.4):CROUCH.slideT>0?9.2:CROUCH.on?2.5:sprint&&VITAL.exhaustT<=0?(5.92+odLevel()*0.28):4.8;
+    const spBase=wildRide&&!P.water?9+wildType(wildRide.type).size:P.water?(sprint&&!down?4.4:3.4):CROUCH.slideT>0?9.2:CROUCH.on?2.5:sprint&&VITAL.exhaustT<=0?(5.92+odLevel()*0.28):4.8;
     if(wl>0.2){
       if(P.water)spendEnergy(2.4*dt);
       else if(sprint&&VITAL.exhaustT<=0&&P.ground)spendEnergy(4.6*dt);
@@ -23395,6 +23464,355 @@ function applySplashDamage(hx,hy,hz,radius,dmg,opts=null){
   }
 }
 
+// Wildlife. Each 64 m region has two independent habitat patches per biome.
+// Species are regenerated from the world seed. Only individual state is saved.
+const wildMesh=makeCharMesh(), wildSizes=['Tiny','Small','Large','Giant'], wildTraps=['Loop','Basket','Jaw cage','Anchor net'];
+const wildFresh=()=>({animals:[],traps:[],meat:0,plants:{},pods:0,cool:{},time:0});
+let wild=wildFresh(),wildRide=null,wildTick=0,wildGuide=0;
+const wildTypes=new Map(),wildDistance=(a,b)=>Math.hypot(a.x-b.x,a.z-b.z);
+function wildReset(data){
+  wild=Object.assign(wildFresh(),data||{});wildRide=null;wildTypes.clear();wildTick=0;
+}
+function wildType(id){
+  if(wildTypes.has(id))return wildTypes.get(id);
+  const bio=id>>1,zone=id%2,region=BIO_NAMES[bio],R=mulberry32(xmur3(seedStr+'|fauna|'+id)());
+  const pick=a=>a[Math.floor(R()*a.length)],ice=/Cold|Frozen|Tundra|Glacial|Ice|Taiga/.test(region),
+    hot=/Desert|Savanna|Volcanic|Sulfur|Dunes|Badlands|Salt|Basalt/.test(region),
+    forest=/Forest|Jungle|Grove|Bamboo|Swamp|Marsh|Fen/.test(region),
+    sea=isOceanB(bio),medium=sea?zone&&bio!==24?'air':'ocean':bio===7&&!zone?'ocean':zone&&(R()<.48||/Peaks|Spires|Aether/.test(region))?'air':'land';
+  const size=(bio+zone*2)%4,s=[.42,.72,1.18,1.65][size],temper=['Neutral','Aggressive','Afraid'][(bio+zone)%3];
+  const form=medium==='ocean'?pick(['Ray','Sawfin','Reef eel']):medium==='air'?pick(['Kite','Moth','Drake']):
+    forest?pick(['Climber','Tree fox','Mantid']):hot?pick(['Runner','Dune crab','Hornback']):ice?pick(['Tusk ox','Snow hare','Mammoth']):pick(['Buck','Prowler','Armadillo','Strider']);
+  const base=pick(ice?[[155,193,210],[207,222,228]]:hot?[[218,129,65],[150,75,54]]:sea?[[47,123,166],[55,147,148]]:forest?[[88,145,94],[98,83,140]]:[[166,119,78],[94,147,153]]);
+  const col=base.map(v=>Math.round(v*(.82+R()*.25))),accent=pick([[255,196,83],[120,234,208],[245,136,114],[215,231,167]]);
+  const pool=ice?[E_H2O,E_CA,E_FE]:hot?[E_S,E_FE,E_CU]:sea||bio===7?[E_H2O,E_CA,E_O2]:forest?[E_C,E_N,E_K]:[E_C,E_FE,E_P];
+  const first=pick(pool),second=pick(pool.filter(e=>e!==first)),diet=temper==='Aggressive'&&zone===0?'Meat':medium==='ocean'||zone?'Elements':'Local plant';
+  const t={id,bio,zone,name:region+' '+(zone?'Dusk ':'Dawn ')+form,form,size,s,medium,temper,col,accent,diet,
+    needs:[[first,2],[second,1]],waste:pick([E_CO2,E_N,E_P,E_K,E_CA]),gather:[first,second],
+    hp:40+size*26,ride:size>=2&&medium==='land',speed:2.5+R()*1.7,
+    horns:form==='Buck'?'Antlers':pick(['Crest','Spines','Horns','Ears']),mane:ice||R()<.36,
+    snout:form==='Mammoth'?'Trunk':medium==='air'?'Beak':temper==='Aggressive'?'Fangs':pick(['Tusks','Muzzle','Trunk']),
+    tail:forest?'Grasping tail':pick(['Club','Plume','Barbs']),long:.8+R()*.42,wide:.8+R()*.4};
+  wildTypes.set(id,t);return t;
+}
+function wildSpawn(){
+  const gx=Math.floor(P.x/64),gz=Math.floor(P.z/64);
+  const used=new Set(wild.animals.map(a=>a.id));
+  let count=wild.animals.filter(a=>a.mode==='Wild').length;
+  for(const k of Object.keys(wild.cool))if(wild.cool[k]<=wild.time)delete wild.cool[k];
+  for(let i=-1;i<=1;i++)for(let j=-1;j<=1;j++)for(let zone=0;zone<2;zone++){
+    const x0=(gx+i)*64,z0=(gz+j)*64;
+    for(let k=0;k<12;k++){
+      const x=x0+zone*32+3+hash3(gx+i,221+k*2,gz+j)*26,z=z0+4+hash3(gx+i,222+k*2,gz+j)*56;
+      const d=Math.hypot(x-P.x,z-P.z);
+      if(d>54||d<7||count>=20)continue;
+      const h=terrainAt(x,z),b=biomeAt(x,z,h),type=b*2+zone,t=wildType(type),id=[gx+i,gz+j,type].join('/');
+      if(used.has(id)||wild.cool[id])continue;
+      const ground=surfaceY(x,z),water=waterTop(x,z,ground,true);
+      if(ground<1||t.medium==='ocean'&&water-ground<t.s*.9||t.medium==='land'&&(water>ground||Math.abs(terrainAt(x+1,z)-h)>1))continue;
+      const y=t.medium==='ocean'?water-t.s*.86:t.medium==='air'?Math.max(ground,water)+3:ground;
+      wild.animals.push({id,type,x,y,z,hx:x,hz:z,hp:t.hp,yaw:k,mode:'Wild',cd:0,food:0,output:0});
+      used.add(id);count++;
+    }
+  }
+}
+function wildDamage(a,n,melee=false){
+  if(a.mode==='Dead'||a.stored)return;
+  const t=wildType(a.type);
+  if(melee&&a.mode==='Wild'&&t.temper==='Aggressive'&&a.held>wild.time){
+    a.stun=(a.stun||0)+n;
+    if(a.stun>=t.hp*.7){a.sleep=true;toast(t.name+' unconscious · I → Wildlife');}
+  }else if((a.hp-=n)<=0){
+    a.mode='Dead';a.until=wild.time+120;if(wildRide===a)wildRide=null;
+    wild.cool[a.id]=wild.time+300;
+  }
+  burst(a.x,a.y+t.s*.7,a.z,t.accent,4,true);saveDirty=true;
+}
+function wildShot(L,dx,dy,dz,limit){
+  let best;
+  for(const a of wild.animals){
+    if(a.stored||a.mode==='Dead'||L.fromPlayer&&a.mode!=='Wild')continue;
+    const s=wildType(a.type).s,x=a.x-L.x,y=a.y+.7*s-L.y,z=a.z-L.z,u=x*dx+y*dy+z*dz;
+    const h=(s*.72)**2-(x*x+y*y+z*z-u*u);
+    if(h<0||u+Math.sqrt(h)<0)continue;
+    const entry=Math.max(0,u-Math.sqrt(h));
+    if(entry<limit){best=a;limit=entry;}
+  }
+  if(best)wildDamage(best,L.dmg||14);
+  return !!best;
+}
+function wildHint(){
+  const el=$('wildHint');
+  let best=null,range=10;
+  if(playing&&P.ready&&!DEATH.active&&!invOpen&&!STUDIO.open){
+    for(const a of wild.animals){
+      if(a.stored||a===wildRide)continue;
+      const d=wildDistance(a,P);
+      if(d>=range||Math.abs(a.y-P.y)>5)continue;
+      if(d>2&&(P.x-a.x)*Math.sin(P.yaw)+(P.z-a.z)*Math.cos(P.yaw)<.65*d)continue;
+      range=d;best=a;
+    }
+    if(!best)best=wildRide;
+  }
+  el.hidden=!best;
+  if(!best)return;
+  const t=wildType(best.type),held=Math.ceil((best.held||0)-wild.time);
+  const state=best===wildRide?'Riding':best.mode==='Dead'?'Take meat':held>0?
+    held+' s · '+(best.sleep?'Unconscious · Feed':t.temper==='Aggressive'?'X · Knock out':'Feed'):
+    best.mode==='Wild'?t.temper+' · '+wildFood(t):best.mode;
+  const line=t.name+' · '+state+(touchMode?' · Inventory / Wildlife':' · O');
+  if(el.textContent!==line)el.textContent=line;
+}
+function wildStep(dt){
+  if(!P.ready||DEATH.active){wildRide=null;return;}
+  if(wildRide&&(P.water||P.fly||SCOUT_RIDE.ship))wildRide=null;
+  wild.time+=dt;
+  if((wildTick-=dt)<=0){
+    wildTick=1.5;
+    wild.animals=wild.animals.filter(a=>a.mode==='Dead'?a.until>wild.time:a.stored||a.mode!=='Wild'||a.held>wild.time||wildDistance(a,P)<84);
+    wildSpawn();
+  }
+  const foes=ENEMIES.filter(e=>!e.dead&&!e.neutralised&&e.kind!=='scout');
+  for(const a of wild.animals){
+    if(a.stored||a.mode==='Dead')continue;
+    const t=wildType(a.type),d=wildDistance(a,P),pet=a.mode!=='Wild';
+    a.cd-=dt;
+    if(a.held&&a.held<=wild.time){a.sleep=false;a.stun=a.held=0;}
+    if(pet&&a.food>0&&(a.digest=(a.digest||0)+dt)>=35){a.food--;a.digest=0;a.output++;}
+    if(a===wildRide){a.x=P.x;a.z=P.z;a.y=P.y;a.yaw=P.yaw;a.moving=Math.hypot(P.vx,P.vz)>.4;continue;}
+    if(a.held>wild.time){a.moving=false;continue;}
+    if(d>65)continue;
+    let target=null,speed=t.speed,away=false;
+    if(!pet){
+      for(const trap of wild.traps){
+        if(trap.size!==t.size||trap.used)continue;
+        const dist=wildDistance(a,trap);
+        if(dist<1.25&&Math.abs(trap.y-a.y)<2.5&&(t.temper!=='Afraid'||trap.bait===a.type)){
+          trap.used=true;a.held=wild.time+120;a.stun=0;toast(t.name+' trapped · 120 s');break;
+        }
+        if(dist<22&&trap.bait===a.type&&(t.temper!=='Aggressive'||hash3(a.type,trap.serial,Math.floor(a.hx))<.18))target=trap;
+      }
+      if(a.held>wild.time)continue;
+      if(!target&&t.temper==='Afraid'){
+        let near=13;
+        for(const q of [P,...foes,...wild.animals]){
+          if(q.stored||q.mode==='Dead'||q.type===a.type)continue;
+          const gap=wildDistance(q,a);if(gap<near){target=q;away=true;near=gap;speed*=1.6;}
+        }
+      }
+      if(!target&&t.temper==='Aggressive'&&d<17)target=P;
+    }else if(a.mode==='Attack'){
+      let closest=20;
+      for(const e of foes){const gap=wildDistance(a,e);if(!e.dead&&gap<closest&&Math.abs(e.y-a.y)<6){closest=gap;target=e;}}
+    }
+    if(pet&&!target&&a.mode!=='Stay'&&d>3){target=P;speed=7.5;}
+    if(!target&&!pet){
+      const phase=wild.time*.22+a.type;
+      target={x:a.hx+4*Math.sin(phase),z:a.hz+4*Math.cos(phase*.83)};speed=.85;
+    }
+    const gap=target?wildDistance(a,target):0,attack=target&&(!pet&&target===P&&t.temper==='Aggressive'||pet&&foes.includes(target));
+    a.moving=!!target&&(away||gap>(attack?1.15+t.s*.6:.32));
+    if(target)a.yaw=Math.atan2(a.x-target.x,a.z-target.z)+(away?Math.PI:0);
+    const step=a.moving?dt*speed:0,x=a.x-Math.sin(a.yaw)*step,z=a.z-Math.cos(a.yaw)*step;
+    const h=surfaceY(x,z),w=waterTop(x,z,h,true);
+    if(h>0){
+      const air=t.medium==='air',sea=t.medium==='ocean';
+      if(air||sea&&w>h+.5*t.s||!sea&&h>=w&&Math.abs(h-a.y)<1.25&&!rockSolid(x,h+.5,z,null,true)){
+        a.x=x;a.z=z;
+        const y=air?Math.max(h,w)+((attack||target?.size!=null||pet) ? .35 : 2.6+.6*Math.sin(wild.time)):sea?Math.max(h,w-t.s*.86):h;
+        a.y+=clamp(y-a.y,-dt*6,dt*6);
+      }
+    }
+    if(attack&&!a.moving&&a.cd<=0&&Math.abs(a.y-target.y)<2.4){
+      a.cd=1.6;const dmg=6+t.size*4;
+      if(pet){target.hp-=dmg;target.hitT=.22;target.aggro=true;if(target.hp<=0)onEnemyKilled(target,'companion');}
+      else damagePlayer(dmg,t.name);
+    }
+  }
+  wild.traps=wild.traps.filter(t=>!t.used);
+  for(const e of foes){
+    if(e.dead||e.stunT>0||e.faunaAt>wild.time)continue;
+    const a=wild.animals.find(a=>!a.stored&&a.mode!=='Dead'&&wildDistance(a,e)<2.2&&Math.abs(a.y-e.y)<2);
+    if(a){e.faunaAt=wild.time+2;wildDamage(a,9);}
+  }
+}
+
+// Faceted bodies, articulated limbs, and swept triangular tufts.
+function wildBuild(time){
+  wildMesh.n=0;if(!playing||!P.ready||STUDIO.open)return;
+  cbo=0;CBORG[0]=P.x;CBORG[1]=P.y;CBORG[2]=P.z;
+  const dark=[35,31,44],ivory=[245,231,188],mint=[82,244,196];
+  for(const trap of wild.traps){
+    if(wildDistance(P,trap)>45)continue;
+    const F={p:[trap.x,trap.y+.08,trap.z],R:m3Y(0)},r=.55+trap.size*.29;
+    for(let i=0;i<8;i++){
+      const a=i*Math.PI/4;
+      emitGBox(childFrame(F,r*Math.sin(a),0,r*Math.cos(a),0,a),0,0,0,.41*r,.065,.06,8,trap.bait!=null?mint:ivory);
+      if(trap.size)emitGBox(F,r*Math.sin(a),.14,r*Math.cos(a),.07,.12*trap.size,.07,8,dark,165,245,255,0,.2);
+    }
+    if(trap.bait!=null)emitGBox(F,0,.14,0,.16,.14,.16,1,mint);
+  }
+  for(const a of wild.animals){
+    if(a.stored||wildDistance(a,P)>55)continue;
+    const t=wildType(a.type),s=t.s,c=t.col,b=t.accent,near=wildDistance(a,P)<23;
+    const swim=t.medium==='ocean',fly=t.medium==='air',down=a.sleep||a.mode==='Dead';
+    const phase=time*8+a.type,walk=a.moving&&!down?Math.sin(phase):0;
+    const root={p:[a.x,a.y+s*(down?.29:.72+.042*Math.abs(walk)),a.z],R:m3Mul(m3Y(a.yaw),m3Z(down?1.57:0))};
+    const frame=(x,y,z,rx=0,ry=0,rz=0)=>childFrame(root,x*s,y*s,z*s,rx,ry,rz);
+    const box=(f,x,y,z,w,h,d,color,taper=1)=>emitGBox(f,x*s,y*s,z*s,w*s,h*s,d*s,4,color,178,249,255,0,taper);
+    const spike=(f,length,r,color)=>box(f,0,length/2,0,r,length/2,r*.64,color,.045);
+    const wide=t.wide*.36,len=t.long*.62;
+    emitChamferBox(root,0,0,0,wide*s,len*s,wide*.82*s,len*.88*s,(swim?.38:.61)*s,.09*s,4,c);
+    if(near){
+      // Overlapping scales, insulating collars and dorsal sails follow the spine.
+      if(t.form==='Armadillo'||t.form==='Hornback'||t.form==='Dune crab')
+        for(let k=-2;k<=2;k++)box(frame(0,.23,k*len*.35,k*.13),0,0,0,wide*1.08,.135,len*.22,k%2?b:c,.76);
+      if(t.mane)box(root,0,.08,-len*.71,wide*1.14,.34,.17,ivory,1.12);
+      if(swim)spike(frame(0,.13,.04,.56),.43,.15,b);
+      if(t.form==='Sawfin')for(let k=0;k<5;k++)spike(frame(0,.12,-len-.34-.11*k,-.43),.18,.056,ivory);
+      if(t.form==='Moth')for(const side of [-1,1])spike(frame(side*.1,.39,-len-.08,-.75,0,-side*.5),.66,.033,b);
+    }
+    const head=frame(0,swim?.02:.25,-len-.09,walk*.07);
+    box(head,0,0,0,.31,.28,.3,c,.81);
+    box(head,0,-.08,-.33,.19,.12,t.snout==='Beak'?.29:.16,t.snout==='Beak'?b:ivory,.72);
+    if(t.snout==='Trunk')emitTube(head,[[0,-.04,-.46],[0,-.33,-.55],[.08*walk,-.55,-.72]].map(q=>q.map(v=>v*s)),.085*s,.08*s,5,4,c);
+    for(const side of [-1,1]){
+      box(head,side*.17,.06,-.301,.062,down?.01:.069,.03,dark);
+      if(near&&!down)box(head,side*.17,.082,-.333,.023,.026,.009,b);
+      const horn=childFrame(head,side*.19*s,.21*s,.02*s,.28,0,-side*.38);
+      spike(horn,t.horns==='Antlers'?.56:.31,t.horns==='Ears'?.15:.08,t.horns==='Horns'?ivory:b);
+      if(t.horns==='Antlers')spike(childFrame(horn,0,.24*s,0,-.68),.29,.05,ivory);
+      if(['Fangs','Tusks'].includes(t.snout))spike(childFrame(head,side*.15*s,-.13*s,-.44*s,t.snout==='Fangs'?3.1:-.8),.24,.06,ivory);
+      if(fly||swim){
+        const wing=frame(side*wide,0,0,0,0,side*(fly?Math.sin(phase)*.56:.14*walk));
+        const span=fly?1.1:t.form==='Ray'?.95:.48;
+        box(wing,side*span*.47,0,0,span*.55,.055,.4,c,.84);
+        for(let j=0;j<4;j++)spike(childFrame(wing,side*span*.8*s,0,(j-.9)*.17*s,.45+j*.22,0,-side*1.3),span*(.71-j*.08),.13,j%2?b:c);
+      }
+      if(!swim){
+        const count=fly?1:/crab|Mantid/.test(t.form)?3:2;
+        for(let j=0;j<count;j++){
+          const front=j===0,angle=side*walk*(j%2?-.52:.52),leg=frame(side*wide*.72,-.13,count===1?.1:len*(j/(count-1)-.5)*1.3,angle);
+          box(leg,0,-.13,0,.12,.18,.14,c,1.3);
+          const foot=childFrame(leg,0,-.29*s,0,-angle*.8);
+          box(foot,0,-.1,0,.075,.13,.08,dark,1.2);
+          box(foot,0,-.24,-.06,.105,.06,.17,b);
+          if(near)for(const toe of [-1,1])box(foot,toe*.055,-.25,-.23,.03,.032,.075,ivory,.5);
+          if(front&&/Climber|Mantid|crab/.test(t.form))spike(childFrame(foot,0,-.22*s,-.16*s,-.84),.3,.085,b);
+        }
+      }
+      if(near&&(t.mane||t.horns==='Spines'||t.horns==='Crest')){
+        for(let j=0;j<6;j++){
+          const tuft=frame(side*.12,.28,(j-3)*len*.29,.52+.13*j,0,-side*.24);
+          spike(tuft,.42-j*.035,.096,j%2?b:c);
+        }
+      }
+    }
+    const tail=frame(0,.06,len*.84,0,Math.sin(phase*.55)*.35);
+    emitTube(tail,[[0,0,0],[0,.12,.4],[.1,t.tail==='Grasping tail'?.54:.22,.78],[.14,.38,t.tail==='Grasping tail'?.56:1]].map(q=>q.map(v=>v*s)),.069*s,.068*s,5,4,c);
+    if(t.tail!=='Grasping tail')spike(childFrame(tail,.14*s,.32*s,.95*s,.92),.38,t.tail==='Club'?.22:.135,b);
+    if(a.mode!=='Wild'&&!down)box(root,0,.05,-len*.7,wide*1.07,.295,.056,mint);
+    if(a.held>wild.time)box(root,0,-.48,0,wide*1.3,.07,len,b);
+  }
+  wildMesh.org[0]=P.x;wildMesh.org[1]=P.y;wildMesh.org[2]=P.z;
+  if(cbo)streamUpload(wildMesh,CBu.subarray(0,cbo));wildMesh.n=cbo/28;
+}
+function wildFood(t){
+  return t.diet==='Elements'?t.needs.map(([e,n])=>n+' '+ALL_EL[e][0]).join(' + '):t.diet==='Meat'?'1 meat':'1 '+BIO_NAMES[t.bio]+' plant';
+}
+function wildPay(cost){
+  if(!canAffordInputs(cost))return false;
+  for(const [e,n] of cost)LORE.elem[e]-=n;
+  return true;
+}
+function wildFeed(t){
+  if(t.diet==='Elements')return wildPay(t.needs);
+  if(t.diet==='Meat'){if(!wild.meat)return false;wild.meat--;return true;}
+  if(!wild.plants[t.bio])return false;wild.plants[t.bio]--;return true;
+}
+function wildAction(action,i,arg){
+  const a=wild.animals[i],t=a&&wildType(a.type);
+  const front={x:P.x-Math.sin(P.yaw)*2,z:P.z-Math.cos(P.yaw)*2};
+  front.y=Math.max(surfaceY(front.x,front.z),waterTop(front.x,front.z,P.y,true));
+
+  if(action==='pod'){
+    if(!wildPay([[E_FE,3],[E_CU,2]]))return 'Need 3 Fe and 2 Cu';
+    wild.pods++;return;
+  }
+  if(action==='trap'){
+    const species=wildType(i),cost=species.size+1;
+    if(wild.traps.length>=10)return 'Collect a trap first';
+    if(front.y<0||soil<cost*5)return 'Need solid ground or water and '+cost*5+' soil';
+    if(arg&&!wildFeed(species))return 'Need '+wildFood(species);
+    soil-=cost*5;updateSoil();
+    wild.traps.push({...front,size:species.size,bait:arg?i:null,serial:Math.floor(wild.time*100)});
+    return;
+  }
+  if(action==='remove'){const [trap]=wild.traps.splice(i,1);soil+=(trap.size+1)*5;updateSoil();return;}
+  if(!a)return;
+  const d=wildDistance(a,P),close=d<5&&Math.abs(P.y-a.y)<5;
+  if(action==='release'){
+    if(!a.stored||front.y<1)return 'Choose an open release site';
+    if(t.medium==='ocean'&&waterTop(front.x,front.z,P.y,true)<=surfaceY(front.x,front.z)+t.s*.6)return 'Release in deeper water';
+    if(t.medium==='land'&&front.y>surfaceY(front.x,front.z)+.2)return 'Release on land';
+    Object.assign(a,front);a.stored=false;wild.pods++;a.mode='Follow';return;
+  }
+  if(['Attack','Stay','Follow'].includes(action)){if(a===wildRide)wildRide=null;a.mode=action;return;}
+  if(!close)return 'Move within 5 m';
+  if(action==='butcher'){wild.meat+=t.size+1;wild.animals.splice(i,1);return;}
+  if(action==='feed'){
+    if(a.mode==='Wild'){
+      if(t.temper==='Aggressive'&&(!a.sleep||a.held<=wild.time))return 'Trap and knock out with X first';
+      if(t.temper==='Afraid'&&!(a.held>wild.time))return 'Use a baited trap first';
+    }
+    if(!wildFeed(t))return 'Need '+wildFood(t);
+    if(a.mode==='Wild'){a.mode='Follow';a.sleep=false;a.stun=a.held=0;}
+    a.food++;a.hp=Math.min(t.hp,a.hp+25);
+  }
+  if(action==='collect'){addElem(t.waste,a.output);a.output=0;}
+  if(action==='store'){
+    if(!wild.pods)return 'Craft an empty stasis pod first';
+    if(wildRide===a)wildRide=null;
+    wild.pods--;a.stored=true;
+  }
+  if(action==='ride'){if(P.water||P.fly||!t.ride)return 'Mount on land';wildRide=wildRide===a?null:a;a.mode='Follow';}
+  if(action==='gather'){
+    if(arg!==0&&arg!==1)return 'Choose a listed resource';
+    if(a.next> wild.time)return 'Still gathering';
+    const h=terrainAt(a.x,a.z);
+    if(biomeAt(a.x,a.z,h)!==t.bio)return 'Gather in '+BIO_NAMES[t.bio];
+    addElem(t.gather[arg],1+t.size);a.next=wild.time+25;
+  }
+}
+function wildPanel(body){
+  const btn=(name,action,i=0,arg=0)=>'<button type="button" class="aaaBtn" data-wild="'+action+'|'+i+'|'+arg+'">'+name+'</button>';
+  const details=t=>'<p class="aaaCardDesc">'+wildSizes[t.size]+' · '+t.medium+' · '+t.temper+(t.ride?' · Mount':'')+'<br>Feed '+wildFood(t)+' · Excretes '+ALL_EL[t.waste][0]+'<br>Gathers '+t.gather.map(e=>ALL_EL[e][1]).join(' & ')+'</p>';
+  const trap=t=>btn(wildTraps[t.size]+' · '+5*(1+t.size)+' soil','trap',t.id)+btn('Place with bait','trap',t.id,1);
+  const cards=wild.animals.map((a,i)=>({a,i,d:wildDistance(P,a)})).filter(({a,d})=>a.mode!=='Wild'||d<55).sort((l,r)=>l.d-r.d).map(({a,i,d})=>{
+    const t=wildType(a.type),hold=Math.ceil((a.held||0)-wild.time);
+    let actions='';
+    if(a.stored)actions=btn('Release','release',i);
+    else if(a.mode==='Dead')actions=btn('Take meat','butcher',i);
+    else if(a.mode==='Wild')actions=btn('Feed & tame','feed',i)+(hold>0?'':trap(t));
+    else actions=['Follow','Stay','Attack'].map(m=>btn(m,m,i)).join('')+btn('Feed','feed',i)+btn('Store','store',i)+
+      (t.ride?btn(wildRide===a?'Dismount':'Ride','ride',i):'')+
+      (a.output?btn('Collect '+a.output+' '+ALL_EL[t.waste][0],'collect',i):'')+
+      (a.next>wild.time?'Ready in '+Math.ceil(a.next-wild.time)+' s':t.gather.map((e,j)=>btn('Gather '+ALL_EL[e][0],'gather',i,j)).join(''));
+    return '<div class="aaaCard"><b style="color:rgb('+t.accent+')">'+t.name+'</b><small>'+
+      (a.stored?'In stasis':a.mode+' · '+Math.round(d)+' m · '+Math.max(0,Math.ceil(a.hp))+' HP')+
+      (hold>0?' · '+hold+' s · '+(a.sleep?'Unconscious':'Held'):'')+'</small>'+details(t)+'<div class="aaaCardActs" style="flex-wrap:wrap">'+actions+'</div></div>';
+  }).join('');
+  const b=biomeAt(P.x,P.z,terrainAt(P.x,P.z));
+  body.innerHTML='<div class="aaaSecHead"><h3>Wildlife · '+BIO_NAMES[b]+'</h3><small>'+wild.meat+' meat · '+(wild.plants[b]||0)+' local plants · '+wild.pods+' empty pods</small></div>'+
+    '<p class="note">Place the matching trap 2 m ahead. Lure aggressive animals into it, then strike with X until unconscious. Most ignore bait. Afraid animals require bait. Feed neutral animals directly. Feed within 5 m before the 120 s hold ends. Traps pause while inventory is open.</p>'+
+    '<p class="note">Harvest plants in the named biome. Shoot wild animals for meat. Companions gather in their native biome and produce waste 35 s after feeding. Attack targets nearby enemies.</p>'+
+    btn('Craft stasis pod · 3 Fe + 2 Cu','pod')+wild.traps.map((q,i)=>btn('Recover '+wildTraps[q.size]+' · '+Math.round(wildDistance(P,q))+' m','remove',i)).join('')+
+    '<div class="aaaGrid compact">'+cards+'</div><h3>Field guide</h3><select id="wildRegion" style="background:#112636;color:white;padding:8px">'+BIO_NAMES.map((n,i)=>'<option value="'+i+'" '+(i===wildGuide?'selected':'')+'>'+n+'</option>').join('')+'</select>'+
+    '<div class="aaaGrid compact">'+[0,1].map(z=>{const t=wildType(wildGuide*2+z);return '<div class="aaaCard"><b>'+['Western','Eastern'][z]+' patch · '+t.name+'</b>'+details(t)+'<div class="aaaCardActs" style="flex-wrap:wrap">'+trap(t)+'</div></div>';}).join('')+'</div>';
+  $('wildRegion').onchange=e=>{wildGuide=+e.target.value;wildPanel(body);};
+}
+
+
 function fireLaser(){
   if(!playing||!P.ready)return false;
   if(GUN.laserCd>0)return false;
@@ -23559,6 +23977,11 @@ function resolveMeleeHit(){
   burst(ox,oy,oz,kick?[255,214,140]:[255,228,170],kick?16:12,true,true);
   sfx(kick?'step':'break',0);
   let hits=0;
+  for(const a of wild.animals){
+    if(a.stored||a.mode!=='Wild'||a.sleep||wildDistance(a,P)>3.3||Math.abs(a.y-P.y)>2.2)continue;
+    if((a.x-P.x)*fx+(a.z-P.z)*fz<0)continue;
+    wildDamage(a,kick?32:24,true);hits++;break;
+  }
   for(const e of ENEMIES){
     if(e.dead||e.neutralised)continue;
     if(e.kind==='scout'){
@@ -23829,6 +24252,7 @@ function stepCombat(dt,time){
       const px=L.x+dx*t,py=L.y+dy*t,pz=L.z+dz*t;
       if(densAt(px,py,pz)>0||rockSolid(px,py,pz,null,true)){hitT=t;break;}
     }
+    if(wildShot(L,dx,dy,dz,Math.min(hitT,stepDist))){freeAt(LASER_POOL,LASERS,i);continue;}
     if(L.fromPlayer){
       // Player shots explicitly pass straight through deployed Forcefield Barriers!
       // Check direct player laser attack on a trapped Federation distress soldier outside the scene
@@ -26286,6 +26710,7 @@ function setCharModel(R){
 // ship: draw with the hull atlas (ships, wrecks, asteroids) instead of the character's; nFar: where its normal map has faded out
 function setCharU(vp,shadowOn,fogNear,fogFar,time,alpha=1,org=ORG0,ship=false,nFar=60,PR){
   PR=PR||PCHAR;const u=PR.u;gl.useProgram(PR.p);
+  if(u.uSuitRain)gl.uniform1f(u.uSuitRain,org===charMesh.org&&!ship?WEATHER.rainNow:0);
   const tex=ship?shipTex:charTex;
   if(u.uMdl)gl.uniformMatrix3fv(u.uMdl,false,MDL_ID);if(u.uShip!=null)gl.uniform1i(u.uShip,ship?1:0);if(u.uNFade)gl.uniform2f(u.uNFade,nFar*0.3,nFar);if(u.uSkin)gl.uniform1f(u.uSkin,0);
   gl.uniformMatrix4fv(u.uVP,false,org===ORG0?vp:relVP(org));gl.uniformMatrix4fv(u.uLVP,false,LVP);gl.uniform3fv(u.uOrg,org);
@@ -27995,7 +28420,7 @@ if(cineWorld){
   buildCineScene(CINE.t);
 }
 if(STUDIO.open||STW.hid)studioRestoreWorld();
-if(P.ready){FH.frame++;buildStructMesh();buildWreckMesh();buildRuinMesh();buildEnemyMesh(time);buildDistressMeshes(time);buildCharacterMeshes(time);buildFxMesh(time);if(STUDIO.open)buildStudioMesh(time);}
+if(P.ready){FH.frame++;buildStructMesh();buildWreckMesh();buildRuinMesh();wildBuild(time);buildEnemyMesh(time);buildDistressMeshes(time);buildCharacterMeshes(time);if(wildRide&&S.cam3p)charMesh.org[1]=P.y+wildType(wildRide.type).s*.95;buildFxMesh(time);if(STUDIO.open)buildStudioMesh(time);}
 if(STUDIO.open)studioHideWorld();
 if(STUDIO.open&&STUDIO.hidePlayer){charMesh.n=0;fpGunMesh.n=0;}
 if(cineWorld&&CINE.t<CT.AFT){charMesh.n=0;fpGunMesh.n=0;}   // the robot is still aboard until the ship is down
@@ -28030,6 +28455,7 @@ if(charMesh.n){gl.uniformMatrix4fv(PS.u.uLVP,false,M4.at(RLVP,LVP,charMesh.org))
 drawAnatShadow();
 if(structMesh.n){gl.bindVertexArray(structMesh.vao);gl.drawArrays(gl.TRIANGLES,0,structMesh.n);}
 for(const p of STRUCT_PARTS)if(p.m&&p.m.n){gl.bindVertexArray(p.m.vao);gl.drawArrays(gl.TRIANGLES,0,p.m.n);}
+if(wildMesh.n){gl.uniformMatrix4fv(PS.u.uLVP,false,M4.at(RLVP,LVP,wildMesh.org));gl.bindVertexArray(wildMesh.vao);gl.drawArrays(gl.TRIANGLES,0,wildMesh.n);gl.uniformMatrix4fv(PS.u.uLVP,false,LVP);}
 if(enemyMesh.n){gl.uniformMatrix4fv(PS.u.uLVP,false,M4.at(RLVP,LVP,enemyMesh.org));gl.bindVertexArray(enemyMesh.vao);gl.drawArrays(gl.TRIANGLES,0,enemyMesh.n);gl.uniformMatrix4fv(PS.u.uLVP,false,LVP);}
 if(wreckMesh.n){gl.uniformMatrix4fv(PS.u.uLVP,false,M4.at(RLVP,LVP,wreckMesh.org));gl.bindVertexArray(wreckMesh.vao);gl.drawArrays(gl.TRIANGLES,0,wreckMesh.n);gl.uniformMatrix4fv(PS.u.uLVP,false,LVP);}
 if(distressShipMesh.n){gl.uniformMatrix4fv(PS.u.uLVP,false,M4.at(RLVP,LVP,distressShipMesh.org));gl.bindVertexArray(distressShipMesh.vao);gl.drawArrays(gl.TRIANGLES,0,distressShipMesh.n);gl.uniformMatrix4fv(PS.u.uLVP,false,LVP);}
@@ -28097,10 +28523,11 @@ if(DYN.length){const u=PT.u;gl.uniform1i(u.uObj,1);if(u.uTreeMask)gl.uniform1i(u
 gl.uniformMatrix3fv(u.uOR,false,O.Rc);gl.uniform4f(u.uOT,O.tp[0],O.tp[1],O.tp[2],O.s);gl.uniform3f(u.uOO,O.oo[0],O.oo[1],O.oo[2]);if(u.uDynC)gl.uniform3fv(u.uDynC,O.c);gl.bindVertexArray(O.gO.vao);gl.drawArrays(gl.TRIANGLES,0,O.gO.n);}gl.uniform1i(u.uObj,0);if(u.uTreeMask)gl.uniform1i(u.uTreeMask,0);}
 // Player-built ARK/Rust structures, crashed spacecrafts, ancient ruins & humanoid/drone/scout enemies (PBR shaded with sun shadows)
 const hasScoutOrMsl=ENEMIES.some(e=>e.kind==='scout'&&e.mesh&&e.mesh.n)||MISSILES.length>0;
-if(structMesh.n||STRUCT_PARTS.some(p=>p.m&&p.m.n)||enemyMesh.n||wreckMesh.n||ruinMesh.n||distressShipMesh.n||distressCharMesh.n||hasScoutOrMsl||(cineWorld&&(cineMesh.n||CINE.draws.length))||STUDIO.open){
+if(structMesh.n||STRUCT_PARTS.some(p=>p.m&&p.m.n)||wildMesh.n||enemyMesh.n||wreckMesh.n||ruinMesh.n||distressShipMesh.n||distressCharMesh.n||hasScoutOrMsl||(cineWorld&&(cineMesh.n||CINE.draws.length))||STUDIO.open){
   gl.disable(gl.CULL_FACE);
   if(STRUCT_PARTS.some(p=>p.m&&p.m.n))drawStructParts(VP,shadowOn,fogNear,fogFar,time);
   else if(structMesh.n){setCharU(VP,shadowOn,fogNear,fogFar,time,1.0);gl.bindVertexArray(structMesh.vao);gl.drawArrays(gl.TRIANGLES,0,structMesh.n);}
+  if(wildMesh.n){setCharU(VP,shadowOn,fogNear,fogFar,time,1.0,wildMesh.org);gl.bindVertexArray(wildMesh.vao);gl.drawArrays(gl.TRIANGLES,0,wildMesh.n);}
   if(enemyMesh.n){setCharU(VP,shadowOn,fogNear,fogFar,time,1.0,enemyMesh.org);gl.bindVertexArray(enemyMesh.vao);gl.drawArrays(gl.TRIANGLES,0,enemyMesh.n);}
   if(SKIN_DRAWS.length)drawAnatSkins(VP,shadowOn,fogNear,fogFar,time);
   if(wreckMesh.n){setCharU(VP,shadowOn,fogNear,fogFar,time,1.0,wreckMesh.org,true,180);gl.bindVertexArray(wreckMesh.vao);gl.drawArrays(gl.TRIANGLES,0,wreckMesh.n);}
@@ -28555,7 +28982,7 @@ let harvestMode=false,surveyMode=false,bookOpen=false,bookTab=-1,bookSel=-1,disc
 function toggleHarvest(){harvestMode=!harvestMode;if(harvestMode){gunPrefMode='harvest';flatMode=false;surveyMode=false;showSurvey(false);}else if(gunPrefMode==='harvest')gunPrefMode='dig';updateChip();toast(harvestMode?'Harvest mode: pick plants, corals, and leaves':'Mine mode');}
 function toggleSurvey(){surveyMode=!surveyMode;if(surveyMode){gunPrefMode='harvest';flatMode=false;harvestMode=false;}else showSurvey(false);updateChip();toast(surveyMode?'Survey mode: click the ground to take a core sample':'Mine mode');}
 const knownCount=()=>SPECIES.reduce((n,s)=>n+(botany[s.id]?1:0),0);
-function collectSpecies(Sp,x,z){let e=botany[Sp.id];const fresh=!e;if(!e)e=botany[Sp.id]={n:0,x:Math.round(x),z:Math.round(z)};e.n++;PROG.harvests++;saveDirty=true;
+function collectSpecies(Sp,x,z){const region=biomeAt(x,z,terrainAt(x,z));if(Sp.cat!==2)wild.plants[region]=(wild.plants[region]||0)+1;let e=botany[Sp.id];const fresh=!e;if(!e)e=botany[Sp.id]={n:0,x:Math.round(x),z:Math.round(z)};e.n++;PROG.harvests++;saveDirty=true;
 if(typeof grantFloraElements==='function')grantFloraElements(Sp);
 addXP(fresh?50:12,fresh?'New Species':null);
 if(fresh){showDiscovery(Sp);sfx('discover',0);}else{toast(Sp.name+' · '+e.n+' collected');sfx('pick',0);}}
@@ -29214,11 +29641,13 @@ function renderInv(){
     ['weapons','Weapons & Ammo',`${unlockedWpns.length}/${WEAPONS.length}`],
     ['items','Consumables & Elements',`${consTot+elemTot}`],
     ['crafting','Crafting',`${CONSUMABLES.length+WEAPONS.length+ALCH_RECIPES.length}`],
+    ['wild','Wildlife',wild.animals.filter(a=>a.mode!=='Wild'&&a.mode!=='Dead').length],
     ['blueprints','Blueprints & Structures',`${LORE.bps.length}/${BLUEPRINTS.length}`],
     ['codex','Logs / Codex',`${LORE.logs.length+fmcTot}`]
   ];
   $('invTabs').innerHTML=tabs.map(([id,lbl,cnt])=>`<button type="button" class="aaaTab${invTab===id?' on':''}" data-it="${id}"><span>${lbl}</span><span class="tCnt">${cnt}</span></button>`).join('');
   const body=$('invBody');
+  if(invTab==='wild'){wildPanel(body);return;}
 
   if(invTab==='weapons'){
     const wCards=WEAPONS.map(w=>{
@@ -29457,6 +29886,15 @@ $('invClose').addEventListener('click',()=>closeInv(true));
 $('invModal').addEventListener('click',e=>{if(e.target===$('invModal'))closeInv(true);});
 $('invTabs').addEventListener('click',e=>{const b=e.target.closest('.aaaTab');if(!b)return;invTab=b.dataset.it;invCodexSel=null;renderInv();});
 $('invBody').addEventListener('click',e=>{
+  const wildlife=e.target.closest('[data-wild]');
+  if(wildlife){
+    const [cmd,i,arg]=wildlife.dataset.wild.split('|'),scroll=$('invBody').scrollTop;
+    const error=wildAction(cmd,+i,+arg);
+    if(error)toast(error);else{saveDirty=true;saveWorld();}
+    renderInv();$('invBody').scrollTop=scroll;
+    if(error){const note=document.createElement('div');note.className='note';note.style.color='#ffca80';note.textContent=error;$('invBody').prepend(note);$('invBody').scrollTop=0;}
+    return;
+  }
   const elHit=e.target.closest('[data-el]');
   if(elHit&&!e.target.closest('button')){openElInspect(+elHit.dataset.el);return;}
   const cf=e.target.closest('[data-inv-cf]');if(cf){invCraftFilter=cf.dataset.invCf;renderInv();return;}
@@ -36780,7 +37218,7 @@ if(/[?&]reset\b/.test(location.search))wipeAll();
 $('bReset').addEventListener('click',()=>{const now=performance.now();if(now-confirmReset>3000){confirmReset=now;$('bReset').textContent='Click again to undo every edit';setTimeout(()=>{$('bReset').textContent='Undo all my edits';},3000);return;}
 confirmReset=0;$('bReset').textContent='Undo all my edits';mods.clear();removed.clear();placed.clear();clearFelled();harvested.clear();LEDGER.clear();FELLED.clear();MARKS.length=0;tmpChunks.clear();ROCKCUT.clear();RDROP.clear();for(const O of RFALL.values())dynFree(O);RFALL.clear();RCHK.length=0;RSET.clear();LEGACYCUT.clear();GIANTC.clear();rockTileQ.clear();W_ACT.clear();for(const t of tiles.values())t.stale=true;resetChunks();saveWorld();toast('World restored to how it was generated');});
 function resetChunks(){for(const c of chunks.values())freeChunk(c);chunks.clear();for(const B of FQ)B.length=0;fqN=0;fqLow=SEA;cacheK=-1;target=null;parts.length=0;splashParts.length=0;splMesh.n=0;footSplashes.length=0;fsplMesh.n=0;}
-function newWorld(seed){setSeed(seed);rebuildFlora();botany={};harvested.clear();LEDGER.clear();FELLED.clear();MARKS.length=0;worldT=0;showSurvey(false);mods.clear();removed.clear();placed.clear();clearFelled();tmpChunks.clear();ROCKCUT.clear();RDROP.clear();for(const O of RFALL.values())dynFree(O);RFALL.clear();RCHK.length=0;RSET.clear();LEGACYCUT.clear();GIANTC.clear();rockTileQ.clear();W_ACT.clear();resetChunks();for(const t of tiles.values())freeTile(t);tiles.clear();lodPlan(true);const s=findSpawn();BEEN.clear();P.x=s[0];P.z=s[1];trailReset(P.x,P.z);noteBeen(P.x,P.z);P.y=60;P.vx=P.vy=P.vz=0;P.ready=false;P.needY=true;P.fly=false;dayT=0.3;soil=600;crystals=0;waypoint=null;importProg(null);JET.energy=jetMax();JET.cooldown=false;GRAPPLE.active=false;CLIMB.active=false;CLIMB.mantleT=0;CLIMB.mantleProg=0;CLIMB.topOutT=0;CLIMB.jumpArmed=false;CLIMB.wallPushT=0;CLIMB.slopePushT=0;CLIMB.cd=0;introSeen=false;AUTO_TARGET.manualHoldT=0;AUTO_TARGET.autoSelected=false;AUTO_TARGET.userOff=false;AUTO_TARGET.manualEnemy=null;AUTO_TARGET.enemy=null;AUTO_TARGET.locked=false;AUTO_TARGET.viewLock=false;setGunMode('laser',true);if(typeof priWheel==='object'&&priWheel.selectById){priWheel.selectById('laser',false);secWheel.selectById('warp',false);}resetFallState();stopRagdoll(false);GUN.useT=0;GUN.lastAction='';CHAR.gunDrawS=0;CHAR.alpha=1;CHAR.climbRecover=0;SCAN.active=false;SCAN.pings.length=0;for(let i=0;i<N_WAKE;i++){WAKE_BUF[i*4+2]=-99;WAKE_BUF[i*4+3]=0;}WATER_FX.activeS=0;WATER_FX.wasTouch=false;WATER_FX.wasGround=false;WATER_FX.lastWalkStep=-999;WATER_FX.lastKickIdx=-999;STRUCTS.length=0;structDirty=true;LASERS.length=0;MISSILES.length=0;EXPLOSIONS.length=0;GRENADES.length=0;EMP_MINES.length=0;BARRIERS.length=0;ROCKETS.length=0;ARC_LINKS.length=0;for(const e of ENEMIES)if(e.kind==='scout')freeScoutMesh(e);ENEMIES.length=0;ENEMY_SECTORS.clear();if(SCOUT_RIDE.ship)dismountScout(false);GRAPPLE.scout=null;GRAPPLE.enemy=null;P.slopeSlide=false;DEATH.active=false;DEATH.shown=false;CAM3.photo=null;document.body.classList.remove('death-active');if($('deathOverlay'))$('deathOverlay').classList.remove('show','reveal');importLore(null);VITAL.hp=VITAL.maxHp;VITAL.energy=VITAL.maxEnergy;VITAL.shield=shieldMax();VITAL.dmgFlash=0;VITAL.respawnPos=null;updateVitalsUI();updateJetUI();mapCacheReset();updateMapWpUI();updateSoil();$('sSeed').value=seedStr;saveWorld();updatePlayBtn();toast('New world: '+seedStr);}
+function newWorld(seed){wildReset();setSeed(seed);rebuildFlora();botany={};harvested.clear();LEDGER.clear();FELLED.clear();MARKS.length=0;worldT=0;showSurvey(false);mods.clear();removed.clear();placed.clear();clearFelled();tmpChunks.clear();ROCKCUT.clear();RDROP.clear();for(const O of RFALL.values())dynFree(O);RFALL.clear();RCHK.length=0;RSET.clear();LEGACYCUT.clear();GIANTC.clear();rockTileQ.clear();W_ACT.clear();resetChunks();for(const t of tiles.values())freeTile(t);tiles.clear();lodPlan(true);const s=findSpawn();BEEN.clear();P.x=s[0];P.z=s[1];trailReset(P.x,P.z);noteBeen(P.x,P.z);P.y=60;P.vx=P.vy=P.vz=0;P.ready=false;P.needY=true;P.fly=false;dayT=0.3;soil=600;crystals=0;waypoint=null;importProg(null);JET.energy=jetMax();JET.cooldown=false;GRAPPLE.active=false;CLIMB.active=false;CLIMB.mantleT=0;CLIMB.mantleProg=0;CLIMB.topOutT=0;CLIMB.jumpArmed=false;CLIMB.wallPushT=0;CLIMB.slopePushT=0;CLIMB.cd=0;introSeen=false;AUTO_TARGET.manualHoldT=0;AUTO_TARGET.autoSelected=false;AUTO_TARGET.userOff=false;AUTO_TARGET.manualEnemy=null;AUTO_TARGET.enemy=null;AUTO_TARGET.locked=false;AUTO_TARGET.viewLock=false;setGunMode('laser',true);if(typeof priWheel==='object'&&priWheel.selectById){priWheel.selectById('laser',false);secWheel.selectById('warp',false);}resetFallState();stopRagdoll(false);GUN.useT=0;GUN.lastAction='';CHAR.gunDrawS=0;CHAR.alpha=1;CHAR.climbRecover=0;SCAN.active=false;SCAN.pings.length=0;for(let i=0;i<N_WAKE;i++){WAKE_BUF[i*4+2]=-99;WAKE_BUF[i*4+3]=0;}WATER_FX.activeS=0;WATER_FX.wasTouch=false;WATER_FX.wasGround=false;WATER_FX.lastWalkStep=-999;WATER_FX.lastKickIdx=-999;STRUCTS.length=0;structDirty=true;LASERS.length=0;MISSILES.length=0;EXPLOSIONS.length=0;GRENADES.length=0;EMP_MINES.length=0;BARRIERS.length=0;ROCKETS.length=0;ARC_LINKS.length=0;for(const e of ENEMIES)if(e.kind==='scout')freeScoutMesh(e);ENEMIES.length=0;ENEMY_SECTORS.clear();if(SCOUT_RIDE.ship)dismountScout(false);GRAPPLE.scout=null;GRAPPLE.enemy=null;P.slopeSlide=false;DEATH.active=false;DEATH.shown=false;CAM3.photo=null;document.body.classList.remove('death-active');if($('deathOverlay'))$('deathOverlay').classList.remove('show','reveal');importLore(null);VITAL.hp=VITAL.maxHp;VITAL.energy=VITAL.maxEnergy;VITAL.shield=shieldMax();VITAL.dmgFlash=0;VITAL.respawnPos=null;updateVitalsUI();updateJetUI();mapCacheReset();updateMapWpUI();updateSoil();$('sSeed').value=seedStr;saveWorld();updatePlayBtn();toast('New world: '+seedStr);}
 // ---- Automatic Fullscreen in Mobile Landscape Mode ----
 const MOBILE_FS={active:false,pending:false,autoEntered:false,userExited:false,settleT:0};
 function getFullscreenEl(){return document.fullscreenElement||document.webkitFullscreenElement||document.mozFullScreenElement||document.msFullscreenElement||null;}
@@ -38100,6 +38538,7 @@ case 'ShiftLeft':case 'ShiftRight':{const n=performance.now();if(n-lastShift<280
 case 'KeyV':toggleCamera();break;
 case 'KeyX':fireMelee();break;
 case 'KeyQ':{if(GRAPPLE.active)releaseGrapple();else fireGrapple();break;}
+case 'KeyO':wildGuide=biomeAt(P.x,P.z,terrainAt(P.x,P.z));openInv('wild');break;
 case 'KeyI':openInv();break;
 case 'KeyJ':openLore();break;
 case 'Tab':cycleGunMode();break;
@@ -38620,6 +39059,7 @@ if(saved.rockcut&&typeof saved.rockcut==='object')for(const k in saved.rockcut){
 if(saved.rockdrop&&typeof saved.rockdrop==='object')for(const k in saved.rockdrop){const v=+saved.rockdrop[k];if(isFinite(v)&&v<0)RDROP.set(k,v);}
 if(saved.placed)for(const k in saved.placed)placed.set(+k,saved.placed[k]);
 if(Array.isArray(saved.fallen))for(const o of saved.fallen){if(!o||!o.T||!o.id)continue;if(o.T.k==null){const L=treesIn(o.T.x,o.T.z,o.T.x+1,o.T.z+1);o.T.k=L.length?L[0].k:0;}const F=newFallen(o);fallR(F);fallen.set(F.id,F);}
+wildReset(saved.wild);
 if(typeof saved.worldT==='number')worldT=saved.worldT;
 if(saved.botanyV===2){if(saved.harvested)for(const k in saved.harvested){const a=saved.harvested[k];if(!Array.isArray(a))continue;const mp=new Map();for(let i=0;i+3<a.length;i+=4){mp.set(a[i],[a[i+1],a[i+2],a[i+3]]);if(a[i+2]>=0)ledgerAdd(a[i+3],a[i+2],1);}harvested.set(+k,mp);}
 if(saved.botany&&typeof saved.botany==='object')botany=saved.botany;}
@@ -38657,6 +39097,7 @@ let lastHW=false,bubT=1,ventT=0;
 let last=performance.now(),fpsAcc=0,fpsN=0,hudT=1,saveT=0;
 function frame(now){requestAnimationFrame(frame);
 if(gl.isContextLost())return;
+wildHint();
 if(terrainLinked&&_impGen)stepBakeImpostors(6);
 const rdt0=Math.min(0.35,Math.max(0,(now-last)/1000));
 if(elInspect>=0)drawElView(Math.min(0.05,rdt0));
@@ -38684,7 +39125,7 @@ else if(playing&&P.ready&&terrainLinked){
 // tool ticks run on wall-clock time (10 a second) so sculpting speed doesn't depend on frame rate
 if(hold.l&&!warpHold){hold.tl+=rdt;for(let k=0;k<3&&hold.tl>0.1;k++){hold.tl-=0.1;useTool('dig',false);}hold.tl=Math.min(hold.tl,0.1);}if(hold.r){hold.tr+=rdt;for(let k=0;k<3&&hold.tr>0.1;k++){hold.tr-=0.1;useTool('fill',false);}hold.tr=Math.min(hold.tr,0.1);}
 updateWreckGround();
-stepPlayer(dt);stepCombat(dt,(now-time0)/1000);stepDistressWorld(dt,(now-time0)/1000);updateBuildPreview();updateNearInteract();}
+stepPlayer(dt);wildStep(dt);stepCombat(dt,(now-time0)/1000);stepDistressWorld(dt,(now-time0)/1000);updateBuildPreview();updateNearInteract();}
 else if((!everPlayed||startOpen)&&P.ready){attractYaw+=dt*0.045;camY=P.y+EYE+(S.cam3p?0:10);}
 if(STUDIO.open&&P.ready&&terrainLinked){try{studioTick(dt,(now-time0)/1000);}catch(err){if(!STUDIO.warned){STUDIO.warned=1;console.warn('studio',err);}}}
 if(P.ready&&terrainLinked){stepAbilities(dt);stepCharacterAnim(dt,(now-time0)/1000);updateCamera(dt);}
