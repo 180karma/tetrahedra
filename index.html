@@ -1365,7 +1365,21 @@ function bootAfterPaint(){
 // lighter defaults: no MSAA, the low distant-detail rings, no sun shadows, a 1:1 pixel ratio and a shorter leaf range.
 // Touch devices are left exactly as they were.
 const GPU_NAME=(()=>{try{const e=gl.getExtension('WEBGL_debug_renderer_info');return String(gl.getParameter(e?e.UNMASKED_RENDERER_WEBGL:gl.RENDERER)||'');}catch(_){return '';}})();
-const GPU_LOW=!isTouch&&/intel|iris|uhd graphics|hd graphics|radeon\(tm\) graphics|radeon graphics|radeon vega|vega \d+ graphics|apple|mali|adreno|powervr|swiftshader|llvmpipe|softpipe|software|basic render|microsoft basic/i.test(GPU_NAME)&&!/nvidia|geforce|quadro|rtx|radeon rx|radeon pro|arc a\d/i.test(GPU_NAME);
+const GPU_SAFE=(()=>{try{return localStorage.getItem('tetra.safeGpu')==='1';}catch(_){return false;}})();
+canvas.addEventListener('webglcontextlost',e=>{
+  e.preventDefault();
+  try{localStorage.setItem('tetra.safeGpu','1');}catch(_){}
+  let panel=document.getElementById('gpuRecovery');
+  if(!panel){
+    panel=document.createElement('div');panel.id='gpuRecovery';
+    panel.style.cssText='position:fixed;inset:0;z-index:2147483647;background:#101820;color:white;display:grid;place-content:center;text-align:center;padding:24px;font:16px system-ui';
+    const title=document.createElement('p');title.textContent='The graphics connection was lost. Reload to continue with reduced graphics.';
+    const button=document.createElement('button');button.textContent='Reload game';button.onclick=()=>location.reload();
+    panel.append(title,button);document.body.append(panel);
+  }
+});
+canvas.addEventListener('webglcontextrestored',()=>location.reload());
+const GPU_LOW=GPU_SAFE||!isTouch&&/intel|iris|uhd graphics|hd graphics|radeon\(tm\) graphics|radeon graphics|radeon vega|vega \d+ graphics|apple|mali|adreno|powervr|swiftshader|llvmpipe|softpipe|software|basic render|microsoft basic/i.test(GPU_NAME)&&!/nvidia|geforce|quadro|rtx|radeon rx|radeon pro|arc a\d/i.test(GPU_NAME);
 // ================= constants, materials, items, species =================
 // the world runs from bedrock (block 0, shown as Y -200) up 304 blocks; the sea stands 230 blocks up (shown as Y 30)
 const YOFF=200,CS=16,CH=304,SEA=230,NSEC=CH/16,DSCALE=24,DMAX=127/DSCALE,NBK=6;
@@ -4341,7 +4355,9 @@ function rebuildFlora(forceAtlas=false){
   if(!forceAtlas&&!floraAtlasReady&&!terrainLinked){floraAtlasDirty=true;return;}
   if(!atlasCanvas)atlasCanvas=paintAtlas();
   paintFlora(atlasCanvas);uploadAtlas(atlasCanvas);buildVineLOD(atlasCanvas);
-  floraAtlasReady=true;floraAtlasDirty=false;setBarkU();bakeImpostors();
+  floraAtlasReady=true;floraAtlasDirty=false;setBarkU();
+  // A new seed changes the tree models. Bake them across frames so the UI remains responsive.
+  _impGen=bakeImpostorsGen();
 }
 // ================= tree impostors =================
 // Far trees are camera-facing cards showing the species' own model, rendered once per world from 8 directions around
@@ -4350,7 +4366,9 @@ function rebuildFlora(forceAtlas=false){
 const IMPV=8,IMPE=[0.1,0.84],IMP_CAP=40,IMPU=new Float32Array(IMP_CAP*8);let IMPC=(isTouch||GPU_LOW)?96:128;let impTex=null,impRows=1,impMs=0;
 function* bakeImpostorsGen(){
   if(!PIBT||!PIBF)return;
-  while(IMPC*TREESP.length>gl.getParameter(gl.MAX_TEXTURE_SIZE))IMPC>>=1;
+  const limit=gl.getParameter(gl.MAX_TEXTURE_SIZE);
+  if(!limit||gl.isContextLost())return;
+  while(IMPC>4&&(IMPC*TREESP.length>limit||IMPC*IMPV*2>limit))IMPC>>=1;
   const t0=performance.now(),n=TREESP.length,cols=IMPV*2,ss=IMPC,FW=cols*ss,FH=ss,AW=cols*IMPC,AH=n*IMPC,A=new Uint8Array(AW*AH*4),buf=new Uint8Array(FW*FH*4);impRows=n;
   const fb=gl.createFramebuffer(),rc=gl.createRenderbuffer(),rd=gl.createRenderbuffer();gl.bindFramebuffer(gl.FRAMEBUFFER,fb);
   gl.bindRenderbuffer(gl.RENDERBUFFER,rc);gl.renderbufferStorage(gl.RENDERBUFFER,gl.RGBA8,FW,FH);gl.framebufferRenderbuffer(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.RENDERBUFFER,rc);
@@ -4434,7 +4452,7 @@ const TXN=['Grass','Soil','Rock','Sand','Snow','Clay','Marble','Obsidian','Bedro
 const VAR_BASES=[TX.SOIL,TX.SAND,TX.SNOW,TX.CLAY,TX.MARBLE,TX.OBSIDIAN,TX.BEDROCK,TX.SANDSTONE,TX.COAL,TX.GOLD,TX.COPPER,TX.IRON,TX.ICE,TX.MOSS,TX.CRYSTAL,TX.METAL,TX.SULFUR,TX.APATITE,TX.REDSAND,TX.TERRA_O,TX.TERRA_R,TX.TERRA_W,TX.TERRA_B,TX.MUD,TX.PODZOL,TX.MYCEL,TX.GRAVEL,TX.CAP,TX.STEM,TX.CORAL,TX.LITTER,TX.CORAL_P,TX.CORAL_O,TX.BASALT,TX.ALGAE];
 const VAR_AT={};
 for(const b of VAR_BASES){VAR_AT[b]=TXN.length;TXN.push(TXN[b]+' · mottled',TXN[b]+' · coarse');}
-let TP=isTouch?128:256,tileTex=null,detTex=null,tilePx=TP,atlasPx=ASZ,texINow=0;const TCOLS=8,TROWS=Math.ceil(TXN.length/8),NTX=TXN.length;
+let TP=(isTouch||GPU_SAFE)?128:256,tileTex=null,detTex=null,tilePx=TP,atlasPx=ASZ,texINow=0;const TCOLS=8,TROWS=Math.ceil(TXN.length/8),NTX=TXN.length;
 const VARPAIR=Array.from({length:NTX},()=>[0,0]);
 VARPAIR[TX.ROCK]=[TX.SLATE,7];
 for(const b of VAR_BASES)VARPAIR[b]=[VAR_AT[b],2];
@@ -7607,6 +7625,7 @@ function loadJSON(k){try{const s=localStorage.getItem(k);return s?JSON.parse(s):
 function saveJSON(k,v){try{localStorage.setItem(k,JSON.stringify(v));return true;}catch(e){return false;}}
 const DEFHOT=[M_GRASS,M_DIRT,M_STONE,M_SAND,M_CLAY,M_SNOW,M_MARBLE,IT_LAMP,IT_CRYSTAL];
 const SETL=loadJSON(SET_KEY),S=Object.assign({rd:isTouch?8:12,fov:75,sens:1,shadows:!isTouch&&!GPU_LOW,cycle:true,dayLen:12,autojump:isTouch,rockHit:false,rockBox:false,sound:true,grass:true,occ:true,post:true,sss:true,pom:true,faceHeads:true,foot:false,pLod:false,lodIdx:2,lodQ:isTouch||GPU_LOW?0:1,wq:isTouch||GPU_LOW?1:2,aaI:isTouch||GPU_LOW?0:2,gam:2,autoRes:true,resI:0,floraI:0,texI:0,cam3p:true,hot:DEFHOT.slice()},SETL||{});
+if(GPU_SAFE){S.texI=2;S.aaI=0;S.resI=0;S.autoRes=true;}
 if(S.cam3p==null)S.cam3p=true;S.cam3p=!!S.cam3p;
 // older saves: double the full-detail distance once (and undo an earlier version that doubled it twice for new players)
 if(SETL&&!SETL.x2)S.rd=(S.rd|0)*2;else if(SETL&&!SETL.qt&&S.rd===24)S.rd=12;S.x2=1;S.qt=1;
@@ -38637,6 +38656,8 @@ setGunMode('laser',true);updateAmmoUI();updateChip();updateSoil();updateJetUI();
 let lastHW=false,bubT=1,ventT=0;
 let last=performance.now(),fpsAcc=0,fpsN=0,hudT=1,saveT=0;
 function frame(now){requestAnimationFrame(frame);
+if(gl.isContextLost())return;
+if(terrainLinked&&_impGen)stepBakeImpostors(6);
 const rdt0=Math.min(0.35,Math.max(0,(now-last)/1000));
 if(elInspect>=0)drawElView(Math.min(0.05,rdt0));
 if(LOOT.length)stepLoot();
