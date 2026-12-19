@@ -26,7 +26,7 @@ html,body{margin:0;padding:0;width:100%;height:100%;height:100dvh;overflow:hidde
 ::-webkit-scrollbar-thumb:hover{background:rgba(120,236,224,.48)}
 #c{position:fixed;inset:0;width:100%;height:100%;display:block;touch-action:none;outline:none;background:#04080c}
 :fullscreen,:-webkit-full-screen{width:100%!important;height:100%!important;background:#0a0f0d}
-body.mobile-land-fs,body.mobile-land-fs #c{position:fixed;inset:0;width:100vw;width:100dvw;height:100vh;height:100dvh}
+body,body #c{width:100%;width:100dvw;height:100vh;height:100dvh}
 #cross{position:fixed;left:50%;top:50%;width:22px;height:22px;margin:-11px 0 0 -11px;pointer-events:none;filter:drop-shadow(0 0 1.5px rgba(0,0,0,.9));transition:transform .08s}
 #cross .warpOnly{display:none}
 #cross.warp{width:40px;height:40px;margin:-20px 0 0 -20px}
@@ -1341,9 +1341,9 @@ body.distress-active #cross,body.distress-active #bar,body.distress-active #info
 .pkInfo .aaaCardActs{flex-wrap:wrap}
 .pkInfo h2{font:650 24px/1.15 system-ui;letter-spacing:-.65px;margin:6px 0 10px}
 .pkInfo p,.pkEmpty{color:#aec2c8;font:14px/1.48 system-ui;margin:10px 0 17px}
-.pkInfo .aaaCardActs{margin-top:16px;gap:8px;display:flex;flex-wrap:wrap}
-.pkInfo .aaaBtn{font:600 13px system-ui;min-height:38px;border-radius:8px}
-.pkInfo .aaaBtn:not(:disabled){background:var(--acid);border:0;color:#142519}
+.pkActions{padding:10px 20px 0;gap:8px;display:flex;flex-wrap:wrap}
+.pkDetail .aaaBtn{font:600 13px system-ui;min-height:38px;border-radius:8px}
+.pkDetail .aaaBtn:not(:disabled){background:var(--acid);border:0;color:#142519}
 .pkInfo .aaaRecipeRow{margin:10px 0}.pkInfo .pkWarn{color:#ffc690}
 .pkInfo .pkRecipes div{background:#182730;padding:11px;margin-top:9px;border-radius:9px;line-height:1.65;font-size:13px}
 .pkRecipes small,.tierLine small{display:block;color:#a8bcc2}
@@ -7138,14 +7138,6 @@ float surfaceGrain(vec2 uv,float family){
     float lip=q.y+.86*q.x*q.x;
     return (.54+.44*lip)*(1.-smoothstep(.34,.49,lip))+.18*(1.-4.*q.x*q.x);
   }
-  if(family<2.5){ // swept fur
-    p.y+=.18*sin(1.4*p.x)+p.x*.35;
-    return .64*rN2(p*vec2(.58,5.))+.36*rN2(p*vec2(1.7,11.));
-  }
-  if(family<3.5){
-    float shaft=abs(fract(p.y*.69)-.5);
-    return .46+.22*cos(p.x*8.-shaft*14.)+.27*exp(-45.*shaft)-shaft*.6;
-  }
   vec2 tile=abs(fract(p*.46)-.5);
   return 1.-smoothstep(.31,.51,max(tile.x,tile.y)+.18*min(tile.x,tile.y));
 }
@@ -7346,8 +7338,8 @@ void main(){
     float coat=mod(floor(vMat.y*255.+.5),64.);
     // 32 and 33 are two-triangle proxies. Trace a bowed sheet in tangent space.
     if(coat==34.){tEmi=1.8;rough=.22;baseCol=vec3(1.,.19,.025);}
-    else if(coat==32.||coat==33.){
-      bool feather=coat==33.;
+    else if(coat==32.||coat==33.||coat==35.){
+      bool feather=coat!=32.,singlePlume=coat==35.;
       vec3 U=normalize(T+vec3(1e-8)),W=normalize(B+vec3(1e-8));
       vec3 ray=normalize(vec3(dot(V,U),dot(V,W),max(.36,abs(dot(V,N)))));
       vec3 q=vec3(vUV,.10);
@@ -7358,18 +7350,27 @@ void main(){
         q-=ray*sdf;
       }
       if(any(lessThan(q.xy,vec2(0.)))||any(greaterThan(q.xy,vec2(1.))))discard;
-      float rows=feather?2.:3.,lanes=feather?5.:8.;
-      vec2 cell=q.xy*vec2(lanes,rows);
+      float lanes=singlePlume?1.:feather?3.:8.;
+      vec2 cell=q.xy*vec2(lanes,feather?1.:3.);
       float row=floor(cell.y),y=fract(cell.y);
-      float u=cell.x+.5*mod(row,2.)+.15*sin(y*3.14+row);
+      float u=cell.x+(feather?0.:.5*mod(row,2.)+.15*sin(y*3.14+row));
       float x=fract(u)-.5,seed=fract(sin(floor(u)*73.+row*27.)*419.);
-      float width=feather?.47*sqrt(max(0.,1.-pow(abs(y-.41)*1.69,2.))):(.46-.39*y)*(.68+.32*seed);
-      if(abs(x)>width||y>.98)discard;
-      float detail=1.-smoothstep(3.,12.,dist);
-      float rachis=1.-smoothstep(.012,.056,abs(x));
-      float barbs=sin(y*92.-abs(x)*25.);
-      baseCol*=.72+.24*seed+.23*y+detail*(feather?.32*rachis+.085*barbs:.14*sin(24.*x));
-      n=normalize(N+U*(.46*(q.x-.5)+.24*x)+W*(.42*(q.y-.5)+.06*barbs*detail));
+      float detail=1.-smoothstep(3.,16.,dist);
+      if(feather){
+        y*=singlePlume?1.:1.+.15*seed;
+        x+=.065*sin(y*3.14)*(seed-.32);
+        float width=.49*pow(max(.0,sin(clamp(y,0.,1.)*3.14159)),.43);
+        float barb=y*128.-abs(x)*39.+sin(y*9.);
+        float slit=smoothstep(.91,1.,sin(barb*.39))*smoothstep(.18,.47,abs(x));
+        if(y>=1.||abs(x)>width*(1.-.24*slit))discard;
+        float shaft=1.-smoothstep(.008,.046,abs(x));
+        baseCol*=.68+.28*y+.19*seed+detail*(.42*shaft+.085*sin(barb));
+        baseCol=mix(baseCol,vec3(.93,.84,.66),.42*smoothstep(.81,.87,y));
+      }else{
+        if(abs(x)>(.46-.39*y)*(.68+.32*seed)||y>.98)discard;
+        baseCol*=.72+.24*seed+.23*y+detail*.14*sin(24.*x);
+      }
+      n=N;
       rough=feather?.46:.74;
     }else if(coat>0.&&vEmi<.002){
       // Bind projected markings to the undeformed hide, including mirrored flanks.
@@ -7383,9 +7384,9 @@ void main(){
       float relief=mask*.18+.12*rN2(p*vec2(12.,31.));
       vec3 a=dFdx(vW),b=dFdy(vW),x=cross(b,N),y=cross(N,a);
       float det=dot(a,x);
-      if(abs(det)>1e-9)n=normalize(N-sign(det)*fade*.004*(x*dFdx(relief)+y*dFdy(relief))/abs(det));
+      if((coat<13.||coat>24.)&&abs(det)>1e-9)n=normalize(N-sign(det)*fade*.004*(x*dFdx(relief)+y*dFdy(relief))/abs(det));
     }
-    if(coat<32.&&fade>.001&&m2>1e-10){
+    if(coat<32.&&(coat<13.||coat>24.)&&fade>.001&&m2>1e-10){
       vec3 U=normalize(T+vec3(1e-9)),W=normalize(B+vec3(1e-9));
       vec2 uv=vUV;
       if(uPom>.5){
@@ -12360,8 +12361,9 @@ if(STUDIO.open)for(const l of STUDIO.lights){const x=l.x-P.x,y=l.y-camY,z=l.z-P.
 cand.sort((a,b)=>a[0]-b[0]);nLights=Math.min(STUDIO.open?12:11,cand.length);for(let i=0;i<nLights;i++){const c=cand[i],lc=c[5]||LIGHTCOL[c[4]];LU[i*4]=c[1];LU[i*4+1]=c[2];LU[i*4+2]=c[3];LU[i*4+3]=lc[3];LCu[i*3]=lc[0];LCu[i*3+1]=lc[1];LCu[i*3+2]=lc[2];}
 const depth=colTopAt(Math.floor(P.x),Math.floor(P.z))-camY;
 const hour=(dayT*24)%24;
-const nightLamp=(hour>=19||hour<5)?1:0;
-const lan=STUDIO.open?0:Math.max(smooth(1,5,depth),headWater?0.35+0.65*(hour>=19||hour<5?1:0):0,nightLamp);
+// Automatic headlamp schedule. It turns on at 18:00 and switches off at 05:30.
+const nightLamp=(hour>=18||hour<5.5)?1:0;
+const lan=STUDIO.open?0:Math.max(smooth(1,5,depth),headWater?0.35+0.65*(hour>=18||hour<5.5?1:0):0,nightLamp);
 lampI=-1;lampI2=-1;
 if(lan>0.01){
   if(nLights>10)nLights=10;
@@ -12372,7 +12374,7 @@ if(lan>0.01){
 }else{lampK=0;lampNightK=0;LAMPSRC[3]=0;}
 const lh=$('lampHud');if(lh)lh.hidden=!(playing&&nightLamp>0.12);
 }
-// headlamp: off from 05:00 until 19:00, on from 19:00 until 05:00. A dimmer near pool also lights caves and water. Moved every frame.
+// A dimmer near pool also lights caves and water. Moved every frame.
 let lampI=-1,lampI2=-1,lampK=0,lampNightK=0;const LAMPSRC=new Float32Array(4);   // the lamp itself (xyz) and its first light's index+1 (w, 0 = off)
 function placeLamp(){if(lampI<0){LAMPSRC[3]=0;return;}
 // shade from the lamp on the robot's left temple; in first person it rides higher and wider, since a lamp at the eye casts no visible shadow
@@ -17827,7 +17829,7 @@ const ANCIENT_WRITINGS=[
 
 const LORE={
   logs:[], // array of unlocked log ids (in discovery order)
-  bps:[],  // array of unlocked blueprint ids
+  bps:['ammo_laser','supply_batteryPack','supply_repairKit'], // unlocked blueprint ids
   writings:[], // array of scanned ancient writing ids
   ruinLinks:{}, // map of ruin-mentioning logId -> ruinId
   customProcLogs:[], // runtime-generated procedural logs added to the archive
@@ -17951,12 +17953,13 @@ function unlockBlueprint(id,quiet){
     rebuildBuildTrack();
     if(!quiet){
       const sub=bp.cat==='weapon'?'Weapon unlocked in Inventory (I)':'Structure unlocked in Inventory → Blueprints';
-      showLogCard('bp','Blueprint Unlocked',bp.name,sub,()=>{openInv(bp.cat==='weapon'?'weapons':'blueprints');});
+      showLogCard('bp','Blueprint Unlocked',bp.name,sub,()=>{openInv(bp.cat==='weapon'?'weapons':'crafting');});
     }
   }
   return bp;
 }
 // Supplies and final-message chips are independent of the discovery roll.
+const starterCraftPlans=['ammo_laser','supply_batteryPack','supply_repairKit'];
 const starterPlans=['supply_batteryPack','supply_repairKit','mix_distill'];
 function nextStarter(){return starterPlans.find(id=>!hasBlueprint(id));}
 function salvageRoll(rng){
@@ -22209,7 +22212,7 @@ function exportLore(){
 }
 function importLore(o){
   restoreFormulas(o?.bps);
-  LORE.logs.length=0;LORE.bps.length=0;LORE.writings.length=0;LORE.ruinLinks={};LORE.customProcLogs.length=0;LORE.elem=defaultElem();LORE.eggs.length=0;LORE.fmcs.length=0;LORE.fmcIntroSeen=false;LORE.clearedSectors.length=0;LORE.clearedBiomes.length=0;pendingFmcDispatch=null;fmcJustSentId=null;fmcFirstIntroId=null;
+  LORE.logs.length=0;LORE.bps.length=0;LORE.bps.push(...starterCraftPlans);LORE.writings.length=0;LORE.ruinLinks={};LORE.customProcLogs.length=0;LORE.elem=defaultElem();LORE.eggs.length=0;LORE.fmcs.length=0;LORE.fmcIntroSeen=false;LORE.clearedSectors.length=0;LORE.clearedBiomes.length=0;pendingFmcDispatch=null;fmcJustSentId=null;fmcFirstIntroId=null;
   LORE.quickSlots=WEAPONS.map(w=>w.id);
   if(Array.isArray(o?.quickSlots)&&o.quickSlots.length===9&&new Set(o.quickSlots).size===9&&o.quickSlots.every(id=>WEAPONS.some(w=>w.id===id)))LORE.quickSlots=o.quickSlots.slice();
   LORE.throwType=o?.throwType||'grenade';
@@ -24774,7 +24777,7 @@ function applySplashDamage(hx,hy,hz,radius,dmg,opts=null){
 // Wildlife. Each 64 m region has two independent habitat patches per biome.
 // Species are regenerated from the world seed. Only individual state is saved.
 const wildMesh=makeCharMesh(), wildSizes=['Tiny','Small','Large','Giant'], wildTraps=['Loop','Basket','Jaw cage','Anchor net'];
-const wildFresh=()=>({flightVersion:2,seen:{},samples:{},crosses:[],animals:[],traps:[],meat:0,plants:{},pods:0,cool:{},time:0});
+const wildFresh=()=>({flightVersion:2,staminaVersion:1,seen:{},samples:{},crosses:[],animals:[],traps:[],meat:0,plants:{},pods:0,cool:{},time:0});
 let wild=wildFresh(),wildGlider=null,wildRide=null,wildTick=0;
 const wildTypes=new Map(),wildDistance=(a,b)=>Math.hypot(a.x-b.x,a.z-b.z);
 function wildReset(data){
@@ -24791,8 +24794,10 @@ function wildReset(data){
     const t=wildIndividual(a);
     if(a.mode!=='Wild'&&a.mode!=='Dead')recordFauna(a);
     if(t.medium==='air'&&data?.flightVersion!==2&&Number.isFinite(a.stamina))a.stamina*=2;
+    if(data&&data.staminaVersion!==1&&Number.isFinite(a.stamina))a.stamina*=3;
   }
   wild.flightVersion=2;
+  wild.staminaVersion=1;
 }
 // Extra species share existing western/eastern patches. Keep legacy type IDs
 // and their random streams stable for saved animals, pods and baited traps.
@@ -24986,6 +24991,17 @@ function marineType(id){
   if(form==='Ray')b.span*=parts.has('ears')?.38:1.15;
   if(parts.has('shell')||parts.has('sails'))b.tail*=.23;
   if(parts.has('pouch')||parts.has('lure'))b.head*=1.48;
+  if(giant){
+    t.caste=id%4;
+    t.name=['Cathedral','Scythe','Stormveil','Crown'][t.caste]+' Leviathan · '+label;
+    b.len=[1.42,1.82,1.2,1.58][t.caste]*(.92+.16*r());
+    b.width=[.59,.39,.65,.48][t.caste];b.depth=[.63,.4,.36,.56][t.caste];
+    b.height=b.depth+.21;b.head=b.depth*.89+.12;b.tail=[1.24,2.32,1.42,1.69][t.caste];
+    b.rise=.08;b.span=form==='Ray'?1.55:0;
+    t.crest=.72+r()*.52;
+    t.col=pick([[21,48,78],[54,29,74],[19,63,68],[78,34,50]]);
+    t.accent=pick([[80,239,216],[244,155,76],[102,184,255],[237,109,188]]);
+  }
   wildAdapt(t);wildTypes.set(id,t);return t;
 }
 function wildType(id){
@@ -25192,7 +25208,7 @@ function swimmingMount(t){
   return t.anatomy.amphibious?(P.water||P.waterDepth>.35):t.medium==='ocean';
 }
 const animalSpeedScale=.8;
-function animalCapacity(a,t){return t.medium==='air'?jetMax()*4:80+t.size*12+4*(a.skill||1);}
+function animalCapacity(a,t){return 3*(t.medium==='air'?jetMax()*4:80+t.size*12+4*(a.skill||1));}
 function animalEnergy(a,t,dt,speed){
   const cap=animalCapacity(a,t);
   const flying=t.medium==='air'&&(a===wildRide?a.flying:!a.landed&&a.moving);
@@ -25499,7 +25515,7 @@ function wildDamage(a,n,melee=false,hit=null,player=melee){
   }
   wildBleed(a,t,hit);saveDirty=true;
 }
-function coreHeight(t){return t.body.height+t.body.depth*(t.marine.includes('shell')?1.48:1.03)+(t.marine.includes('shell')?.34:.2);}
+function coreHeight(t){return t.body.height+t.body.depth+.2;}
 function wildRay(L,dx,dy,dz,limit,hook=false,minT=0){
   let best,weak=false;
   for(const a of wild.animals){
@@ -25906,9 +25922,9 @@ function flockHabitat(x,z,fish){
   const floor=Math.max(water,bed);
   return [floor+1.6,floor+16];
 }
-function spawnFlock(fish){
+function spawnFlock(fish,tier=0){
   const r=mulberry32(xmur3(seedStr+'|flock|'+(flock.serial++))());
-  const count=fish?schoolSize:10,angle=r()*6.283;
+  const count=fish?[0,24,14,6][tier]:10,angle=r()*6.283;
   for(let j=0;j<12;j++){
     const a=P.yaw+(r()-.5)*2.6,d=fish?4+r()*15:9+r()*23;
     const x=P.x-Math.sin(a)*d,z=P.z-Math.cos(a)*d,range=flockHabitat(x,z,fish);
@@ -25920,17 +25936,16 @@ function spawnFlock(fish){
       const habitat=flockHabitat(u,w,fish);
       if(!habitat||v<habitat[0]||v>habitat[1]||waterAt(u,v,w)!==fish||densAt(u,v,w)>0)continue;
       const speed=(fish?1.4:3.6)*animalSpeedScale;
-      // Each shoal has a few larger, fully faceted fish among the fry.
-      const tier=fish?(i%12===0?3:i%3===1?1:2):0;
+      // Every school shares one fish size and mesh.
       members.push({tier,x:u,y:v,z:w,vx:Math.sin(angle)*speed,vy:0,vz:Math.cos(angle)*speed,
         phase:r()*6.283,size:[.14,.208,.098,.375][tier]*(.75+r()*.5),tone:r()});
     }
-    if(members.length>=4){flock.groups.push({x,y,z,fish,members,angle,tint:r()});return;}
+    if(members.length>=4){flock.groups.push({x,y,z,fish,tier,members,angle,tint:r()});return;}
   }
 }
 function flockTick(g,h){
-  const {fish,members}=g;
-  const speed=(fish?1.7:4.3)*animalSpeedScale,spacing=fish?.68:1.55,range=fish?4.5:8;
+  const {fish,members,tier}=g;
+  const speed=(fish?1.7:4.3)*animalSpeedScale,spacing=fish?[0,1.25,.68,2.1][tier]:1.55,range=fish?Math.max(4.5,spacing*4):8;
   g.angle+=h*(fish?.49:.31);
   const cx=g.x+Math.sin(g.angle)*(fish?4:11),cz=g.z+Math.cos(g.angle)*(fish?4:11);
   // Compute all steering from the same snapshot before advancing positions.
@@ -25972,7 +25987,12 @@ function stepFlocks(dt){
   if((flock.spawn-=dt)<=0){
     flock.spawn=1.1;
     flock.groups=flock.groups.filter(g=>wildDistance(g,P)<52&&(!g.fish||Math.abs(g.y-P.y)<24));
-    for(const fish of [false,true])if(flock.groups.filter(g=>g.fish===fish).length<(fish?schoolLimit:2))spawnFlock(fish);
+    if(flock.groups.filter(g=>!g.fish).length<2)spawnFlock(false);
+    const schools=flock.groups.filter(g=>g.fish);
+    if(schools.length<schoolLimit){
+      const tiers=[1,2,3].sort((a,b)=>schools.filter(g=>g.tier===a).length-schools.filter(g=>g.tier===b).length);
+      spawnFlock(true,tiers[0]);
+    }
   }
   flock.acc+=Math.min(.1,dt);
   while(flock.acc>=1/30){
@@ -26434,14 +26454,26 @@ function wildBody(t,R){
 // Compile once per species and detail level. Every ring owns its vertices once.
 // Opening two panels of a body strip gives a six-index socket for a limb.
 // Its first strip reuses the socket itself, including during animation.
+function monsterLOD(distance){return distance<16?0:distance<30?1:distance<48?2:3;}
+// Span stations are shared by the wing membrane, remiges and flight rig.
+function flightShape(t,u){
+  const moth=t.form==='Moth',kite=t.form==='Kite',b=t.body;
+  const arch=Math.sin(Math.PI*u);
+  const width=moth?.57*arch**.55+.08:(kite?.35:.43)*(.74+.36*arch)*(1-.87*u**4);
+  const sweep=moth?-.39*u:.14*Math.sin(6.28*u)-.055*arch+.28*u**4;
+  return [b.height+.32*b.depth+.18*arch+.08*u,sweep,width*b.flare];
+}
 function wildModel(t,detail){
+  const lod=t.leviathan?detail:0,cacheKey=detail;
+  if(t.leviathan)detail=lod<2;
   const body=t.body,m=t.anatomy;
-  if(body.models[detail])return body.models[detail];
+  if(body.models[cacheKey])return body.models[cacheKey];
   const {len:L,width:W,depth:D,height:H,rise:N,head:R,pairs,tail:T,span:S,flare}=body;
   const f=t.form,sea=t.medium==='ocean',air=t.medium==='air',crab=f==='Dune crab',
     mantis=f==='Mantid',hare=f==='Snow hare',moth=f==='Moth',fox=f==='Tree fox',
     shell=crab||f==='Reef turtle'||f==='Armadillo'||f==='Hornback',heavy=f==='Tusk ox'||f==='Mammoth',
     eel=f==='Reef eel',ray=f==='Ray',saw=f==='Sawfin',bird=f==='Kite',drake=f==='Drake';
+  const flyer=air&&t.size>=1;
   const c=t.col,b=t.accent,dye=(col,k)=>col.map(x=>Math.min(255,x*k)),
     dark=dye(c,.43),soft=dye(c,1.23),belly=c.map((v,i)=>v*.4+[151,147,133][i]),
     ink=[17,23,34],bone=[242,225,182],white=[255,255,242];
@@ -26544,15 +26576,21 @@ function wildModel(t,detail){
   section(Y,Z-.32*R,R*.97,crown*.93,cat||body.pattern===0?dark:c);
   section(Y,Z+.32*R,R,crown,c,0,N*.15);
   for(let i=skullStart;i<vertices.length;i++)vertices[i].skull=true;
-  section(H+N*.81,Z+.68*R,R*.67,R*.69,c,0,N*.21);
+  if(flyer){
+    for(let i=1;i<=5;i++){
+      const u=i/6,neck=R*(.76-.27*Math.sin(Math.PI*u));
+      section(Y-N*.57*u+.075*Math.sin(u*Math.PI),Z+.32*R+u*(-L-.08-N*.24-Z-.32*R),
+        neck,neck*1.13,i<3?soft:c,0,N*.14);
+    }
+  }else section(H+N*.81,Z+.68*R,R*.67,R*.69,c,0,N*.21);
   section(H+N*.43,-L-.08-N*.24,Math.max(.59*R,.53*W),D*.67,t.mane?dark:c,0,N*.22);
   collar=prev;
-  const rows=m.worm?(detail?40:22):m.undulate?(detail?17:9):pairs===4?8:pairs===3?6:5;
+  const rows=flyer?12:m.worm?(detail?40:22):m.undulate?(detail?17:9):pairs===4?8:pairs===3?6:5;
   for(let i=0;i<=rows;i++){
     const u=i/rows,z=(u*1.7-.85)*L;
-    const fullness=m.worm?(i%2?1.07:.84):m.undulate?.92+.12*Math.sin(u*Math.PI):shell?.84+.24*Math.sin(u*Math.PI):i<=1?body.chest:i>=rows-1?body.haunch:.82;
+    const fullness=flyer?.75+.41*Math.sin(Math.PI*(.12+.88*u))-.16*u:m.worm?(i%2?1.07:.84):m.undulate?.92+.12*Math.sin(u*Math.PI):shell?.84+.24*Math.sin(u*Math.PI):i<=1?body.chest:i>=rows-1?body.haunch:.82;
     const h=H+(m.ape?.19-.56*u:shell?.18*Math.sin(Math.PI*u):heavy?.15*(1-u):0)*D;
-    const ports=S&&i===2?'wing':air&&!moth&&i===4?'talon':m.roo&&i===1?'arm':pairs===1&&i===3?1:
+    const ports=S&&i===(flyer?4:2)?'wing':air&&!moth&&i===(flyer?9:4)?'talon':m.roo&&i===1?'arm':pairs===1&&i===3?1:
       pairs===2&&(i===1||i===rows)?(i===1?1:2):pairs>2&&i%2?((i+1)/2):0;
     section(h,z,W*fullness,D*fullness,m.worm?(i%2?c:i%4?b:dark):(shell||body.pattern===0)&&i%2?dark:c,ports);
   }
@@ -26560,14 +26598,26 @@ function wildModel(t,detail){
   joint=3;
   const fluffy=fox||t.tail==='Plume',prehensile=t.tail==='Grasping tail'&&!fox;
   const tailAt=u=>[H+(m.roo?-.38*u+.09*u*u:m.worm||m.snake?-.085*u:m.ape?-.21*u:f==='Marsh hopper'?-.11*u:air?-.18*u:sea?.08*Math.sin(u*5):hare?.36*u:prehensile?u*u*.93:fox?.43*u:.15*Math.sin(6*u)),L+T*u];
-  const segments=t.parts?(detail?12:6):detail?8:4;
+  const segments=flyer?(detail?16:8):t.leviathan?[18,12,8,4][lod]:t.parts?(detail?12:6):detail?8:4;
   for(let i=1;i<=segments;i++){
     const u=i/segments,[y,z]=tailAt(u);weight=u;
-    const r=m.roo?W*.64*(1-.92*u):m.worm||m.snake?W*.62*(1-.93*u):(sea||pairs===1||drake?.17*(1-u*.79):fluffy?.07+.12*Math.sin(u*Math.PI):.088*(1-.63*u))*
+    const r=flyer?W*(.11+.43*(1-u)**1.45):t.leviathan?W*(.12+.61*(1-u)**2):m.roo?W*.64*(1-.92*u):m.worm||m.snake?W*.62*(1-.93*u):(sea||pairs===1||drake?.17*(1-u*.79):fluffy?.07+.12*Math.sin(u*Math.PI):.088*(1-.63*u))*
       (t.tail==='Club'&&u>.7&&!sea?2:1);
     section(y,z,bird?r*2.4:r,air&&!drake?r*.43:r,i===segments?b:i%3?c:dark);
   }
   const [ty,tz]=tailAt(1);cap(prev,point(0,ty,tz+.1,b));
+  if(flyer&&!moth){
+    // Rectrices fan out from a narrow rump, with shorter coverts over the roots.
+    const count=detail?7:4;
+    for(let layer=0;layer<2;layer++)for(let j=-count;j<=count-layer;j++){
+      const u=(j+.5*layer)/count;
+      weight=drake?.81:.42;
+      const [y,z]=tailAt(weight),len=(drake?.69:.93)*(1-.36*layer)*(1-.26*Math.abs(u));
+      const angle=u*(drake?.7:.57),width=.68/count*(layer?.82:1);
+      coatCard(u*.13,y+.048+layer*.045-.027*u*u,z,width*Math.cos(angle),0,-width*Math.sin(angle),
+        len*Math.sin(angle),-.08+.065*u*u,len*Math.cos(angle),layer?soft:Math.abs(j)===count?b:j%2?c:dark,layer?33:35);
+    }
+  }
   if(saw||eel)for(const sign of [-1,1])sweep([[0,ty,tz-.18,.065,.12,dark],[0,ty+.23*sign,tz,.047,.15,b],[0,ty+.42*sign,tz+.25,0,0,c]],4);
   if(detail&&t.tail==='Barbs'&&!air&&!sea)for(let i=4;i<=7;i++){
     weight=i/8;const [y,z]=tailAt(weight);
@@ -26634,6 +26684,69 @@ function wildModel(t,detail){
     if(ports==='wing'){
       joint=2;
       let rim=loop;
+      if(flyer){
+        const rings=detail?16:8;
+        // Keep the six shared shoulder vertices and roll the leading edge
+        // into an airfoil with a thicker spar and a tapered trailing edge.
+        for(let i=1;i<=rings;i++){
+          const u=i/rings,[y,back,width]=flightShape(t,u),row=[];
+          weight=u;
+          for(let j=0;j<6;j++){
+            const theta=TAU*(j-1)/6,front=Math.cos(theta);
+            const thick=(moth?.035:.112)*(1-.83*u)*(.93+.38*front);
+            row.push(point(s*(W*.89+S*u),y+s*Math.sin(theta)*thick+.035*(1-front*front),
+              z+back-width*front,j===1?dark:u>.88?b:j===4?soft:c));
+          }
+          stitch(rim,row);rim=row;
+        }
+        const tip=vertices[rim[1]];
+        cap(rim,point(tip.x+s*.035,tip.y,tip.z+.05,b));
+        if(!moth){
+          // Long fingers sweep outward at the wrist. Stagger the dorsal
+          // coverts and mirror a shorter lining on the underside.
+          for(const [layer,count,offset,lift,scale] of [
+            [0,detail?17:10,.54,.012,1],[1,detail?13:7,.12,.074,.69],
+            [2,detail?11:5,-.42,.101,.5],[3,detail?10:6,.09,-.064,.68]]){
+            for(let j=0;j<count;j++){
+              const u=.065+.925*(j+(layer%2?.72:.35))/count;
+              const [y,back,width]=flightShape(t,u),hand=smooth(.44,1,u);
+              const arc=Math.sin(Math.PI*u),len=scale*(bird?.67:.58)*(.73+.52*arc+.27*hand);
+              const angle=.06+hand*.94+.08*Math.sin(u*5),w=(S*.58+hand*.42)/count;
+              const rootY=y+lift*(1-.55*u)+.023*(1-offset*offset)+.005*(j%2);
+              const paint=layer===3?belly:layer===2?soft:layer===1?(hand>.28&&hand<.68?b:c):hand>.52?dark:soft;
+              weight=u;
+              coatCard(s*(W*.89+S*u),rootY,z+back+width*offset,s*w*Math.cos(angle),0,-w*Math.sin(angle),
+                s*len*Math.sin(angle),len*(layer===3?-.16:-.095+.09*hand),len*Math.cos(angle),paint,layer===0?35:33);
+            }
+          }
+          // Alula on the leading edge of the wrist.
+          for(let j=0;j<3;j++){
+            weight=.51+.045*j;
+            const [y,back,width]=flightShape(t,weight);
+            coatCard(s*(W*.89+S*weight),y+.04,z+back-width*.76,s*.054,.008,.034,s*.24,.06,-.21+j*.035,j===0?b:soft,35);
+          }
+        }else{
+          // A separate rounded hindwing overlaps the forewing at its base.
+          let band=null;
+          for(let j=0;j<=rings;j++){
+            const u=j/rings,spread=Math.sin(Math.PI*u)**.65;
+            const x=s*(W*.66+S*.72*u),y=H+.11+.12*spread;
+            const row=[];weight=.72*u;
+            for(const f of [0,.44,.76,.91,1]){
+              const zz=z+.06+.46*u+f*(.24+.57*spread);
+              row.push(point(x,y-.17*f+.04*Math.sin(f*Math.PI),zz,
+                f===1?dark:f>.8?b:j%3?soft:c));
+            }
+            if(band)for(let k=0;k<4;k++){tri(band[k],row[k],row[k+1]);tri(band[k],row[k+1],band[k+1]);}
+            band=row;
+          }
+          for(const [radius,paint,lift] of [[.21,dark,.04],[.147,b,.055],[.08,ink,.07]]){
+            const [y,back]=flightShape(t,.64),x=s*(.89*W+.64*S);
+            sweep([[x,y+lift,z+back,radius,radius,paint,.64],[x,y+lift+.014,z+back,radius*.98,radius*.98,paint]],10);
+          }
+        }
+        joint=weight=0;continue;
+      }
       // Broad, thin sections follow the leading edge out to the first digit.
       const chord=(moth?.72:ray?.78:drake?.61:sea?.32:.48)*flare;
       const stations=moth?[[.15,.42,0],[.57,1.1,.05],[.91,.89,-.19],[1,.22,-.44]]:
@@ -26651,14 +26764,16 @@ function wildModel(t,detail){
       }
       const tip=vertices[rim[1]],rear=vertices[rim[4]];
       cap(rim,point(tip.x+s*.075,tip.y,(tip.z+rear.z)*.5,b));
-      if(detail&&!sea){
+      if(!sea&&(detail||!moth)){
         for(let j=0;j<6;j++){
           const u=.29+.106*j,x=s*(.89*W+u*S),y=H+D*.24+.3*u+.13*Math.sin(u*Math.PI);
           const length=(bird?.47:drake?.32:.23)*(1-j*.075);
           const zz=z+chord*(moth?.73:.41)+.27*(u-.6);
           if(!moth){
             weight=u;
-            coatCard(x,y+.025,zz-.15,s*S*.075,0,.012,s*.19,-.12,length+.33,j%2?soft:b,33);
+            coatCard(x,y+.018,zz-.16,s*S*.074,0,.012,s*(.12+.047*j),-.13,length+.4,j%3?soft:b,35);
+            // Stagger shorter coverts half a primary apart.
+            coatCard(x+s*S*.053,y+.055,zz-.26,s*S*.078,0,.016,s*(.09+.035*j),-.075,length*.61+.24,j%2?c:soft,33);
             continue;
           }
           sweep([[x,y,zz,.14,.035,dark,u],[x+s*.08,y-.06,zz+length,.103,.026,j%2?b:soft,u],
@@ -26848,12 +26963,12 @@ function wildModel(t,detail){
     joint=weight=0;
   }
   if(t.marine){
-    const has=k=>t.marine.includes(k);
+    const has=k=>t.marine.includes(k)&&(!t.leviathan||['lure','arms','horns','streamers','ears'].includes(k));
     const orb=(x,y,z,w,h,d,col)=>sweep([[x,y,z-d,w*.22,h*.22,col],[x,y,z-d*.57,w*.84,h*.84,col],
       [x,y,z,w,h,col],[x,y,z+d*.57,w*.84,h*.84,col],[x,y,z+d,0,0,col]],detail?10:6);
     const fin=(x,y,z,dx,dy,dz,w,col=b)=>sweep([[x,y,z,w,w*.55,c],
       [x+dx*.62,y+dy*.65,z+dz*.31,w*.68,w*.36,col],[x+dx,y+dy,z+dz,0,0,col]],5);
-    const n=t.rays;
+    const n=t.leviathan?[t.rays+2,t.rays,4,2][lod]:t.rays;
     if(has('shell'))orb(0,H+.16,0,W*1.15,D*1.43,L*1.17,belly);
     if(has('pouch'))orb(0,Y-R*.77,Z,R*1.23,R*1.32,R*1.14,dark);
     if(has('lure')){
@@ -26896,6 +27011,67 @@ function wildModel(t,detail){
       }
     }
     if(t.leviathan){
+      // Paired swept membranes, plated cheek arches and articulated caudal lobes.
+      const k=t.caste,steps=[14,9,6,3][lod],sides=[8,6,4,3][lod],glow=[122,255,236];
+      const plate=c.map((v,i)=>Math.round(v*.48+b[i]*.52));
+      function sail(curve,count=steps){
+        let old;
+        for(let j=0;j<=count;j++){
+          const u=j/count,[x,y,z,dx,dy,dz]=curve(u),row=[];
+          for(const f of [0,.42,.91,1]){
+            row.push(point(x+dx*f,y+dy*f+.06*Math.sin(f*Math.PI),z+dz*f,
+              f===1?b:f===0?dark:f>.8?plate:j%2?soft:c));
+          }
+          if(old)for(let i=0;i<3;i++){tri(old[i],row[i],row[i+1]);tri(old[i],row[i+1],old[i+1]);}
+          old=row;
+        }
+      }
+      for(const side of [-1,1]){
+        const span=[.87,.68,1.96,1.17][k]*t.crest;
+        sail(u=>{
+          const arc=Math.sin(Math.PI*u)**.62,reach=span*arc*(1-.43*u);
+          return [side*W*.63,H-.08,L*(1.39*u-.76),side*reach,-.38*arc+.21*Math.sin(6.28*u),reach*(.5+u)];
+        });
+        sail(u=>[side*.09,H+D*.64,L*(.1+.85*u),side*.24*Math.sin(Math.PI*u),
+          t.crest*[.92,.36,.43,.69][k]*Math.sin(Math.PI*u)**.7,.54*u+.13]);
+        joint=3;weight=1;
+        sail(u=>[0,H,L+T-.24+.32*u,side*(k===2?.94:.11)*Math.sin(Math.PI*u),
+          side*(k===2?.17:.83)*Math.sin(Math.PI*u)**.72,.85*Math.sin(Math.PI*u)*(.44+u)]);
+        joint=weight=0;
+        // Hooked mandibles and a layered crown, with long outer tines.
+        const crownCount=[3,2,2,4][k];
+        for(let j=0;j<crownCount;j++){
+          const f=j/crownCount,h=t.crest*(.88-f*.48),x=side*R;
+          sweep([[x*.54,Y+R*.36,Z+.12,.16,.15,dark],
+            [x*(.86+f),Y+R*.71,Z+.3,.115,.11,plate],
+            [x*(1.1+f),Y+R*.68+h*.52,Z+.56,.067,.064,bone],
+            [x*(.82+f*1.6),Y+R*.62+h,Z+.92+f*.33,0,0,b]],sides);
+        }
+        sweep([[side*R*.66,Y-.28*R,Z+.15,.16,.19,dark],[side*R*.97,Y-.49*R,Z-R*.6,.105,.12,plate],
+          [side*R*.86,Y-.42*R,Z-R*1.34,.071,.064,bone],[side*R*.58,Y+.14*R,Z-R*1.64,0,0,bone]],sides);
+        orb(side*.9*R,Y+.13*R,Z-.28*R,.12,.155,.22,ink);
+        orb(side*.995*R,Y+.15*R,Z-.31*R,.094,.094,.14,glow);
+        for(let j=0;j<[9,6,3,0][lod];j++){
+          const u=j/9;
+          fin(side*R*(.61+.24*u),Y-.08*R,Z-R*(1-u),-.04*side,-.18-.06*Math.cos(j*3),-.06,.037,bone);
+        }
+        for(let j=0;j<[12,8,5,2][lod];j++){
+          const u=j/[12,8,5,2][lod],z=L*(1.65*u-.83);
+          const x=side*W*(.91+.07*Math.sin(u*Math.PI));
+          sweep([[x*.71,H+D*.66,z-.18,.12,.14,dark],[x,H+D*.32,z,.114,.12,j%3?soft:plate],
+            [x*1.14,H-.04,z+.21,.081,.07,plate],[x,H-D*.57,z+.35,0,0,b]],sides);
+          if(lod<2)orb(x*1.13,H+.045,z+.17,.043,.041,.072,glow);
+        }
+        if(lod<3)for(let j=0;j<(k===3?5:2);j++){
+          const path=[];
+          for(let p=0;p<=steps;p++){
+            const u=p/steps,r=.057*(1-u);
+            path.push([side*(R*.56+u*(.51+j*.19)+.16*Math.sin(6*u)),Y-R*.42-.49*Math.sin(4*u)-u*(.48+j*.11),
+              Z+u*(2.5+j*.34),r,r,u>.72?b:plate]);
+          }
+          sweep(path,sides);
+        }
+      }
       const y=coreHeight(t);
       orb(0,y-.17,0,.34,.21,.34,ink);
       const first=vertices.length;
@@ -27024,6 +27200,23 @@ function wildModel(t,detail){
         [x*r*1.32,Y+y*r*1.26-.16,Z+.43+.09*(j%2),0,0,j%3?dark:b]],4);
     }
   }
+  if(flyer&&!moth){
+    // Seat overlapping cheek, nape and shoulder feathers in contour rows.
+    joint=weight=0;legSlot=-1;
+    for(const side of [-1,1]){
+      for(let row=0;row<3;row++)for(let j=0;j<6;j++){
+        const angle=-.63+(j+.5*(row%2))*.38,ca=Math.cos(angle),sa=Math.sin(angle);
+        const r=R*(.9-.12*row),length=R*(1.42-.18*row+.35*sa);
+        coatCard(side*ca*r,Y+sa*r,Z+row*R*.32,-side*sa*R*.27,ca*R*.27,0,
+          side*ca*.084,sa*.15-.054,length,row===0&&j>3?b:row===2?dark:soft,j>3?35:33);
+      }
+      for(let j=0;j<7;j++){
+        const u=j/6;
+        coatCard(side*W*(.34+.53*u),H+D*(.96-.49*u),-.64*L,.068,-side*.042,0,
+          side*.115,-.035,.47-.17*u,j%3?soft:b,35);
+      }
+    }
+  }
   // Grow tapered cards from the actual skinned surface and inherit its joint weights.
   const plumed=bird||drake||t.parts?.includes('Forearm fans')||t.parts?.includes('Tail fan');
   const furry=!t.parts&&!sea&&!bird&&!crab&&!mantis&&!m.snake&&!m.worm&&!drake&&
@@ -27033,22 +27226,23 @@ function wildModel(t,detail){
     const v=vertices[i];
     if(v.color!==c&&v.color!==soft&&v.color!==dark&&v.color!==belly)continue;
     v.coat=true;
+    if(flyer&&plumed&&(v.skull||v.joint===3||v.z<-.5*L))continue;
     if(v.card||(!furry&&!plumed)||v.joint===2||v.y<.08||v.z<Z-.27*R)continue;
     if(plumed&&!v.skull&&v.y<H&&v.joint!==3&&Math.abs(v.joint)!==6)continue;
     const mane=v.z<-.52*L&&v.y>H,dense=mane&&(t.mane||ox||fox)||v.joint&&v.weight<.6||v.skull;
     if(rng()>(detail?(dense?.82:.34):(dense?.27:.08)))continue;
     const len=Math.hypot(v.nx,v.ny,v.nz);if(len<1e-7)continue;
     const nx=v.nx/len,ny=v.ny/len,nz=v.nz/len;
-    const length=(plumed?.19:dense?.15:.08)*(.65+rng()*.75)*(moth?.55:1);
+    const length=(plumed?(dense&&i%3===0?.37:.24):dense?.15:.08)*(.65+rng()*.75)*(moth?.55:1);
     joint=v.joint;weight=v.weight;legSlot=v.legSlot;
     // Project the comb direction onto the skin, then lift the tips off the surface.
     const combY=plumed?-.22:-.78,dot=combY*ny+.64*nz;
     const dx=nx*(.31-dot),dy=combY+ny*(.31-dot),dz=.64+nz*(.31-dot);
     let ux=ny*dz-nz*dy,uy=nz*dx-nx*dz,uz=nx*dy-ny*dx;
     const span=Math.hypot(ux,uy,uz);if(span<.04)continue;
-    const w=length*(plumed?.48:.29)/span;
+    const w=length*(plumed?(dense&&i%3===0?.26:.48):.29)/span;
     coatCard(v.x,v.y,v.z,w*ux,w*uy,w*uz,length*dx,length*dy,length*dz,
-      rng()<.15?b:v.color,plumed?33:32);
+      rng()<.15?b:v.color,plumed?(dense&&i%3===0?35:33):32);
     if(v.ring)for(let j=vertices.length-4;j<vertices.length;j++)vertices[j].ring=v.ring;
   }
 
@@ -27056,7 +27250,7 @@ function wildModel(t,detail){
     const len=Math.hypot(v.nx,v.ny,v.nz)||1;v.nx/=len;v.ny/=len;v.nz/=len;
   }
   for(const i of collar)vertices[i].collar=true;
-  return body.models[detail]={vertices,mouthY,hinge:Z-.38*R,indices:new Uint32Array(indices)};
+  return body.models[cacheKey]={vertices,mouthY,hinge:Z-.38*R,indices:new Uint32Array(indices)};
 }
 const wildEbo=gl.createBuffer();
 let wildIndices=new Uint32Array(16384);
@@ -27121,6 +27315,39 @@ function hopPose(a,t){
     reach:Math.sin(Math.PI*clamp((u-.32)/.68,0,1)),
     lean:roo?.11*drive:.16*drive};
 }
+// Each span frame starts where the previous bone ends. Interpolate
+// transformed positions at neighbouring frames to skin the joints.
+function flightRig(a,t,phase,fold,wind,strike){
+  const b=t.body,turn=clamp(a.turnBend||0,-1,1),look=a.look||0;
+  const wing=[],axis=[],beat=Math.sin(phase),air=1-fold;
+  for(const side of [-1,1]){
+    const frames=[];let x=0,y=0,z=0;
+    for(let j=0;j<=8;j++){
+      const u=j/8,hand=smooth(.34,.88,u),p=phase-u*1.35;
+      const flex=Math.max(0,Math.cos(p));
+      const lift=air*(.13+.61*Math.sin(p)-hand*.29*flex+side*turn*.17+.24*wind-.16*strike)
+        +fold*(.045-.19*hand);
+      const sweep=air*(.05+.36*hand*flex+.1*strike)+fold*(j<2?1.34:j<4?-1.29:1.46);
+      const twist=air*(.24*Math.cos(p)*u+.12*hand)+fold*.54;
+      const c=Math.cos(lift),s=Math.sin(lift),d=Math.cos(sweep),e=Math.sin(sweep),ct=Math.cos(twist),st=Math.sin(twist);
+      const frame={x,y,z,xx:c*d,xy:s,xz:c*e,yx:-s*d*ct-e*st,yy:c*ct,yz:-s*e*ct+d*st,
+        zx:s*d*st-e*ct,zy:-c*st,zz:s*e*st+d*ct};
+      frames.push(frame);
+      x+=frame.xx*b.span/8;y+=frame.xy*b.span/8;z+=frame.xz*b.span/8;
+    }
+    wing.push(frames);
+  }
+  // Four cervical joints lead the turn. Six thoracic and pelvic
+  // joints absorb the downstroke and pass the bend to the tail.
+  for(let j=0;j<=10;j++){
+    const neck=Math.max(0,1-j/4),u=(j-4)/6;
+    const pitch=air*(.054*Math.sin(phase*2-.45*j)-.08*beat*u)+neck*(.14*wind-.19*strike+.042*Math.sin(phase-.37*j));
+    const yaw=neck*(.68*look+.29*turn)-.19*u*turn;
+    axis.push({z:j<4?-b.len-(1-j/4)*(.32+.41*b.rise):b.len*(2*u-1),
+      c:Math.cos(pitch),s:Math.sin(pitch),cy:Math.cos(yaw),sy:Math.sin(yaw)});
+  }
+  return {wing,axis};
+}
 function wildBuild(time){
   sleepHeads.length=0;wildMesh.shadowCount=0;
   wildMesh.n=0;if(!playing||!P.ready||STUDIO.open)return;
@@ -27143,7 +27370,7 @@ function wildBuild(time){
   for(let i=0;i<count;i++)wildIndices[i]=i;
   for(const a of wild.animals){
     const dist=wildDistance(P,a);
-    if(a.stored||dist>55)continue;
+    if(a.stored||dist>(giantId(a.type)?84:55))continue;
     const t=wildType(a.type),s=t.s,body=t.body,sea=t.medium==='ocean';
     const family=t.marine?.includes('plates')||/Armadillo|crab|turtle|Mantid/.test(t.form)?4:
       /Kite|Moth/.test(t.form)||t.parts?.includes('Forearm fans')?3:
@@ -27151,12 +27378,13 @@ function wildBuild(time){
       sea||t.parts||/snake|Drake|gecko/.test(t.form)?1:2;
     const coatId=1+family*6+t.id%6;
     const core=t.leviathan?{x:0,y:0,z:0,n:0}:null;
-    const mesh=wildModel(t,dist<14+9*s?1:0),base=cbo/28;
+    const mesh=wildModel(t,t.leviathan?monsterLOD(Math.hypot(dist,a.y-P.y)):dist<14+9*s?1:0),base=cbo/28;
     wildReserve(count+mesh.indices.length);
     for(let i=0;i<mesh.indices.length;i++)wildIndices[count++]=base+mesh.indices[i];
     const down=a.sleep||a.mode==='Dead',moving=a.moving&&!down,m=t.anatomy;
     const walking=t.medium==='air'&&(a===wildRide?P.ground&&!P.water:a.landed)&&!down;
     const groundGait=(walking||t.medium==='land')&&!a.swimming&&!a.tree&&(!m.jump||a.exhausted)&&!m.undulate&&!down;
+    const flyer=t.medium==='air'&&t.size>=1;
     const phase=groundGait&&!(a.digUntil>wild.time)? (a.gaitPhase??a.type):time*(t.form==='Moth'?15:sea?5:8)+a.type;
     const drive=groundGait?Math.min(1,(a.gaitSpeed||0)/2.2)*(1-(a.airTuck||0)):moving?1:0;
     const grab=!down&&armGrab?.owner===a?armGrab:null;
@@ -27200,11 +27428,21 @@ function wildBuild(time){
     const worm=m.worm&&!down?wormSpine(a,body,dist<14+9*s?24:12):null;
     // Six axial pivots, interpolated by longitudinal position. Pelvis counter-rotates the shoulders.
     // Accumulate a six-link tail centerline, then interpolate adjacent joint offsets.
-    const chain=t.parts&&!down?[[0,0,0]]:null;
-    if(chain)for(let j=1;j<=6;j++){
-      const yaw=.18*Math.sin(time*2.9-j*.58+a.type)+drive*.23*Math.sin(phase-j*.47)-turn*.7*j/6;
-      const pitch=.085*Math.cos(time*2.2-j*.54)+drive*.12*Math.cos(phase-j*.41);
-      const last=chain[j-1],l=body.tail/6;
+    let rig=null;
+    if(flyer&&!down){
+      const dt=clamp(time-(a.wingTime??time),0,.1);a.wingTime=time;
+      a.fold=(a.fold??+walking)+(+walking-(a.fold??+walking))*(1-Math.exp(-dt*7));
+      a.wingPhase=((a.wingPhase??a.type)+dt*(t.form==='Moth'?13:t.size>=2?5.25:6.9)*(1-a.fold))%(2*Math.PI);
+      rig=flightRig(a,t,a.wingPhase,a.fold,wind,strike);
+    }
+    const chain=(t.parts||rig)&&!down?[[0,0,0]]:null;
+    const links=rig?10:6;
+    if(chain)for(let j=1;j<=links;j++){
+      const yaw=rig?.11*Math.sin(time*2.1-j*.46+a.type)-.52*(a.turnBend||0)*j/links:
+        .18*Math.sin(time*2.9-j*.58+a.type)+drive*.23*Math.sin(phase-j*.47)-turn*.7*j/6;
+      const pitch=rig?.12*Math.sin(a.wingPhase-.39*j)*(1-a.fold)+.11*a.fold-.22*tilt:
+        .085*Math.cos(time*2.2-j*.54)+drive*.12*Math.cos(phase-j*.41);
+      const last=chain[j-1],l=body.tail/links;
       chain.push([last[0]+l*Math.sin(yaw)*Math.cos(pitch),last[1]+l*Math.sin(pitch),last[2]+l*(Math.cos(yaw)*Math.cos(pitch)-1)]);
     }
     // Rotate the arm cross sections perpendicular to the reach, even for horizontal grabs.
@@ -27226,7 +27464,21 @@ function wildBuild(time){
     for(const v of mesh.vertices){
       let {x,y,z,nx,ny,nz,joint,weight:w}=v;
       const channel=Math.abs(joint),side=Math.sign(joint);
-      if(joint===2){
+      if(joint===2&&rig){
+        const sign=Math.sign(x),frames=rig.wing[sign>0?1:0],u=clamp(w*8,0,7.999999),index=u|0;
+        const root=.89*body.width,center=body.height+.32*body.depth;
+        const X=sign*x-root,Y=y-center,Z=(z+.35*body.len)*(1-.49*a.fold),NX=sign*nx,NY=ny,NZ=nz;
+        x=sign*root;y=center;z=-.35*body.len;nx=ny=nz=0;
+        for(let k=0;k<=1;k++){
+          const j=index+k,F=frames[j],f=k?u-index:1+index-u,local=X-body.span*j/8;
+          x+=sign*f*(F.x+F.xx*local+F.yx*Y+F.zx*Z);
+          y+=f*(F.y+F.xy*local+F.yy*Y+F.zy*Z);
+          z+=f*(F.z+F.xz*local+F.yz*Y+F.zz*Z);
+          nx+=sign*f*(F.xx*NX+F.yx*NY+F.zx*NZ);
+          ny+=f*(F.xy*NX+F.yy*NY+F.zy*NZ);
+          nz+=f*(F.xz*NX+F.yz*NY+F.zz*NZ);
+        }
+      }else if(joint===2){
         const sign=Math.sign(x),rx=x-sign*body.width*.89,ry=y-body.height-body.depth*.24;
         x+=rx*(ca-1)-sign*ry*sa;y+=ry*(ca-1)+sign*rx*sa;
         const n=nx;nx=n*ca-sign*ny*sa;ny=ny*ca+sign*n*sa;
@@ -27240,7 +27492,7 @@ function wildBuild(time){
         }
       }else if(joint===3&&!m.undulate){
         if(chain){
-          const u=w*6,i=Math.min(5,Math.floor(u)),a=chain[i],b=chain[i+1],v=u-i;
+          const u=w*links,i=Math.min(links-1,Math.floor(u)),a=chain[i],b=chain[i+1],v=u-i;
           x+=a[0]+(b[0]-a[0])*v;y+=a[1]+(b[1]-a[1])*v;z+=a[2]+(b[2]-a[2])*v;
         }else{x+=wave*w*w*body.tail*(sea?.32:.16);y+=wave*w*.05;}
         if(bound&&m.roo){
@@ -27378,11 +27630,15 @@ function wildBuild(time){
           const norm=Math.hypot(nx,ny,nz)||1;nx/=norm;ny/=norm;nz/=norm;
         }
       }
-      if(spine){
-        const u=clamp((v.z/body.len+1)*2.5,0,4.99999),i=u|0;
+      if(rig&&joint===3&&v.card)x*=1-.53*a.fold;
+      if(spine||rig){
+        const axial=rig?rig.axis:spine;
+        const bindZ=rig&&joint===2?-.35*body.len:v.z;
+        const u=rig?clamp(bindZ<-body.len?4+4*(bindZ+body.len)/(.32+.41*body.rise):
+          4+3*(bindZ/body.len+1),0,9.99999):clamp((v.z/body.len+1)*2.5,0,4.99999),i=u|0;
         const X=x,Y=y,Z=z,NX=nx,NY=ny,NZ=nz;
         for(let k=0;k<2;k++){
-          const j=spine[i+k],blend=(k?u-i:1-u+i)*(joint&&channel!==3?1-w*.98:1);
+          const j=axial[i+k],blend=(k?u-i:1-u+i)*(joint&&channel!==3&&!(rig&&channel===2)?1-w*.98:1);
           const dy=Y-body.height,dz=Z-j.z,z1=dy*j.s+dz*j.c,n1=NY*j.s+NZ*j.c;
           z+=(z1*j.cy-X*j.sy-dz)*blend;
           x+=(X*j.cy+z1*j.sy-X)*blend;
@@ -27400,7 +27656,7 @@ function wildBuild(time){
         y+=body.height*tuck*(.19*w+.37*fold);
         x*=1-.12*fold*tuck;
       }
-      if(turn||(!down&&a.look)){
+      if(!rig&&(turn||(!down&&a.look))){
         const along=v.z/body.len;
         const angle=clamp(-along-.65,0,1)*(.26*turn+.72*(a.look||0))-turn*clamp(along-.62,0,1)*.59;
         if(angle){
@@ -33189,7 +33445,7 @@ function specimenModel(F,item){
 }
 
 function creaturePortrait(t){
-  const mesh=wildModel(t,1),lo=[Infinity,Infinity,Infinity],hi=lo.map(v=>-v);
+  const mesh=wildModel(t,t.leviathan?0:1),lo=[Infinity,Infinity,Infinity],hi=lo.map(v=>-v);
   for(const v of mesh.vertices){
     const p=[v.x,v.y,v.z];
     for(let i=0;i<3;i++){lo[i]=Math.min(lo[i],p[i]);hi[i]=Math.max(hi[i],p[i]);}
@@ -33417,10 +33673,12 @@ function drawElView(dt,cv=$('elView'),element=elInspect,spin=null,model=null,pit
       if(z<=sampleDepth[j])continue;
       const card=model.cards?.[vi];
       if(card){
-        const right=model.cards[vi+1],left=model.cards[vi+2],feather=card.card===33;
-        const u=h*card.cu+a*right.cu+b*left.cu,t=(h*card.cv+a*right.cv+b*left.cv)*(feather?2:3),y=t%1;
-        const x=(u*(feather?5:8)+.5*(Math.floor(t)%2)+.12*Math.sin(y*Math.PI))%1-.5;
-        if(Math.abs(x)>(feather?.47*Math.sqrt(Math.max(0,1-((y-.41)*1.69)**2)):.46-.39*y))continue;
+        const right=model.cards[vi+1],left=model.cards[vi+2],feather=card.card!==32;
+        const u=h*card.cu+a*right.cu+b*left.cu,t=(h*card.cv+a*right.cv+b*left.cv)*(feather?1:3);
+        const lanes=card.card===35?1:feather?3:8,cell=u*lanes;
+        const y=t%1*(lanes===3?1+.15*(Math.sin(Math.floor(cell)*73)*419%1+1)%1:1);
+        const x=(cell+(feather?0:.5*(Math.floor(t)%2)+.12*Math.sin(y*Math.PI)))%1-.5;
+        if(y>=1||Math.abs(x)>(feather?.49*Math.pow(Math.max(0,Math.sin(y*Math.PI)),.43):.46-.39*y))continue;
       }
       sampleDepth[j]=z;
       const U=freq*(h*p[u]+a*q[u]+b*r[u]),V=freq*(h*p[vv]+a*q[vv]+b*r[vv]);
@@ -33438,7 +33696,7 @@ function drawElView(dt,cv=$('elView'),element=elInspect,spin=null,model=null,pit
       }
       const depth=(height[(Math.floor(U)&63)+64*(Math.floor(V)&63)]-.5)*par;
       const tex=(Math.floor(U-eye[u]*depth)&63)+64*(Math.floor(V-eye[vv]*depth)&63);
-      const bump=height[tex]-.5,relief=normal[3*tex]*lu+normal[3*tex+1]*lv;
+      const bump=card?0:height[tex]-.5,relief=card?0:normal[3*tex]*lu+normal[3*tex+1]*lv;
       const k=(h*v[i+3]+a*v[i+8]+b*v[i+13])*(1+.21*bump+.42*relief);
       const shine=(h*v[i+4]+a*v[i+9]+b*v[i+14])*normal[3*tex+2]*(1+relief);
       const paint=material||color,offset=material?4*(Math.floor((U/128+1)*TP)%TP+TP*(Math.floor((1-V/128)*TP)%TP)):0;
@@ -34149,12 +34407,12 @@ function packEntries(){
     rows.push({cat,key:cat+'/'+id,name,desc,model,...data});
   }
   if(invTab==='wild')wildlifeRows(add);
-  if(invTab==='weapons'||invTab==='blueprints'){
-    if(invTab==='blueprints')for(const t of BUILD_TYPES)if(t.id!=='terrain'){
+  if(invTab==='weapons'||invTab==='crafting'){
+    if(invTab==='crafting')for(const t of BUILD_TYPES)if(t.id!=='terrain'){
       const bp=BLUEPRINTS.find(b=>b.id===t.bp);
       add('Structures',t.id,t.label,bp?.desc||t.desc,{cat:'structure',id:t.id},{locked:!isBuildUnlocked(t),inputs:t.elems,soil:t.cost,build:t.id});
     }
-    for(const w of WEAPONS)if(invTab==='weapons'||w.bpId)
+    for(const w of WEAPONS)if(invTab==='weapons')
       add('Weapons',w.id,w.name,w.desc,{cat:'weapon',id:w.id,weaponId:w.id},{weapon:w,tag:'Slot '+(LORE.quickSlots.indexOf(w.id)+1),inputs:isAmmoRecipeUnlocked(w)?w.ammoRecipe:null,locked:!isWeaponUnlocked(w),qty:getAmmo(w.ammoId),equipped:LORE.weapon===w.id});
   }
   if(invTab==='items'||invTab==='crafting')for(const c of CONSUMABLES)if(hasBlueprint('supply_'+c.id)||invTab==='items'&&getItemCount(c.id)>0)
@@ -34283,9 +34541,10 @@ function packDetails(row){
   if(row.element!=null)extra='<div class="pkRecipes">'+elementRecipes(row.element)+'</div>';
   const need=row.inputs&&!offer?.maxed?`<div class="pkLabel">${w?'Ammo materials':'Materials'} · owned / required</div><div class="aaaRecipeRow">${invIngPills(row.inputs,row.soil)}</div>`:'';
   return `<div class="pkStage"><canvas id="packView" width="520" height="320" aria-label="Rotate ${escHTML(row.name)}"></canvas><small>↔ DRAG TO ROTATE</small></div>
+   ${buttons?`<div class="aaaCardActs pkActions">${buttons}</div>`: ""}
    <div class="pkInfo"><div class="pkLabel">${row.cat} ${row.qty!=null?' · '+row.qty+' owned':''}</div><h2>${escHTML(row.name)}</h2><p>${escHTML(row.desc||'')}</p>${extra}${need}
    ${lock?'<p class="pkWarn">'+(row.gate?'Requires Explorer Rank '+row.gate:'Find the blueprint in a shipwreck.')+'</p>':!can&&need?'<p class="pkWarn">'+(recipe?.energy>VITAL.energy?'Low energy':'Missing materials')+'</p>':''}
-   <div class="aaaCardActs">${buttons}</div></div>`;
+   </div>`;
 }
 
 function renderPack(body){
@@ -34300,7 +34559,7 @@ function renderPack(body){
   const oldGrid=body.querySelector('.pkGrid'),scroll=oldGrid?.scrollTop||0,left=oldGrid?.scrollLeft||0;
   const filterScroll=body.querySelector('.pkFilter')?.scrollLeft||0;
   pack.selected=selected?.key||'';
-  const tools=invTab==='blueprints'?'<button data-inv-act="demolish">Demolish</button><button data-inv-build="terrain">Fill</button><button data-inv-act="exitBuild">Exit build</button>':'';
+  const tools=invTab==='crafting'?'<button data-inv-act="demolish">Demolish</button><button data-inv-build="terrain">Fill</button><button data-inv-act="exitBuild">Exit build</button>':'';
   const palette=invTab==='items'&&filters.length===2?'<button data-pack-filter="Terrain">Terrain</button>':'';
   body.innerHTML=`<div class="pkMain"><div class="pkShelf">
     <div class="pkTools"><input id="packQuery" type="search" placeholder="Search ${invTab}…" aria-label="Search inventory"><span>${rows.length} results</span></div>
@@ -34361,7 +34620,7 @@ function renderPack(body){
     const twice=packClick?.key===key&&packClick.tab===invTab&&now-packClick.at<430&&pack.selected===key;
     packClick=twice?null:{key,tab:invTab,at:now};
     if(twice&&invTab!=='wild'){
-      const commands=[...body.querySelectorAll('.pkInfo .aaaCardActs button,.pkRecipes button[data-mix]')];
+      const commands=[...body.querySelectorAll('.pkDetail .aaaCardActs button,.pkRecipes button[data-mix]')];
       if(commands.length===1){commands[0].click();return;}
       if(commands.length>1){
         const menu=document.createElement('span');menu.className='pkQuick';
@@ -34401,7 +34660,7 @@ function openInv(tab){
   if(pickerOpen)closePicker(false);
   packClick=null;if(tab!=='eggs')pack.tab='';
   invOpen=true;$('wildHint').hidden=true;wildFocus=null;
-  if(tab==='build')tab='blueprints';
+  if(tab==='build')tab='crafting';
   if(tab)invTab=tab;
   for(const k in keys)keys[k]=false;hold.l=hold.r=false;
   $('invModal').classList.add('show');
@@ -34442,9 +34701,8 @@ function renderInv(){
   }
   const tabs=[
     ['weapons','Arsenal',unlockedWpns.length],
-    ['items','Supplies',consTot+elemTot],['crafting','Crafting',CONSUMABLES.filter(c=>hasBlueprint('supply_'+c.id)).length+WEAPONS.filter(isAmmoRecipeUnlocked).length+ALCH_RECIPES.filter(recipeKnown).length],
+    ['items','Supplies',consTot+elemTot],['crafting','Crafting',CONSUMABLES.filter(c=>hasBlueprint('supply_'+c.id)).length+WEAPONS.filter(isAmmoRecipeUnlocked).length+ALCH_RECIPES.filter(recipeKnown).length+BUILD_TYPES.filter(t=>t.id!=='terrain'&&isBuildUnlocked(t)).length],
     ['upgrades','Upgrades',UPGRADE_RECIPES.length],
-    ['blueprints','Blueprints',BLUEPRINTS.filter(b=>['structure','weapon'].includes(b.cat)&&hasBlueprint(b.id)).length],
     ['eggs','Artifacts',LORE.eggs.length],['wild','Wildlife',Object.keys(wild.samples).length+SPECIES.filter(p=>botany[p.id]).length],
     ['codex','Codex',LORE.logs.length+fmcTot]
   ];
@@ -43213,106 +43471,61 @@ function newGameGraphics(){
   saveSettings();
 }
 function newWorld(seed){newGameGraphics();wildReset();setSeed(seed);rebuildFlora();botany={};harvested.clear();LEDGER.clear();FELLED.clear();MARKS.length=0;worldT=0;showSurvey(false);mods.clear();removed.clear();placed.clear();clearFelled();tmpChunks.clear();ROCKCUT.clear();RDROP.clear();for(const O of RFALL.values())dynFree(O);RFALL.clear();RCHK.length=0;RSET.clear();LEGACYCUT.clear();GIANTC.clear();rockTileQ.clear();W_ACT.clear();resetChunks();for(const t of tiles.values())freeTile(t);tiles.clear();lodPlan(true);const s=findSpawn();BEEN.clear();P.x=s[0];P.z=s[1];trailReset(P.x,P.z);noteBeen(P.x,P.z);P.y=60;P.vx=P.vy=P.vz=0;P.ready=false;P.needY=true;P.fly=false;soil=600;crystals=0;waypoint=null;importProg(null);JET.energy=jetMax();JET.cooldown=false;GRAPPLE.active=false;CLIMB.active=false;CLIMB.mantleT=0;CLIMB.mantleProg=0;CLIMB.topOutT=0;CLIMB.jumpArmed=false;CLIMB.wallPushT=0;CLIMB.slopePushT=0;CLIMB.cd=0;introSeen=false;AUTO_TARGET.manualHoldT=0;AUTO_TARGET.autoSelected=false;AUTO_TARGET.userOff=false;AUTO_TARGET.manualEnemy=null;AUTO_TARGET.enemy=null;AUTO_TARGET.locked=false;AUTO_TARGET.viewLock=false;setGunMode('laser',true);if(typeof priWheel==='object'&&priWheel.selectById){priWheel.selectById('laser',false);secWheel.selectById('warp',false);}resetFallState();stopRagdoll(false);GUN.useT=0;GUN.lastAction='';CHAR.gunDrawS=0;CHAR.alpha=1;CHAR.climbRecover=0;SCAN.active=false;SCAN.pings.length=0;for(let i=0;i<N_WAKE;i++){WAKE_BUF[i*4+2]=-99;WAKE_BUF[i*4+3]=0;}WATER_FX.activeS=0;WATER_FX.wasTouch=false;WATER_FX.wasGround=false;WATER_FX.lastWalkStep=-999;WATER_FX.lastKickIdx=-999;STRUCTS.length=0;structDirty=true;LASERS.length=0;MISSILES.length=0;EXPLOSIONS.length=0;GRENADES.length=0;EMP_MINES.length=0;BARRIERS.length=0;ROCKETS.length=0;ARC_LINKS.length=0;for(const e of ENEMIES)if(e.kind==='scout')freeScoutMesh(e);ENEMIES.length=0;ENEMY_SECTORS.clear();if(SCOUT_RIDE.ship)dismountScout(false);GRAPPLE.scout=null;GRAPPLE.enemy=null;P.slopeSlide=false;DEATH.active=false;DEATH.shown=false;CAM3.photo=null;document.body.classList.remove('death-active');if($('deathOverlay'))$('deathOverlay').classList.remove('show','reveal');importLore(null);VITAL.hp=VITAL.maxHp;VITAL.energy=VITAL.maxEnergy;VITAL.shield=shieldMax();VITAL.dmgFlash=0;VITAL.respawnPos=null;updateVitalsUI();updateJetUI();mapCacheReset();updateMapWpUI();updateSoil();$('sSeed').value=seedStr;saveWorld();updatePlayBtn();toast('New world: '+seedStr);}
-// ---- Automatic Fullscreen in Mobile Landscape Mode ----
-const MOBILE_FS={active:false,pending:false,autoEntered:false,userExited:false,settleT:0};
+// Fill the viewport in either orientation. Browsers require a user gesture for
+// immersive fullscreen, and some mobile browsers only support installed fullscreen.
+const GAME_FS={active:false,pending:false,requesting:false,userExited:false};
 function getFullscreenEl(){return document.fullscreenElement||document.webkitFullscreenElement||document.mozFullScreenElement||document.msFullscreenElement||null;}
-function isMobileDevice(){return !!(isTouch||touchMode||matchMedia('(pointer: coarse)').matches);}
-function isMobileLandscape(){
-  if(!isMobileDevice())return false;
-  const w=window.visualViewport?window.visualViewport.width:window.innerWidth;
-  const h=window.visualViewport?window.visualViewport.height:window.innerHeight;
-  return w>h;
-}
-function enterMobileLandscapeFS(fromGesture=false){
-  if(!isMobileLandscape())return false;
-  document.body.classList.add('mobile-land-fs');
-  try{window.scrollTo(0,1);}catch(_){}
-  if(getFullscreenEl()){MOBILE_FS.active=true;MOBILE_FS.pending=false;resize();return true;}
+function enterGameFullscreen(){
+  if(getFullscreenEl()){GAME_FS.active=true;GAME_FS.pending=false;return true;}
+  if(GAME_FS.requesting||GAME_FS.userExited)return false;
   const el=document.documentElement;
-  const fn=el&&(el.requestFullscreen||el.webkitRequestFullscreen||el.mozRequestFullScreen||el.msRequestFullscreen);
-  if(!fn||document.fullscreenEnabled===false){MOBILE_FS.pending=false;resize();return false;}
-  const tryReq=()=>{
-    try{return fn.call(el,{navigationUI:'hide'});}
-    catch(_){return fn.call(el);}
-  };
+  const request=el.requestFullscreen||el.webkitRequestFullscreen||el.mozRequestFullScreen||el.msRequestFullscreen;
+  if(!request){GAME_FS.pending=false;return false;}
   try{
-    const p=tryReq();
-    if(p&&typeof p.then==='function'){
-      p.then(()=>{MOBILE_FS.active=true;MOBILE_FS.autoEntered=true;MOBILE_FS.pending=false;resize();})
-       .catch(()=>{MOBILE_FS.autoEntered=false;if(!getFullscreenEl())MOBILE_FS.pending=true;});
-    }else{
-      const ok=!!getFullscreenEl();
-      MOBILE_FS.active=ok;MOBILE_FS.autoEntered=ok;MOBILE_FS.pending=!ok;resize();
-    }
+    GAME_FS.requesting=true;
+    let result;
+    try{result=request.call(el,{navigationUI:'hide'});}catch(_){result=request.call(el);}
+    if(result&&typeof result.then==='function'){
+      result.then(()=>{GAME_FS.active=!!getFullscreenEl();GAME_FS.pending=!GAME_FS.active;resize();})
+        .catch(()=>{GAME_FS.pending=!GAME_FS.userExited;})
+        .finally(()=>{GAME_FS.requesting=false;});
+    }else{GAME_FS.requesting=false;GAME_FS.active=!!getFullscreenEl();GAME_FS.pending=!GAME_FS.active;}
     return true;
-  }catch(_){
-    MOBILE_FS.autoEntered=false;MOBILE_FS.pending=true;
-    return false;
-  }
+  }catch(_){GAME_FS.requesting=false;GAME_FS.pending=true;return false;}
 }
-function exitMobileLandscapeFS(){
-  document.body.classList.remove('mobile-land-fs');
-  MOBILE_FS.pending=false;
-  if(!MOBILE_FS.autoEntered)return false;
-  MOBILE_FS.autoEntered=false;
-  if(!getFullscreenEl()){MOBILE_FS.active=false;return false;}
-  const fn=document.exitFullscreen||document.webkitExitFullscreen||document.mozCancelFullScreen||document.msExitFullscreen;
-  if(!fn)return false;
-  try{
-    const p=fn.call(document);
-    if(p&&typeof p.catch==='function')p.catch(()=>{});
-    return true;
-  }catch(_){return false;}
-}
-function syncMobileLandscapeFS(fromGesture=false){
-  const land=isMobileLandscape();
-  document.body.classList.toggle('mobile-land-fs',land);
-  if(land){
-    try{window.scrollTo(0,1);}catch(_){}
-    if(!getFullscreenEl()&&!MOBILE_FS.userExited){
-      if(fromGesture)enterMobileLandscapeFS(true);
-      else{MOBILE_FS.pending=true;enterMobileLandscapeFS(false);}
-    }
-  }else{
-    MOBILE_FS.userExited=false;
-    exitMobileLandscapeFS();
-  }
+function syncGameViewport(){
+  // Resizing or rotating never exits fullscreen.
   resize();
-  clearTimeout(MOBILE_FS.settleT);
-  MOBILE_FS.settleT=setTimeout(()=>{try{if(isMobileLandscape())window.scrollTo(0,1);}catch(_){}resize();},160);
 }
 {
   const onFsChange=()=>{
-    const nowFs=!!getFullscreenEl();
-    if(!nowFs&&MOBILE_FS.active&&isMobileLandscape()&&MOBILE_FS.autoEntered){
-      MOBILE_FS.userExited=true;MOBILE_FS.pending=false;MOBILE_FS.autoEntered=false;
-    }
-    MOBILE_FS.active=nowFs;
-    resize();
+    const active=!!getFullscreenEl();
+    if(!active&&GAME_FS.active){GAME_FS.userExited=true;GAME_FS.pending=false;}
+    GAME_FS.active=active;
+    if(active)GAME_FS.pending=false;
+    syncGameViewport();
   };
   document.addEventListener('fullscreenchange',onFsChange);
   document.addEventListener('webkitfullscreenchange',onFsChange);
-  window.addEventListener('resize',()=>syncMobileLandscapeFS(false),{passive:true});
-  window.addEventListener('orientationchange',()=>{MOBILE_FS.userExited=false;syncMobileLandscapeFS(false);},{passive:true});
-  if(screen.orientation&&screen.orientation.addEventListener){
-    screen.orientation.addEventListener('change',()=>{MOBILE_FS.userExited=false;syncMobileLandscapeFS(false);});
-  }
-  if(window.visualViewport&&window.visualViewport.addEventListener){
-    window.visualViewport.addEventListener('resize',()=>syncMobileLandscapeFS(false),{passive:true});
-  }
-  const landMQ=matchMedia('(orientation: landscape)');
-  if(landMQ&&landMQ.addEventListener)landMQ.addEventListener('change',()=>{MOBILE_FS.userExited=false;syncMobileLandscapeFS(false);});
-  const onFirstGesture=()=>{
-    if(MOBILE_FS.pending&&isMobileLandscape()&&!MOBILE_FS.userExited&&!getFullscreenEl()){
-      enterMobileLandscapeFS(true);
-    }
+  window.addEventListener('resize',syncGameViewport,{passive:true});
+  window.addEventListener('orientationchange',()=>{syncGameViewport();setTimeout(syncGameViewport,160);},{passive:true});
+  if(window.visualViewport)window.visualViewport.addEventListener('resize',syncGameViewport,{passive:true});
+  const onGesture=()=>{
+    if(GAME_FS.pending&&!GAME_FS.userExited&&!getFullscreenEl())enterGameFullscreen();
   };
-  window.addEventListener('pointerdown',onFirstGesture,{capture:true,passive:true});
-  window.addEventListener('touchstart',onFirstGesture,{capture:true,passive:true});
-  window.addEventListener('click',onFirstGesture,{capture:true,passive:true});
-  syncMobileLandscapeFS(false);
+  window.addEventListener('pointerdown',e=>{if(e.pointerType==='mouse')onGesture();},{capture:true,passive:true});
+  window.addEventListener('touchend',onGesture,{capture:true,passive:true});
+  window.addEventListener('click',onGesture,{capture:true,passive:true});
+  window.addEventListener('keydown',e=>{if(e.key!=='Escape')onGesture();},{capture:true});
+  // Attempt on load when permitted, then retry on the first interaction.
+  GAME_FS.pending=true;
+  if(navigator.userActivation?.isActive)enterGameFullscreen();
 }
-
+function exitGameFullscreen(){
+  GAME_FS.userExited=true;GAME_FS.pending=false;
+  const exit=document.exitFullscreen||document.webkitExitFullscreen||document.mozCancelFullScreen||document.msExitFullscreen;
+  if(exit&&getFullscreenEl()){try{const result=exit.call(document);if(result?.catch)result.catch(()=>{});}catch(_){}}
+}
 // ---- Proper Start Screen (Continue / New Game / Settings) & Death Overlay wiring ----
 let startOpen=true,hasSavedGame=false,menuFromStart=false;
 function updateStartScreenUI(){
@@ -43573,8 +43786,8 @@ function poseSpaceMenu(dt){
 }
 function beginNewGamePan(){
   audioInit();
-  MOBILE_FS.userExited=false;
-  if(isMobileLandscape())enterMobileLandscapeFS(true);
+  GAME_FS.userExited=false;
+  GAME_FS.userExited=false;enterGameFullscreen();
   const needReset=!!(hasSavedGame||everPlayed);
   if(needReset){
     const freshSeed=String(Math.floor(100000+Math.random()*899999));
@@ -43596,8 +43809,8 @@ function continueGame(){
   if(!ASSET.ready){ASSET.want='cont';setBootLoadVisible(true);return false;}
   if(!(hasSavedGame||everPlayed))return false;
   audioInit();
-  MOBILE_FS.userExited=false;
-  if(isMobileLandscape())enterMobileLandscapeFS(true);
+  GAME_FS.userExited=false;
+  GAME_FS.userExited=false;enterGameFullscreen();
   closeStartScreen();
   introSeen=true;
   play(true);
@@ -43625,9 +43838,9 @@ if($('bDeathTitle'))$('bDeathTitle').addEventListener('click',()=>deathToTitle()
 
 function updatePlayBtn(){$('play').textContent=menuFromStart?'Back':everPlayed?'Resume':'Play';}
 $('play').addEventListener('click',()=>{if(menuFromStart&&!everPlayed){openStartScreen();return;}play();});
-if($('bWatchIntro'))$('bWatchIntro').addEventListener('click',()=>{MOBILE_FS.userExited=false;if(isMobileLandscape())enterMobileLandscapeFS(true);startOpening(true);});
-if($('bCineSkip'))$('bCineSkip').addEventListener('click',()=>{if(isMobileLandscape())enterMobileLandscapeFS(true);skipIntroCutscene();});
-function play(fromCine=false){if(!ASSET.ready&&!fromCine){ASSET.want='play';setBootLoadVisible(true);return;}audioInit();MOBILE_FS.userExited=false;if(isMobileLandscape())enterMobileLandscapeFS(true);closeStartScreen();if(!fromCine&&!everPlayed&&!introSeen&&!CINE.active){startIntroCutscene(false);return;}$('menu').classList.remove('show');playing=true;everPlayed=true;hasSavedGame=true;updatePlayBtn();updateStartScreenUI();pushBackState('play');if(!terrainLinked){WORLD_LOAD.cover=true;bootSet(Math.max(4,WORLD_LOAD.pct||4),'Preparing planet surface…');setBootLoadVisible(true);}if(gpuMoved){gpuMoved=false;saveSettings();toast('Lighter graphics for this laptop GPU · change them in World and graphics');}
+if($('bWatchIntro'))$('bWatchIntro').addEventListener('click',()=>{GAME_FS.userExited=false;GAME_FS.userExited=false;enterGameFullscreen();startOpening(true);});
+if($('bCineSkip'))$('bCineSkip').addEventListener('click',()=>{GAME_FS.userExited=false;enterGameFullscreen();skipIntroCutscene();});
+function play(fromCine=false){if(!ASSET.ready&&!fromCine){ASSET.want='play';setBootLoadVisible(true);return;}audioInit();GAME_FS.userExited=false;GAME_FS.userExited=false;enterGameFullscreen();closeStartScreen();if(!fromCine&&!everPlayed&&!introSeen&&!CINE.active){startIntroCutscene(false);return;}$('menu').classList.remove('show');playing=true;everPlayed=true;hasSavedGame=true;updatePlayBtn();updateStartScreenUI();pushBackState('play');if(!terrainLinked){WORLD_LOAD.cover=true;bootSet(Math.max(4,WORLD_LOAD.pct||4),'Preparing planet surface…');setBootLoadVisible(true);}if(gpuMoved){gpuMoved=false;saveSettings();toast('Lighter graphics for this laptop GPU · change them in World and graphics');}
 if(touchMode||isTouch){touchMode=true;document.body.classList.add('touch-ui');$('touch').hidden=false;$('keysTouch').hidden=false;syncMobileLandscapeFS(true);}else lockPointer();updateMinimapVis();syncBuildBar();canvas.focus();}
 function pause(){if(!playing)return;if(mapOpen)closeMap(false);if(loreOpen)closeLore(false);if(alchOpen)closeAlch(false);if(procLogOpen)closeProcLog(false);playing=false;menuFromStart=false;$('menu').classList.add('show');$('touch').hidden=true;syncBuildBar();if($('interactPrompt'))$('interactPrompt').hidden=true;for(const k in keys)keys[k]=false;hold.l=hold.r=false;setWarp(false);if(typeof unlockJoy==='function')unlockJoy();else joyX=joyY=0;touchJump=touchDown=touchDive=touchCrouch=false;if(typeof priWheel==='object'&&priWheel.cancel)priWheel.cancel();if(typeof secWheel==='object'&&secWheel.cancel)secWheel.cancel();timeEl.value=dayT;$('oTime').textContent=clock(dayT);updateMinimapVis();saveWorld();updateStorageStat();updatePlayBtn();pushBackState('menu');}
 // Mobile hardware/gesture Back button handler: closes the active in-game popup (or menu) instead of leaving the page
@@ -44576,7 +44789,7 @@ addEventListener('mousemove',e=>{if(!playing||touchMode)return;if(locked)look(e.
 canvas.addEventListener('contextmenu',e=>e.preventDefault());
 canvas.addEventListener('wheel',e=>{if(!playing||touchMode)return;e.preventDefault();cycleGunMode(e.deltaY>0?1:-1);},{passive:false});
 let lookId=null,lookX=0,lookY=0,lookStartX=0,lookStartY=0,lookStartT=0,lookMoved=0,joyId=null;
-canvas.addEventListener('pointerdown',e=>{if(e.pointerType!=='touch')return;touchMode=true;document.body.classList.add('touch-ui');if(isMobileLandscape()&&!MOBILE_FS.userExited&&!getFullscreenEl())enterMobileLandscapeFS(true);e.preventDefault();if(!playing)return;if(lookId===null){lookId=e.pointerId;lookX=lookStartX=e.clientX;lookY=lookStartY=e.clientY;lookStartT=performance.now();lookMoved=0;try{canvas.setPointerCapture(e.pointerId);}catch(_){}}});
+canvas.addEventListener('pointerdown',e=>{if(e.pointerType!=='touch')return;touchMode=true;document.body.classList.add('touch-ui');if(!GAME_FS.userExited&&!getFullscreenEl())enterGameFullscreen();e.preventDefault();if(!playing)return;if(lookId===null){lookId=e.pointerId;lookX=lookStartX=e.clientX;lookY=lookStartY=e.clientY;lookStartT=performance.now();lookMoved=0;try{canvas.setPointerCapture(e.pointerId);}catch(_){}}});
 canvas.addEventListener('pointermove',e=>{if(e.pointerId!==lookId)return;const dx=e.clientX-lookX,dy=e.clientY-lookY;lookX=e.clientX;lookY=e.clientY;lookMoved+=Math.hypot(dx,dy);look(dx*2.1,dy*2.1);});
 const endLook=e=>{if(e.pointerId!==lookId)return;const wasTap=e.type==='pointerup'&&lookMoved<18&&performance.now()-lookStartT<340;const tx=e.clientX,ty=e.clientY;lookId=null;if(wasTap&&playing&&!DISTRESS.scene.on)tryTapLockEnemy(tx,ty);};canvas.addEventListener('pointerup',endLook);canvas.addEventListener('pointercancel',endLook);
 const joy=$('joy'),knob=$('knob'),joyTag=$('joyTag');
@@ -45164,7 +45377,7 @@ $('info').textContent=`X ${P.x.toFixed(1)}  Y ${(P.y-YOFF).toFixed(1)}  Z ${P.z.
 if(!playing){if(worldLoadWanted()){const pct=Math.round(stats.meshedIn/Math.max(1,stats.totalIn)*100);$('progbar').style.width=pct+'%';const stTxt=pct<100?`Shaping terrain · ${pct}%`:'World ready';$('status').textContent=stTxt;if($('startProgBar'))$('startProgBar').style.width=pct+'%';if($('startStatus'))$('startStatus').textContent=stTxt;}else if(ASSET.ready){const hold='Planet loads on landing';$('status').textContent=hold;if($('startStatus'))$('startStatus').textContent=hold;if($('startProgBar'))$('startProgBar').style.width='0%';if($('progbar'))$('progbar').style.width='0%';}}}
 saveT+=dt;if(saveT>5&&playing&&terrainLinked&&saveDirty){saveT=0;saveWorld();}else if(saveT>15&&playing&&terrainLinked){saveT=0;saveWorld();}}
 requestAnimationFrame(frame);
-window.TETRA={CINE,seekIntroCutscene,skipIntroCutscene,openPreview,OPEN,CINE_LINES,CINE_ALERTS,CINE_TITLE,startOpening,openingFrom,openingData,openingResetText,CJ,CJP,CLOTH,clothReset,clothSpecs,NEAR_TR,nearTrP:()=>P,nearTrChunks:()=>chunks,MENU_MUSIC,MMUS,menuMusicWanted,CINE_MUSIC,CMUS,studio:{cutDelScene,stAsk,cutTLMove,VO,cutSceneTranscript,CHAR,P,RIGP,stTogglePlay,CUT,stGround,STC,cutExtend,cutAddAsset,CUT_SHIPS,audPreview,voLoadStream,voLoadURL,voStreamPlay,voOpen,voClose,voLoad,voPlace,voMatchNow,voSplitPauses,voRecognise,voCopy,voCut,voPaste,voDelete,voTrim,voLines,voUndoPlace,voToTimeline,voPersist,voKey,audWavBlob,audCopySel,audPasteSel,audVoiceAmp,STC,AUDS,audPack,audUnpack,audStopAll,audAdd,audSetSrc,audFind,audLoad,audEvents,audTLTrim,ADB,CUT_ASSETS,cutAddAsset,prigStart,prigPreset,prigSetBone,prigSetRoot,prigHit,prigKeyAt,cutPropAt,PRIG,rigSetCh,rgzSwitchCast,stProject,RGZ,rgzHit,rgzRing,rgzArrows,rgzMode,rgzSolve,rgzPos,RIGED,CUT,STC,STUDIO,RIG_LIB,rigRefresh,stSeek,studioTool,openStudio,closeStudio,cutRefresh,cutSelect,cutShot,cutScene,cutRigStart,cutRigStop,cutSyncCast,stTogglePlay,cutPlayFull,cutAddAsset,CUT_ASSETS,rigSubject,fhModel,startMelee,meleeSample,MELEE,rigSlotClip,cutActorAt,STL,cutPickLoc,cutCodeOf,cutImportText,stUndo,STW,PANO,PDB,cutCaptureSet,cutBd,cutInspector,cutPickChoice,stwExportPano,cutLeftUI,rigTransUI,cutAddAssetKind:k=>cutAddAsset(CUT_ASSETS.find(a=>a.kind===k||a.type===k)),cutThreePoint,cutDupActor,cutPointerDown,cutStackOffsets,CUT_PBR_MATS,ORG_THEMES,OUTFIT_LIST,BODY_BUILDS,RIG_RANGE,SMESH,cutBuildPbrPreset,cutNewScene,cutMovie,cutNewMovie,cutMovieAddScene,cutMovieAddAllScenes,cutMovieMoveClip,cutMovieDelClip,cutMovieLayout,cutMovieDur,cutMovieAt,cutMovieSetMode,cutPlayMovieFull,cutMovieCodeOf,cutMovieImportText,cutMovieTranscript,cutMovieTranscriptLines,cutMovieTranscriptText,cutMovieTrimClip,cutMovieTrimAt,cutMovieSplitAt,cutMovieResetTrim,cutAiDirect,cutAiApplyPlan,cutAiPromptContext,cutAiOpenModal},FACELAB,FH,triggerDistressCall,DISTRESS,stepSfx,stepRender,MID:{dirt:M_DIRT,grass:M_GRASS,stone:M_STONE,ice:M_ICE,snow:M_SNOW,sand:M_SAND,gravel:M_GRAVEL,mud:M_MUD,wood:M_W_OAK,metal:M_METAL},audioInit,wxAudio,getAC:()=>AC,getStepBus:()=>stepBus,WEATHER,LAMPSRC,ANAT_SKIN,coralsIn,buildWater,creekCols,creekRocks,creekAt,CKI,creekPrep,CREEKC,creekWAt,deepGen,YOFF,applyBrush,rockGravityStep,DRS,drsTick,RDROP,RFALL,RSET,RCHK,rockSupported,rocksAround,trueDen,groundBelow,rockShape,get chunks(){return chunks;},climAt,wlAt,ghAt,surfAt,W_ACT,runWaterAt,wStep,newWorld,findSpawn,unstick,giantsIn,rocksIn,ROCKCUT,rockSolid,getChunk,rockF,rockColInfo,rockColF,rockAabb,rockCage,RUINS,createRuinAt,buildRuinMesh,get Lt(){return L;},get atlas(){return atlasCanvas;},starDump(){if(!STB)return null;const f=new Float32Array(STN*28);gl.bindBuffer(gl.ARRAY_BUFFER,STB.b[stFlip]);gl.getBufferSubData(gl.ARRAY_BUFFER,0,f);gl.bindBuffer(gl.ARRAY_BUFFER,null);return Array.from(f);},treesIn,treeTier,wlAt,flowAt,get fallL(){return fallL;},DT,get SPECIES(){return SPECIES;},climAt,get BIO_NAMES(){return BIO_NAMES;},biomeAtXZ:(x,z)=>BIO_NAMES[biomeAt(x,z,terrainAt(x,z))],get parts(){return parts;},get sparkList(){return sparkList;},get sparkN(){return sparkMesh.n;},smoke,sparks,burst,get splashParts(){return splashParts;},get splN(){return splMesh.n;},get footSplashes(){return footSplashes;},get fsplN(){return fsplMesh.n;},addFootSplash,splash,get fqN(){return fqN;},floodStep,floodLevel,waterAt,waterTop,currentAt,maskPick,get MASKV(){return MASKV;},DBG,set impForce(v){impForce=v;},set tlodForce(v){tlodForce=v;},TLOD0,TLOD1,TIMP0,TIMP1,get impMs(){return impMs;},get IMPU(){return IMPU;},bakeImpostors,updateTarget,surfaceY,saveWorld,get TREESP(){return TREESP;},get GUILDS(){return GUILDS;},doSurvey,toggleSurvey,get surveyMode(){return surveyMode;},nodesNear,soilAt,habAt,balanceOf,canRegrow,LEDGER,FELLED,MARKS,get worldT(){return worldT;},set worldT(v){worldT=v;},regrowTick,harvestLeaf,harvestPlant,harvestRadius,scanFloraRadius,WATER_FX,WAKE_BUF,stampWaterWake,stepWaterFx,TRAIL,trailReset,stampBootPrint,stampSlideFurrow,get joyLocked(){return joyLocked;},unlockJoy,treeAt,plantAt,waterPlantAt,guildAt,patchOf,rebuildFlora,get SPECIES(){return SPECIES;},get botany(){return botany;},harvested,toggleHarvest,openBook,closeBook,get harvestMode(){return harvestMode;},speciesPic,fallen,flying,removedLeaves,treeLeafList,fellTree,snapPiece,propsNear,lodFlush:()=>{lodPlan(true);lodWork(performance.now(),1e9);},get want(){return want;},lodLevels,get lodMs(){return lodMs;},get lodTiles(){return lodTiles;},buildMC,readHDR:(x,y,w,h)=>{gl.bindFramebuffer(gl.FRAMEBUFFER,RT.cFB);const b=new Float32Array(w*h*4);gl.readPixels(x,y,w,h,gl.RGBA,gl.FLOAT,b);gl.bindFramebuffer(gl.FRAMEBUFFER,null);return Array.from(b);},HDR,get tilePaintMs(){return tilePaintMs;},step:stepPlayer,P,S,chunks,tiles,densAt,raycast,applyBrush,useTool,teleportAim,get warpHold(){return warpHold;},terrainAt,biomeAt,genChunk,meshChunk,buildFoliage,buildTreeLOD,treesIn,stats,play,pause,get target(){return target;},get dayT(){return dayT;},setDay:v=>{dayT=v;},get camY(){return camY;},updateCamera,grappleCast,keys,toggleFly,mods,removed,placed,get atlasCanvas(){return atlasCanvas;},lodPlan,setDbg:v=>setDbg(v),get soil(){return soil;},MC_TRI,refreshFlora,applyTexRes,openMap,closeMap,setWaypoint,clearWaypoint,teleportToWaypoint,teleportToXZ,get waypoint(){return waypoint;},get mapOpen(){return mapOpen;},get mapScale(){return mapScale;},set mapScale(v){mapScale=clamp(+v||4,0.5,64);},get mapCX(){return mapCX;},set mapCX(v){mapCX=+v||0;},get mapCZ(){return mapCZ;},set mapCZ(v){mapCZ=+v||0;},mapStats:()=>({tiles:mapTiles.size,gen:mapCacheGen,bpp:mapPickBpp(mapScale),mmPending,mapPending}),gfx(){let leaf=0,card=0,vine=0,tr=0,tl=0,tb=0;for(const c of chunks.values()){if(c.gF)leaf+=c.gF.n;if(c.gPS)card+=c.gPS.n;if(c.gPC)card+=c.gPC.n;if(c.gV)vine+=c.gV.n;if(c.gTr)tr+=c.gTr.n;if(c.gTL)tl+=c.gTL.n;if(c.gTB)tb+=c.gTB.n;}return {leaf,card,vine,tr,tl,tb,tilePx,atlasPx,floraI:S.floraI|0,texI:S.texI|0};},get cam3p(){return S.cam3p;},toggleCamera,camPos,CAM3,CHAR,GUN,GUN_MODES,get gunMode(){return GUN_MODES[GUN.mode];},setGunMode,cycleGunMode,JET,CROUCH,DASH,GRAPPLE,CLIMB,FALL,RAGDOLL,startRagdoll,startBlastRagdoll,stopRagdoll,WALK_NY,probeCliffSurface,findMantleSpot,tryStartClimb,stopClimb,evalGaitLeg,SCAN,PROG,odLevel,addXP,karmaInfo,addKarma,updateKarmaUI,generateFMC,relayFMC,dispatchPendingFmcResponse,onEnemyKilled,RESPAWN_LOAD,fireGrapple,releaseGrapple,triggerScan,triggerDash,startSlide,exportProg,importProg,toolReach,jetMax,grappleRange,scanRadius,charTex,buildCharTextures,renderCharMapsPreview,CMAT,CMAT_NAMES,priWheel,secWheel,syncTouchWheels,get touchMode(){return touchMode;},set touchMode(v){touchMode=!!v;document.body.classList.toggle('touch-ui',touchMode);if(playing)$('touch').hidden=!touchMode;syncMobileLandscapeFS(false);},MOBILE_FS,isMobileLandscape,enterMobileLandscapeFS,exitMobileLandscapeFS,syncMobileLandscapeFS,get joy(){return {x:joyX,y:joyY};},setJoy(x,y){joyX=x;joyY=y;},setTouchInputs(o){if(!o)return;if('jump' in o)touchJump=!!o.jump;if('down' in o)touchDown=!!o.down;if('crouch' in o)touchCrouch=!!o.crouch;if('jumpQ' in o)jumpQ=!!o.jumpQ;},VITAL,DEATH,triggerPlayerDeath,retryAfterDeath,deathToTitle,openStartScreen,closeStartScreen,startNewGame,continueGame,updateStartScreenUI,get startOpen(){return startOpen;},get hasSavedGame(){return hasSavedGame;},openLoreNav,closeLoreNav,get loreNavOpen(){return loreNavOpen;},spendEnergy,damagePlayer,healPlayer,fireMelee,MELEE,meleeSample,chargeFromElements,shieldMax,updateVitalsUI,BUILD,BUILD_TYPES,STRUCTS,setBuildPiece,rotateBuildPiece,toggleBuildDemolish,stepBuildCarousel,computeBuildSnap,placeStructureAtPreview,demolishStructureAtAim,interactStructure,collideStructures,structSolidAt,raycastStructures,get NEAR_INTERACT(){return NEAR_INTERACT;},findNearbyInteractable,updateNearInteract,AUTO_TARGET,AUTO_LASER_RANGE,updateAutoTarget,findNearestLockEnemy,toggleAutoLock,syncLockBtn,checkSectorCleared,seaBody,LASERS,fireLaser,ENEMIES,ENEMY_PARTS,genEnemyGear,biomeGroupCountAt,spawnEnemyGroup,ensureEnemySectors,stepCombat,MISSILES,EXPLOSIONS,SCOUT_RIDE,genScoutDesign,spawnScoutShip,bakeScoutMesh,scoutWeakpointLocal,scoutWeakpointWorld,isPlayerOnScout,raycastScout,raycastScoutWeakpoint,raycastScoutGrapple,raycastEnemyGrapple,mountScoutFromGrapple,dismountScout,spawnMissile,carveMissileCrater,destroyScoutShip,get structMeshN(){return structMesh.n;},get enemyMeshN(){return enemyMesh.n;},get charMeshN(){return charMesh.n;},get nearTrunkN(){return NEAR_TR.size;},nearTrunkVerts(){let n=0;for(const rec of NEAR_TR.values())n+=rec.m.n;return n;},TNEAR,get wreckMeshN(){return wreckMesh.n;},get ruinMeshN(){return ruinMesh.n;},get distressShipMeshN(){return distressShipMesh.n;},get distressCharMeshN(){return distressCharMesh.n;},DISTRESS,DISTRESS_PROFILES,triggerDistressCall,startDistressScene,advanceDistressScene,chooseDistressOption,closeDistressScene,resolveDistressEncounter,LORE,LOG_ENTRIES,PROC_LOG,ANCIENT_WRITINGS,BLUEPRINTS,ALCH_RECIPES,UPGRADE_RECIPES,CRAFTS,CRAFT_PART_COUNTS,genCraftDesign,createCraftAt,RUINS,RUIN_STYLES,RUIN_RARITY,ALL_EL,TERRA_WAVE,openLore,closeLore,openAlch,closeAlch,openInv,closeInv,get invOpen(){return invOpen;},openProcLog,closeProcLog,pickEnemyAtScreen,tryTapLockEnemy,SDF_SOLDIER_CACHE,getSdfSoldierBody,wipeAll,getStorageStats,updateStorageStat,runAlchRecipe,runUpgradeRecipe,searchDeadEnemy,searchCrashedCraft,revealNextSpacecraft,ensureCraftSectors,ensureRuinSectors,revealDistantRuinForLog,createRuinAt,scanRuinMonument,activateSpawningPool,interactNearby,unlockBlueprint,unlockLog,exportLore,importLore,unlockedBuildTypes,closeTopPopup,openPicker,closePicker,CINE,CT,CINE_LINES,CINE_MESH,cineAsteroidClearance,shipTex,SMAT,SMAT_NAMES,buildShipTextures,startIntroCutscene,skipIntroCutscene,seekIntroCutscene,get introSeen(){return introSeen;},set introSeen(v){introSeen=!!v;},WEATHER,weatherTarget,genArtifactEgg,collectArtifactEgg,eggHeld,get wxN(){return wxMesh.n;},get headWater(){return headWater;},WEAPONS,CONSUMABLES,WHEEL_GUN_MODES,rotateToolMode,equipWeapon,craftAmmo,craftConsumable,useConsumable,getAmmo,addAmmo,getItemCount,addItem,isWeaponUnlocked,isAmmoRecipeUnlocked,isBuildUnlocked,GRENADES,EMP_MINES,BARRIERS,ROCKETS,ARC_LINKS,raycastBarriers,collideDistress,distressSolidAt,raycastDistress,DISTRESS_BIOME_CHANCE,biomeDistressRoll,isAreaExplored,findUnexploredWaypoint,scoutTerrainCeiling,triggerScoutAggro,generateDroneLoreLog,updateCompass,updateMinimap,updateAmmoUI,enforceZeroEnergyLockout,stepMoveAudio,getMoveAud:()=>moveAud,getLampState:()=>({lampI,lampI2,lampK,lampNightK,near:lampI>=0?LU[lampI*4+3]:0,far:lampI2>=0?LU[lampI2*4+3]:0,hour:(dayT*24)%24}),gatherLights,getGlError:()=>gl.getError(),assetsReady:()=>ASSET.ready,getBoot:()=>{const e=$('bootLoad');return {show:!!(e&&e.classList.contains('show')),ready:ASSET.ready,phase:ASSET.phase,pct:ASSET.pct,terrain:terrainLinked,world:worldLoadWanted()};},weaponCarry,weaponTwoHand,noteMineLoot,openElInspect,closeElInspect,get elInspect(){return elInspect;},get lootText(){return LOOT.map(r=>EL_LOOT[r.i]+' x '+r.n).join('\n');},blastFlora,spawnExplosion,applySplashDamage,pushShock,absorbWood,get menuPan(){return menuPan;},get spaceMenu(){return spaceMenuDraw;},get menuClock(){return menuClock;},worldLoad:()=>worldLoadWanted(),rockLodStats:()=>({counts:CINE.rockLodCounts.slice(),beltCount:CINE.belt.length,shipsDrawn:CINE.menuShipsDrawn,meshes:ASTEROID_LODS.map((spec,l)=>({lod:l,sg:spec[0],rg:spec[1],oct:spec[2],verts:(CINE_MESH.get('rock0_l'+l)||{n:0}).n}))}),MENU_SPACE_T};
+window.TETRA={CINE,seekIntroCutscene,skipIntroCutscene,openPreview,OPEN,CINE_LINES,CINE_ALERTS,CINE_TITLE,startOpening,openingFrom,openingData,openingResetText,CJ,CJP,CLOTH,clothReset,clothSpecs,NEAR_TR,nearTrP:()=>P,nearTrChunks:()=>chunks,MENU_MUSIC,MMUS,menuMusicWanted,CINE_MUSIC,CMUS,studio:{cutDelScene,stAsk,cutTLMove,VO,cutSceneTranscript,CHAR,P,RIGP,stTogglePlay,CUT,stGround,STC,cutExtend,cutAddAsset,CUT_SHIPS,audPreview,voLoadStream,voLoadURL,voStreamPlay,voOpen,voClose,voLoad,voPlace,voMatchNow,voSplitPauses,voRecognise,voCopy,voCut,voPaste,voDelete,voTrim,voLines,voUndoPlace,voToTimeline,voPersist,voKey,audWavBlob,audCopySel,audPasteSel,audVoiceAmp,STC,AUDS,audPack,audUnpack,audStopAll,audAdd,audSetSrc,audFind,audLoad,audEvents,audTLTrim,ADB,CUT_ASSETS,cutAddAsset,prigStart,prigPreset,prigSetBone,prigSetRoot,prigHit,prigKeyAt,cutPropAt,PRIG,rigSetCh,rgzSwitchCast,stProject,RGZ,rgzHit,rgzRing,rgzArrows,rgzMode,rgzSolve,rgzPos,RIGED,CUT,STC,STUDIO,RIG_LIB,rigRefresh,stSeek,studioTool,openStudio,closeStudio,cutRefresh,cutSelect,cutShot,cutScene,cutRigStart,cutRigStop,cutSyncCast,stTogglePlay,cutPlayFull,cutAddAsset,CUT_ASSETS,rigSubject,fhModel,startMelee,meleeSample,MELEE,rigSlotClip,cutActorAt,STL,cutPickLoc,cutCodeOf,cutImportText,stUndo,STW,PANO,PDB,cutCaptureSet,cutBd,cutInspector,cutPickChoice,stwExportPano,cutLeftUI,rigTransUI,cutAddAssetKind:k=>cutAddAsset(CUT_ASSETS.find(a=>a.kind===k||a.type===k)),cutThreePoint,cutDupActor,cutPointerDown,cutStackOffsets,CUT_PBR_MATS,ORG_THEMES,OUTFIT_LIST,BODY_BUILDS,RIG_RANGE,SMESH,cutBuildPbrPreset,cutNewScene,cutMovie,cutNewMovie,cutMovieAddScene,cutMovieAddAllScenes,cutMovieMoveClip,cutMovieDelClip,cutMovieLayout,cutMovieDur,cutMovieAt,cutMovieSetMode,cutPlayMovieFull,cutMovieCodeOf,cutMovieImportText,cutMovieTranscript,cutMovieTranscriptLines,cutMovieTranscriptText,cutMovieTrimClip,cutMovieTrimAt,cutMovieSplitAt,cutMovieResetTrim,cutAiDirect,cutAiApplyPlan,cutAiPromptContext,cutAiOpenModal},FACELAB,FH,triggerDistressCall,DISTRESS,stepSfx,stepRender,MID:{dirt:M_DIRT,grass:M_GRASS,stone:M_STONE,ice:M_ICE,snow:M_SNOW,sand:M_SAND,gravel:M_GRAVEL,mud:M_MUD,wood:M_W_OAK,metal:M_METAL},audioInit,wxAudio,getAC:()=>AC,getStepBus:()=>stepBus,WEATHER,LAMPSRC,ANAT_SKIN,coralsIn,buildWater,creekCols,creekRocks,creekAt,CKI,creekPrep,CREEKC,creekWAt,deepGen,YOFF,applyBrush,rockGravityStep,DRS,drsTick,RDROP,RFALL,RSET,RCHK,rockSupported,rocksAround,trueDen,groundBelow,rockShape,get chunks(){return chunks;},climAt,wlAt,ghAt,surfAt,W_ACT,runWaterAt,wStep,newWorld,findSpawn,unstick,giantsIn,rocksIn,ROCKCUT,rockSolid,getChunk,rockF,rockColInfo,rockColF,rockAabb,rockCage,RUINS,createRuinAt,buildRuinMesh,get Lt(){return L;},get atlas(){return atlasCanvas;},starDump(){if(!STB)return null;const f=new Float32Array(STN*28);gl.bindBuffer(gl.ARRAY_BUFFER,STB.b[stFlip]);gl.getBufferSubData(gl.ARRAY_BUFFER,0,f);gl.bindBuffer(gl.ARRAY_BUFFER,null);return Array.from(f);},treesIn,treeTier,wlAt,flowAt,get fallL(){return fallL;},DT,get SPECIES(){return SPECIES;},climAt,get BIO_NAMES(){return BIO_NAMES;},biomeAtXZ:(x,z)=>BIO_NAMES[biomeAt(x,z,terrainAt(x,z))],get parts(){return parts;},get sparkList(){return sparkList;},get sparkN(){return sparkMesh.n;},smoke,sparks,burst,get splashParts(){return splashParts;},get splN(){return splMesh.n;},get footSplashes(){return footSplashes;},get fsplN(){return fsplMesh.n;},addFootSplash,splash,get fqN(){return fqN;},floodStep,floodLevel,waterAt,waterTop,currentAt,maskPick,get MASKV(){return MASKV;},DBG,set impForce(v){impForce=v;},set tlodForce(v){tlodForce=v;},TLOD0,TLOD1,TIMP0,TIMP1,get impMs(){return impMs;},get IMPU(){return IMPU;},bakeImpostors,updateTarget,surfaceY,saveWorld,get TREESP(){return TREESP;},get GUILDS(){return GUILDS;},doSurvey,toggleSurvey,get surveyMode(){return surveyMode;},nodesNear,soilAt,habAt,balanceOf,canRegrow,LEDGER,FELLED,MARKS,get worldT(){return worldT;},set worldT(v){worldT=v;},regrowTick,harvestLeaf,harvestPlant,harvestRadius,scanFloraRadius,WATER_FX,WAKE_BUF,stampWaterWake,stepWaterFx,TRAIL,trailReset,stampBootPrint,stampSlideFurrow,get joyLocked(){return joyLocked;},unlockJoy,treeAt,plantAt,waterPlantAt,guildAt,patchOf,rebuildFlora,get SPECIES(){return SPECIES;},get botany(){return botany;},harvested,toggleHarvest,openBook,closeBook,get harvestMode(){return harvestMode;},speciesPic,fallen,flying,removedLeaves,treeLeafList,fellTree,snapPiece,propsNear,lodFlush:()=>{lodPlan(true);lodWork(performance.now(),1e9);},get want(){return want;},lodLevels,get lodMs(){return lodMs;},get lodTiles(){return lodTiles;},buildMC,readHDR:(x,y,w,h)=>{gl.bindFramebuffer(gl.FRAMEBUFFER,RT.cFB);const b=new Float32Array(w*h*4);gl.readPixels(x,y,w,h,gl.RGBA,gl.FLOAT,b);gl.bindFramebuffer(gl.FRAMEBUFFER,null);return Array.from(b);},HDR,get tilePaintMs(){return tilePaintMs;},step:stepPlayer,P,S,chunks,tiles,densAt,raycast,applyBrush,useTool,teleportAim,get warpHold(){return warpHold;},terrainAt,biomeAt,genChunk,meshChunk,buildFoliage,buildTreeLOD,treesIn,stats,play,pause,get target(){return target;},get dayT(){return dayT;},setDay:v=>{dayT=v;},get camY(){return camY;},updateCamera,grappleCast,keys,toggleFly,mods,removed,placed,get atlasCanvas(){return atlasCanvas;},lodPlan,setDbg:v=>setDbg(v),get soil(){return soil;},MC_TRI,refreshFlora,applyTexRes,openMap,closeMap,setWaypoint,clearWaypoint,teleportToWaypoint,teleportToXZ,get waypoint(){return waypoint;},get mapOpen(){return mapOpen;},get mapScale(){return mapScale;},set mapScale(v){mapScale=clamp(+v||4,0.5,64);},get mapCX(){return mapCX;},set mapCX(v){mapCX=+v||0;},get mapCZ(){return mapCZ;},set mapCZ(v){mapCZ=+v||0;},mapStats:()=>({tiles:mapTiles.size,gen:mapCacheGen,bpp:mapPickBpp(mapScale),mmPending,mapPending}),gfx(){let leaf=0,card=0,vine=0,tr=0,tl=0,tb=0;for(const c of chunks.values()){if(c.gF)leaf+=c.gF.n;if(c.gPS)card+=c.gPS.n;if(c.gPC)card+=c.gPC.n;if(c.gV)vine+=c.gV.n;if(c.gTr)tr+=c.gTr.n;if(c.gTL)tl+=c.gTL.n;if(c.gTB)tb+=c.gTB.n;}return {leaf,card,vine,tr,tl,tb,tilePx,atlasPx,floraI:S.floraI|0,texI:S.texI|0};},get cam3p(){return S.cam3p;},toggleCamera,camPos,CAM3,CHAR,GUN,GUN_MODES,get gunMode(){return GUN_MODES[GUN.mode];},setGunMode,cycleGunMode,JET,CROUCH,DASH,GRAPPLE,CLIMB,FALL,RAGDOLL,startRagdoll,startBlastRagdoll,stopRagdoll,WALK_NY,probeCliffSurface,findMantleSpot,tryStartClimb,stopClimb,evalGaitLeg,SCAN,PROG,odLevel,addXP,karmaInfo,addKarma,updateKarmaUI,generateFMC,relayFMC,dispatchPendingFmcResponse,onEnemyKilled,RESPAWN_LOAD,fireGrapple,releaseGrapple,triggerScan,triggerDash,startSlide,exportProg,importProg,toolReach,jetMax,grappleRange,scanRadius,charTex,buildCharTextures,renderCharMapsPreview,CMAT,CMAT_NAMES,priWheel,secWheel,syncTouchWheels,get touchMode(){return touchMode;},set touchMode(v){touchMode=!!v;document.body.classList.toggle('touch-ui',touchMode);if(playing)$('touch').hidden=!touchMode;syncGameViewport();},GAME_FS,enterGameFullscreen,exitGameFullscreen,syncGameViewport,get joy(){return {x:joyX,y:joyY};},setJoy(x,y){joyX=x;joyY=y;},setTouchInputs(o){if(!o)return;if('jump' in o)touchJump=!!o.jump;if('down' in o)touchDown=!!o.down;if('crouch' in o)touchCrouch=!!o.crouch;if('jumpQ' in o)jumpQ=!!o.jumpQ;},VITAL,DEATH,triggerPlayerDeath,retryAfterDeath,deathToTitle,openStartScreen,closeStartScreen,startNewGame,continueGame,updateStartScreenUI,get startOpen(){return startOpen;},get hasSavedGame(){return hasSavedGame;},openLoreNav,closeLoreNav,get loreNavOpen(){return loreNavOpen;},spendEnergy,damagePlayer,healPlayer,fireMelee,MELEE,meleeSample,chargeFromElements,shieldMax,updateVitalsUI,BUILD,BUILD_TYPES,STRUCTS,setBuildPiece,rotateBuildPiece,toggleBuildDemolish,stepBuildCarousel,computeBuildSnap,placeStructureAtPreview,demolishStructureAtAim,interactStructure,collideStructures,structSolidAt,raycastStructures,get NEAR_INTERACT(){return NEAR_INTERACT;},findNearbyInteractable,updateNearInteract,AUTO_TARGET,AUTO_LASER_RANGE,updateAutoTarget,findNearestLockEnemy,toggleAutoLock,syncLockBtn,checkSectorCleared,seaBody,LASERS,fireLaser,ENEMIES,ENEMY_PARTS,genEnemyGear,biomeGroupCountAt,spawnEnemyGroup,ensureEnemySectors,stepCombat,MISSILES,EXPLOSIONS,SCOUT_RIDE,genScoutDesign,spawnScoutShip,bakeScoutMesh,scoutWeakpointLocal,scoutWeakpointWorld,isPlayerOnScout,raycastScout,raycastScoutWeakpoint,raycastScoutGrapple,raycastEnemyGrapple,mountScoutFromGrapple,dismountScout,spawnMissile,carveMissileCrater,destroyScoutShip,get structMeshN(){return structMesh.n;},get enemyMeshN(){return enemyMesh.n;},get charMeshN(){return charMesh.n;},get nearTrunkN(){return NEAR_TR.size;},nearTrunkVerts(){let n=0;for(const rec of NEAR_TR.values())n+=rec.m.n;return n;},TNEAR,get wreckMeshN(){return wreckMesh.n;},get ruinMeshN(){return ruinMesh.n;},get distressShipMeshN(){return distressShipMesh.n;},get distressCharMeshN(){return distressCharMesh.n;},DISTRESS,DISTRESS_PROFILES,triggerDistressCall,startDistressScene,advanceDistressScene,chooseDistressOption,closeDistressScene,resolveDistressEncounter,LORE,LOG_ENTRIES,PROC_LOG,ANCIENT_WRITINGS,BLUEPRINTS,ALCH_RECIPES,UPGRADE_RECIPES,CRAFTS,CRAFT_PART_COUNTS,genCraftDesign,createCraftAt,RUINS,RUIN_STYLES,RUIN_RARITY,ALL_EL,TERRA_WAVE,openLore,closeLore,openAlch,closeAlch,openInv,closeInv,get invOpen(){return invOpen;},openProcLog,closeProcLog,pickEnemyAtScreen,tryTapLockEnemy,SDF_SOLDIER_CACHE,getSdfSoldierBody,wipeAll,getStorageStats,updateStorageStat,runAlchRecipe,runUpgradeRecipe,searchDeadEnemy,searchCrashedCraft,revealNextSpacecraft,ensureCraftSectors,ensureRuinSectors,revealDistantRuinForLog,createRuinAt,scanRuinMonument,activateSpawningPool,interactNearby,unlockBlueprint,unlockLog,exportLore,importLore,unlockedBuildTypes,closeTopPopup,openPicker,closePicker,CINE,CT,CINE_LINES,CINE_MESH,cineAsteroidClearance,shipTex,SMAT,SMAT_NAMES,buildShipTextures,startIntroCutscene,skipIntroCutscene,seekIntroCutscene,get introSeen(){return introSeen;},set introSeen(v){introSeen=!!v;},WEATHER,weatherTarget,genArtifactEgg,collectArtifactEgg,eggHeld,get wxN(){return wxMesh.n;},get headWater(){return headWater;},WEAPONS,CONSUMABLES,WHEEL_GUN_MODES,rotateToolMode,equipWeapon,craftAmmo,craftConsumable,useConsumable,getAmmo,addAmmo,getItemCount,addItem,isWeaponUnlocked,isAmmoRecipeUnlocked,isBuildUnlocked,GRENADES,EMP_MINES,BARRIERS,ROCKETS,ARC_LINKS,raycastBarriers,collideDistress,distressSolidAt,raycastDistress,DISTRESS_BIOME_CHANCE,biomeDistressRoll,isAreaExplored,findUnexploredWaypoint,scoutTerrainCeiling,triggerScoutAggro,generateDroneLoreLog,updateCompass,updateMinimap,updateAmmoUI,enforceZeroEnergyLockout,stepMoveAudio,getMoveAud:()=>moveAud,getLampState:()=>({lampI,lampI2,lampK,lampNightK,near:lampI>=0?LU[lampI*4+3]:0,far:lampI2>=0?LU[lampI2*4+3]:0,hour:(dayT*24)%24}),gatherLights,getGlError:()=>gl.getError(),assetsReady:()=>ASSET.ready,getBoot:()=>{const e=$('bootLoad');return {show:!!(e&&e.classList.contains('show')),ready:ASSET.ready,phase:ASSET.phase,pct:ASSET.pct,terrain:terrainLinked,world:worldLoadWanted()};},weaponCarry,weaponTwoHand,noteMineLoot,openElInspect,closeElInspect,get elInspect(){return elInspect;},get lootText(){return LOOT.map(r=>EL_LOOT[r.i]+' x '+r.n).join('\n');},blastFlora,spawnExplosion,applySplashDamage,pushShock,absorbWood,get menuPan(){return menuPan;},get spaceMenu(){return spaceMenuDraw;},get menuClock(){return menuClock;},worldLoad:()=>worldLoadWanted(),rockLodStats:()=>({counts:CINE.rockLodCounts.slice(),beltCount:CINE.belt.length,shipsDrawn:CINE.menuShipsDrawn,meshes:ASTEROID_LODS.map((spec,l)=>({lod:l,sg:spec[0],rg:spec[1],oct:spec[2],verts:(CINE_MESH.get('rock0_l'+l)||{n:0}).n}))}),MENU_SPACE_T};
 }
 }
 }
