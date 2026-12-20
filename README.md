@@ -26,4 +26,5 @@ The online build requires an account. Players get 24 hours free from sign-up, th
 - Everything under `/play/*` needs CloudFront signed cookies. `/api/me` only issues them while the trial is running (expiring when it ends) or after payment, so the game can't be loaded directly once the trial is over.
 - Payment is granted only by the Stripe webhook (`checkout.session.completed` / `checkout.session.async_payment_succeeded`), never by the success page.
 - Stripe keys live in the Secrets Manager secret `tetrahedra/stripe` as `{"secretKey":"...","webhookSecret":"whsec_..."}`. Use a restricted key with write access to Checkout Sessions only.
+- The site is served at https://tetrahedria.org (`www.` redirects to it). The stack parameters `DomainName`, `CertificateArn` (ACM, us-east-1) and `HostedZoneId` wire up the custom domain; leave `DomainName` empty to use the plain CloudFront address.
 - To change the price or trial length, update the stack parameters `PriceAmount`, `PriceCurrency`, `PriceLabel` and `TrialHours`.

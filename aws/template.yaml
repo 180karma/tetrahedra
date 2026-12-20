@@ -18,6 +18,21 @@ Parameters:
   TrialHours:
     Type: Number
     Default: 24
+  DomainName:
+    Type: String
+    Default: ''
+    Description: Custom apex domain (e.g. tetrahedria.org). Leave empty to use the CloudFront address.
+  CertificateArn:
+    Type: String
+    Default: ''
+    Description: ACM certificate in us-east-1 covering DomainName and www.DomainName.
+  HostedZoneId:
+    Type: String
+    Default: ''
+    Description: Route 53 hosted zone that holds DomainName.
+
+Conditions:
+  HasDomain: !Not [!Equals [!Ref DomainName, '']]
 
 Resources:
   # ---------- Auth ----------
@@ -213,7 +228,7 @@ Resources:
           TABLE: !Ref PlayersTable
           KEY_SECRET: !Ref SigningKeySecret
           KEY_PAIR_ID: !Ref CloudFrontPublicKey
-          SITE_DOMAIN: !GetAtt Distribution.DomainName
+          SITE_DOMAIN: !If [HasDomain, !Ref DomainName, !GetAtt Distribution.DomainName]
           TRIAL_HOURS: !Ref TrialHours
           PRICE_LABEL: !Ref PriceLabel
       Code:
@@ -296,7 +311,7 @@ Resources:
         Variables:
           TABLE: !Ref PlayersTable
           STRIPE_SECRET: !Ref StripeSecret
-          SITE_DOMAIN: !GetAtt Distribution.DomainName
+          SITE_DOMAIN: !If [HasDomain, !Ref DomainName, !GetAtt Distribution.DomainName]
           PRICE_AMOUNT: !Ref PriceAmount
           PRICE_CURRENCY: !Ref PriceCurrency
       Code:
@@ -592,6 +607,13 @@ Resources:
         HttpVersion: http2and3
         PriceClass: PriceClass_All
         DefaultRootObject: index.html
+        Aliases: !If [HasDomain, [!Ref DomainName, !Sub 'www.${DomainName}'], !Ref 'AWS::NoValue']
+        ViewerCertificate: !If
+          - HasDomain
+          - AcmCertificateArn: !Ref CertificateArn
+            SslSupportMethod: sni-only
+            MinimumProtocolVersion: TLSv1.2_2021
+          - !Ref 'AWS::NoValue'
         Origins:
           - Id: site
             DomainName: !GetAtt SiteBucket.RegionalDomainName
@@ -608,6 +630,11 @@ Resources:
           ViewerProtocolPolicy: redirect-to-https
           Compress: true
           CachePolicyId: 658327ea-f89d-4fab-a63d-7e88639e58f6 # Managed-CachingOptimized
+          FunctionAssociations: !If
+            - HasDomain
+            - - EventType: viewer-request
+                FunctionARN: !GetAtt WwwRedirect.FunctionARN
+            - !Ref 'AWS::NoValue'
         CacheBehaviors:
           - PathPattern: api/*
             TargetOriginId: api
@@ -628,9 +655,45 @@ Resources:
             ResponsePagePath: /index.html
             ErrorCachingMinTTL: 0
 
+  # www.<domain> -> <domain>, so the signed play cookies always match one host
+  WwwRedirect:
+    Type: AWS::CloudFront::Function
+    Condition: HasDomain
+    Properties:
+      Name: !Sub '${AWS::StackName}-www-redirect'
+      AutoPublish: true
+      FunctionConfig:
+        Comment: Redirect www to the apex domain
+        Runtime: cloudfront-js-2.0
+      FunctionCode: !Sub |
+        function handler(event) {
+          var r = event.request;
+          var host = r.headers.host && r.headers.host.value;
+          if (host === 'www.${DomainName}') {
+            var qs = Object.keys(r.querystring).map(function (k) {
+              var q = r.querystring[k];
+              return q.multiValue ? q.multiValue.map(function (m) { return k + '=' + m.value; }).join('&') : (q.value ? k + '=' + q.value : k);
+            }).join('&');
+            return { statusCode: 301, statusDescription: 'Moved Permanently',
+              headers: { location: { value: 'https://${DomainName}' + r.uri + (qs ? '?' + qs : '') } } };
+          }
+          return r;
+        }
+
+  DnsApex:
+    Type: AWS::Route53::RecordSetGroup
+    Condition: HasDomain
+    Properties:
+      HostedZoneId: !Ref HostedZoneId
+      RecordSets:
+        - { Name: !Ref DomainName, Type: A, AliasTarget: { DNSName: !GetAtt Distribution.DomainName, HostedZoneId: Z2FDTNDATAQYW2 } }
+        - { Name: !Ref DomainName, Type: AAAA, AliasTarget: { DNSName: !GetAtt Distribution.DomainName, HostedZoneId: Z2FDTNDATAQYW2 } }
+        - { Name: !Sub 'www.${DomainName}', Type: A, AliasTarget: { DNSName: !GetAtt Distribution.DomainName, HostedZoneId: Z2FDTNDATAQYW2 } }
+        - { Name: !Sub 'www.${DomainName}', Type: AAAA, AliasTarget: { DNSName: !GetAtt Distribution.DomainName, HostedZoneId: Z2FDTNDATAQYW2 } }
+
 Outputs:
   SiteUrl:
-    Value: !Sub 'https://${Distribution.DomainName}'
+    Value: !If [HasDomain, !Sub 'https://${DomainName}', !Sub 'https://${Distribution.DomainName}']
   DistributionId:
     Value: !Ref Distribution
   SiteBucketName:
@@ -645,3 +708,5 @@ Outputs:
     Value: !Ref PlayersTable
   StripeWebhookUrl:
     Value: !Sub 'https://${Distribution.DomainName}/api/stripe/webhook'
+  CloudFrontDomain:
+    Value: !GetAtt Distribution.DomainName
