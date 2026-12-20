@@ -27,4 +27,7 @@ The online build requires an account. Players get 24 hours free from sign-up, th
 - Payment is granted only by the Stripe webhook (`checkout.session.completed` / `checkout.session.async_payment_succeeded`), never by the success page.
 - Stripe keys live in the Secrets Manager secret `tetrahedra/stripe` as `{"secretKey":"...","webhookSecret":"whsec_..."}`. Use a restricted key with write access to Checkout Sessions only.
 - The site is served at https://tetrahedria.org (`www.` redirects to it). The stack parameters `DomainName`, `CertificateArn` (ACM, us-east-1) and `HostedZoneId` wire up the custom domain; leave `DomainName` empty to use the plain CloudFront address.
+- Legal pages live in `aws/site/legal/` (served at `/legal/`). Sign-up requires agreeing to the Terms and Privacy Policy and confirming the player is 13 or older; the accepted version is stored on the player record (`tosVersion`, `tosAcceptedAt`). When the terms change, bump `TOS_VERSION` in the sign-in page and the `MeFunction` environment.
+- Checkout enables Stripe Tax (`automatic_tax`, tax code `txcd_10201003`, tax-inclusive price) and requires terms consent, including the EU/UK 14-day withdrawal waiver. Stripe Tax only collects in jurisdictions with an active registration under Dashboard > Tax > Locations.
+- Fonts are self-hosted from `fonts/` (deployed to `/fonts/` and `/play/fonts/`) so no visitor data goes to Google Fonts.
 - To change the price or trial length, update the stack parameters `PriceAmount`, `PriceCurrency`, `PriceLabel` and `TrialHours`.

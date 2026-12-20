@@ -231,6 +231,7 @@ Resources:
           SITE_DOMAIN: !If [HasDomain, !Ref DomainName, !GetAtt Distribution.DomainName]
           TRIAL_HOURS: !Ref TrialHours
           PRICE_LABEL: !Ref PriceLabel
+          TOS_VERSION: v1
       Code:
         ZipFile: |
           const crypto = require('crypto');
@@ -255,11 +256,18 @@ Resources:
           }
           exports.handler = async (e) => {
             const claims = e.requestContext.authorizer.jwt.claims, now = Date.now();
+            const tos = e.queryStringParameters?.tos;
+            let update = 'SET trialStart = if_not_exists(trialStart, :now), email = :email';
+            const values = { ':now': { N: String(now) }, ':email': { S: claims.email || '' } };
+            if (tos === process.env.TOS_VERSION) {
+              update += ', tosVersion = if_not_exists(tosVersion, :tos), tosAcceptedAt = if_not_exists(tosAcceptedAt, :now)';
+              values[':tos'] = { S: tos };
+            }
             const { Attributes: item } = await db.send(new UpdateItemCommand({
               TableName: process.env.TABLE,
               Key: { sub: { S: claims.sub } },
-              UpdateExpression: 'SET trialStart = if_not_exists(trialStart, :now), email = :email',
-              ExpressionAttributeValues: { ':now': { N: String(now) }, ':email': { S: claims.email || '' } },
+              UpdateExpression: update,
+              ExpressionAttributeValues: values,
               ReturnValues: 'ALL_NEW',
             }));
             const paid = item.paid?.BOOL === true;
@@ -268,7 +276,7 @@ Resources:
             const res = {
               statusCode: 200,
               headers: { 'content-type': 'application/json', 'cache-control': 'no-store' },
-              body: JSON.stringify({ email: claims.email, paid, trialEnd, access, now, price: process.env.PRICE_LABEL }),
+              body: JSON.stringify({ email: claims.email, paid, trialEnd, access, now, price: process.env.PRICE_LABEL, tosVersion: item.tosVersion?.S || null }),
             };
             if (access) {
               signingKey ??= (await sm.send(new GetSecretValueCommand({ SecretId: process.env.KEY_SECRET }))).SecretString;
@@ -314,6 +322,7 @@ Resources:
           SITE_DOMAIN: !If [HasDomain, !Ref DomainName, !GetAtt Distribution.DomainName]
           PRICE_AMOUNT: !Ref PriceAmount
           PRICE_CURRENCY: !Ref PriceCurrency
+          TAX_CODE: txcd_10201003 # Video Games - streamed - non subscription - with limited rights
       Code:
         ZipFile: |
           const { DynamoDBClient, GetItemCommand } = require('@aws-sdk/client-dynamodb');
@@ -334,6 +343,11 @@ Resources:
               'line_items[0][price_data][currency]': process.env.PRICE_CURRENCY,
               'line_items[0][price_data][unit_amount]': process.env.PRICE_AMOUNT,
               'line_items[0][price_data][product_data][name]': 'Tetrahedria Chronicles - full game unlock',
+              'line_items[0][price_data][product_data][tax_code]': process.env.TAX_CODE,
+              'line_items[0][price_data][tax_behavior]': 'inclusive',
+              'automatic_tax[enabled]': 'true',
+              'consent_collection[terms_of_service]': 'required',
+              'custom_text[terms_of_service_acceptance][message]': `I agree to the [Terms of Service](${site}/legal/terms.html) and request immediate access to the full game. I acknowledge that I lose my 14-day right of withdrawal once it is unlocked.`,
               client_reference_id: claims.sub,
               'metadata[sub]': claims.sub,
               'payment_intent_data[metadata][sub]': claims.sub,

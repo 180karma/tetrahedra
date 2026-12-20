@@ -6,9 +6,7 @@
 <meta name="theme-color" content="#0a0f0d">
 <link rel="icon" href="data:,">
 <title>Tetrahedria Chronicles</title>
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&family=Unbounded:wght@500;700;800&display=swap" rel="stylesheet">
+<link href="/fonts/fonts.css" rel="stylesheet">
 <style>
 :root{color-scheme:dark;--ink:#eef5f0;--mute:#94aba4;--line:rgba(182,226,220,.14);--lineHi:rgba(120,236,224,.44);--acc:#b8ec6e;--accInk:#0b1807;--cy:#78ece0;--gold:#f2c46d;--red:#ff586c}
 *{box-sizing:border-box}
@@ -38,13 +36,19 @@ input:focus{border-color:var(--lineHi)}
 .status.paid b{color:var(--acc)}
 .status.ended b{color:var(--gold)}
 .status span{color:var(--mute);font-size:13px}
+.consent{display:flex;gap:9px;align-items:flex-start;margin:2px 0 12px;font-size:12.5px;line-height:1.45;color:var(--mute);cursor:pointer}
+.consent input{display:inline-block;width:16px;height:16px;flex:none;margin:1px 0 0;accent-color:var(--acc)}
+.consent a,.legal a{color:var(--cy)}
+.legal{display:flex;justify-content:center;flex-wrap:wrap;gap:16px;margin-top:18px;padding-top:14px;border-top:1px solid var(--line);font-size:12px}
+.legal a{color:var(--mute);text-decoration:none}
+.legal a:hover{color:var(--cy)}
 </style>
 </head>
 <body>
 <main>
 <div class="card">
   <h1>Tetrahedria Chronicles</h1>
-  <p class="sub">Free for 24 hours after you sign up, then a one-time unlock keeps it yours.</p>
+  <p class="sub">Free for 24 hours after you sign up, then a one-time payment unlocks the full game.</p>
 
   <section id="vLoading"><p class="msg">Connecting…</p></section>
 
@@ -53,6 +57,7 @@ input:focus{border-color:var(--lineHi)}
     <form id="fAuth">
       <label>Email<input id="email" type="email" autocomplete="email" required></label>
       <label>Password<input id="password" type="password" autocomplete="current-password" minlength="8" required></label>
+      <label class="consent" id="consentWrap" hidden><input id="consent" type="checkbox"><span>I agree to the <a href="/legal/terms.html" target="_blank" rel="noopener">Terms of Service</a> and <a href="/legal/privacy.html" target="_blank" rel="noopener">Privacy Policy</a>, and I am 13 or older.</span></label>
       <button class="btn" id="bAuth" type="submit">Sign in</button>
     </form>
     <div class="row"><span id="pwHint" hidden>8+ characters with a lowercase letter and a number</span><button class="link" id="bForgot" type="button">Forgot password?</button></div>
@@ -76,11 +81,12 @@ input:focus{border-color:var(--lineHi)}
   </section>
 
   <p class="msg" id="msg" role="status"></p>
+  <nav class="legal"><a href="/legal/terms.html">Terms</a><a href="/legal/privacy.html">Privacy</a><a href="/legal/refunds.html">Refunds</a></nav>
 </div>
 </main>
 <script>
 const CONFIG = { region: 'ap-southeast-2', clientId: '2nohgo5inpm9s6t678lnt60b6l' };
-const STORE = 'tt.auth';
+const STORE = 'tt.auth', TOS_STORE = 'tt.tos', TOS_VERSION = 'v1';
 const $ = (id) => document.getElementById(id);
 let mode = 'in', pending = null, me = null, tick = 0;
 
@@ -133,7 +139,7 @@ function fmtLeft(ms) {
 function renderAccount() {
   const st = $('status'), left = me.trialEnd - (me.now + (performance.now() - me.at));
   $('who').textContent = me.email || '';
-  $('bBuy').textContent = `Unlock forever · ${me.price} one-time`;
+  $('bBuy').textContent = `Unlock the full game · ${me.price} one-time`;
   if (me.paid) {
     st.className = 'status paid'; $('statusTitle').textContent = 'Full game unlocked'; $('statusText').textContent = 'Thanks for supporting Tetrahedria.';
     $('bPlay').hidden = false; $('bBuy').hidden = true;
@@ -147,7 +153,9 @@ function renderAccount() {
   show('vAccount');
 }
 async function refreshAccount() {
-  me = { ...(await api('/api/me')), at: performance.now() };
+  const tos = localStorage.getItem(TOS_STORE);
+  me = { ...(await api(tos ? `/api/me?tos=${encodeURIComponent(tos)}` : '/api/me')), at: performance.now() };
+  if (tos && me.tosVersion === tos) localStorage.removeItem(TOS_STORE);
   renderAccount();
   return me;
 }
@@ -158,6 +166,7 @@ function setMode(m) {
   $('bAuth').textContent = m === 'in' ? 'Sign in' : 'Create account';
   $('password').autocomplete = m === 'in' ? 'current-password' : 'new-password';
   $('pwHint').hidden = m === 'in'; $('bForgot').hidden = m !== 'in';
+  $('consentWrap').hidden = m === 'in'; $('consent').required = m === 'up';
   say('');
 }
 function showConfirm(kind, email) {
@@ -180,7 +189,9 @@ $('fAuth').onsubmit = async (ev) => {
   busy($('bAuth'), true); say('');
   try {
     if (mode === 'up') {
+      if (!$('consent').checked) { say('Please agree to the Terms and Privacy Policy to create an account.', true); return; }
       await cognito('SignUp', { Username: email, Password: password, UserAttributes: [{ Name: 'email', Value: email }] });
+      localStorage.setItem(TOS_STORE, TOS_VERSION);
       showConfirm('signup', email);
     } else {
       await signIn(email, password); say('');
