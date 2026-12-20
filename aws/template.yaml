@@ -1,0 +1,647 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >-
+  Tetrahedria Chronicles hosting with sign-up, a one-day free trial and a one-time Stripe unlock.
+  The sign-in page is public; the game under /play/* requires CloudFront signed cookies that
+  /api/me only issues while the player is in their trial or has paid.
+
+Parameters:
+  PriceAmount:
+    Type: Number
+    Default: 1000
+    Description: One-time unlock price in the smallest currency unit (1000 = 10.00).
+  PriceCurrency:
+    Type: String
+    Default: aud
+  PriceLabel:
+    Type: String
+    Default: A$10
+  TrialHours:
+    Type: Number
+    Default: 24
+
+Resources:
+  # ---------- Auth ----------
+  UserPool:
+    Type: AWS::Cognito::UserPool
+    Properties:
+      UserPoolName: tetrahedra-players
+      UserPoolTier: LITE
+      UsernameAttributes: [email]
+      AutoVerifiedAttributes: [email]
+      UsernameConfiguration:
+        CaseSensitive: false
+      Policies:
+        PasswordPolicy:
+          MinimumLength: 8
+          RequireLowercase: true
+          RequireNumbers: true
+          RequireUppercase: false
+          RequireSymbols: false
+      AccountRecoverySetting:
+        RecoveryMechanisms:
+          - Name: verified_email
+            Priority: 1
+      VerificationMessageTemplate:
+        DefaultEmailOption: CONFIRM_WITH_CODE
+        EmailSubject: Your Tetrahedria Chronicles code
+        EmailMessage: 'Your verification code is {####}'
+
+  UserPoolClient:
+    Type: AWS::Cognito::UserPoolClient
+    Properties:
+      UserPoolId: !Ref UserPool
+      ClientName: tetrahedra-web
+      GenerateSecret: false
+      ExplicitAuthFlows: [ALLOW_USER_PASSWORD_AUTH, ALLOW_REFRESH_TOKEN_AUTH]
+      PreventUserExistenceErrors: ENABLED
+      EnableTokenRevocation: true
+      IdTokenValidity: 60
+      AccessTokenValidity: 60
+      RefreshTokenValidity: 30
+      TokenValidityUnits:
+        IdToken: minutes
+        AccessToken: minutes
+        RefreshToken: days
+
+  # ---------- Data and secrets ----------
+  PlayersTable:
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: sub
+          AttributeType: S
+      KeySchema:
+        - AttributeName: sub
+          KeyType: HASH
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+      SSESpecification:
+        SSEEnabled: true
+
+  StripeSecret:
+    Type: AWS::SecretsManager::Secret
+    Properties:
+      Name: tetrahedra/stripe
+      Description: 'Stripe keys as JSON: {"secretKey":"rk_...","webhookSecret":"whsec_..."}'
+      SecretString: '{"secretKey":"","webhookSecret":""}'
+
+  SigningKeySecret:
+    Type: AWS::SecretsManager::Secret
+    Properties:
+      Name: tetrahedra/cloudfront-signing-key
+      Description: Private key used to sign CloudFront cookies for /play/*. Written by the KeyGen custom resource.
+
+  # ---------- CloudFront signing key (generated in-account so the private key never leaves AWS) ----------
+  KeyGenRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+      ManagedPolicyArns: [arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole]
+      Policies:
+        - PolicyName: write-signing-key
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: secretsmanager:PutSecretValue
+                Resource: !Ref SigningKeySecret
+
+  KeyGenFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      Runtime: nodejs22.x
+      Handler: index.handler
+      Timeout: 30
+      Role: !GetAtt KeyGenRole.Arn
+      Environment:
+        Variables:
+          SECRET_ID: !Ref SigningKeySecret
+      Code:
+        ZipFile: |
+          const crypto = require('crypto');
+          const { SecretsManagerClient, PutSecretValueCommand } = require('@aws-sdk/client-secrets-manager');
+          const sm = new SecretsManagerClient();
+          exports.handler = async (e) => {
+            let Status = 'SUCCESS', Reason = '', Data = {};
+            try {
+              if (e.RequestType !== 'Delete') {
+                const { publicKey, privateKey } = crypto.generateKeyPairSync('rsa', {
+                  modulusLength: 2048,
+                  publicKeyEncoding: { type: 'spki', format: 'pem' },
+                  privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+                });
+                await sm.send(new PutSecretValueCommand({ SecretId: process.env.SECRET_ID, SecretString: privateKey }));
+                Data = { PublicKey: publicKey };
+              }
+            } catch (err) {
+              Status = 'FAILED'; Reason = String(err);
+            }
+            await fetch(e.ResponseURL, {
+              method: 'PUT',
+              headers: { 'content-type': '' },
+              body: JSON.stringify({
+                Status, Reason, Data,
+                PhysicalResourceId: e.PhysicalResourceId || 'tetrahedra-signing-key',
+                StackId: e.StackId, RequestId: e.RequestId, LogicalResourceId: e.LogicalResourceId,
+              }),
+            });
+          };
+
+  SigningKey:
+    Type: Custom::SigningKey
+    DependsOn: SigningKeySecret
+    Properties:
+      ServiceToken: !GetAtt KeyGenFunction.Arn
+      Version: '1'
+
+  CloudFrontPublicKey:
+    Type: AWS::CloudFront::PublicKey
+    Properties:
+      PublicKeyConfig:
+        Name: !Sub '${AWS::StackName}-play-key'
+        CallerReference: !Sub '${AWS::StackName}-play-key-v1'
+        EncodedKey: !GetAtt SigningKey.PublicKey
+
+  CloudFrontKeyGroup:
+    Type: AWS::CloudFront::KeyGroup
+    Properties:
+      KeyGroupConfig:
+        Name: !Sub '${AWS::StackName}-play-keys'
+        Items: [!Ref CloudFrontPublicKey]
+
+  # ---------- API functions ----------
+  MeRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+      ManagedPolicyArns: [arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole]
+      Policies:
+        - PolicyName: me
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: dynamodb:UpdateItem
+                Resource: !GetAtt PlayersTable.Arn
+              - Effect: Allow
+                Action: secretsmanager:GetSecretValue
+                Resource: !Ref SigningKeySecret
+
+  MeFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      Runtime: nodejs22.x
+      Handler: index.handler
+      Timeout: 10
+      MemorySize: 256
+      Role: !GetAtt MeRole.Arn
+      Environment:
+        Variables:
+          TABLE: !Ref PlayersTable
+          KEY_SECRET: !Ref SigningKeySecret
+          KEY_PAIR_ID: !Ref CloudFrontPublicKey
+          SITE_DOMAIN: !GetAtt Distribution.DomainName
+          TRIAL_HOURS: !Ref TrialHours
+          PRICE_LABEL: !Ref PriceLabel
+      Code:
+        ZipFile: |
+          const crypto = require('crypto');
+          const { DynamoDBClient, UpdateItemCommand } = require('@aws-sdk/client-dynamodb');
+          const { SecretsManagerClient, GetSecretValueCommand } = require('@aws-sdk/client-secrets-manager');
+          const db = new DynamoDBClient(), sm = new SecretsManagerClient();
+          const HOUR = 36e5, PAID_PASS_MS = 30 * 24 * HOUR;
+          let signingKey;
+          const cfB64 = (b) => Buffer.from(b).toString('base64').replace(/\+/g, '-').replace(/=/g, '_').replace(/\//g, '~');
+          function playCookies(expMs) {
+            const policy = JSON.stringify({ Statement: [{
+              Resource: `https://${process.env.SITE_DOMAIN}/play/*`,
+              Condition: { DateLessThan: { 'AWS:EpochTime': Math.floor(expMs / 1000) } },
+            }] });
+            const sig = crypto.createSign('RSA-SHA1').update(policy).sign(signingKey);
+            const attrs = `; Path=/; Secure; HttpOnly; SameSite=Lax; Expires=${new Date(expMs).toUTCString()}`;
+            return [
+              `CloudFront-Policy=${cfB64(policy)}${attrs}`,
+              `CloudFront-Signature=${cfB64(sig)}${attrs}`,
+              `CloudFront-Key-Pair-Id=${process.env.KEY_PAIR_ID}${attrs}`,
+            ];
+          }
+          exports.handler = async (e) => {
+            const claims = e.requestContext.authorizer.jwt.claims, now = Date.now();
+            const { Attributes: item } = await db.send(new UpdateItemCommand({
+              TableName: process.env.TABLE,
+              Key: { sub: { S: claims.sub } },
+              UpdateExpression: 'SET trialStart = if_not_exists(trialStart, :now), email = :email',
+              ExpressionAttributeValues: { ':now': { N: String(now) }, ':email': { S: claims.email || '' } },
+              ReturnValues: 'ALL_NEW',
+            }));
+            const paid = item.paid?.BOOL === true;
+            const trialEnd = Number(item.trialStart.N) + Number(process.env.TRIAL_HOURS) * HOUR;
+            const access = paid || now < trialEnd;
+            const res = {
+              statusCode: 200,
+              headers: { 'content-type': 'application/json', 'cache-control': 'no-store' },
+              body: JSON.stringify({ email: claims.email, paid, trialEnd, access, now, price: process.env.PRICE_LABEL }),
+            };
+            if (access) {
+              signingKey ??= (await sm.send(new GetSecretValueCommand({ SecretId: process.env.KEY_SECRET }))).SecretString;
+              res.cookies = playCookies(paid ? now + PAID_PASS_MS : trialEnd);
+            }
+            return res;
+          };
+
+  CheckoutRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+      ManagedPolicyArns: [arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole]
+      Policies:
+        - PolicyName: checkout
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: dynamodb:GetItem
+                Resource: !GetAtt PlayersTable.Arn
+              - Effect: Allow
+                Action: secretsmanager:GetSecretValue
+                Resource: !Ref StripeSecret
+
+  CheckoutFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      Runtime: nodejs22.x
+      Handler: index.handler
+      Timeout: 15
+      MemorySize: 256
+      Role: !GetAtt CheckoutRole.Arn
+      Environment:
+        Variables:
+          TABLE: !Ref PlayersTable
+          STRIPE_SECRET: !Ref StripeSecret
+          SITE_DOMAIN: !GetAtt Distribution.DomainName
+          PRICE_AMOUNT: !Ref PriceAmount
+          PRICE_CURRENCY: !Ref PriceCurrency
+      Code:
+        ZipFile: |
+          const { DynamoDBClient, GetItemCommand } = require('@aws-sdk/client-dynamodb');
+          const { SecretsManagerClient, GetSecretValueCommand } = require('@aws-sdk/client-secrets-manager');
+          const db = new DynamoDBClient(), sm = new SecretsManagerClient();
+          let stripe;
+          const json = (statusCode, body) => ({ statusCode, headers: { 'content-type': 'application/json', 'cache-control': 'no-store' }, body: JSON.stringify(body) });
+          exports.handler = async (e) => {
+            const claims = e.requestContext.authorizer.jwt.claims;
+            const { Item } = await db.send(new GetItemCommand({ TableName: process.env.TABLE, Key: { sub: { S: claims.sub } } }));
+            if (Item?.paid?.BOOL) return json(409, { error: 'already_paid' });
+            if (!stripe?.secretKey) stripe = JSON.parse((await sm.send(new GetSecretValueCommand({ SecretId: process.env.STRIPE_SECRET }))).SecretString);
+            if (!stripe.secretKey) return json(503, { error: 'payments_not_configured' });
+            const site = `https://${process.env.SITE_DOMAIN}`;
+            const params = new URLSearchParams({
+              mode: 'payment',
+              'line_items[0][quantity]': '1',
+              'line_items[0][price_data][currency]': process.env.PRICE_CURRENCY,
+              'line_items[0][price_data][unit_amount]': process.env.PRICE_AMOUNT,
+              'line_items[0][price_data][product_data][name]': 'Tetrahedria Chronicles - full game unlock',
+              client_reference_id: claims.sub,
+              'metadata[sub]': claims.sub,
+              'payment_intent_data[metadata][sub]': claims.sub,
+              success_url: `${site}/?checkout=success`,
+              cancel_url: `${site}/?checkout=cancel`,
+              integration_identifier: 'tetrahedra-unlock-qkzmvtra',
+            });
+            if (claims.email) params.set('customer_email', claims.email);
+            const r = await fetch('https://api.stripe.com/v1/checkout/sessions', {
+              method: 'POST',
+              headers: {
+                authorization: `Bearer ${stripe.secretKey}`,
+                'content-type': 'application/x-www-form-urlencoded',
+                'stripe-version': '2026-12-16.endive',
+              },
+              body: params,
+            });
+            const session = await r.json();
+            if (!r.ok) {
+              console.error('stripe checkout error', r.status, session.error?.message);
+              return json(502, { error: 'checkout_failed' });
+            }
+            return json(200, { url: session.url });
+          };
+
+  WebhookRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+      ManagedPolicyArns: [arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole]
+      Policies:
+        - PolicyName: webhook
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: dynamodb:UpdateItem
+                Resource: !GetAtt PlayersTable.Arn
+              - Effect: Allow
+                Action: secretsmanager:GetSecretValue
+                Resource: !Ref StripeSecret
+
+  WebhookFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      Runtime: nodejs22.x
+      Handler: index.handler
+      Timeout: 10
+      MemorySize: 256
+      Role: !GetAtt WebhookRole.Arn
+      Environment:
+        Variables:
+          TABLE: !Ref PlayersTable
+          STRIPE_SECRET: !Ref StripeSecret
+      Code:
+        ZipFile: |
+          const crypto = require('crypto');
+          const { DynamoDBClient, UpdateItemCommand } = require('@aws-sdk/client-dynamodb');
+          const { SecretsManagerClient, GetSecretValueCommand } = require('@aws-sdk/client-secrets-manager');
+          const db = new DynamoDBClient(), sm = new SecretsManagerClient();
+          const TOLERANCE_S = 300;
+          const FULFIL = new Set(['checkout.session.completed', 'checkout.session.async_payment_succeeded']);
+          let stripe;
+          function verified(raw, header, secret) {
+            const parts = header.split(',').map((p) => p.split('='));
+            const t = parts.find(([k]) => k === 't')?.[1];
+            if (!t || Math.abs(Date.now() / 1000 - Number(t)) > TOLERANCE_S) return false;
+            const expected = Buffer.from(crypto.createHmac('sha256', secret).update(`${t}.`).update(raw).digest('hex'));
+            return parts.some(([k, v]) => k === 'v1' && v.length === expected.length && crypto.timingSafeEqual(Buffer.from(v), expected));
+          }
+          exports.handler = async (e) => {
+            const raw = Buffer.from(e.body || '', e.isBase64Encoded ? 'base64' : 'utf8');
+            if (!stripe?.webhookSecret) stripe = JSON.parse((await sm.send(new GetSecretValueCommand({ SecretId: process.env.STRIPE_SECRET }))).SecretString);
+            if (!stripe.webhookSecret || !verified(raw, e.headers['stripe-signature'] || '', stripe.webhookSecret)) {
+              return { statusCode: 400, body: 'invalid signature' };
+            }
+            const event = JSON.parse(raw.toString('utf8'));
+            const session = event.data?.object;
+            if (FULFIL.has(event.type) && session.payment_status !== 'unpaid' && session.client_reference_id) {
+              await db.send(new UpdateItemCommand({
+                TableName: process.env.TABLE,
+                Key: { sub: { S: session.client_reference_id } },
+                UpdateExpression: 'SET paid = :t, paidAt = :now, checkoutSession = :cs, amountPaid = :amt, currency = :cur',
+                ExpressionAttributeValues: {
+                  ':t': { BOOL: true },
+                  ':now': { N: String(Date.now()) },
+                  ':cs': { S: session.id },
+                  ':amt': { N: String(session.amount_total ?? 0) },
+                  ':cur': { S: session.currency || '' },
+                },
+              }));
+              console.log('unlocked', session.client_reference_id, session.id);
+            } else if (event.type === 'checkout.session.async_payment_failed') {
+              console.warn('async payment failed', session?.client_reference_id, session?.id);
+            }
+            return { statusCode: 200, body: 'ok' };
+          };
+
+  # ---------- HTTP API ----------
+  HttpApi:
+    Type: AWS::ApiGatewayV2::Api
+    Properties:
+      Name: tetrahedra-api
+      ProtocolType: HTTP
+
+  JwtAuthorizer:
+    Type: AWS::ApiGatewayV2::Authorizer
+    Properties:
+      ApiId: !Ref HttpApi
+      Name: cognito
+      AuthorizerType: JWT
+      IdentitySource: [$request.header.Authorization]
+      JwtConfiguration:
+        Audience: [!Ref UserPoolClient]
+        Issuer: !Sub 'https://cognito-idp.${AWS::Region}.amazonaws.com/${UserPool}'
+
+  MeIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref HttpApi
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !GetAtt MeFunction.Arn
+      PayloadFormatVersion: '2.0'
+
+  CheckoutIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref HttpApi
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !GetAtt CheckoutFunction.Arn
+      PayloadFormatVersion: '2.0'
+
+  WebhookIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref HttpApi
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !GetAtt WebhookFunction.Arn
+      PayloadFormatVersion: '2.0'
+
+  MeRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: GET /api/me
+      AuthorizationType: JWT
+      AuthorizerId: !Ref JwtAuthorizer
+      Target: !Sub 'integrations/${MeIntegration}'
+
+  CheckoutRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: POST /api/checkout
+      AuthorizationType: JWT
+      AuthorizerId: !Ref JwtAuthorizer
+      Target: !Sub 'integrations/${CheckoutIntegration}'
+
+  WebhookRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: POST /api/stripe/webhook
+      Target: !Sub 'integrations/${WebhookIntegration}'
+
+  ApiStage:
+    Type: AWS::ApiGatewayV2::Stage
+    Properties:
+      ApiId: !Ref HttpApi
+      StageName: $default
+      AutoDeploy: true
+      DefaultRouteSettings:
+        ThrottlingBurstLimit: 50
+        ThrottlingRateLimit: 20
+
+  MePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref MeFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub 'arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:${HttpApi}/*/*'
+
+  CheckoutPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref CheckoutFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub 'arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:${HttpApi}/*/*'
+
+  WebhookPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref WebhookFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub 'arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:${HttpApi}/*/*'
+
+  # ---------- Site hosting ----------
+  SiteBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      OwnershipControls:
+        Rules:
+          - ObjectOwnership: BucketOwnerEnforced
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+
+  SiteOriginAccessControl:
+    Type: AWS::CloudFront::OriginAccessControl
+    Properties:
+      OriginAccessControlConfig:
+        Name: !Sub '${AWS::StackName}-site'
+        OriginAccessControlOriginType: s3
+        SigningBehavior: always
+        SigningProtocol: sigv4
+
+  SiteBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref SiteBucket
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: cloudfront.amazonaws.com }
+            Action: s3:GetObject
+            Resource: !Sub '${SiteBucket.Arn}/*'
+            Condition:
+              StringEquals:
+                AWS:SourceArn: !Sub 'arn:aws:cloudfront::${AWS::AccountId}:distribution/${Distribution}'
+
+  # CloudFront only forwards Authorization when it is part of the cache key; TTLs stay at zero.
+  ApiCachePolicy:
+    Type: AWS::CloudFront::CachePolicy
+    Properties:
+      CachePolicyConfig:
+        Name: !Sub '${AWS::StackName}-api'
+        MinTTL: 0
+        DefaultTTL: 0
+        MaxTTL: 1
+        ParametersInCacheKeyAndForwardedToOrigin:
+          EnableAcceptEncodingGzip: false
+          HeadersConfig:
+            HeaderBehavior: whitelist
+            Headers: [Authorization]
+          CookiesConfig:
+            CookieBehavior: none
+          QueryStringsConfig:
+            QueryStringBehavior: all
+
+  Distribution:
+    Type: AWS::CloudFront::Distribution
+    Properties:
+      DistributionConfig:
+        Enabled: true
+        Comment: Tetrahedria Chronicles
+        HttpVersion: http2and3
+        PriceClass: PriceClass_All
+        DefaultRootObject: index.html
+        Origins:
+          - Id: site
+            DomainName: !GetAtt SiteBucket.RegionalDomainName
+            OriginAccessControlId: !GetAtt SiteOriginAccessControl.Id
+            S3OriginConfig:
+              OriginAccessIdentity: ''
+          - Id: api
+            DomainName: !Select [1, !Split ['https://', !GetAtt HttpApi.ApiEndpoint]]
+            CustomOriginConfig:
+              OriginProtocolPolicy: https-only
+              OriginSSLProtocols: [TLSv1.2]
+        DefaultCacheBehavior:
+          TargetOriginId: site
+          ViewerProtocolPolicy: redirect-to-https
+          Compress: true
+          CachePolicyId: 658327ea-f89d-4fab-a63d-7e88639e58f6 # Managed-CachingOptimized
+        CacheBehaviors:
+          - PathPattern: api/*
+            TargetOriginId: api
+            ViewerProtocolPolicy: https-only
+            AllowedMethods: [GET, HEAD, OPTIONS, PUT, PATCH, POST, DELETE]
+            CachedMethods: [GET, HEAD]
+            CachePolicyId: !Ref ApiCachePolicy
+            OriginRequestPolicyId: b689b0a8-53d0-40ab-baf2-68738e2966ac # Managed-AllViewerExceptHostHeader
+          - PathPattern: play/*
+            TargetOriginId: site
+            ViewerProtocolPolicy: redirect-to-https
+            Compress: true
+            CachePolicyId: 658327ea-f89d-4fab-a63d-7e88639e58f6
+            TrustedKeyGroups: [!Ref CloudFrontKeyGroup]
+        CustomErrorResponses:
+          - ErrorCode: 403
+            ResponseCode: 200
+            ResponsePagePath: /index.html
+            ErrorCachingMinTTL: 0
+
+Outputs:
+  SiteUrl:
+    Value: !Sub 'https://${Distribution.DomainName}'
+  DistributionId:
+    Value: !Ref Distribution
+  SiteBucketName:
+    Value: !Ref SiteBucket
+  UserPoolId:
+    Value: !Ref UserPool
+  UserPoolClientId:
+    Value: !Ref UserPoolClient
+  StripeSecretArn:
+    Value: !Ref StripeSecret
+  PlayersTableName:
+    Value: !Ref PlayersTable
+  StripeWebhookUrl:
+    Value: !Sub 'https://${Distribution.DomainName}/api/stripe/webhook'

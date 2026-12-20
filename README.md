@@ -16,3 +16,14 @@ Open `index.html` in a modern browser (desktop or mobile). There is nothing to b
 - Settings for rock collision and showing rock hitboxes, and an option to erase all saved data (or open the page with `?reset`)
 
 Progress and settings are saved in the browser's local storage.
+
+## Hosted version (AWS + Stripe)
+
+The online build requires an account. Players get 24 hours free from sign-up, then a one-time A$10 unlock through Stripe Checkout.
+
+- `aws/template.yaml` is the CloudFormation stack (`tetrahedra`, region `ap-southeast-2`): Cognito sign-up/sign-in, a DynamoDB table of players (trial start, paid flag), Lambda functions behind an HTTP API (`/api/me`, `/api/checkout`, `/api/stripe/webhook`), and a private S3 bucket served through CloudFront.
+- `aws/site/index.html` is the sign-in and unlock page served at `/`. The game (`index.html`) is uploaded to `/play/index.html`, along with `aws/site/play/access.json`.
+- Everything under `/play/*` needs CloudFront signed cookies. `/api/me` only issues them while the trial is running (expiring when it ends) or after payment, so the game can't be loaded directly once the trial is over.
+- Payment is granted only by the Stripe webhook (`checkout.session.completed` / `checkout.session.async_payment_succeeded`), never by the success page.
+- Stripe keys live in the Secrets Manager secret `tetrahedra/stripe` as `{"secretKey":"...","webhookSecret":"whsec_..."}`. Use a restricted key with write access to Checkout Sessions only.
+- To change the price or trial length, update the stack parameters `PriceAmount`, `PriceCurrency`, `PriceLabel` and `TrialHours`.
