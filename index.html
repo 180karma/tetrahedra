@@ -853,9 +853,27 @@ body.distress-active #cross,body.distress-active #bar,body.distress-active #info
 #wildHint kbd{background:#122925;color:#cdffe9;border-radius:4px;padding:2px 6px;margin-right:7px}
 #wildHint.tap button{pointer-events:auto;min-width:42px;min-height:42px}
 </style>
+<dialog id="petPanel" style="width:min(340px,85vw);border:1px solid #659991;border-radius:16px;background:#0c1a20;color:#edfff9;padding:24px">
+<form method="dialog" style="display:grid;gap:12px">
+<strong id="petHeading"></strong><input id="petInput" aria-label="Companion name" maxlength="24" style="padding:10px;font-size:16px">
+<small id="petInfo"></small>
+<button type="button" id="pet_power"></button><button type="button" id="pet_maxHp"></button><button type="button" id="pet_stamina"></button>
+<button style="background:#bef485;color:#112023;padding:10px">Done</button>
+</form></dialog>
+<style>
+#petPanel::backdrop{background:#031218a8}
+#petPanel button{padding:10px;background:#203c42;color:white;border:1px solid #51797a;border-radius:8px}
+#petPanel button:disabled{opacity:.85}
+#tameBars progress{width:100%;height:7px;display:block;margin:3px 0}
+.petArrow span{position:absolute;bottom:100%;left:50%;transform:translateX(-50%);white-space:nowrap;color:#d9ffdb;background:#061511cc;border-radius:5px;font:bold 12px sans-serif;padding:3px 6px}
+</style>
 <div id="wildHint" hidden>
   <strong id="wildName"></strong><small id="wildState"></small>
   <progress id="wildEnergy" aria-label="Animal stamina" max="1" style="display:block;width:100%;height:6px;accent-color:#aee974"></progress>
+  <div id="tameBars" hidden><small id="mealInfo"></small>
+  <progress id="mealBar" max="1" aria-label="Taming" style="accent-color:#aff47f"></progress>
+  <progress id="sleepBar" max="1" aria-label="Torpor" style="accent-color:#b599fe"></progress>
+  <progress id="petHealth" max="1" aria-label="Health" style="accent-color:#ff7878"></progress></div>
   <nav><button id="wildPrev" aria-label="Previous action">[</button>
     <button id="wildDo"><kbd id="wildKey">E</kbd><span id="wildVerb"></span></button>
     <button id="wildNext" aria-label="Next action">]</button></nav>
@@ -1177,11 +1195,11 @@ body.distress-active #cross,body.distress-active #bar,body.distress-active #info
         <label class="chk"><input type="checkbox" id="sRockBox"> Show rock hitboxes</label>
         <label class="chk"><input type="checkbox" id="sDbg"> Tint LOD rings</label>
       </div>
-    </details>
-    <details id="tmap">
-      <summary>Texture tile map</summary>
-      <canvas id="tmapc" width="1024" height="560" aria-label="The texture tile map: every terrain, mineral and bark texture"></canvas>
-      <p class="note">Every texture is painted in code as the world loads, then mapped onto the terrain from three directions at once, so cliffs, overhangs and dug tunnels never stretch. Mountains use schist, rocky ground blends rock, schist, gravel and basalt gradually with Perlin noise, and grass transitions smoothly across meadow tones. Parallax maps can be turned off above.</p>
+      <details id="tmap">
+        <summary>Texture tile map</summary>
+        <canvas id="tmapc" width="1024" height="560" aria-label="The texture tile map: every terrain, mineral and bark texture"></canvas>
+        <p class="note">Every texture is painted in code as the world loads, then mapped onto the terrain from three directions at once. This preview is available from developer tools.</p>
+      </details>
     </details>
     <div class="keys" id="keysDesk">
       <kbd>W A S D</kbd><span>Move</span><kbd>Mouse</kbd><span>Look</span>
@@ -5603,7 +5621,7 @@ float detH1(vec2 uv,vec2 ddx,vec2 ddy,int lay){
   float h=textureGrad(uDet,vec3(uv,float(lay)),ddx,ddy).b;
   if(gTrailComp>0.001||abs(gTrailH)>0.001){
     float hBase=mix(h,0.72,clamp(gTrailComp*0.65,0.0,0.75));
-    h=clamp(hBase+gTrailH*0.72,0.0,1.0);
+    h=clamp(hBase+gTrailH*0.83,0.0,1.0);
   }
   return h;
 }
@@ -5739,7 +5757,7 @@ if(gFoot>0.01&&uTrailC.w>0.5){
     vec3 tZ=cross(tX,nT);
     n=normalize(mix(n,nT,clamp(comp*0.52,0.0,0.52)));
     float trDepth=md==${M_SNOW}?0.145:md==${M_MUD}?0.135:(md==${M_SAND}||md==${M_REDSAND})?0.125:0.095;
-    vec2 trSlope=clamp(gTr*trDepth,vec2(-1.65),vec2(1.65));
+    vec2 trSlope=clamp(gTr*trDepth*1.15,vec2(-1.65),vec2(1.65));
     n=normalize(n-(tX*trSlope.x+tZ*trSlope.y));
     dAO*=clamp(1.0-trCav*(isSnow>0.5?0.24:0.32)+berm*0.07,0.58,1.08);
     if(md==${M_SNOW}){
@@ -7087,7 +7105,7 @@ precision highp float;precision highp sampler2DShadow;
 in vec3 vW,vN,vCol;in vec2 vUV,vMat;in float vAO,vSky,vEmi,vRep;in vec4 vL;
 uniform vec3 uCam,uSunDir,uSunCol,uSkyCol,uGndCol,uFogCol,uZen,uHor,uGlow;uniform vec2 uFog,uNFade;
 uniform int uShadowOn,uNL,uRuinStone,uShip;uniform sampler2DShadow uShadow;uniform float uTexel,uTime,uUnder,uNight,uSunset,uNormK,uAlpha,uPom,uSkin;
-uniform float uSuitRain;
+uniform float uSuitRain,uSSS;
 uniform bool uOrbitalHull;
 ${BAYER}
 ${OCCLUDE90}
@@ -7112,7 +7130,27 @@ vec3 envRefl(vec3 R,float rgh,float sunVis){
 }
 // Scene lamps shade the side they face. The shared point-light wrap keeps a quarter of every lamp
 // on the back of a model, which flattens a costume under a key, fill or practical.
-vec3 sceneLamps(vec3 W,vec3 n){vec3 lt=vec3(0.0);int li=lampFrom();float lw=lampW(W,n,0.0);for(int i=0;i<12;i++){if(i>=uNL)break;vec3 d=uLights[i].xyz-W;float d2=dot(d,d);float att=uLights[i].w*max(0.0,1.0-d2/120.0)/(1.0+d2*0.22);float nd=dot(n,d*inversesqrt(d2+0.0001));lt+=uLCol[i]*att*(i>=li?lw:clamp(nd*0.92+0.08,0.0,1.0));}return lt;}
+// Approximate a narrow diffusion profile over the local surface. The skin
+// response reaches zero on the dark side, even with a strong backlight.
+vec3 animalScatter(float nl,float back,vec2 tissue){
+  float edge=max(0.,1.-abs(nl)/.24);
+  vec3 skin=vec3(1.,.73,.54)*(.13*tissue.x*edge*edge);
+  float vane=tissue.y*max(0.,-nl)*(.35+.65*back*back);
+  return skin+vec3(1.,.94,.82)*vane;
+}
+vec3 sceneLamps(vec3 W,vec3 n,vec3 V,vec2 tissue){
+  vec3 lt=vec3(0.0);int li=lampFrom();float lw=lampW(W,n,0.0);
+  for(int i=0;i<12;i++){
+    if(i>=uNL)break;
+    vec3 d=uLights[i].xyz-W;float d2=dot(d,d);
+    float att=uLights[i].w*max(0.0,1.0-d2/120.0)/(1.0+d2*0.22);
+    vec3 l=d*inversesqrt(d2+0.0001);float nd=dot(n,l);
+    vec3 irradiance=vec3(i>=li?lw:clamp(nd*.92+.08,0.,1.));
+    if(tissue.x+tissue.y>0.)irradiance+=animalScatter(nd,max(0.,dot(-V,l)),tissue)*(i>=li?gLampSh:1.);
+    lt+=uLCol[i]*att*irradiance;
+  }
+  return lt;
+}
 float rH2(vec2 p){return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453);}
 float rN2(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*(3.0-2.0*f);return mix(mix(rH2(i),rH2(i+vec2(1,0)),f.x),mix(rH2(i+vec2(0,1)),rH2(i+vec2(1,1)),f.x),f.y);}
 // Multi-scale procedural bump heightfield for ancient ruins (ashlar mortar grooves, chiseled bevels, weathered pitting & carved glyphs)
@@ -7405,6 +7443,7 @@ void main(){
     ao=clamp(ao*(0.58+0.42*clamp(hC+0.4,0.0,1.0)),0.16,1.0);
   }
   float sk=vSky;
+  vec2 tissue=vec2(0.); // shallow skin diffusion, thin feather transmission
   if(rc>126.5&&!customMat){
     baseCol=vCol;metal=0.;rough=.68;tEmi=0.;ao=vAO;n=N;
     float fade=1.-smoothstep(5.,22.,dist);
@@ -7437,6 +7476,8 @@ void main(){
         float slit=smoothstep(.91,1.,sin(barb*.39))*smoothstep(.18,.47,abs(x));
         if(y>=1.||abs(x)>width*(1.-.24*slit))discard;
         float shaft=1.-smoothstep(.008,.046,abs(x));
+        float margin=smoothstep(.3,1.,abs(x)/max(width,.001));
+        tissue.y=uSSS*(.26+.30*y+.31*margin)*(1.-.83*shaft)*(1.-.28*slit);
         baseCol*=.68+.28*y+.19*seed+detail*(.42*shaft+.085*sin(barb));
         baseCol=mix(baseCol,vec3(.93,.84,.66),.42*smoothstep(.81,.87,y));
       }else{
@@ -7459,9 +7500,19 @@ void main(){
       float det=dot(a,x);
       if((coat<13.||coat>24.)&&abs(det)>1e-9)n=normalize(N-sign(det)*fade*.004*(x*dFdx(relief)+y*dFdy(relief))/abs(det));
     }
+    // Anatomical zones in rest-space UVs. Blend into bare skin on the
+    // underside and lower legs, keeping the markings continuous across them.
+    float border=.38+.055*sin(vUV.x*29.+coat)+.035*sin(vUV.x*63.);
+    float mantle=smoothstep(border-.10,border+.07,vUV.y);
+    // Generated hide carries AO byte 225. Hard details and equipment use 241.
+    if(uSSS>.5&&coat<31.){
+      float hide=1.-smoothstep(225.,241.,vAO*255.);
+      float cover=coat<7.?1.:coat<13.?.55:.12;
+      tissue.x=hide*mix(1.,cover,mantle);
+    }
     if(coat>=13.&&coat<19.){
       float density=length(fwidth(vUV)*furFrequency*vec2(4.,2.));
-      float visibility=fade*(1.-smoothstep(.25,1.,density));
+      float visibility=fade*(1.-smoothstep(.25,1.,density))*mantle;
       float tuft=furShade(vUV);
       baseCol*=1.+visibility*tuft;
       // Sample the procedural bump map at fixed offsets in tuft space.
@@ -7469,7 +7520,7 @@ void main(){
       vec2 slope=vec2(furShade(vUV+vec2(stepUV.x,0.)),furShade(vUV+vec2(0.,stepUV.y)))-tuft;
       vec3 furNormal=normalize(vec3(-slope*vec2(1.35,1.05)*visibility,1.));
       if(m2>1e-10)n=normalize(mat3(normalize(T),normalize(B),N)*furNormal);
-      rough=.86;
+      rough=mix(.65,.52,visibility);
     }
     if(coat<32.&&(coat<13.||coat>24.)&&fade>.001&&m2>1e-10){
       vec3 U=normalize(T+vec3(1e-9)),W=normalize(B+vec3(1e-9));
@@ -7488,14 +7539,14 @@ void main(){
         float footprint=length(fwidth(scales));
         float aa=min(.08,.45*footprint);
         float relief=scaleArc(scales,aa)+scaleArc(scales+.5,aa);
-        float visibility=fade*(1.-smoothstep(.12,.52,footprint));
+        float visibility=fade*(1.-smoothstep(.12,.52,footprint))*mantle;
         baseCol*=1.+visibility*clamp(relief,-.68,.42);
         vec2 delta=vec2(.014,0.);
         vec2 bevel=vec2(scaleArc(scales+delta,aa)+scaleArc(scales+.5+delta,aa),
                         scaleArc(scales+delta.yx,aa)+scaleArc(scales+.5+delta.yx,aa))-relief;
         vec3 scaleNormal=normalize(vec3(-bevel*visibility*1.1,1.));
         n=normalize(mat3(U,W,n)*scaleNormal);
-        rough=mix(rough,.39,visibility);
+        rough=mix(rough,.27,visibility);
       }else if(strength>.001){
         float grain=surfaceGrain(uv,family);
         vec2 g=vec2(surfaceGrain(uv+e,family),surfaceGrain(uv+e.yx,family))-grain;
@@ -7508,6 +7559,14 @@ void main(){
       vec2 grad=fade*(slope*3.8+pores*.18*(1.-smoothstep(2.,8.,dist)));
       n=normalize(n-U*grad.x-W*grad.y);
       baseCol*=1.+fade*(.14*(h-.35)+.055*(grit-.5));
+    }
+    if(coat>0.&&coat<31.&&mantle<1.){
+      float skin=fade*(1.-mantle);
+      float grain=rN2(vUV*vec2(122.,74.));
+      float fold=sin(vUV.y*154.+3.*sin(vUV.x*31.));
+      baseCol*=1.+skin*(.14*(grain-.5)+.042*fold);
+      if(m2>1e-10)n=normalize(n+skin*(normalize(T)*.09*(grain-.5)+normalize(B)*.065*fold));
+      rough=mix(rough,.62,skin);
     }
   }
   if(uSuitRain>.001){
@@ -7587,6 +7646,11 @@ void main(){
     // Preserve facial pigment under strong grazing highlights and degenerate face UVs.
     vec3 diffuse=kD*baseCol*1.06*uSunCol*NdotL*sunVis*mix(.68,1.,ao)+diffIBL;
     vec3 gloss=max(col-diffuse,vec3(0.));
+    if(tissue.x+tissue.y>0.){
+      float back=max(0.,dot(-V,L));
+      vec3 scatter=animalScatter(ndlRaw,back,tissue);
+      diffuse+=scatter*baseCol*uSunCol*sunVis*ao;
+    }
     col=diffuse+gloss/(1.+4.*max(gloss.r,max(gloss.g,gloss.b)));
     if(any(isnan(col))||any(isinf(col)))col=vCol*(.35+.65*max(dot(N,L),0.));
   }
@@ -7610,7 +7674,7 @@ void main(){
   vec3 rimCol=mix(uSkyCol,uSunCol,0.62);
   col+=rimCol*fres*hullGloss*(uShip==1?0.55:0.22)*mix(0.45,1.15,1.0-rough)*(0.35+0.65*sk)*mix(0.35,1.0,shd);
   if(uFog.y<50000.0&&vW.y<${SEA}.0){col*=uwAtt(vW.y,0.85);col+=baseCol*uSunCol*seaFocus(vW,n,uTime,uSunDir)*shd*smoothstep(.04,.44,sk);}
-  vec3 plc=sceneLamps(vW,n)*ao;
+  vec3 plc=sceneLamps(vW,n,V,tissue)*ao;
   float pl=max(plc.r,max(plc.g,plc.b));
   if(pl>0.85){float x=pl-0.85;plc*=(0.85+0.22*(1.0-exp(-x/0.36)))/pl;}
   col+=(1.0-metal)*baseCol*plc+F0*plc*0.48*hullGloss;
@@ -7876,6 +7940,27 @@ precision highp float;in vec2 vU;uniform sampler2D uScene,uBloom,uShaft,uDep;uni
 // studio camera: depth of field (x on, y focus distance m, z focal length mm, w lens constant in px) with the largest blur radius in uDofM,
 // and a grade (rgb tint, w exposure)
 uniform vec4 uDof,uGrade;uniform float uDofM;
+uniform vec4 uDiveWave;
+uniform mat4 uWaveInverse,uWaveVP;
+// Sample the scene on opposite sides of the pressure front. Depth keeps the
+// wave anchored to the impact as the camera moves and excludes distant sky.
+vec2 pressureUV(vec2 uv){
+  if(uDiveWave.w<=0.)return uv;
+  float depth=texture(uDep,uv).r;
+  if(depth>=1.)return uv;
+  vec4 world=uWaveInverse*vec4(uv*2.-1.,depth*2.-1.,1.);
+  vec3 delta=world.xyz/world.w-uDiveWave.xyz;
+  float radius=uDiveWave.w,dist=length(delta);
+  float band=(dist-radius)/(.48+.072*radius);
+  if(abs(band)>=1.)return uv;
+  vec4 projected=uWaveVP*vec4(delta,0.);
+  vec2 dir=projected.xy-(uv*2.-1.)*projected.w;
+  vec2 size=vec2(textureSize(uScene,0));
+  vec2 axis=dir*size/max(1.,length(dir*size));
+  float pulse=sin(3.14159*band)*(1.-band*band);
+  float fade=smoothstep(.35,1.,radius)*(1.-smoothstep(5.6,8.3,radius));
+  return clamp(uv+axis*(size.y/size)*(.023*pulse*fade),vec2(.001),vec2(.999));
+}
 float linD(vec2 p){float z=texture(uDep,p).r;if(z>=1.0)return 1e5;float n=uNF.x,f=uNF.y;return 2.0*n*f/(f+n-(z*2.0-1.0)*(f-n));}
 float cocR(float d){float sm=uDof.y*1000.0,dm=d*1000.0;return min(uDofM,uDof.w*abs(dm-sm)/(dm*max(sm-uDof.z,1.0)));}
 // how far into the distance softening a pixel is: none close by, full at the edge of the near terrain and beyond (the far
@@ -7884,6 +7969,7 @@ float bw(vec2 p){float z=texture(uDep,p).r;if(z>=1.0)return 1.0;float n=uNF.x,f=
 ${H21}
 vec3 tone(vec3 c){vec3 x=max(c-0.72,0.0);return min(c,vec3(0.72))+0.28*(1.0-exp(-x/0.28));}
 void main(){vec2 uv=vU;if(uUnder>0.5)uv+=vec2(sin(uv.y*40.0+uTime*2.0),cos(uv.x*36.0+uTime*1.7))*0.0016;
+uv=pressureUV(uv);
 vec4 s0=texture(uScene,uv);vec3 c=s0.rgb;
 // thin-lens depth of field: a golden-angle disc of taps; a tap counts where its own blur circle reaches this pixel, and taps behind this
 // pixel are held to this pixel's blur, so a sharp subject never takes on the soft background around it
@@ -7908,7 +7994,7 @@ if(uGrappleBlur>0.004){
       mb+=texture(uScene,clamp(uv-rdir*span*fi,vec2(0.001),vec2(0.999))).rgb*wt;
       mw+=wt;
     }
-    c=mix(c,mb/mw,rim*uGrappleBlur*0.86);
+    c=mix(c,mb/mw,min(1.0,rim*uGrappleBlur*0.86));
   }
 }
 c+=texture(uBloom,uv).rgb*uBloomK;c*=uGrade.rgb*uGrade.w;if(uShaftOn>0.5){vec3 sh=texture(uShaft,uv).rgb;if(uUnder>0.5){vec2 tx=1.0/vec2(textureSize(uShaft,0));sh=(sh*2.0+texture(uShaft,uv+vec2(tx.x,0.0)).rgb+texture(uShaft,uv-vec2(tx.x,0.0)).rgb+texture(uShaft,uv+vec2(0.0,tx.y)).rgb+texture(uShaft,uv-vec2(0.0,tx.y)).rgb)/6.0;}c+=sh;}
@@ -8035,7 +8121,11 @@ void main(){
   vec3 axU=-uRight*sr+uUp*cr;
   float sx=aPos.w,sy=aPos.w;
   vec3 wp,leafN=-uFwd;
-  if(kind>3.5&&kind<4.5){
+  if(kind>6.5){
+    if(kind>9.5){sx*=.83;sy*=1.45;}
+    if(kind<7.5){sy*=.62;leafN=vec3(cr,sr,0.);}
+    wp=aPos.xyz+axR*(q.x*sx)+axU*(q.y*sy);
+  }else if(kind>3.5&&kind<4.5){
     vec3 dir=spd>0.4?aVel.xyz/spd:vec3(0.0,-1.0,0.0);
     vec3 side=cross(dir,uFwd);float sl=length(side);side=sl>1e-4?side/sl:uRight;
     wp=aPos.xyz+side*(q.x*sx*0.32)+dir*(q.y*sx*11.0);
@@ -8058,6 +8148,18 @@ void main(){
 }`;
 const PARTFS=`#version 300 es
 precision highp float;
+// Height and its analytic gradient share the same overlapping puff profiles.
+vec3 dustPuff(vec2 p,float width,float weight){
+  float h=max(0.,1.-dot(p,p)*width);
+  return weight*h*vec3(-4.*width*p,h);
+}
+vec3 dustMap(vec2 p){
+  return dustPuff(p,1.02,.60)
+       + dustPuff(p-vec2(-.38,.16),3.1,.48)
+       + dustPuff(p-vec2(.31,.29),3.9,.40)
+       + dustPuff(p-vec2(.19,-.37),3.6,.45)
+       + dustPuff(p-vec2(-.45,-.26),5.5,.24);
+}
 in vec2 vUV;in vec3 vW,vCol,vN;in float vKind,vAge,vSeed,vAlpha,vEmi,vSpd;
 uniform vec3 uCam,uRight,uUp,uFwd,uSunDir,uSunCol,uSkyCol,uGndCol,uFogCol;
 uniform vec2 uFog;uniform float uUnder,uNight,uTime;
@@ -8069,6 +8171,50 @@ void main(){
   vec2 uv=vUV;
   float r=length(uv);
   float life=smoothstep(0.0,0.05,vAge)*(1.0-smoothstep(0.72,1.0,vAge));
+  if(vKind>6.5){
+    vec3 color=vCol;
+    float mask;
+    if(vKind>9.5){
+      float h=uv.y*.5+.5;
+      float lateral=uv.x+.23*h*sin(vSeed+7.0*h-9.0*vAge);
+      float edge=abs(lateral)/max(.08,1.0-h*.83)+h*.38;
+      mask=(1.0-smoothstep(.32,1.0,edge))*(1.0-smoothstep(.62,1.0,h))*smoothstep(0.,.18,h);
+      float core=1.-smoothstep(.05,.94,edge+.52*h+.5*vAge);
+      vec3 ember=mix(vec3(.88,.075,.009),vec3(1.36,.36,.035),1.-smoothstep(.28,.92,edge+.28*vAge));
+      color=mix(ember,vec3(1.75,1.15,.43),core*core);
+      mask*=.72+.28*core;
+    }else if(vKind<7.5){
+      if(r>=1.)discard;
+      // Resolve the viewing ray and sun in the rotating dust card's frame.
+      vec3 right=uRight*vN.x+uUp*vN.y,up=uUp*vN.x-uRight*vN.y;
+      vec3 eye=normalize(uCam-vW);
+      vec2 ray=vec2(dot(eye,right),dot(eye,up)*1.61)/max(.55,dot(eye,-uFwd));
+      vec2 p=uv+.058*sin(uv.yx*6.+vec2(vSeed,-vSeed)+vAge*3.);
+      float height=dustMap(p).z;
+      p+=ray*.32*height;
+      vec3 relief=dustMap(p);
+      vec3 normal=normalize(vec3(-relief.xy*vec2(.52,.84),1.));
+      vec3 light=vec3(dot(uSunDir,right),dot(uSunDir,up),dot(uSunDir,-uFwd));
+      float neighbor=dustMap(p+light.xy*vec2(.18,.29)).z;
+      float shade=smoothstep(.01,.26,neighbor-relief.z-.18*max(0.,light.z));
+      float diffuse=max(0.,dot(normal,light));
+      color*=mix(.62,1.26,diffuse)*(1.-.32*shade)+.10*relief.z;
+      mask=(1.-smoothstep(.76,1.,r))*(1.-exp(-4.4*relief.z));
+    }else if(vKind<8.5&&vKind>7.5){
+      float width=.15*(1.0-uv.y*.68);
+      mask=1.0-smoothstep(width,width+.08,abs(uv.x-.21*uv.y*uv.y));
+      color*=.76+.24*uv.y;
+    }else{
+      vec2 p=uv+vec2(.11*sin(uv.y*6.+vSeed+vAge*4.),.09*cos(uv.x*7.-vSeed+vAge*3.));
+      mask=1.-smoothstep(.16,.97,length(p));
+      color*=.87+.21*uv.y;
+      if(vKind>8.5)color=mix(color,vec3(.98,.35,.08),.42*(1.-smoothstep(0.,.23,vAge)));
+    }
+    float alpha=mask*vAlpha*life;
+    if(alpha<.004)discard;
+    if(vKind<9.5)color*=mix(vec3(.35),vec3(1.),1.-uNight);
+    o=vec4(fogApply(color,vW)*alpha,alpha);return;
+  }
   if(vKind>5.5){
     float curve=0.08*sin(uv.x*2.4+vSeed*12.56);
     vec2 p=vec2(uv.x,uv.y+curve);
@@ -8491,7 +8637,7 @@ const DEFHOT=[M_GRASS,M_DIRT,M_STONE,M_SAND,M_CLAY,M_SNOW,M_MARBLE,IT_LAMP,IT_CR
 const NEW_GRAPHICS={rd:8,lodIdx:1,lodQ:0,fogI:2,wq:1,gam:2,fov:75,sens:1,aaI:0,
   shadows:true,post:true,sss:true,pom:true,faceHeads:true,foot:true,pLod:true,grass:true,
   occ:false,resI:0,floraI:0};
-const SETL=loadJSON(SET_KEY),S=Object.assign({cycle:true,dayLen:12,autojump:isTouch,rockHit:true,
+const SETL=loadJSON(SET_KEY),S=Object.assign({cycle:true,dayLen:20,autojump:isTouch,rockHit:true,
   rockBox:false,sound:true,autoRes:true,cam3p:true,hot:DEFHOT.slice()},NEW_GRAPHICS,SETL||{});
 S.texI=textureSetting(SETL);S.textureChoiceV2=true;
 if(GPU_SAFE){S.aaI=0;S.resI=0;S.autoRes=true;}
@@ -8628,6 +8774,9 @@ let ok=true;for(let a=-2;a<=2&&ok;a++)for(let b=-2;b<=2;b++){const q=surfaceY(x+
 
 // ================= collision: spheres against the density field (signed distance ≈ density / |gradient|) =================
 const WALK_NY=0.72;   // ~44° max walkable slope; steeper inclines are unwalkable and slide downhill
+// Scale the angles themselves, since normals store the cosine.
+const SLIDE_ENTRY_NY=Math.cos(1.4*Math.acos(.935));
+const SLIDE_AUTO_NY=Math.cos(1.4*Math.acos(WALK_NY+.02));
 const STEP_H=0.86;    // waist height: ledges and objects shorter than this can be stepped onto
 const TRAIL={N:TRAIL_N,W:TRAIL_W,ppm:TRAIL_PPM,cx:0,cz:0,biasX:0,biasZ:0,init:false,active:false,stamps:0,
   footAcc:0,footSide:1,wasGround:false,prevVx:0,prevVy:0,prevVz:0,
@@ -9119,15 +9268,35 @@ function stampFootprints(dt){
   TRAIL.wasGround=!!P.ground;
   TRAIL.prevVx=P.vx;TRAIL.prevVy=P.vy;TRAIL.prevVz=P.vz;
 }
-function tryStepUp(nx,nz){
-  if(CLIMB.active||P.fly||P.water||DEATH.active)return false;
+const KNEE_STEP=.48;
+function tryStepUp(nx,nz,step,rockTop=null){
+  if(!step||step.used||CLIMB.active||P.fly||P.water||DEATH.active||P.vy>.6)return false;
+  if(P.vx*nx+P.vz*nz>=-.02)return false;
   const hl=Math.hypot(nx,nz);if(hl<0.25)return false;
   const ix=-nx/hl,iz=-nz/hl,ax=P.x+ix*0.36,az=P.z+iz*0.36;
-  let crest=-1;
-  for(let y=P.y+0.04;y<=P.y+STEP_H;y+=0.06){if(densAt(ax,y,az)>0.03)crest=y;else break;}
-  if(!(crest>P.y+0.07))return false;
-  if(densAt(ax,crest+0.55,az)>0.05||densAt(ax,crest+1.15,az)>0.05)return false;
-  P.y=crest+0.04;if(P.vy<0.6)P.vy=0;P.ground=true;groundN[0]=0;groundN[1]=1;groundN[2]=0;return true;
+  const limit=step.base+KNEE_STEP;
+  let top=rockTop;
+  if(top===null){
+    // The scan must reach open air. A solid final sample is still a wall.
+    let lo=P.y+.07,hi=limit;
+    if(lo>=hi||densAt(ax,hi,az)>0||densAt(ax,lo,az)<=0)return false;
+    for(let i=0;i<6;i++){
+      const mid=(lo+hi)*.5;
+      if(densAt(ax,mid,az)>0)lo=mid;else hi=mid;
+    }
+    top=hi;
+    if(surfaceNormalAt(ax,top,az)[1]<WALK_NY)return false;
+  }
+  if(top<=P.y+.05||top>limit)return false;
+  // Reject a small lip at the foot of a continuous slope or larger rock.
+  for(const d of [0,.36,.36+PR]){
+    const x=P.x+ix*d,z=P.z+iz*d;
+    for(const y of [top+.04,top+.55,top+1.15,top+1.74]){
+      if(densAt(x,y,z)>0||S.rockHit&&rockSolid(x,y,z,null,true))return false;
+    }
+  }
+  step.used=true;P.y=top+.025;P.vy=0;P.ground=true;
+  groundN[0]=groundN[2]=0;groundN[1]=1;return true;
 }
 let wallLow=false,wallHigh=false,steepSlope=false,cliffHit=false;
 const groundN=[0,1,0],steepN=[0,1,0],cliffN=[0,0,-1];
@@ -9200,13 +9369,13 @@ function ledgeObject(x,y,z){
 function ledgeSolid(x,y,z){
   return densAt(x,y,z)>0||!!rockSolid(x,y,z,null,true)||structSolidAt(x,y,z)||ledgeObject(x,y,z);
 }
-function collide(){P.ground=false;steepSlope=false;cliffHit=false;groundN[0]=0;groundN[1]=1;groundN[2]=0;
+function collide(step=null){P.ground=false;steepSlope=false;cliffHit=false;groundN[0]=0;groundN[1]=1;groundN[2]=0;
 for(let it=0;it<4;it++){let any=false;
 for(let s=0;s<3;s++){const px=P.x,py=P.y+SPH[s],pz=P.z,d=densAt(px,py,pz);if(d<-2.2)continue;
 const g=gradAt(px,py,pz),gl2=Math.hypot(g[0],g[1],g[2]);if(gl2<1e-5)continue;const sd=-d/(gl2/0.6);if(sd>=PR)continue;
 const nx=-g[0]/gl2,ny=-g[1]/gl2,nz=-g[2]/gl2,dep=Math.min(0.7,PR-sd);any=true;
 if(ny>WALK_NY){P.y+=Math.min(dep/ny,0.7);if(P.vy<0)P.vy=0;P.ground=true;groundN[0]=nx;groundN[1]=ny;groundN[2]=nz;}
-else if(!(s===0&&ny>-0.35&&tryStepUp(nx,nz))){P.x+=nx*dep;P.y+=ny*dep;P.z+=nz*dep;const vn=P.vx*nx+P.vy*ny+P.vz*nz;if(vn<0){P.vx-=vn*nx;P.vy-=vn*ny;P.vz-=vn*nz;}
+else if(!(s===0&&ny>-0.35&&tryStepUp(nx,nz,step))){P.x+=nx*dep;P.y+=ny*dep;P.z+=nz*dep;const vn=P.vx*nx+P.vy*ny+P.vz*nz;if(vn<0){P.vx-=vn*nx;P.vy-=vn*ny;P.vz-=vn*nz;}
 if(ny>0.22&&ny<=WALK_NY){steepSlope=true;steepN[0]=nx;steepN[1]=ny;steepN[2]=nz;}
 if(ny>=-0.18&&ny<=WALK_NY&&(s>=1||ny<=WALK_NY)){cliffHit=true;cliffN[0]=nx;cliffN[1]=ny;cliffN[2]=nz;}
 if(ny>-0.3){if(s===2)wallHigh=true;else wallLow=true;}}}
@@ -9237,7 +9406,7 @@ if(S.rockHit){
         if(sd>=PR)continue;
         const dep=Math.min(0.7,PR-sd),hl=Math.hypot(nx,nz);any=true;
         if(ny>WALK_NY){P.y+=Math.min(dep/ny,0.7);if(P.vy<0)P.vy=0;P.ground=true;groundN[0]=nx;groundN[1]=ny;groundN[2]=nz;}
-        else if(s===0&&info.maxY>P.y+0.05&&info.maxY<P.y+STEP_H&&rockColF(p,P.x,info.maxY+0.7,P.z)<0&&rockColF(p,P.x,info.maxY+1.25,P.z)<0){P.y=info.maxY+0.03;if(P.vy<0.6)P.vy=0;P.ground=true;groundN[0]=0;groundN[1]=1;groundN[2]=0;}
+        else if(s===0&&ny>-.35&&tryStepUp(nx,nz,step,info.maxY))continue;
         else if(ny<-0.3&&s<2&&hl>0.3){const hx=nx/hl,hz=nz/hl,d=Math.min(0.7,dep/hl);P.x+=hx*d;P.z+=hz*d;const vn=P.vx*hx+P.vz*hz;if(vn<0){P.vx-=vn*hx;P.vz-=vn*hz;}wallLow=true;}
         else{P.x+=nx*dep;P.y+=ny*dep;P.z+=nz*dep;const vn=P.vx*nx+P.vy*ny+P.vz*nz;if(vn<0){P.vx-=vn*nx;P.vy-=vn*ny;P.vz-=vn*nz;}
         if(ny>0.22&&ny<=WALK_NY){steepSlope=true;steepN[0]=nx;steepN[1]=ny;steepN[2]=nz;}
@@ -9657,6 +9826,7 @@ function deathToTitle(){
 }
 function damagePlayer(amt,source='Impact',attacker=null,explosive=false){
   if(!(amt>0)||DEATH.active)return 0;
+  if(attacker&&gunPrefMode!=='laser')setGunMode('laser',true,true);
   wildAlert(attacker);
   if(wildRide&&!explosive){
     wildDamage(wildRide,amt);
@@ -10469,7 +10639,7 @@ function grappleCast(surfacesOnly=false){
   if(best>=1e8)return null;
   const dist=Math.hypot(hx-P.x,hy-(P.y+1.1),hz-P.z);
   const limDist=kind==='scout'?(grappleRange()+28):(grappleRange()+1.5);
-  if(dist<1.2||dist>limDist)return null;
+  if((dist<1.2&&!(kind==='animal'&&enemyHit?.enemy.mode!=='Wild'))||dist>limDist)return null;
   if(kind==='scout'&&scoutHit){
     return {x:hx,y:hy,z:hz,nx,ny,nz,dist,kind:'scout',scout:scoutHit.scout,lx:scoutHit.lx,ly:scoutHit.ly,lz:scoutHit.lz,lnx:scoutHit.lnx,lny:scoutHit.lny,lnz:scoutHit.lnz};
   }
@@ -10499,9 +10669,12 @@ function fireGrapple(){
   GRAPPLE.grip=h.grip||null;
   if(h.enemy&&h.kind!=='animal'&&!h.grip)h.enemy.aggro=true;
   GRAPPLE.pull=null;
-  if(h.kind==='animal'&&(wildType(h.enemy.type).size<2||h.enemy.mode!=='Wild')){
+  if(h.kind==='animal'&&h.enemy.mode!=='Wild'&&!canPerch(wildType(h.enemy.type))){
+    GRAPPLE.kind='rideTame';
+  }else if(h.kind==='animal'&&(wildType(h.enemy.type).size<2||h.enemy.mode!=='Wild')){
     const a=h.enemy;
-    GRAPPLE.pull={x:a.x,y:a.y,z:a.z,dx:(P.x-a.x)*.5,dy:(P.y-a.y)*.5,dz:(P.z-a.z)*.5};
+    const tame=a.mode!=='Wild',scale=tame?1:.5;
+    GRAPPLE.pull={tame,x:a.x,y:a.y,z:a.z,dx:(P.x-a.x)*scale,dy:(P.y-a.y)*scale,dz:(P.z-a.z)*scale};
     a.tree=null;a.hop=a.jumpPhase=0;
   }
   if(h.kind==='humanoid'||h.kind==='animal'){KICK.weight=KICK.extend=KICK.hold=0;}
@@ -10636,7 +10809,9 @@ function stepAbilities(dt){
   CROUCH.amount+=((CROUCH.on?1:0)-CROUCH.amount)*(1-Math.exp(-dt*14));
   JET.thrust+=((JET.active?1:0)-JET.thrust)*(1-Math.exp(-dt*12));
   const grapSpd=(GRAPPLE.active&&GRAPPLE.kind!=='drone')?clamp(Math.hypot(P.vx,P.vy,P.vz)/16,0.42,1.0):0;
-  GRAPPLE.blurS+=(grapSpd-GRAPPLE.blurS)*(1-Math.exp(-dt*(GRAPPLE.active?10:6.5)));
+  const flightBlur=wildRide?.flying&&!P.ground&&!P.water?
+    Math.max(wildRide.glide||0,1.23*(wildRide.dive||0))*smooth(3,12,Math.hypot(P.vx,P.vy,P.vz)):0;
+  GRAPPLE.blurS+=(1.12*Math.max(grapSpd,flightBlur)-GRAPPLE.blurS)*(1-Math.exp(-dt*(GRAPPLE.active?10:6.5)));
   stepVitals(dt);
   updateJetUI();
 }
@@ -10701,13 +10876,62 @@ function stepKick(dt){
   }
 }
 const LAND={assisted:false,kind:'',age:0,duration:0,side:1};
+const MOUNT_HOP={active:false,animal:null,mode:'mount',age:0,duration:.42,x:0,y:0,z:0,tx:0,ty:0,tz:0};
+function beginMountHop(a,mode='mount'){
+  if(!a||MOUNT_HOP.active)return false;
+  const t=wildType(a.type),exit=mode==='dismount',airborne=t.medium==='air'&&(exit?!P.ground&&!P.water:a.flying||!a.landed&&a.y>surfaceY(a.x,a.z)+.35);
+  const seat=t.s*(t.body.height+t.body.depth*.93)+.115;
+  const gap=1.35+t.body.width*t.s,seatY=a.y+seat-.86;
+  let tx=a.x,ty=seatY,tz=a.z;
+  if(exit){
+    let best=Infinity;
+    for(const side of [1,-1])for(const along of [0,.7,-.7]){
+      const x=a.x+side*Math.cos(a.yaw)*gap+Math.sin(a.yaw)*along;
+      const z=a.z-side*Math.sin(a.yaw)*gap+Math.cos(a.yaw)*along;
+      const y=airborne?seatY:surfaceY(x,z);
+      if(y<0||bodyBlocked(x,y,z)||distressSolidAt(x,y+.85,z))continue;
+      const cost=Math.abs(y-a.y)+Math.abs(along);
+      if(cost<best){best=cost;tx=x;ty=y;tz=z;}
+    }
+    if(!Number.isFinite(best))return false;
+    // Release the seated render offset once, before interpolating the rider.
+    wildRide=null;P.y=seatY;P.ground=false;
+  }
+  Object.assign(MOUNT_HOP,{active:true,animal:a,mode,age:0,duration:.42,
+    x:P.x,y:P.y,z:P.z,tx,ty,tz,airborne,
+    vx:P.vx,vy:P.vy,vz:P.vz});
+  P.vx=P.vy=P.vz=0;
+  LAND.kind='mount-hop';LAND.age=0;LAND.duration=.42;return true;
+}
+function stepMountHop(dt){
+  if(!MOUNT_HOP.active)return false;
+  const q=MOUNT_HOP,u=clamp((q.age+=dt)/q.duration,0,1),e=u*u*(3-2*u),arc=Math.sin(Math.PI*u)*.34;
+  P.x=q.x+(q.tx-q.x)*e;P.y=q.y+(q.ty-q.y)*e+(q.airborne?0:arc);P.z=q.z+(q.tz-q.z)*e;P.ground=q.airborne?false:u>=1;P.vx=P.vz=0;
+  if(u>=1){
+    const a=q.animal,t=wildType(a.type);
+    if(q.mode==='mount'){
+      takeSaddle(a);a.airEscort=false;a.flying=q.airborne&&!a.exhausted;
+      P.x=a.x;P.y=a.y;P.z=a.z;P.ground=!q.airborne;
+    }
+    else{
+      // Leave the mount at its own position so collision cannot eject the rider.
+      P.x=q.tx;P.y=q.ty;P.z=q.tz;
+      a.mode='Follow';a.airEscort=a.flying=q.airborne;a.landed=!q.airborne;
+      a.ridePitch=a.bank=a.glide=a.dive=a.diveSpeed=0;a.rollX=a.rollY=a.baseBank=a.rollDir=a.rollTuck=a.hardBank=0;
+      if(q.airborne){P.vx=q.vx;P.vy=q.vy;P.vz=q.vz;}
+      resetFallState();
+    }
+    LAND.kind='';MOUNT_HOP.active=false;toast(q.mode==='mount'?'Mounted':'Dismounted');
+  }
+  return true;
+}
 function landingMove(kind,duration,side=1){
   Object.assign(LAND,{kind,duration,age:0,side,assisted:false});
 }
 function stepLanding(dt){
   stepKick(dt);
   LAND.age+=dt;
-  if(P.fly||P.water||wildRide||DEATH.active||CLIMB.active||RAGDOLL.active||SCOUT_RIDE.ship){
+  if(P.fly||P.water||wildRide||MOUNT_HOP.active&&LAND.kind!=='mount-hop'||DEATH.active||CLIMB.active||RAGDOLL.active||SCOUT_RIDE.ship){
     LAND.kind='';LAND.assisted=false;
   }
   if(P.ground)LAND.assisted=false;
@@ -10746,9 +10970,12 @@ function landingPose(){
 }
 function stepPlayer(dt){
 ledgeShapes=null;stepLanding(dt);
+if(stepMountHop(dt)){updateCamY(dt,17);return;}
 const startedGrounded=P.ground;
 const keyF=(keys.KeyW||keys.ArrowUp?1:0)-(keys.KeyS||keys.ArrowDown?1:0);
-const keyS=(keys.KeyD||keys.ArrowRight?1:0)-(keys.KeyA||keys.ArrowLeft?1:0);
+const banking=wildRide?.flying&&!P.ground&&!P.water;
+if(banking)steerFlight(wildRide,dt);
+const keyS=(keys.ArrowRight||!banking&&keys.KeyD?1:0)-(keys.ArrowLeft||!banking&&keys.KeyA?1:0);
 const md=mobileStickDir();
 let kf,ks,wx,wz;
 if(md){
@@ -10887,6 +11114,9 @@ else if(GRAPPLE.active&&!GRAPPLE.pull&&GRAPPLE.kind!=='drone'){
     if(CLIMB.active){
       jumpQ=false;updateCamY(dt,17);stepAbilities(dt);checkBiomeDiscovery();return;
     }
+  }else if(GRAPPLE.kind==='rideTame'){
+    reelToSaddle(dt,jumpQ);
+    if(MOUNT_HOP.active){jumpQ=false;updateCamY(dt,17);stepAbilities(dt);checkBiomeDiscovery();return;}
   }else if(GRAPPLE.kind==='humanoid'||GRAPPLE.kind==='animal'){
     const hu=GRAPPLE.enemy,animal=GRAPPLE.kind==='animal';
     if(!hu||hu.dead||hu.neutralised||animal&&!wildHookable(hu)){releaseGrapple(false);}
@@ -10986,15 +11216,15 @@ else{
   let slopeN=null,isSteepFace=false,slopeSurf=null;
   if(!P.water&&!P.fly&&!JET.active&&CLIMB.topOutT<=0&&!(P.slopeSlideCd>0)){
     if(P.steepSlope&&P.steepN&&P.steepN[1]>0.20&&P.steepN[1]<=WALK_NY+0.02){
-      slopeN=P.steepN;isSteepFace=true;
-    }else if(P.ground&&P.groundN&&P.groundN[1]<0.935&&P.groundN[1]>0.20){
+      slopeN=P.steepN;isSteepFace=P.steepN[1]<=SLIDE_AUTO_NY;
+    }else if(P.ground&&P.groundN&&P.groundN[1]<SLIDE_ENTRY_NY&&P.groundN[1]>0.20){
       slopeN=P.groundN;
     }else if(P.vy<=1.2){
       // Probe directly below and slightly behind the heels so steep slopes don't detach into air on the first outward step
       const under=probeCliffSurface(P.x,P.y+0.55,P.z,0,-1,0,P.slopeSlide?1.65:1.18)
         ||probeCliffSurface(P.x,P.y+0.68,P.z,-fpx*0.65,-0.76,-fpz*0.65,P.slopeSlide?1.55:1.15);
-      if(under&&under.ny>0.20&&under.ny<0.935){
-        slopeN=[under.nx,under.ny,under.nz];isSteepFace=under.ny<=WALK_NY+0.02;slopeSurf=under;
+      if(under&&under.ny>0.20&&under.ny<SLIDE_ENTRY_NY){
+        slopeN=[under.nx,under.ny,under.nz];isSteepFace=under.ny<=SLIDE_AUTO_NY;slopeSurf=under;
       }
     }
   }
@@ -11191,6 +11421,10 @@ else{
       const f=-mx*Math.sin(P.yaw)-mz*Math.cos(P.yaw),loss=f*(1-Math.cos(P.pitch));
       mx+=loss*Math.sin(P.yaw);mz+=loss*Math.cos(P.yaw);
     }
+    if(mount&&!CLIMB.active){
+      const d=wrapAng(wildRide.yaw-P.yaw),c=Math.cos(d),sn=Math.sin(d),oldX=mx;
+      mx=c*mx+sn*mz;mz=c*mz-sn*oldX;
+    }
     const spBase=wild.gripUntil>wild.time ? .65 : mount?wildMountSpeed(mount):P.water?(sprint&&!down?4.4:3.4):CROUCH.slideT>0?9.2:CROUCH.on?2.5:sprint&&VITAL.exhaustT<=0?(5.92+odLevel()*0.28):4.8;
     if(wl>0.2){
       if(P.water)spendEnergy(2.4*dt);
@@ -11309,15 +11543,17 @@ const preImpactVy=P.vy,impactX=P.vx,impactZ=P.vz;
 const dist=Math.hypot(P.vx,P.vy,P.vz)*dt,n=Math.min(12,Math.max(1,Math.ceil(dist/0.16))),h=dt/n;
 let g=false,anySteep=false,anyCliff=false;
 const bestGN=[0,1,0],bestSN=[0,1,0],bestCN=[0,0,-1];
+const kneeStep=startedGrounded&&pushing&&P.vy<=.6?{base:P.y,used:false}:null;
 for(let i=0;i<n;i++){
   P.x+=P.vx*h;P.y+=P.vy*h;P.z+=P.vz*h;
-  collide();
+  collide(kneeStep);
   if(P.ground){g=true;bestGN[0]=groundN[0];bestGN[1]=groundN[1];bestGN[2]=groundN[2];}
   if(steepSlope){anySteep=true;bestSN[0]=steepN[0];bestSN[1]=steepN[1];bestSN[2]=steepN[2];}
   if(cliffHit){anyCliff=true;bestCN[0]=cliffN[0];bestCN[1]=cliffN[1];bestCN[2]=cliffN[2];}
 }
 P.ground=g;P.steepSlope=anySteep&&!g&&CLIMB.topOutT<=0;P.cliffHit=anyCliff;
 P.groundN=bestGN;P.steepN=bestSN;P.cliffN=bestCN;
+if(g&&!startedGrounded&&!P.water&&wildRide?.flying&&wildRide.dive>.48&&preImpactVy<-9)diveImpact(wildRide,preImpactVy);
 if(!startedGrounded&&FALL.airTime>0&&P.ground)FALL.dropH=Math.max(FALL.dropH,FALL.peakY-P.y);
 // Uncontrolled fall ground / mountain-slope slam -> body-first smart ragdoll impact!
 if(!P.water&&!P.fly&&!(GRAPPLE.active&&GRAPPLE.kind!=='drone')&&!JET.active&&!P.slopeSlide&&!wildRide&&(
@@ -11769,6 +12005,76 @@ function splash(x,y,z,n,quiet=false){
 }
 function bubbles(x,y,z,n){if(parts.length>420)return;for(let i=0;i<n;i++){const lf=2.5+Math.random()*2,p=takeRec(PART_POOL);p.x=x+(Math.random()-0.5)*0.3;p.y=y+(Math.random()-0.5)*0.2;p.z=z+(Math.random()-0.5)*0.3;p.vx=(Math.random()-0.5)*0.4;p.vy=0.6+Math.random()*0.8;p.vz=(Math.random()-0.5)*0.4;p.life=lf;p.maxLife=lf;p.r=225;p.g=242;p.b=255;p.emi=false;p.s=0.012+Math.random()*0.012;p.ra=Math.random()*6;p.seed=Math.random()*97;p.sp=(Math.random()-0.5)*2;p.bub=1;p.kind=3;p.alpha=0.85;p.dry=false;parts.push(p);}}
 // Tiny rising speckles. Callers still pass the old metre-scale sz; it only nudges the speckle a few millimetres.
+// Kinds 7–10 share the sorted, instanced particle pass with terrain debris.
+function plumeCard(kind,x,y,z,vx,vy,vz,size,life,col,opacity){
+  if(parts.length>=400)return;
+  const p=takeRec(PART_POOL),seed=Math.random()*6.28;
+  Object.assign(p,{kind,x,y,z,vx,vy,vz,s:size,life,maxLife:life,r:col[0],g:col[1],b:col[2],
+    seed,alpha:opacity,emi:false,dry:true,bub:0,ra:kind===10?0:seed,sp:kind===8?seed*3-9:kind===10?0:seed*.22-.7});
+  p.ringSpeed=0;
+  parts.push(p);
+  return p;
+}
+function dustRing(x,y,z,radius,count,speed,size,life,color,alpha){
+  // Keep the circumference complete even when the particle pool is busy.
+  count=Math.min(count,400-parts.length);
+  if(count<6)return;
+  const start=Math.random()*Math.PI*2;
+  for(let i=0;i<count;i++){
+    const angle=start+(i+.2*Math.random())*Math.PI*2/count;
+    const dx=Math.cos(angle),dz=Math.sin(angle);
+    const p=plumeCard(7,x+dx*radius,y+.18,z+dz*radius,dx,.45,dz,
+      size*(.9+.2*Math.random()),life*(.94+.12*Math.random()),color,alpha);
+    p.ringSpeed=speed*(.96+.08*Math.random());
+    p.sp=(dx<0?1:-1)*(2.8+Math.random()*1.6);
+  }
+}
+function wingDust(a,t,dt){
+  if(parts.length>350||Math.hypot(a.x-P.x,a.z-P.z)>38)return;
+  a.washDelay=(a.washDelay||0)-dt;if(a.washDelay>0)return;
+  a.washDelay=.38+Math.random()*.08;
+  const h=surfaceY(a.x,a.z),clearance=a.y-h;
+  if(h<=0||clearance<-.4||clearance>3.6||waterTop(a.x,a.z,h,true)>h+.1)return;
+  const k=1-smooth(.5,3.6,clearance),mat=matNear(a.x,h-.3,a.z);
+  const grass=mat===M_GRASS||mat===M_LUSHGRASS||mat===M_DRYGRASS;
+  const angle=Math.random()*6.28,dx=Math.cos(angle),dz=Math.sin(angle);
+  const r=clamp(t.s*t.body.width,.3,1.4),x=a.x+dx*r,z=a.z+dz*r;
+  if(k<.04)return;
+  dustRing(a.x,h,a.z,r,10,4.2,.66+.36*r,.88,groundDustCol(mat),.82*k);
+  if(grass&&Math.random()<k)for(let i=0;i<3;i++)
+    plumeCard(8,x,h+.15,z,dx*3+Math.random()*2-1,2+Math.random()*2,dz*3+Math.random()*2-1,.09+Math.random()*.09,.56,mat===M_DRYGRASS?[193,156,73]:[115,167,56],.95);
+}
+const plumeTimes=new WeakMap();
+const activeFires=new Map();
+function fireFlicker(x,z,now){
+  return .92+.09*Math.sin(now*.009+x)+.06*Math.sin(now*.017+z);
+}
+function fireLight(x,z,heat,now){
+  const dusk=smooth(.02,.85,L.night);
+  return [1,.39,.095,heat*(.28+3.5*dusk)*fireFlicker(x,z,now)];
+}
+function flameGlow(x,y,z,heat,now){
+  const dusk=smooth(.02,.85,L.night);
+  if(!dusk||glowN>=32)return;
+  const k=heat*fireFlicker(x,z,now);
+  fxGlow(x,y,z,1.1+1.75*k,[255,112,32],Math.round(92*dusk*k));
+}
+function craftPlume(owner,x,y,z,heat){
+  const now=performance.now(),dist=Math.hypot(x-camPos[0],y-camPos[1],z-camPos[2]);
+  if(heat>=.25&&dist<100){
+    let source=activeFires.get(owner);
+    if(!source){source={};activeFires.set(owner,source);}
+    Object.assign(source,{x,y:y+.58,z,heat,now});
+  }else activeFires.delete(owner);
+  if(dist>155||parts.length>370||now<(plumeTimes.get(owner)||0))return;
+  const near=dist<55;
+  plumeTimes.set(owner,now+(near?80:dist<95?155:320)*(heat<.3?2:1));
+  const gust=Math.sin(now*.002+x),j=Math.random()-.5;
+  plumeCard(9,x+j*.55,y+.3,z+gust*.26,.55+j,1.65+heat*.8,.38+gust*.3,.54+heat*.39,2.2+Math.random(),[77,80,86],.38+.37*heat);
+  if(heat<.25)return;
+  plumeCard(10,x+j*.74,y+.32,z+.18*gust,j*.52,1.5+heat,.2,.34+.5*heat,.46+Math.random()*.22,[255,99,24],.55);
+  if(near&&Math.random()<.22)sparks(x,y+.3,z,[255,162,54],2,3.6);
+}
 function smoke(x,y,z,col=[112,118,124],n=1,sz=0.55,rise=1.7,spread=0.75){
   if(parts.length>460)trimRec(PART_POOL,parts,n);
   const speck=0.014+Math.min(Math.max(sz,0.15),2.6)*0.008;
@@ -11870,7 +12176,16 @@ function buildParticles(dt){
     if(p.kind===2||p.emi){sparkList.push(p);parts.splice(i,1);continue;}
     p.life-=dt;
     if(p.life<=0){freeAt(PART_POOL,parts,i);continue;}
-    if(p.kind===4){
+    if(p.kind===7&&p.ringSpeed){
+      const age=p.maxLife-p.life;
+      // Match the dive wave's initial speed, then slow and curl upward.
+      const travel=p.ringSpeed*dt*Math.exp(-5*Math.max(0,age-.5*dt-.21));
+      const x=p.x+p.vx*travel,z=p.z+p.vz*travel,h=surfaceY(x,z);
+      if(h<0||Math.abs(h-p.y)>2.4||waterTop(x,z,h,true)>h+.1){freeAt(PART_POOL,parts,i);continue;}
+      p.x=x;p.z=z;
+      p.y=h+.18+p.s*(.14+.45*Math.sin(Math.PI*age/p.maxLife));
+      p.ra+=p.sp*dt;
+    }else if(p.kind===4){
       const tx=P.x,ty=P.y+1.05,tz=P.z,dx=tx-p.x,dy=ty-p.y,dz=tz-p.z,dl=Math.hypot(dx,dy,dz)||1;
       const pull=Math.min(26,7+(1-p.life/Math.max(p.maxLife,0.2))*18);
       p.vx+=(dx/dl*pull-p.vx)*Math.min(1,dt*9);
@@ -11882,11 +12197,14 @@ function buildParticles(dt){
       p._d2=cdx*cdx+cdy*cdy+cdz*cdz;
       if(p._d2>=0.2)PART_DRAW.push(p);
       continue;
-    }
+    }else{
     const inW=p.y<SEA+NTIER*DT&&waterAt(p.x,p.y,p.z);
     if(p.kind===3){
       if(!inW){p.life=0;continue;}
       p.vy+=(2.2-p.vy)*Math.min(1,3*dt);p.vx+=Math.sin(p.ra+p.life*6)*0.4*dt;
+    }else if(p.kind>=7){
+      if(p.kind===8)p.vy-=13*dt;
+      else{const drag=Math.exp(-dt*(p.kind===7?1.4:.28));p.vx*=drag;p.vz*=drag;}
     }else if(p.kind===1){
       // Speckle smoke rises and drifts; it stays a few centimetres across
       const drag=Math.exp(-0.85*dt);
@@ -11903,6 +12221,7 @@ function buildParticles(dt){
       p.vy*=-0.25;p.vx*=0.62;p.vz*=0.62;
     }else{p.x=nx;p.y=ny;p.z=nz;}
     p.ra+=(p.sp||0)*dt;
+    }
     const dx=p.x-camPos[0],dy=p.y-camPos[1],dz=p.z-camPos[2],d2=dx*dx+dy*dy+dz*dz;
     if(d2<0.36)continue;
     p._d2=d2;
@@ -11915,7 +12234,7 @@ function buildParticles(dt){
   for(let i=0;i<PART_DRAW.length&&n<MAX_PART;i++){
     const p=PART_DRAW[i];
     const ageFrac=clamp(1-p.life/Math.max(p.maxLife,0.05),0,1);
-    const sz=p.kind===1?p.s*(0.9+ageFrac*0.22):p.kind===3?p.s:p.s*(0.82+0.28*(1-ageFrac));
+    const sz=p.kind===9?p.s*(.65+1.65*ageFrac):p.kind===7?p.s*(.6+ageFrac):p.kind===10?p.s*(1.15-.63*ageFrac):p.kind===1?p.s*(0.9+ageFrac*0.22):p.kind===3?p.s:p.s*(0.82+0.28*(1-ageFrac));
     const b=n*16;
     PART_BUF[b]=p.x;PART_BUF[b+1]=p.y;PART_BUF[b+2]=p.z;PART_BUF[b+3]=sz;
     PART_BUF[b+4]=p.vx;PART_BUF[b+5]=p.vy;PART_BUF[b+6]=p.vz;PART_BUF[b+7]=p.kind;
@@ -12594,15 +12913,15 @@ if(typeof STRUCTS!=='undefined'&&STRUCTS.length){
   for(const st of STRUCTS){
     if(st.type!=='campfire'&&st.type!=='bed'&&st.type!=='workbench')continue;
     const x=st.x-P.x,y=(st.y+0.7)-camY,z=st.z-P.z,d=x*x+y*y+z*z;
-    if(d<1600)cand.push([d,st.x,st.y+(st.type==='campfire'?0.55:0.85),st.z,st.type==='campfire'?2:1]);
+    if(d<1600)cand.push([d,st.x,st.y+(st.type==='campfire'?0.55:0.85),st.z,1,st.type==='campfire'?fireLight(st.x,st.z,.62,performance.now()):null]);
   }
 }
-if(typeof CRAFTS!=='undefined'&&CRAFTS.length){
-  for(const c of CRAFTS){
-    if(c.isPlayerShip&&typeof CINE==='object'&&CINE.active&&CINE.t<CT.IMPACT+0.3)continue;
-    const x=c.x-P.x,y=(c.y+1.2)-camY,z=c.z-P.z,d=x*x+y*y+z*z;
-    if(d<1600)cand.push([d,c.x,c.y+c.design.hgt*0.48,c.z,2]);
-  }
+const fireNow=performance.now();
+for(const [owner,f] of activeFires){
+  if(fireNow-f.now>550){activeFires.delete(owner);continue;}
+  const d=(f.x-P.x)**2+(f.y-camY)**2+(f.z-P.z)**2;
+  if(d<1600)cand.push([d*.65,f.x,f.y,f.z,2,fireLight(f.x,f.z,f.heat,fireNow)]);
+  // A single light follows the burning section of each hull.
 }
 if(typeof EXPLOSIONS!=='undefined'&&EXPLOSIONS.length){
   for(const ex of EXPLOSIONS){
@@ -13969,7 +14288,13 @@ function buildCharacterMeshes(time,skinOpt){
       const body=wildType(wildRide.type),pivot=body.body.height*body.s;
       const pitch=wildRide.ridePitch||0;
       root.p[1]+=pivot;
-      root.R=m3Mul(root.R,m3X(pitch));
+      if(wildRide.rollDir){
+        const x=wildRide.rollX||0,y=wildRide.rollY||0,z=y*Math.sin(pitch),yaw=wildRide.yaw;
+        root.p[0]+=x*Math.cos(yaw)+z*Math.sin(yaw);
+        root.p[1]+=y*Math.cos(pitch);
+        root.p[2]+=z*Math.cos(yaw)-x*Math.sin(yaw);
+      }
+      root.R=m3Mul(root.R,m3Mul(m3X(pitch),m3Z(wildRide.bank||0)));
     }
     const basePelvisPitch=CHAR.slideS*0.25+swimPitch*0.65+(JET.active&&!JET.seaGlide?jetAimLean*0.42*CHAR.jetS:0)
       +grapLean*0.65-0.08*CHAR.ctrlFallS+0.12*CHAR.fallS-0.06*wSprint-0.08*CHAR.climbS+(mLean*0.55)*CHAR.mantleS+0.14*CHAR.slopeS+MELEE_OUT.tPitch*0.45*MELEE_OUT.w;
@@ -20508,7 +20833,7 @@ function knockSoldier(e,dx,dz){
 function stepKnockdown(e,dt){
   const d=e.kickDown,t=d.t;
   d.t+=dt;
-  const travel=u=>1.45*(1-Math.pow(1-clamp(u/.43,0,1),3));
+  const travel=u=>(d.distance||1.45)*(1-Math.pow(1-clamp(u/.43,0,1),3));
   const dist=travel(d.t)-travel(t);
   e.yaw=wrapAng(e.yaw+wrapAng(Math.atan2(d.dx,d.dz)-e.yaw)*(1-Math.exp(-dt*13)));
   if(dist>0&&!d.blocked){
@@ -21854,10 +22179,10 @@ function stepDistressWorld(dt,time){
   if(Math.hypot(d.x-P.x,d.z-P.z)<140){
     d.smokeT-=dt;
     if(d.smokeT<=0){
-      d.smokeT=d.resolved?0.85:0.32;
+      d.smokeT=d.resolved?.38:.085;
       const F=distressShipFrame(d),smP=xformPt(F,0.4,1.1,4.2),spP=xformPt(F,-1.1,0.9,-1.4);
-      smoke(smP[0],smP[1],smP[2],1);
-      if(!d.resolved&&Math.random()<0.42)sparks(spP[0],spP[1],spP[2],3,[255,168,68]);
+      craftPlume(d,...smP,d.resolved?.15:.82);
+      if(!d.resolved&&Math.random()<.08)sparks(...spP,[255,168,68],3);
     }
   }
 }
@@ -24584,6 +24909,10 @@ function spawnScoutShip(ax,az,seed=null,groupId='g_scout'){
 
 function stepScoutShip(e,dt,time){
   const d=e.design;
+  if(e.dead||e.hp<e.maxHp*.72){
+    const vent=scoutLocalToWorld(e,d.wid*.23,d.hgt*.35,d.len*.28);
+    craftPlume(e,...vent,e.dead?1:1-e.hp/e.maxHp);
+  }
   if(e.dead){
     e.deadT=Math.min(12,(e.deadT||0)+dt);
     if(e.pendantT>0)e.pendantT=Math.max(0,e.pendantT-dt);
@@ -24599,7 +24928,7 @@ function stepScoutShip(e,dt,time){
       e.dir=[e.vx/spd,clamp(e.vy/spd,-0.75,0.25),e.vz/spd];
       e.R=shipFrameFromDir([e.x,e.y,e.z],e.dir,e.roll,1).R;
       e.smokeT=(e.smokeT||0)+dt;
-      if(e.smokeT>0.06){e.smokeT=0;smoke(e.x,e.y+0.5,e.z,[88,92,98],2,1.1,1.8,1.2);sparks(e.x,e.y,e.z,[255,168,54],2,5.0);}
+      if(e.smokeT>.15){e.smokeT=0;sparks(e.x,e.y,e.z,[255,168,54],2,5.0);}
       if(e.y<=gh+d.hgt*0.28){
         e.y=gh+d.hgt*0.28;e.crashed=true;e.vx=e.vy=e.vz=0;
         carveMissileCrater(e.x,gh,e.z,2.4);
@@ -25165,6 +25494,12 @@ function updateAutoTarget(dt){
     }
   }
   const prevEnemy=AUTO_TARGET.enemy;
+  if(playing&&P.ready&&gunPrefMode!=='laser'&&ENEMIES.some(e=>{
+    if(e.dead||e.neutralised||e.kickDown)return false;
+    if(e.kind==='scout')return isPlayerOnScout(e);
+    const dy=e.y-P.y;
+    return Math.hypot(e.x-P.x,e.z-P.z)<=.95&&(e.kind==='drone'?dy>-.4&&dy<2.2:Math.abs(dy)<1.8);
+  }))setGunMode('laser',true,true);
   const isMobile=!!touchMode;
   const mouseFlight=wildRide?.flying&&wildType(wildRide.type).medium==='air';
   if(harvestMode||surveyMode||AUTO_TARGET.userOff||mouseFlight){
@@ -25538,6 +25873,13 @@ function wildAdapt(t){
     t.snout='Muzzle';t.horns='None';t.mane=false;
   }
   if(worm||snake){t.mane=false;t.tail='Taper';t.horns='None';t.snout='Muzzle';}
+  if(t.medium==='land'&&!t.anatomy.roo&&b.tail>0){
+    // Preserve the species' tail-to-trunk ratio with modest individual variation.
+    const frame=wildFrames[t.form];
+    const target=b.len*frame[7]/frame[0];
+    b.tail=.76*target+.24*b.tail;
+    if(t.parts&&b.pairs===1)b.tail=Math.max(b.tail,1.85*b.len);
+  }
   t.speed*=run?1.38:worm?.44:pillar?.77:dig?.84:jump?1.12:1;
 }
 function wildTraits(t){
@@ -25598,7 +25940,7 @@ function stepPerks(dt,foes){
   }
   if(!target)return;
   a.shotAt=wild.time+2.5;
-  wildDrops.push({x:a.x,y:a.y,z:a.z,vx:0,vy:0,vz:0,r:.105,color:[94,255,186],life:1.4,target,power:Math.max(4,Math.round(a.power*.65))});
+  wildDrops.push({owner:a,x:a.x,y:a.y,z:a.z,vx:0,vy:0,vz:0,r:.105,color:[94,255,186],life:1.4,target,power:Math.max(4,Math.round(a.power*.65))});
 }
 function stepThorn(p,dt){
   const e=p.target;
@@ -25629,7 +25971,7 @@ function genomeCode(id,parents=wild.crosses[id-crossBase],gene=wild.flowerGenes[
 }
 function recordFauna(a){
   if(wild.samples[a.type])return false;
-  wild.samples[a.type]={code:genomeCode(a.type),level:a.level,sex:a.sex};
+  wild.samples[a.type]={code:genomeCode(a.type),level:a.level,sex:a.sex,coatRoll:animalCoatRoll(a)};
   saveDirty=true;return true;
 }
 function harvestFauna(a){
@@ -25771,6 +26113,7 @@ function wildType(id){
     t.snout=hunter?'Fangs':'Muzzle';t.diet=hunter?'Meat':'Local plant';
     if(hunter&&size>=2)t.temper='Aggressive';
   }
+  if(medium==='air'&&size===2)t.s*=1.2;
   t.body=wildBody(t,R);wildAdapt(t);
   if(form==='Mammoth'){
     t.size=3;t.s=1.65;t.ride=true;t.hp=212;t.speed=6.9;t.body.stride=.36;
@@ -25808,7 +26151,41 @@ function soldierTorpor(e,n){
     neutraliseHumanoid(e);
   }else toast('Trooper Lv '+e.level+' · Torpor '+Math.ceil(e.torpor)+'/'+e.maxTorpor);
 }
+// Independent of the anatomy RNG. Store only the roll in saves and DNA records.
+const animalPalettes=[
+  [[96,71,59],[201,163,112]],[[87,101,119],[196,144,115]],
+  [[143,116,85],[78,91,77]],[[66,86,82],[185,169,133]],
+  [[167,158,141],[100,82,89]],[[105,88,116],[181,155,151]],
+  [[64,64,71],[154,124,90]],[[107,112,80],[194,173,118]],
+  [[147,88,72],[205,187,154]],[[81,106,122],[168,193,184]],
+  [[186,182,170],[102,123,142]],[[81,66,78],[164,109,103]]
+];
+function animalCoatRoll(a){
+  if(a.coatRoll==null){
+    const roll=xmur3(seedStr+'|coat|'+a.type+'|'+a.id+'|'+(a.born??0))()%10000;
+    a.coatRoll=roll<3000?0:1+roll%animalPalettes.length;
+  }
+  return a.coatRoll;
+}
+const animalPaints=new WeakMap();
+function animalPaint(t,roll){
+  let cache=animalPaints.get(t.body);
+  if(!cache)animalPaints.set(t.body,cache=[]);
+  if(cache[roll])return cache[roll];
+  const pair=animalPalettes[roll-1];
+  function tint(original,index){
+    const rgb=original.map((v,i)=>pair?.[index] ? .84*pair[index][i]+.16*v : v);
+    const grey=.299*rgb[0]+.587*rgb[1]+.114*rgb[2];
+    const chroma=Math.max(...rgb)-Math.min(...rgb);
+    const k=Math.min(.92,70/Math.max(1,chroma),.44*Math.max(...rgb)/Math.max(1,chroma));
+    return rgb.map(v=>Math.round(grey+(v-grey)*k));
+  }
+  const c=tint(t.col,0),b=tint(t.accent,1);
+  return cache[roll]=[c,b,c.map(v=>v*.43),c.map(v=>Math.min(255,v*1.23)),
+    c.map((v,i)=>v*.4+[151,147,133][i])];
+}
 function wildIndividual(a){
+  animalCoatRoll(a);
   const t=wildType(a.type);
   if(!a.level){
     const rand=mulberry32(xmur3(seedStr+'|individual|'+a.id+'|'+(a.born||0))());
@@ -25942,7 +26319,7 @@ function swimmingMount(t){
   return t.anatomy.amphibious?(P.water||P.waterDepth>.35):t.medium==='ocean';
 }
 const animalSpeedScale=.8;
-function animalCapacity(a,t){return 3*(t.medium==='air'?jetMax()*4:80+t.size*12+4*(a.skill||1));}
+function animalCapacity(a,t){return (1+.15*(a.staminaRanks||0))*3*(t.medium==='air'?jetMax()*4:80+t.size*12+4*(a.skill||1));}
 function animalEnergy(a,t,dt,speed){
   const cap=animalCapacity(a,t);
   // A flyer may retain its animation flag briefly after landing. Only count
@@ -25960,13 +26337,59 @@ function animalEnergy(a,t,dt,speed){
   // Recovery is intentionally brisk so a mount is ready again shortly after
   // an exertion.  It only drains while the player is actually mounted.
   const recovery=t.medium==='air'?864:240;
-  a.stamina=clamp((a.stamina??cap)+dt*(exert?(flying?-28:-12):recovery),0,cap);
+  a.stamina=clamp((a.stamina??cap)+dt*(exert?(flying?-28*(1-.65*(a.glide||0)):-12):recovery),0,cap);
   if(a.stamina<=0){a.exhausted=true;a.flying=false;}
   if(a.stamina>=cap)a.exhausted=false;
 }
+function dinosaurPace(t){return t.parts&&t.medium==='land'&&t.size>=2?(t.size===3?.90:.95):1;}
+function updateDive(a,t,dt,forward,up){
+  // Blend from spread wings into a tuck between 25 and 50 degrees below level.
+  const steep=up?0:smooth(.44,.87,-P.pitch)*smooth(.1,.75,forward);
+  a.dive=(a.dive||0)+(steep-(a.dive||0))*(1-Math.exp(-dt*6));
+  const energy=a.diveSpeed||0;
+  const drag=t.form==='Moth'?1.9:.26+.36*Math.max(0,P.pitch);
+  a.diveSpeed=clamp(energy+dt*(1.45*steep*(1-energy)-drag*(1-steep)),0,1);
+}
+function diveImpact(a,vy){
+  const strength=clamp((-vy-8)/20,0,1),radius=8;
+  const {x,y,z}=P;
+  a.flying=false;a.glide=a.dive=a.diveSpeed=0;
+  P.vx*=.28;P.vz*=.28;
+  pushShock(x,y+.15,z,radius,1.65);
+  SHOCKS[SHOCKS.length-1].dive=true;
+  const dust=groundDustCol(matNear(x,y-.3,z));
+  dustRing(x,y,z,.45,32,24,1.18,.86,dust,.88);
+  dustRing(x,y,z,.32,18,13,.95,1.05,dust,.68);
+  burst(x,y+.22,z,[212,229,219],32,false);sfx('explode',2);
+  for(const T of treesIn(x-radius-1,z-radius-1,x+radius+1,z+radius+1)){
+    const id='t'+T.x+','+T.z,dx=T.x+.5-x,dz=T.z+.5-z;
+    if(removed.has(id)||fallen.has(id)||Math.hypot(dx,T.y0-y,dz)>radius)continue;
+    const c=getChunk(Math.floor(T.x)>>4,Math.floor(T.z)>>4);
+    const trunk=c?.props?.find(p=>p.id===id&&p.type==='tree');
+    if(trunk)fellTree(c,trunk,dx,dz);
+  }
+  function hit(e,animal){
+    const dx=e.x-x,dz=e.z-z,d=Math.hypot(dx,e.y-y,dz);
+    if(d>radius)return;
+    const angle=Math.atan2(dx,dz),ux=Math.sin(angle),uz=Math.cos(angle);
+    const force=1-.6*d/radius,damage=Math.round((65+55*strength+a.power*2)*force);
+    if(animal){
+      wildDamage(e,damage,false,null,true);
+      if(e.mode!=='Dead')e.recoil={age:0,dx:ux,dz:uz,distance:3.6*force};
+    }else{
+      wildStrike({power:damage,owner:a},e);
+      if(e.dead||e.hp<=0)return;
+      if(e.kind==='humanoid'){
+        knockSoldier(e,ux,uz);e.kickDown.distance=3.6*force;
+      }else e.divePush={dx:ux,dz:uz,speed:15*force};
+    }
+  }
+  for(const q of wild.animals)if(q!==a&&q.mode==='Wild'&&!q.stored&&!q.perched)hit(q,true);
+  for(const e of [...ENEMIES])if(!e.dead&&!e.neutralised)hit(e,false);
+}
 function wildMountSpeed(t){
-  const speed=animalSpeedScale*mountPace(t);
-  return wildRide.exhausted?Math.min(speed,1.45):speed;
+  const speed=animalSpeedScale*mountPace(t)*dinosaurPace(t);
+  return wildRide.exhausted?Math.min(speed,1.45):speed*(wildRide.flying?1+1.35*(wildRide.diveSpeed||0):1);
 }
 function mountPace(t){
   if(t.burrow)return 2.45;
@@ -26061,15 +26484,16 @@ function wildTravel(dt,up,down,wl,forward=wl){
     a.shore={x:P.x,z:P.z};a.wetTime=0;
   }
   if(t.medium==='air'){
-    const capacity=jetMax()*4;
+    const capacity=animalCapacity(a,t);
     a.stamina=clamp(a.stamina??capacity,0,capacity);
     if(P.ground||P.water){
-      a.flying=false;
+      a.flying=false;a.dive=a.diveSpeed=0;
 
     }
     if(up&&!a.exhausted&&a.stamina>0)a.flying=true;
     if(a.flying){
 
+      updateDive(a,t,dt,forward,up);
       const climb=forward*Math.sin(P.pitch)*wildMountSpeed(t);
       P.vy+=((up?Math.max(6.4,climb):down?Math.min(-5.6,climb):climb)-P.vy)*(1-Math.exp(-dt*9));
       P.ground=false;resetFallState();
@@ -26082,15 +26506,62 @@ function wildTravel(dt,up,down,wl,forward=wl){
     if(a.bound)resetFallState();
   }
 }
+const flightKeys={mount:null,code:'',start:0};
+function flyerKey(code,pressed,now){
+  if(code!=='KeyA'&&code!=='KeyD')return;
+  const a=wildRide;
+  if(pressed){
+    if(a?.flying&&!P.ground&&!P.water)Object.assign(flightKeys,{mount:a,code,start:now});
+    return;
+  }
+  if(code!==flightKeys.code)return;
+  if(playing&&a?.flying&&flightKeys.mount===a&&!P.ground&&!P.water&&now-flightKeys.start<180&&!a.rollDir){
+    a.rollDir=code==='KeyA'?1:-1;a.rollAge=0;
+  }
+  flightKeys.mount=null;flightKeys.code='';
+}
+function steerFlight(a,dt){
+  const held=flightKeys.mount===a&&keys[flightKeys.code]&&performance.now()-flightKeys.start>=180;
+  const dir=held&&!a.rollDir?(flightKeys.code==='KeyA'?1:-1):0;
+  a.hardBank=(a.hardBank||0)+(dir-(a.hardBank||0))*(1-Math.exp(-dt*9));
+  if(Math.abs(a.hardBank)<.001)a.hardBank=0;
+  P.yaw=wrapAng(P.yaw+a.hardBank*dt*clamp((a.turnSpeed||3)*1.24,2.6,4.5));
+}
+function animateBank(a,air,speed,dt){
+  let roll=0;
+  if(!air)a.hardBank=0;
+  const lean=a.hardBank||0;
+  const target=air?lean*Math.PI*.5+(1-Math.abs(lean))*clamp(a.turnRate*.24,-.58,.58)*smooth(1,6,speed):0;
+  a.baseBank=(a.baseBank||0)+(target-(a.baseBank||0))*(1-Math.exp(-dt*(Math.abs(lean)>.02?10:5)));
+  a.rollX=a.rollY=a.rollTuck=0;
+  if(a.rollDir){
+    const u=clamp((a.rollAge+=dt)/.76,0,1);
+    roll=a.rollDir*Math.PI*2*smooth(0,1,u);
+    a.rollTuck=.5*Math.sin(Math.PI*u)**2;
+    if(u>=1){a.rollDir=0;roll=0;}
+    else{
+      // Corkscrew around the flight path without rolling the chase camera.
+      a.rollX=-.58*Math.sin(roll);
+      a.rollY=.58*(1-Math.cos(roll));
+    }
+  }
+  a.bank=a.baseBank+roll;
+}
 function wildMountStep(a,t,dt){
   const wall=t.anatomy.climb&&(CLIMB.active||CLIMB.mantleT>0);
   const tilt=wall?Math.acos(clamp(CLIMB.ny,0,1))*(CLIMB.active?1:1-CLIMB.mantleProg):
-    (t.medium==='air'&&a.flying||swimmingMount(t))?clamp(Math.atan2(P.vy,Math.max(5,Math.hypot(P.vx,P.vz))),-.86,.86):0;
+    (t.medium==='air'&&a.flying||swimmingMount(t))?clamp(Math.atan2(P.vy,Math.max(5,Math.hypot(P.vx,P.vz))),-.86-.55*(a.dive||0),.86):0;
   a.landed=t.medium==='air'&&P.ground&&!P.water;
   a.ridePitch=(a.ridePitch||0)+(tilt-(a.ridePitch||0))*(1-Math.exp(-dt*12));
   a.hop=a.jumpPhase=0;a.swimming=P.water||swimmingMount(t);
   a.x=P.x;a.y=P.y;a.z=P.z;
   wildSteer(a,t,wall?Math.atan2(CLIMB.nx,CLIMB.nz):P.yaw,dt);
+  const speed=Math.hypot(P.vx,P.vz),air=t.medium==='air'&&a.flying&&!a.landed;
+  animateBank(a,air,speed,dt);
+  const carry=smooth(.03,.42,a.diveSpeed||0)*(1-(a.dive||0));
+  const glide=air&&t.form!=='Moth'?Math.max(carry,smooth(.035,.23,-a.ridePitch)*(1-(a.dive||0)))*smooth(1,5,speed):0;
+  if(air)wingDust(a,t,dt);
+  a.glide=(a.glide||0)+(glide-(a.glide||0))*(1-Math.exp(-dt*5));
   a.moving=Math.hypot(P.vx,P.vz,P.vy)>.45;
   if(wall){
     a.gaitPhase=CLIMB.phase;
@@ -26250,7 +26721,7 @@ function hangingVertex(p,v){
 function shoulderPose(a,t,mesh,time){
   const f=shoulderFrame(),b=t.body,neck=b.len+.32+.41*b.rise;
   const scale=Math.min(t.s,.76/(neck+b.len),.155/b.width,.13/b.head,.15/b.depth);
-  const breath=.005*Math.sin(time*2.7+t.id),chin=.49+b.head*scale*.77+breath;
+  const idle=animalIdle(a,t,time,1),breath=.007*idle.breath,chin=.49+b.head*scale*.77+breath;
   // Use each species' actual toe centres so broad claws and narrow paws keep their shape.
   if(!mesh.pawCentres){
     const paws=[[],[]];
@@ -26258,7 +26729,7 @@ function shoulderPose(a,t,mesh,time){
       paws[+(v.joint>0)].push(v);
     mesh.pawCentres=paws.map(list=>list.length?['x','y','z'].map(k=>list.reduce((sum,v)=>sum+v[k],0)/list.length):null);
   }
-  const pose={f,b,scale,neck,chin,paws:mesh.pawCentres,time};
+  const pose={f,b,scale,neck,chin,idle,paws:mesh.pawCentres,time};
   if(mesh.tailRest)pose.tail=hangingTail(a,pose,mesh.tailRest);
   return pose;
 }
@@ -26271,6 +26742,9 @@ function shoulderVertex(p,v){
   const h=(v.y-b.height-b.rise*smooth(.84,1,-v.z/neck))*k;
   let x=.30+v.x*k-.105*back,y=chin-.32*(1-c)-Math.max(0,d-.14-.32*Math.PI/2)+h*c;
   let z=-.07+Math.min(d,.14)+.32*s+h*s;
+  const chest=1-smooth(.05,.42,Math.abs(d-.23));
+  x+=p.idle.glance*.045*(1-back)+v.x*k*.035*chest*p.idle.breath;
+  z+=.008*chest*p.idle.breath;
   const channel=Math.abs(v.joint),side=Math.sign(v.joint),w=v.weight;
   const paw=paws[+(side>0)];
   if(channel===4&&paw&&v.legSlot<2){
@@ -26482,6 +26956,36 @@ function stepSeaClimb(dt,kf,ks,sprint,jump,drop){
 function wildHookable(a){
   return a.mode!=='Free'&&a.mode!=='Dead'&&!a.stored&&!a.sleep&&wild.animals.includes(a);
 }
+function tameHookReady(a,t){
+  if(wildRide||a.perched||a.tunnel||a.shoulderDrop||a.held>wild.time||a.mode==='Free'||a.mode==='Dead'||a.mode==='Wild')return false;
+  if(canPerch(t))return !wildGlider&&!P.water;
+  return t.ride&&(t.anatomy.amphibious||(t.medium==='ocean'?P.waterDepth>=.35:!P.water));
+}
+function takeSaddle(a){
+  JET.active=JET.seaGlide=false;JET.thrust=0;
+  const t=wildType(a.type),keepFlight=t.medium==='air'&&a.flying;
+  wildRide=a;mountWeapon=true;MELEE.on=false;a.ridePitch=0;a.flying=keepFlight;a.swimming=P.water;
+  a.shore={x:P.x,z:P.z};a.wetTime=0;a.yaw=P.yaw;a.mode='Follow';
+}
+function reelToSaddle(dt,jump){
+  const a=GRAPPLE.enemy;
+  if(!a||!wildHookable(a)||jump||GRAPPLE.t>=GRAPPLE.maxT){releaseGrapple(jump);return;}
+  const t=wildType(a.type);
+  if(!t.ride||!tameHookReady(a,t)){releaseGrapple(false);return;}
+  GRAPPLE.x=a.x;GRAPPLE.z=a.z;
+  GRAPPLE.y=a.y+t.s*(t.body.height+t.body.depth*.93)+.115;
+  const x=a.x-P.x,y=GRAPPLE.y-P.y-.86,z=a.z-P.z,d=Math.hypot(x,y,z);
+  GRAPPLE.dist=d;
+  if(d<=1.05+t.s*t.body.width){
+    const blocked=d>.01&&raycastStructures(P.x,P.y+.86,P.z,x/d,y/d,z/d,d,.05);
+    releaseGrapple(false);
+    if(!blocked&&beginMountHop(a,'mount'))toast('Mounting '+t.name);
+    return;
+  }
+  const speed=Math.min(24+odLevel()*2.4,d*8)/d,k=1-Math.exp(-16*dt);
+  P.vx+=(x*speed-P.vx)*k;P.vy+=(y*speed-P.vy)*k;P.vz+=(z*speed-P.vz)*k;
+  P.ground=false;spendEnergy(5.5*dt);
+}
 function stepAnimalPull(dt){
   const a=GRAPPLE.enemy,b=GRAPPLE.pull;
   if(!a||!wildHookable(a)||a.held>wild.time){releaseGrapple(false);return;}
@@ -26493,11 +26997,15 @@ function stepAnimalPull(dt){
   }
   const t=wildType(a.type),len=Math.hypot(b.dx,b.dy,b.dz);
   GRAPPLE.t+=dt;
-  const u=smooth(0,.28+len/22,GRAPPLE.t),x=b.x+b.dx*u,z=b.z+b.dz*u;
+  if(b.tame&&!tameHookReady(a,t)){releaseGrapple(false);return;}
+  const u=smooth(0,.28+len/22,GRAPPLE.t);
+  const x=b.x+(b.tame?P.x-b.x:b.dx)*u,z=b.z+(b.tame?P.z-b.z:b.dz)*u;
   const floor=surfaceY(x,z),water=waterTop(x,z,floor,true),h=t.s*t.body.height;
-  const y=t.medium==='land'?Math.max(floor,water-.28):t.medium==='air'?Math.max(floor,water,b.y+b.dy*u):
+  const y=b.tame&&(t.medium!=='ocean'||t.anatomy.amphibious)?
+    Math.max(floor,b.y+(P.y+(canPerch(t)?1.35-h:0)-b.y)*u+.6*Math.sin(Math.PI*u)):
+    t.medium==='land'?Math.max(floor,water-.28):t.medium==='air'?Math.max(floor,water,b.y+b.dy*u):
     clamp(b.y+b.dy*u,floor,Math.max(floor,water-h));
-  if(floor<=0||t.medium==='ocean'&&water<=floor+h||t.medium==='land'&&Math.abs(y-a.y)>1.1||
+  if(floor<=0||t.medium==='ocean'&&!(b.tame&&t.anatomy.amphibious)&&water<=floor+h||t.medium==='land'&&Math.abs(y-a.y)>1.1||
      rockSolid(x,y+h,z)||structSolidAt(x,y+h,z)||distressSolidAt(x,y+h,z)){
     releaseGrapple(false);return;
   }
@@ -26506,13 +27014,14 @@ function stepAnimalPull(dt){
   spendEnergy(dt*4);
   if(u>=1){
     a.reelUntil=wild.time+.4;
-    // Grappling a tame is a convenient remote mount/perch command. Shoulder
-    // animals attach only after reaching the player, avoiding a visual snap.
-    if(a.mode!=='Wild'){
+    // Only shoulder tames travel to the player.
+
+    if(b.tame){
+      a.shoulderWaterDrop=false;a.reelUntil=0;
       if(canPerch(t)&&!wildRide&&!wildGlider){
         wildGlider=a;a.perched=true;shoulderHunts.delete(a);wildShoulder(a);toast('Tame perched on shoulder');
-      }else if(t.ride&&!wildRide&&!P.water&&!P.fly){
-        wildRide=a;a.mode='Follow';a.perched=false;P.ground=true;P.vx=P.vz=0;toast('Mounted '+t.name);
+
+
       }
     }
     releaseGrapple(false);
@@ -26533,13 +27042,18 @@ function wildDamage(a,n,melee=false,hit=null,player=melee){
   }
   if(melee&&!t.leviathan&&a.mode==='Wild'){
     if(a.sleep)return;
+    a.hp-=Math.min(a.hp*.5,1,a.maxHp*.005);
     a.torpor=Math.min(a.maxTorpor,a.torpor+n);a.torporAt=wild.time;
     if(a.torpor>=a.maxTorpor){
       wildFall(a,t);a.sleep=true;a.moving=false;
-      a.wakeAt=wild.time+35;
+      a.meals=0;a.sleepSpan=35+(tameMeals(a,t)-1)*mealDelay(a);a.wakeAt=wild.time+a.sleepSpan;
       toast(t.name+' unconscious'+(t.temper==='Aggressive'?' · E to feed':' · Cannot tame while asleep'));
     }else toast(t.name+' · Torpor '+Math.ceil(a.torpor)+'/'+a.maxTorpor);
   }else if((a.hp-=t.anatomy.pillar?n*.76:n)<=0){
+    if(a.mode!=='Wild'&&a.mode!=='Free'){
+      toast('Your '+t.name+' has died');sfx('hurt',0);
+      shoulderHunts.delete(a);
+    }
     wildFall(a,t);a.sleep=false;a.mode='Dead';a.until=wild.time+120;if(wildRide===a)wildRide=null;
     wild.cool[a.id]=wild.time+600;
     if(t.leviathan)wild.cool.leviathan=wild.time+600;
@@ -26551,7 +27065,7 @@ function wildRay(L,dx,dy,dz,limit,hook=false,minT=0){
   let best,weak=false;
   for(const a of wild.animals){
     if(hook&&(giantId(a.type)||a.sleep||a.perched||a.held>wild.time&&wildType(a.type).size<2))continue;
-    if(a.stored||a.mode==='Dead'||L.fromPlayer&&a.mode!=='Wild')continue;
+    if(a.stored||a.mode==='Dead'||L.fromPlayer&&a.mode!=='Wild'&&(!hook||!tameHookReady(a,wildType(a.type))))continue;
     const t=wildType(a.type),s=t.s,{len,width,depth,height,head,rise}=t.body;
     // Ray vs. ellipsoid in the animal's frame. Test the skull separately so
     // high necks and long, flat bodies don't inherit a single spherical hitbox.
@@ -26601,14 +27115,16 @@ function updatePetArrows(){
     if(a.mode==='Wild'||a.mode==='Free'||a.mode==='Dead'||a.stored||a===wildRide||a.perched&&!shoulderHunts.has(a))continue;
     if(Math.hypot(a.x-P.x,a.z-P.z)>84)continue;
     const t=wildType(a.type),b=t.body;
-    const p=stProject(a.x,a.y+t.s*(b.height+Math.max(b.depth,b.rise+b.head))+.3,a.z);
+    const p=stProject(a.x,a.y+t.s*(b.height+Math.max(b.depth,b.rise+b.head))+.68,a.z);
     if(!p||p[0]<0||p[0]>innerWidth||p[1]<0||p[1]>innerHeight)continue;
     let el=petArrows[used++];
     if(!el){
       el=document.createElement('div');el.className='petArrow';
       $('wildHint').before(el);petArrows.push(el);
     }
-    el.hidden=false;el.style.left=p[0]+'px';el.style.top=p[1]+'px';
+    if(!el.firstChild)el.appendChild(document.createElement('span'));
+    const title=a.petName||t.name;if(el.firstChild.textContent!==title)el.firstChild.textContent=title;
+    el.hidden=false;el.style.left=p[0]+'px';el.style.top=(p[1]-4)+'px';
   }
   for(let i=used;i<petArrows.length;i++)petArrows[i].hidden=true;
 }
@@ -26651,6 +27167,7 @@ function cycleMountWeapon(){
 }
 function wildStrike(a,target){
   if(target.dead||target.mode==='Dead')return;
+  petExperience(a.owner||a,12);
   if(target.mode==='Wild')wildDamage(target,a.power);
   else{
     target.hp-=a.power;target.hitT=.22;target.aggro=true;
@@ -26687,14 +27204,15 @@ function mountStrike(){
 function wildOptions(a,t){
   if(t.leviathan&&a.mode==='Wild')return [['scan',wild.samples[t.id]?'Inspect leviathan':'Harvest DNA','Orange dorsal core · 5× damage']];
   const choices=animalCommands(a,t);
+  if(!['Free','Dead','Wild'].includes(a.mode))choices.push(['stats','Companion stats',(a.points||0)+' points · Rename or upgrade']);
   if(a.mode==='Wild'&&(!wild.samples[a.type]||harvestMode))
     choices.unshift(['scan','Harvest DNA','Record species in Wildlife / Fauna']);
   return choices;
 }
 function animalCommands(a,t){
   if(a===wildRide){
-    const hint=touchMode?'Tap arrows to switch':'R / Tab / wheel to switch';
-    const action=mountWeapon?'Mount attack':'Guns';
+    const hint=touchMode?'Tap arrows to switch':'Wheel · Shift + wheel for stats';
+    const action=(a.dive>.48?'Diving · ':a.glide>.5?'Gliding · ':'')+(mountWeapon?'Mount attack':'Guns');
     const flight=t.medium==='air'?(touchMode?' · Aim + move':' · Space ↑ Shift ↓ · Aim + move'):
       t.anatomy.climb&&!touchMode?' · Right click to grab / release':swimmingMount(t)?' · Aim to swim · Space ↑ Shift ↓':t.anatomy.roo?(touchMode?' · Full stick to bound':' · Shift to bound'):'';
     return [['ride','Dismount',action+' · '+hint+flight],['weapon',mountWeapon?'Use guns':'Use mount attack',action]];
@@ -26702,7 +27220,8 @@ function animalCommands(a,t){
   if(a.tunnel&&!a.sleep&&a.mode!=='Dead')return [['wait','Tunnelling','Emerges at the far end']];
   if(a===wildGlider)return [['perch',shoulderHunts.has(a)?'Recall & release':'Release from shoulder',shoulderTip(t)]];
   if(a.mode==='Dead')return [['butcher','Take meat','+'+(t.size+1)+' meat']];
-  const food=wildFood(t),feed=['feed',a.mode==='Wild'?'Feed & tame':'Feed',food];
+  const food=wildFood(t,a),feed=['feed',a.mode==='Wild'?a.meals?'Continue feeding':'Start taming':'Feed',food];
+  if(a.mode==='Wild'&&a.meals&&!a.hungry)return [['wait','Taming',food+' every '+mealDelay(a)+' s · Stay nearby']];
   if(a.mode==='Wild'){
     const held=a.held>wild.time;
     if(a.sleep)return t.temper==='Aggressive'?[feed]:[['wait','Unconscious','Wait until awake to tame']];
@@ -26743,12 +27262,21 @@ function wildHint(delta=0){
   el.classList.toggle('tap',!!touchMode);
   el.classList.toggle('mounted',a===wildRide||a===wildGlider);
   el.style.setProperty('--species','rgb('+t.accent+')');
-  set('wildName',(a.mode==='Wild'&&!wild.samples[a.type]?'Unknown fauna':t.name)+' · Lv '+a.level+' · '+a.sex);
+  set('wildName',(a.mode==='Wild'&&!wild.samples[a.type]?'Unknown fauna':a.petName||t.name)+' · Lv '+a.level+' · '+a.sex);
+  const show=a.mode==='Wild'&&!t.leviathan;
+  $('tameBars').hidden=!show;
+  if(show){
+    const left=Math.max(0,Math.ceil(a.nextMeal-wild.time));
+    set('mealInfo','HP '+Math.ceil(a.hp)+'/'+a.maxHp+' · Taming '+(a.meals||0)+'/'+tameMeals(a,t)+(a.meals?(a.hungry?' · Need '+wildFood(t,a):' · Next in '+left+'s'):' · '+mealDelay(a)+'s per meal'));
+    $('mealBar').value=(a.meals||0)/tameMeals(a,t);
+    $('sleepBar').value=a.sleep?(a.wakeAt-wild.time)/(a.sleepSpan||35):a.torpor/a.maxTorpor;
+    $('petHealth').value=a.hp/a.maxHp;
+  }
   const bar=$('wildEnergy');
-  bar.style.display=a.mode==='Dead'?'none':'block';
+  bar.style.display=show||a.mode==='Dead'?'none':'block';
   bar.value=a.stamina/animalCapacity(a,t);
   bar.style.accentColor=a.exhausted?'#ffbd73':'#aee974';
-  set('wildState',label+status+(a.exhausted?' · Recovering':'')+(a.mode==='Wild'&&!t.leviathan?' · Torpor '+Math.ceil(a.torpor)+'/'+a.maxTorpor:'')+(a===wildRide?'':' · Skill '+a.skill+' · '+wildDistance(a,P).toFixed(1)+' m'));
+  set('wildState',label+status+(a.exhausted?' · Recovering':'')+(a.mode==='Wild'&&!t.leviathan&&!a.sleep?' · Torpor '+Math.ceil(a.torpor)+'/'+a.maxTorpor:'')+(a===wildRide?'':' · Skill '+a.skill+' · '+wildDistance(a,P).toFixed(1)+' m'));
   set('wildKey',touchMode?'Tap':option[0]==='strike'?'X':'E');
   set('wildVerb',option[1]);
   $('wildPrev').hidden=$('wildNext').hidden=count===1;
@@ -26761,6 +27289,7 @@ function wildCycle(delta){
   wildHint(delta);return true;
 }
 function wildUse(tap=false){
+  if(MOUNT_HOP.active)return true;
   const prev=wildFocus,state=wildChoiceState,option=wildHint();
   if(!option)return !!prev;
   if(prev&&(prev!==wildFocus||state!==wildChoiceState))return true;
@@ -26875,7 +27404,7 @@ function wildMove(a,t,dt,speed,low,target=null){
     pace=(.16+1.87*Math.sin(Math.PI*u))*[.72,.92,1.18,1.42][t.size];
   }else if(m.worm)pace=1+.58*Math.cos(wild.time*5+a.type);
   if(m.amphibious)speed=a.swimming?Math.min(7.6,speed*1.3):Math.min(2.65,speed*.6);
-  speed*=animalSpeedScale;
+  speed*=animalSpeedScale*dinosaurPace(t);
   if(a.exhausted){speed=Math.min(speed,1.45);pace=1;low=true;}
   const step=a.moving?dt*speed*pace:0;
   const x=a.x-Math.sin(a.yaw)*step,z=a.z-Math.cos(a.yaw)*step;
@@ -26944,11 +27473,16 @@ function wildSettle(a,t){
 }
 // Integrate the shortest arc with a damped turn rate. Retain turn direction
 // near 180 degrees so a fleeing animal cannot alternate sides every tick.
-function wildSteer(a,t,goal,dt){
+function wildSteer(a,t,goal,dt,speed=a===wildRide?Math.hypot(P.vx,P.vz):0){
   let error=Math.atan2(Math.sin(goal-a.yaw),Math.cos(goal-a.yaw));
   const rate=a.turnRate||0;
   if(Math.abs(error)>3.02&&Math.abs(rate)>.15)error=Math.sign(rate)*Math.abs(error);
-  const cap=(t.anatomy.pillar?2.3:t.medium==='air'?3.1:4.2)/Math.sqrt(Math.max(.65,t.s));
+  if(!a.turnRadius){
+    const rng=mulberry32(xmur3('turn|'+a.id+'|'+a.type)());
+    a.turnRadius=clamp((.85+t.body.len*t.s)*(t.medium==='air'?1.65:1)*(.83+.34*rng()),.85,5.8);
+    a.turnSpeed=clamp((t.anatomy.pillar?2.5:t.medium==='air'?3.1:4.2)*(.85+.3*rng())/Math.sqrt(Math.max(.65,t.s)),1.85,4.8);
+  }
+  const cap=(a===wildRide?1+1.15*Math.abs(a.hardBank||0):1)*Math.min(a.turnSpeed,Math.max(1.65,speed/a.turnRadius));
   // Gaze leads the shoulder and hip rotations.
   a.look=(a.look||0)+(clamp(error,-.92,.92)-(a.look||0))*(1-Math.exp(-dt*19));
   const target=clamp(error*4,-cap,cap);
@@ -27064,6 +27598,9 @@ layout(location=4) in vec3 tint;
 uniform mat4 vp;
 uniform float clock,fish;
 out vec3 color;
+out vec3 projectedBody;
+out vec3 projectedTint;
+out vec3 flockWorld;
 void main(){
   vec3 f=normalize(velocity.xyz+vec3(.00001,0.,0.));
   vec3 right=normalize(vec3(f.z,0.,-f.x)),up=cross(f,right),v=p;
@@ -27082,14 +27619,50 @@ void main(){
   }
   vec3 pos=origin.xyz+origin.w*(v.x*right+v.y*up+v.z*f);
   gl_Position=vp*vec4(pos,1.);
+  flockWorld=pos;
   color=weights.y<0.?vec3(1.,.65,.18):tint*weights.y;
+  projectedBody=v;
+  projectedTint=tint;
 }`,`#version 300 es
 precision highp float;
 in vec3 color;
+in vec3 projectedBody;
+in vec3 projectedTint;
 uniform vec3 ambient;
+in vec3 flockWorld;
+uniform vec3 uSunDir,uSunCol;
+uniform float uSSS;
+uniform float fish;
 out vec4 outColor;
-void main(){outColor=vec4(color*ambient,1.);}`);
-  function mesh(fish,flat=false,adult=false){
+float birdNoise(vec3 p){return fract(sin(dot(p,vec3(17.13,41.71,9.27)))*43758.5453);}
+void main(){
+  vec3 shaded=color;
+  if(fish<.5&&color.r+color.g+color.b<2.8){
+    vec3 p=projectedBody;
+    float bands=.5+.5*sin(p.z*8.4+projectedTint.r*19.0+sin(p.y*5.0));
+    float wingMask=smoothstep(.10,.42,abs(p.x));
+    float crown=smoothstep(.12,.34,p.y)*smoothstep(-.05,.62,p.z);
+    float speck=step(.78,birdNoise(p*vec3(7.0,11.0,5.0)+projectedTint));
+    vec3 accent=vec3(.82+.13*projectedTint.b,.62+.16*projectedTint.r,.46+.22*projectedTint.g);
+    vec3 shadow=vec3(.24+.14*projectedTint.r,.28+.12*projectedTint.g,.34+.16*projectedTint.b);
+    shaded=mix(shaded,shaded*mix(shadow,accent,bands),wingMask*.42);
+    shaded=mix(shaded,accent,crown*.24);
+    shaded=mix(shaded,shaded*(.72+speck*.34),speck*.30);
+  }
+  vec3 lit=shaded*ambient;
+  if(uSSS>.5){
+    vec3 normal=cross(dFdx(flockWorld),dFdy(flockWorld));
+    normal*=inversesqrt(max(dot(normal,normal),1e-18));
+    float nl=dot(normal,uSunDir);
+    float vane=(1.-fish)*smoothstep(.10,.42,abs(projectedBody.x));
+    float edge=max(0.,1.-abs(nl)/.24);
+    float back=max(0.,dot(normalize(flockWorld),uSunDir));
+    lit+=shaded*uSunCol*mix(vec3(1.,.73,.54)*(.11*edge*edge),
+      vec3(1.,.94,.82)*(.46*max(0.,-nl)*back*back),vane);
+  }
+  outColor=vec4(lit,1.);
+}`);
+  function mesh(fish,flat=false,adult=false,birdLOD=0){
     const data=[];
     function tri(a,b,c,tone){for(const v of [a,b,c])data.push(v[0],v[1],v[2],v[3]||0,tone);}
     const nose=[0,0,.89],tail=[0,0,-.64,.4],top=[0,.31,.14],belly=[0,-.24,.12];
@@ -27112,20 +27685,32 @@ void main(){outColor=vec4(color*ambient,1.);}`);
     }else if(flat){
       tri(nose,top,belly,1.24);tri(top,tail,belly,.88);
       tri(tail,[0,.35,-1.14,1],[0,-.35,-1.14,1],.76);
+    }else if(!fish){
+      const breast=[0,-.19,.15],head=[0,.06,1.08],rump=[0,.03,-.99,.22];
+      const left=[-1.45,.04,-.31,1],right=[1.45,.04,-.31,1];
+      if(birdLOD===2){
+        // Far boids are a camera-facing splat with two triangles.
+        tri([-1.35,.42,0], [1.35,.42,0], [1.35,-.42,0], .84);
+        tri([-1.35,.42,0], [1.35,-.42,0], [-1.35,-.42,0], .76);
+      }else if(birdLOD===1){
+        tri(head,breast,rump,1.18);
+        tri(top,left,right,.86);
+        tri(rump,left,right,.64);
+      }else{
+        // Six triangles preserve head, torso, wing spread and tail silhouette.
+        tri(head,[-.18,.12,.18],breast,1.42);
+        tri(head,breast,[.18,.12,.18],1.28);
+        tri(breast,left,rump,.98);
+        tri(breast,rump,right,.91);
+        tri(top,left,rump,.78);
+        tri(top,rump,right,.72);
+      }
     }else for(const s of [-1,1]){
-      const flank=[s*(fish?.16:.25),0,.12];
+      const flank=[s*.16,0,.12];
       tri(flank,top,nose,1.12);tri(flank,belly,nose,1.55);
       tri(flank,tail,top,.78);tri(flank,tail,belly,1.2);
-      if(fish){
-        tri(tail,[0,.38*s,-1.07,1],[0,0,-.91,.87],.73);
-        tri(flank,[s*.41,-.09,-.32,.32],[0,-.14,-.21],.6);
-      }else{
-        const elbow=[s*.83,.12,.22,.62],tip=[s*1.45,.04,-.31,1],rear=[s*.62,0,-.37,.53];
-        tri(top,elbow,flank,1.1);tri(flank,elbow,rear,.92);
-        tri(elbow,tip,rear,.53);tri(rear,tail,flank,.73);
-        tri(tail,[s*.37,0,-1.03,.3],[0,.08,-.38],.6);
-        tri(nose,[0,-.05,1.22],[s*.12,-.12,.68],-1);
-      }
+      tri(tail,[0,.38*s,-1.07,1],[0,0,-.91,.87],.73);
+      tri(flank,[s*.41,-.09,-.32,.32],[0,-.14,-.21],.6);
     }
     const vao=gl.createVertexArray(),instances=gl.createBuffer(),batch=new Float32Array((fish?schoolSize*schoolLimit:20)*11);
     gl.bindVertexArray(vao);
@@ -27138,26 +27723,33 @@ void main(){outColor=vec4(color*ambient,1.);}`);
     attr(2,4,11,0,1);attr(3,4,11,4,1);attr(4,3,11,8,1);
     gl.bindVertexArray(null);return {vao,instances,batch,count:data.length/5};
   }
-  return {shader,meshes:[mesh(false),mesh(true),mesh(true,true),mesh(true,false,true)]};
+  return {shader,meshes:[mesh(false),mesh(true),mesh(true,true),mesh(true,false,true),
+    mesh(false,false,false,1),mesh(false,false,false,2)]};
 }
 function drawFlocks(time){
   if(!playing||!P.ready||STUDIO.open||!flock.groups.length)return;
   const {shader,meshes}=flock.gpu||(flock.gpu=flockGPU()),u=shader.u;
   const cull=gl.isEnabled(gl.CULL_FACE);
   gl.disable(gl.CULL_FACE);gl.useProgram(shader.p);
+  setSssU(u);gl.uniform3fv(u.uSunDir,L.light);gl.uniform3fv(u.uSunCol,L.sunCol);
   gl.uniformMatrix4fv(u.vp,false,relVP(camPos));gl.uniform1f(u.clock,time);
   gl.uniform3fv(u.ambient,L.sky.map(v=>Math.min(1,.14+v*2.4)));
+  for(const g of flock.groups)if(!g.fish)for(const a of g.members){
+    const d=Math.hypot(a.x-camPos[0],a.y-camPos[1],a.z-camPos[2]);
+    a.drawLOD=d<(a.drawLOD===0?12:10)?0:d<(a.drawLOD===5?23:26)?4:5;
+  }
   for(let i=0;i<meshes.length;i++){
+    const fish=i>=1&&i<=3;
     const m=meshes[i],b=m.batch;let j=0;
-    for(const g of flock.groups)if(g.fish===(i!==0))for(const a of g.members){
-      if(a.tier!==i)continue;
+    for(const g of flock.groups)if(g.fish===fish)for(const a of g.members){
+      if((fish?a.tier:a.drawLOD)!==i)continue;
       if(wildDistance(a,P)>48||waterAt(a.x,a.y,a.z)!==g.fish)continue;
       b[j++]=a.x-camPos[0];b[j++]=a.y-camPos[1];b[j++]=a.z-camPos[2];b[j++]=a.size;
       b[j++]=a.vx;b[j++]=a.vy;b[j++]=a.vz;b[j++]=a.phase;
-      b[j++]=i?.1+a.tone*.27+g.tint*.42:.19+g.tint*.57;b[j++]=i?.48+g.tint*.31:.27+a.tone*.36;b[j++]=i?.91-g.tint*.42:.51+g.tint*.32;
+      b[j++]=fish?.1+a.tone*.27+g.tint*.42:.19+g.tint*.57;b[j++]=fish?.48+g.tint*.31:.27+a.tone*.36;b[j++]=fish?.91-g.tint*.42:.51+g.tint*.32;
     }
     if(!j)continue;
-    gl.uniform1f(u.fish,i);gl.bindVertexArray(m.vao);
+    gl.uniform1f(u.fish,fish?i:0);gl.bindVertexArray(m.vao);
     gl.bindBuffer(gl.ARRAY_BUFFER,m.instances);gl.bufferSubData(gl.ARRAY_BUFFER,0,b.subarray(0,j));
     gl.drawArraysInstanced(gl.TRIANGLES,0,m.count,j/11);
   }
@@ -27245,7 +27837,9 @@ function wildStride(a,t,dt){
   a.gallop=(a.gallop||0)+(run-(a.gallop||0))*(1-Math.exp(-dt*7));
   const plant=t.anatomy.roo&&!a.swimming&&!(a===wildRide&&a.bound)&&!a.jumpPhase?smooth(.06,.95,speed):0;
   a.handWalk=(a.handWalk||0)+(plant-(a.handWalk||0))*(1-Math.exp(-dt*12));
-  const travelPhase=t.anatomy.biped?dt*clamp(4.5+speed*1.65/scale,5,16)*smooth(0,.3,speed):travel*(2.8-1.28*a.gallop)/scale;
+  const travelPhase=t.parts&&t.anatomy.biped?
+    travel*Math.PI/Math.max(.18,t.s*t.body.height*(.48+.65*smooth(0,5,speed))):
+    t.anatomy.biped?dt*clamp(4.5+speed*1.65/scale,5,16)*smooth(0,.3,speed):travel*(2.8-1.28*a.gallop)/scale;
   a.gaitPhase=((a.gaitPhase??a.type)+Math.min(.83,travelPhase,dt*21))%(Math.PI*2);
   a.gaitSpeed=(a.gaitSpeed||0)+(speed-(a.gaitSpeed||0))*(1-Math.exp(-dt*14));
 }
@@ -27312,6 +27906,13 @@ function wildStep(dt){
   for(const a of wild.animals){
     if(a.stored||a.mode==='Dead')continue;
     const t=wildIndividual(a),d=wildDistance(a,P),pet=a.mode!=='Wild';
+    if(pet&&d<32&&(a.moving||a===wildGlider&&Math.hypot(P.vx,P.vz)>1))petExperience(a,dt);
+    if(!pet&&a.meals){
+      if(a.sleep&&wild.time>=a.wakeAt||t.temper==='Afraid'&&!(a.held>wild.time)){
+        a.meals=0;a.hungry=false;toast('Taming reset · '+t.name);
+      }else if(!a.hungry&&wild.time>=a.nextMeal&&Math.hypot(d,a.y-P.y)<6&&!$('petPanel').open){tameMeal(a,t);if(a.mode!=='Wild')continue;}
+    }
+    if(MOUNT_HOP.active&&a===MOUNT_HOP.animal){a.moving=false;continue;}
     if(a.mode==='Free'){a.temper='Neutral';a.aggro=false;a.target=null;a.fightUntil=0;a.fleeUntil=0;a.moving=false;animalEnergy(a,t,dt,0);continue;}
     if(a.shoulderDrop){
       const q=a.shoulderDrop,u=clamp((q.t+=dt)/q.dur,0,1),e=u*u*(3-2*u);
@@ -27335,9 +27936,9 @@ function wildStep(dt){
       a.sleep=false;a.collapse=null;a.torpor=a.wakeAt=0;
     }
     if(a.torpor&&wild.time>(a.torporAt||0)+8)a.torpor=Math.max(0,a.torpor-dt*3);
-    if(a.reelUntil>wild.time||GRAPPLE.active&&GRAPPLE.pull&&GRAPPLE.enemy===a)continue;
+    if(a.reelUntil>wild.time||GRAPPLE.active&&(GRAPPLE.pull||GRAPPLE.kind==='rideTame')&&GRAPPLE.enemy===a)continue;
     if(a.recoil){
-      const r=a.recoil,step=(smooth(0,.29,r.age+dt)-smooth(0,.29,r.age))*1.24/t.s;
+      const r=a.recoil,step=(smooth(0,.29,r.age+dt)-smooth(0,.29,r.age))*(r.distance||1.24/t.s);
       const x=a.x+r.dx*step,z=a.z+r.dz*step,floor=surfaceY(x,z),h=t.body.height*t.s;
       const y=t.medium==='land'?floor+(a.hop||0):a.y;
       const blocked=floor<=0||floor>y+.1||Math.abs(y-a.y)>.55||
@@ -27360,7 +27961,9 @@ function wildStep(dt){
       }
     }
     if(a.held>wild.time||a.digUntil>wild.time){wildSteer(a,t,a.digUntil>wild.time?a.digYaw??a.yaw:a.yaw,dt);a.moving=false;continue;}
-    if(d>65)continue;
+    const escort=a.airEscort&&a.mode==='Follow'&&t.medium==='air';
+    if(t.medium==='air'&&!a.landed)wingDust(a,t,dt);
+    if(d>65&&!escort)continue;
     if(a.eating&&wildMeal(a))continue;
     if(!t.anatomy.amphibious&&wildShore(a,dt))continue;
     let target=null,speed=t.speed,away=false;
@@ -27385,15 +27988,16 @@ function wildStep(dt){
       }
       if(!target&&t.temper==='Aggressive')target=wildHunt(a,t,d);
     }else if(a.mode==='Follow'&&wildThreat&&(wildThreat.kind!=='scout'||t.medium==='air')&&!wildThreat.dead&&wildThreat.mode!=='Dead')target=wildThreat;
-    else if(a.mode==='Attack'){
+    else if(a.mode==='Attack'||escort&&d<24){
       let closest=20;
       const flyer=t.medium==='air';
       for(const e of flyer?airborneFoes:foes){
         const dy=Math.abs(e.y-a.y),gap=Math.hypot(wildDistance(a,e),dy);
-        if(gap<closest&&(flyer||dy<6)){closest=gap;target=e;}
+        if((!escort||wildDistance(e,P)<24)&&gap<closest&&(flyer||dy<6)){closest=gap;target=e;}
       }
     }
     if(pet&&!target&&a.mode!=='Stay'&&d>(a.moving?6.3:7.7)){target=P;speed=6.55;}
+    if(escort)speed=target===P?clamp(7+d*.42,9,23):Math.max(speed,9);
     const m=t.anatomy;
     if(m.climb&&(!a.exhausted||a.tree)&&wildCanopy(a,t,dt*animalSpeedScale*1.3,!pet&&!target&&d<40))continue;
     if(!target&&!pet){
@@ -27404,14 +28008,22 @@ function wildStep(dt){
     const gap=target?wildDistance(a,target):0,attack=target&&(!pet&&(t.temper==='Aggressive'||a.fightUntil>wild.time)&&(target===P||wild.animals.includes(target))||pet&&(target===wildThreat||airborneFoes.includes(target)));
     a.moving=!!target&&(away||gap>(attack?t.leviathan?t.s*(t.body.len+.36):1.15+t.s*.6:pet?6.3:.32));
     const aim=target&&gap>.13&&(attack||a.moving)?Math.atan2(a.x-target.x,a.z-target.z)+(away?Math.PI:0):a.yaw;
-    speed*=wildSteer(a,t,aim,dt);
+    speed*=wildSteer(a,t,aim,dt,speed*animalSpeedScale*dinosaurPace(t));
     // Track the opponent vertically instead of landing beneath an airborne target.
-    const chase=!a.exhausted&&t.medium==='air'&&attack&&(target.kind==='drone'||target.kind==='scout'||
+    const chase=!a.exhausted&&t.medium==='air'&&attack&&(escort||target.kind==='drone'||target.kind==='scout'||
       target.type!=null&&wild.animals.includes(target)&&wildType(target.type).medium==='air'||target===P&&!P.ground);
     const priorY=a.y;
-    wildMove(a,t,dt,speed,!chase&&(attack||target?.size!=null||pet&&gap<11),target);
-    if(chase){
-      const floor=surfaceY(a.x,a.z),goal=Math.max(floor+.35,target.y+.3-t.body.height*t.s);
+    wildMove(a,t,dt,speed,!escort&&!chase&&(attack||target?.size!=null||pet&&gap<11),target);
+    if(escort&&!attack){
+      const h=surfaceY(a.x,a.z),floor=Math.max(h,waterTop(a.x,a.z,h,true));
+      const goal=Math.max(floor+2.6,P.y+2.8+.35*Math.sin(wild.time*1.6));
+      const y=Math.max(floor+.45,priorY+clamp(goal-priorY,-dt*10,dt*10));
+      if(!rockSolid(a.x,y,a.z,null,true)&&!structSolidAt(a.x,y,a.z))a.y=y;
+      else a.y=priorY;
+      a.landed=a.freeFall=false;a.flying=true;
+      a.ridePitch=(a.ridePitch||0)+(clamp((goal-a.y)*.16,-.55,.55)-(a.ridePitch||0))*(1-Math.exp(-dt*5));
+    }else if(chase){
+      const floor=surfaceY(a.x,a.z),goal=Math.max((escort?Math.max(floor,waterTop(a.x,a.z,floor,true)):floor)+.35,target.y+.3-t.body.height*t.s);
       const y=priorY+clamp(goal-priorY,-dt*6.4,dt*6.4);
       if(!rockSolid(a.x,y,a.z,null,true)&&!structSolidAt(a.x,y,a.z))a.y=y;
       a.landed=false;a.ridePitch=clamp(Math.atan2(goal-a.y,Math.max(2,gap)),-.83,.83);
@@ -27633,18 +28245,84 @@ function wildModel(t,detail,perched=false){
     }
     prev=row;
   }
+  // Separate seed stream keeps facial variation stable across rigs and LODs.
+  const faceRand=mulberry32(xmur3(seedStr+'|face|'+t.id+'|'+f)());
+  const style=n=>Math.floor(faceRand()*n);
+  const bill=style(6),earStyle=style(4),noseStyle=style(4),eyeStyle=style(4),lipStyle=style(4);
   const cat=f==='Prowler',ox=f==='Tusk ox',tusk=f==='Mammoth'||ox||f==='Hornback',
-    beak=bird||drake||f==='Strider'||f==='Tide skater',snub=m.ape||f==='Marsh hopper'||crab||moth||hare||cat||mantis,
-    Y=H+N,Z=-L-(m.ape?.205:.32)-N*.41,face=R*(t.marine&&!t.marine.includes('blade')?.96:saw?2.8:beak?1.91:snub?.98:fox?1.65:1.36),
-    jaw=heavy?.77:m.ape?.65:cat||crab?.67:beak?.15:saw?.22:.41,crown=R*(ray||crab?.69:heavy?1.12:1);
+    beak=bird||drake||/Strider|Tide skater|Reef turtle|Oviraptor|ceratops|Psittacosaurus/i.test(f)||
+      (/River diver|Hornback|Marsh hopper|gecko|saurus/i.test(f)&&style(4)===0),
+    snub=m.ape||f==='Marsh hopper'||crab||moth||hare||cat||mantis,
+    Y=H+N,Z=-L-(m.ape?.205:.32)-N*.41,crown=R*(ray||crab?.69:heavy?1.12:1);
+  // Hook, spear, broad duck bill, seed cracker, spoonbill and upturned bill.
+  // Length, tip width, root width, arch height, tip elevation.
+  const [reach,tip,root,arch,lift]=[[1.69,.09,.50,.39,-.41],[2.56,.055,.29,.14,-.05],
+    [1.88,.50,.46,.12,-.18],[1.32,.13,.56,.41,-.12],[2.32,.43,.32,.11,-.20],
+    [2.11,.095,.31,.16,.19]][bill];
+  const face=R*(beak?reach:t.marine&&!t.marine.includes('blade')?.96:saw?2.8:snub?.98:fox?1.65:1.36),
+    jaw=beak?tip:heavy?.77:m.ape?.65:cat||crab?.67:saw?.22:.41;
+  if(t.parts&&detail===-1){
+    // Distance silhouette. Keep the same joint channels and rest positions.
+    sweep([[0,Y-.14*R,Z-face,R*jaw,.33*R,dark],
+      [0,Y,Z,R,R,c],[0,H+.48*N,-L-.12,.7*R,.84*R,soft],
+      [0,H,-.63*L,W,1.08*D,c],[0,H,0,.86*W,.88*D,c],
+      [0,H,.63*L,W,D,c],[0,H,L,.56*W,.56*D,c]],6);
+    joint=3;
+    const tail=[];
+    for(let i=0;i<=5;i++){
+      const u=i/5,r=W*(.56-.52*u);
+      tail.push([0,H+tailRest(t,u),L+T*u,r,r,i===5?b:c,u]);
+    }
+    sweep(tail,4);
+    for(const side of [-1,1])for(let pair=0;pair<pairs;pair++){
+      const fore=pairs===2&&pair===0,z=L*(fore?-.66:pairs===1?.24:.61);
+      const x=side*W*.82,r=Math.min(W*.52,H*.28),bend=H*(fore?-.12:m.pillar?.06:.2);
+      joint=side*(fore?4:1);
+      sweep([[x,H,z,r,r*1.2,c,.05],[x,.58*H,z-bend,r*.8,r*.85,c,.47],
+        [x,.29*H,z+.6*bend,r*.44,r*.48,dark,.73],
+        [x,.035,z-.06,r*.55,r*.74,dark,1]],4);
+    }
+    joint=weight=0;
+    const has=p=>t.parts.includes(p);
+    if(has('Sail')||has('Diamond plates')||has('Scutes')){
+      for(let i=-2;i<=2;i++){
+        const z=i*.32*L;
+        sweep([[0,H+.65*D,z,.15*W,.22*L,c],
+          [0,H+D*(has('Scutes')?1.24:2.1-.17*i*i),z+.07,0,0,b]],4);
+      }
+    }
+    if(has('Shield frill')||has('Helmet crest')||has('Skull dome')||has('Trumpet crest'))
+      sweep([[0,Y,Z,R,R*.55,c],[0,Y+1.48*R,Z+(has('Trumpet crest')?3:.6)*R,0,0,b]],5);
+    if(has('Nose horn'))sweep([[0,Y,Z-R,.3*R,.3*R,c],[0,Y+1.4*R,Z-1.6*R,0,0,bone]],4);
+    const pigment=[c,b,dark,soft,belly];
+    for(const v of vertices){
+      const n=Math.hypot(v.nx,v.ny,v.nz)||1;
+      v.nx/=n;v.ny/=n;v.nz/=n;v.pigment=pigment.indexOf(v.color);
+    }
+    vertices.feet=[];
+    return body.models[cacheKey]={vertices,indices:new Uint32Array(indices),climbCount:0};
+  }
   // One continuous surface from nose through skull, neck, rib cage and tail.
-  section(Y-R*(bird?.4:.14),Z-face,R*jaw,R*(saw||beak?.12:heavy?.48:.29),beak||saw?bone:ink);
+  section(Y+R*(beak?lift:-.14),Z-face,R*jaw,R*(beak?.068:saw?.12:heavy?.48:.29),beak||saw?bone:ink);
   const muzzle=prev;
   const slit=cat||drake||m.snake||f==='Canopy gecko'||t.snout==='Fangs';
   const grazer=!slit&&(heavy||hare||m.hoof||f==='Hornback');
   const mask=t.id%4;
   // Shape the bridge and cheekbones on the continuous head surface.
-  if(detail&&face>1.08*R){
+  if(beak){
+    const stations=detail?4:2;
+    for(let j=1;j<=stations;j++){
+      const u=j/(stations+1),curve=Math.sin(Math.PI*u);
+      const width=tip+(root-tip)*u+(bill===4?-.235:bill===2?.08:.025)*curve;
+      const y=lift*(1-u)+(bill===0?.23:bill===5?-.13:.04)*curve;
+      section(Y+R*y,Z-face+(face-.74*R)*u,R*width,R*(.068+arch*u+.11*curve),b);
+      for(let k=0;k<12;k++){
+        const v=vertices[prev[k]];
+        v.color=k===3?bone:k>6?dark:j===1?bone:b;
+        if(k>6)v.y=Y+R*y+(v.y-Y-R*y)*.36;
+      }
+    }
+  }else if(detail&&face>1.08*R){
     section(Y-.075*R,Z-.74*R-(face-.74*R)*.52,R*(jaw*.65+.21),
       crown*(beak?.26:saw?.18:heavy?.58:.43),beak?b:c);
     vertices[prev[3]].color=mask===1?b:soft;
@@ -27672,6 +28350,46 @@ function wildModel(t,detail,perched=false){
   }else section(H+N*.81,Z+.68*R,R*.67,R*.69,c,0,N*.21);
   section(H+N*.43,-L-.08-N*.24,Math.max(.59*R,.53*W),D*.67,t.mane?dark:c,0,N*.22);
   collar=prev;
+  const terrestrial=!air&&!sea&&!m.undulate;
+  const bip=terrestrial&&pairs===1,stocky=heavy||m.pillar||m.dig;
+  const haunch=clamp(body.haunch,.91,1.10),rib=clamp(body.chest,.94,1.09);
+  const hipStation=bip?.24:.61;
+  if(terrestrial){
+    // Cross sections from withers to sacrum. Keep each limb opening between
+    // two adjacent stations so the socket and the torso own the same rim.
+    const chest=stocky?1.16:m.ape?1.22:bip?.91:1.06;
+    const waist=shell?1.01:stocky?.96:m.jump?.81:cat||fox?.71:.80;
+    const pelvis=(m.jump?1.21:bip?1.14:m.ape?.81:stocky?1.02:1.05)*haunch;
+    const stations=pairs>2?Array.from({length:2*pairs+1},(_,i)=>{
+      const u=i/(2*pairs),bulge=Math.sin(Math.PI*u);
+      return [1.7*u-.85,.76+.32*bulge,.78+.27*bulge,.08*bulge,i%2?(i+1)/2:0];
+    }):[
+      [-.95,.65,.71,.06],[-.84,.84*chest,.90,.07],
+      [-.48,chest*rib,1.10,-.025,pairs===2?1:m.roo?'arm':0],
+      [-.32,chest*.98,1.08,-.055],[-.16,(chest+waist)*.53,1,-.035],
+      [0,waist,.86,.035],
+      ...(bip?[]:[[.18,waist,.78,.115],[.32,(waist+pelvis)*.49,.85,.115]]),
+      [hipStation-.18,pelvis*.93,.96,.08],
+      [hipStation+.18,pelvis,1.02,.055,pairs],
+      ...(bip?[[.63,pelvis*.90,.89,.055],[.8,pelvis*.74,.72,.05]]:[]),
+      [.91,pelvis*.76,.78,.04],[1,bip?.61:.48,bip?.64:.54,0]
+    ];
+    for(let i=0;i<stations.length;i++){
+      const [u,rx,ry,offset,port]=stations[i];
+      if(detail&&i&&!port){
+        const [v,w,d,h]=stations[i-1];
+        section(H+D*((h+offset)*.5+(m.ape?-.31:heavy?-.09:0)*(u+v)*.5),
+          L*(v+u)*.5,W*(w+rx)*.505,D*(d+ry)*.505,c);
+      }
+      section(H+D*(offset+(m.ape?-.31:heavy?-.09:0)*u),L*u,W*rx,D*ry,c,port);
+      for(let j=0;j<12;j++){
+        const v=vertices[prev[j]];
+        if(j===3)v.y+=D*(u<-.35?.135:.045);
+        if(j===9&&u>-.3&&u<hipStation)v.y+=D*(stocky?.04:.13);
+        if((j===1||j===5)&&port)v.x*=1.09;
+      }
+    }
+  }else{
   const rows=flyer?12:m.worm?(detail?40:22):m.undulate?(detail?17:9):pairs===4?8:pairs===3?6:5;
   for(let i=0;i<=rows;i++){
     const u=i/rows,z=(u*1.7-.85)*L;
@@ -27679,9 +28397,11 @@ function wildModel(t,detail,perched=false){
     const h=H+(m.ape?.19-.56*u:shell?.18*Math.sin(Math.PI*u):heavy?.15*(1-u):0)*D;
     const ports=S&&i===(flyer?4:2)?'wing':air&&!moth&&i===(flyer?9:4)?'talon':m.roo&&i===1?'arm':pairs===1&&i===3?1:
       pairs===2&&(i===1||i===rows)?(i===1?1:2):pairs>2&&i%2?((i+1)/2):0;
-    section(h,z,W*fullness,D*fullness,m.worm?(i%2?c:i%4?b:dark):(shell||body.pattern===0)&&i%2?dark:c,ports);
+    const axial=!sea&&!air&&m.undulate?.78+.28*Math.sin(Math.PI*u)+.08*Math.sin(2*Math.PI*u):1;
+    section(h,z,W*fullness*axial,D*fullness*axial,m.worm?(i%2?c:i%4?b:dark):(shell||body.pattern===0)&&i%2?dark:c,ports);
   }
   section(H,L,W*.56,D*.62,c);
+  }
   const climbCount=t.leviathan?vertices.length:0;
   joint=3;
   const fluffy=fox||t.tail==='Plume',prehensile=t.tail==='Grasping tail'&&!fox;
@@ -27689,7 +28409,9 @@ function wildModel(t,detail,perched=false){
   const segments=perched?PERCH_LINKS:flyer?(detail?16:8):t.leviathan?[18,12,8,4][lod]:t.parts?(detail?12:6):detail?8:4;
   for(let i=1;i<=segments;i++){
     const u=i/segments,[y,z]=tailAt(u);weight=u;
-    const r=flyer?W*(.11+.43*(1-u)**1.45):t.leviathan?W*(.12+.61*(1-u)**2):m.roo?W*.64*(1-.92*u):m.worm||m.snake?W*.62*(1-.93*u):(sea||pairs===1||drake?.17*(1-u*.79):fluffy?.07+.12*Math.sin(u*Math.PI):.088*(1-.63*u))*
+    const r=terrestrial?W*((bip||m.roo?.61:.48)*(1-u)**(m.roo||t.parts?1.25:stocky||m.run?4.8:2.45)
+      +.044*u+(fluffy?.31*Math.sin(Math.PI*u):t.tail==='Club'?.18*smooth(.69,.94,u):.07*Math.sin(Math.PI*u))):
+      flyer?W*(.11+.43*(1-u)**1.45):t.leviathan?W*(.12+.61*(1-u)**2):m.roo?W*.64*(1-.92*u):m.worm||m.snake?W*.62*(1-.93*u):(sea||pairs===1||drake?.17*(1-u*.79):fluffy?.07+.12*Math.sin(u*Math.PI):.088*(1-.63*u))*
       (t.tail==='Club'&&u>.7&&!sea?2:1);
     section(y,z,bird?r*2.4:r,air&&!drake?r*.43:r,i===segments?b:i%3?c:dark);
   }
@@ -27878,7 +28600,9 @@ function wildModel(t,detail,perched=false){
     if(pairs>2)legSlot=(ports-1)*2+(s>0?1:0);
     joint=s*(fore?4:1);weight=0;
     const hip=s*W*.74,shovel=m.dig&&fore;
-    const r=(m.ape&&fore?(m.swing?.136:.196):m.pillar?.184:shovel?.148:crab||mantis?.069:m.run?.078:pairs===1?.128:.103)*
+    const r=terrestrial&&fore&&!m.ape&&!crab&&!mantis&&!m.roo?
+      Math.min(W*(stocky?.40:.36),D*(shovel?.52:m.pillar?.40:m.run?.28:.35),H*.29):
+      (m.ape&&fore?(m.swing?.136:.196):m.pillar?.184:shovel?.148:crab||mantis?.069:m.run?.078:pairs===1?.128:.103)*
       flare*(m.jump&&back?1.47:1);
     if(sea&&m.web){
       joint=s*(fore?7:8);
@@ -27908,6 +28632,48 @@ function wildModel(t,detail,perched=false){
         sweep([[s*(W+.12),H-.06,z+fan*.45,r,r,c,.15],[x,H+.21,z+fan,r*.8,r*.85,b,.37],
           [x+s*.13,.14,z+fan*1.5,r*.46,r*.54,dark,.88],[x+s*.15,.015,z+fan*1.55,0,0,bone,1]],6,loop);
       }
+    }else if(terrestrial&&back){
+      // Pelvic socket, gluteal mass, femur, stifle, calf, hock and metatarsals.
+      const spring=m.jump||m.roo,hoof=m.stance==='Unguligrade',flat=m.stance==='Plantigrade';
+      const thigh=Math.min(W*.73,D*(spring?.70:bip?.66:stocky?.54:.56),H*.37);
+      const legX=W*(spring?.91:m.pillar?.69:.79),out=m.climb?.46:m.dig?.25:.085;
+      const bend=Math.min(H,L*1.45)*(m.pillar?.057:spring?.34:bip?.29:flat?.15:.205);
+      const knee=z-bend,hock=z+bend*(spring?.79:bip?.56:.68);
+      const ankle=H*(flat&&!spring?.215:hoof?.37:.30),sole=Math.min(H*.105,thigh*.59);
+      const shin=thigh*(m.pillar?.77:stocky?.56:hoof?.30:.38);
+      const toe=Math.min(L*.4,H*(spring?.32:bip?.22:.14));
+      const path=[
+        [.91,H-.24*D,z+.12*thigh,thigh*.93,thigh*1.23,c,.05],
+        [1,H-.34*D,z-.15*bend,thigh*1.10,thigh*1.32,c,.14],
+        [1,H*.715,z-.57*bend,thigh,thigh*1.17,c,.30],
+        [1,H*.605,knee,thigh*.68,thigh*.72,soft,.47],
+        [1,H*.52,knee*.59+hock*.41,shin*1.26,shin*1.51,c,.57],
+        [1,ankle+.058*H,hock-.12*bend,shin*.92,shin*1.08,c,.68],
+        [1,ankle,hock,shin,shin*1.13,dark,.73],
+        [1,(ankle+sole)*.5,z+.35*(hock-z),shin*.79,shin*.82,dark,.85],
+        [1,sole,z,shin*1.05,shin*1.14,c,.94],
+        [1,sole*.62,z-toe*.43,shin*1.19,toe*.64+shin*.55,hoof?dark:c,1],
+        [1,.012,z-toe*.46,shin*1.21,toe*.64+shin*.59,ink,1]];
+      let rim=loop;
+      const n=detail?12:6;
+      for(const [scale,y,cz,rx,rz,paint,w] of path){
+        weight=w;
+        const row=[],cx=s*(legX*scale+W*out*smooth(.12,.61,w));
+        for(let j=0;j<n;j++){
+          const a=TAU*(j/n-2.5/6),dx=Math.cos(a),dz=Math.sin(a);
+          const muscle=w<.47?1+.14*Math.max(0,s*dx)+.09*dz:1;
+          row.push(point(cx+rx*dx*muscle,y,cz+rz*dz*muscle,paint));
+        }
+        if(rim.length===n)stitch(rim,row);
+        else for(let j=0;j<6;j++){
+          const k=(j+1)%6,a=rim[j],b0=rim[k],mid=row[2*j+1];
+          tri(a,b0,mid);tri(a,mid,row[2*j]);tri(b0,row[2*k],mid);
+        }
+        rim=row;
+      }
+      const footX=s*(legX+W*out);
+      cap(rim,point(footX,.012,z-toe*.46,ink));
+      digits(footX,0,z-toe*.79,s,shin*1.1,false);
     }else if(m.jump&&back){
       // Keep the haunch, calf and long metatarsus on the same six-sided hip loop.
       const x=hip+s*.055,k=Math.min(.21,H*.24),h=k*.61;
@@ -27945,6 +28711,15 @@ function wildModel(t,detail,perched=false){
       const heel=m.roo&&back?1.94:raised?.88:arm?1:1.55;
       const leg=[[hip,H*.71,z,r*1.24,r*1.34,c,.14],
         [hip+s*(arm?.235:.039),H*.49,kneeZ,r*.97,r*.93,soft,.47]];
+      if(terrestrial&&fore&&!arm){
+        // Wrap the deltoid around the shoulder and narrow into the carpus.
+        leg[0]=[hip,H-.32*D,z-.06*L,r*1.58,r*1.74,c,.12];
+        leg[1]=[hip+s*.04,H*.54,z+.14*H,r*1.12,r*1.19,soft,.47];
+        if(detail){
+          leg.splice(1,0,[hip+s*.04,H*.69,z+.05*H,r*1.42,r*1.58,c,.29]);
+          leg.push([footX,H*.43,z+.065*H,r*.99,r*1.06,c,.60]);
+        }
+      }
       if(arm){
         leg[0]=[hip+s*.138,H*.83,z-.053,r*1.24,r*1.28,dark,.16];
         leg[1]=[hip+s*.35,H*.54,z+.238,r*.83,r*.88,soft,.46];
@@ -27975,23 +28750,29 @@ function wildModel(t,detail,perched=false){
   }
   // A recessed oral disc, lips and a separate mandible share the muzzle axis.
   const insect=moth||mantis||crab,round=m.worm||eel,wideM=cat||f==='Marsh hopper'||sea;
-  const mouthWidth=R*(round?.47:beak?.22:wideM?.64:jaw*.96),mouthY=Y-R*(beak?.46:.29);
-  const lipZ=Z-face-.042;
+  const mouthWidth=R*(round?.47:beak?tip*.94:wideM?.64:jaw*[.84,.98,1.09,.94][lipStyle]),mouthY=Y+R*(beak?lift-.064:-.29);
+  const lipZ=Z-face-(beak?.032*R:.042);
   const lipStart=vertices.length;
   const rim=[],inner=[],steps=muzzle.length;
   for(let j=0;j<steps;j++){
     const a=TAU*j/steps,u=Math.cos(a),v=Math.sin(a);
-    const dy=R*((round?.47:insect?.26:beak?.065:.135)*v+(wideM?.09:-.04)*u*u);
+    const dy=R*((round?.47:insect?.26:beak?.033:[.09,.13,.105,.15][lipStyle])*v+
+      (beak?0:wideM?.09:[-.06,.065,.015,-.025][lipStyle])*u*u);
     rim.push(point(u*mouthWidth,mouthY+dy,lipZ+.036*u*u,dark));
     inner.push(point(u*mouthWidth*.82,mouthY+dy*.62,lipZ-.018+.025*u*u,ink));
   }
   stitch(rim,muzzle);stitch(inner,rim);cap(inner,point(0,mouthY,lipZ+.018,ink),true);
-  sweep([[0,mouthY-.23*R,Z-.41*R,mouthWidth*.77,R*.19,c],
+  if(beak){
+    sweep([[0,Y-.20*R,Z-.45*R,R*root,R*.17,c],
+      [0,Y+R*(lift*.46+(bill===0?.23:bill===5?-.13:.04)-.18),Z-(face+.74*R)*.5,
+       R*((root+tip)*.5-(bill===4?.235:0)),R*.085,dark],
+      [0,mouthY-.065*R,lipZ+.035*R,mouthWidth,R*.055,bone]],detail?8:5);
+  }else sweep([[0,mouthY-.23*R,Z-.41*R,mouthWidth*.77,R*.19,c],
     [0,mouthY-.18*R,lipZ+.07,mouthWidth,R*.12,beak?bone:belly],
     [0,mouthY-.12*R,lipZ,mouthWidth*.76,R*.055,dark]],6);
   // Bind lower lip and mandible to the jaw hinge. Keep the upper rim fixed.
   for(let j=lipStart;j<vertices.length;j++){
-    const v=vertices[j];v.mandible=smooth(0,.1*R,mouthY-v.y);
+    const v=vertices[j];v.mandible=beak&&j>=lipStart+steps*2+1?1:smooth(0,(beak?.03:.1)*R,mouthY-v.y);
   }
   if(insect)for(const side of [-1,1])sweep([[side*R*.57,Y-.1*R,Z-.66*R,.041,.047,dark],
     [side*R*.51,mouthY-.08,lipZ-.08,.032,.03,b],[side*R*.12,mouthY,lipZ-.14,0,0,bone]],4);
@@ -28014,14 +28795,15 @@ function wildModel(t,detail,perched=false){
     const spur=(x,y,z,dx,dy,dz,r,tip=bone)=>sweep([[x,y,z,r,r,dark],
       [x+dx*.56,y+dy*.56,z+dz*.45,r*.63,r*.71,b],[x+dx,y+dy,z+dz,0,0,tip]],6);
     const boss=(x,y,z,rx,ry,rz,col)=>sweep([[x,y,z-rz,rx*.34,ry*.34,dark],
-      [x,y,z,rx,ry,col],[x,y,z+rz*.72,rx*.76,ry*.73,col],[x,y,z+rz,0,0,soft]],8);
+      [x,y,z,rx,ry,col],[x,y,z+rz*.72,rx*.76,ry*.73,col],[x,y,z+rz,0,0,soft]],detail?8:4);
     if(has('Sail')||has('Diamond plates')||has('Scutes')){
-      for(let i=0;i<10;i++){
-        const u=i/9,z=(u*1.64-.82)*L,y=H+D*.66,h=D*(.53+Math.sin(Math.PI*u));
+      const plates=detail?10:5;
+      for(let i=0;i<plates;i++){
+        const u=i/(plates-1),z=(u*1.64-.82)*L,y=H+D*.66,h=D*(.53+Math.sin(Math.PI*u));
         if(has('Sail'))sweep([[0,y,z,.08,L*.14,dark],[0,y+h,z,.043,L*.123,b],[0,y+h*1.11,z,.023,L*.09,soft]],5);
         if(has('Diamond plates'))sweep([[(i%2-.5)*W*.42,y,z,.07,L*.074,c],
           [(i%2-.5)*W*.65,y+h*.52,z+.04,.053,L*.19,b],[(i%2-.5)*W*.9,y+h,z+.12,0,0,dark]],5);
-        if(has('Scutes'))for(const side of [-1,0,1])boss(side*W*.55,y+D*(side?.05:.27),z,W*.27,D*.25,L*.11,soft);
+        if(has('Scutes'))for(const side of detail?[-1,0,1]:[0])boss(side*W*.55,y+D*(side?.05:.27),z,W*.27,D*.25,L*.11,soft);
       }
     }
     if(has('Neck comb'))for(let i=0;i<6;i++){
@@ -28246,9 +29028,23 @@ function wildModel(t,detail,perched=false){
         sweep([[s*R*.64,Y+.13,Z+.06,.22,.11,dark],
           [s*R*1.25,Y+.06,Z+.16,.33,.14,soft],[s*R*1.42,Y-.34,Z+.18,0,0,dark]],7);
       }else{
-        sweep([[s*R*.64,Y+R*.33,Z+.08,R*.38,.065,dark],
-          [s*R*1.09,Y+R*.56+ear*.54,Z+.13,fox?.155:.105,.068,soft],
-          [s*R*1.42,Y+R*.69+ear,Z+.22,0,0,fox?ink:b]],5);
+        // A cupped pinna with a raised outer rim and recessed inner skin.
+        const shape=hare?0:earStyle;
+        const dx=[.41,.91,1.03,.74][shape],dy=[.76,.45,-.46,.08][shape]+ear/R*(shape===2?-.65:1);
+        const width=[.30,.46,.36,.28][shape],n=detail?10:6;
+        const pinna=(u,v,d,paint)=>point(s*R*(.57+dx*u+width*v),Y+R*(.36+dy*u-.18*v+(shape===2?.38:0)*Math.sin(Math.PI*u)),
+          Z+R*(.12+.42*u+d),paint);
+        const outer=[],rim=[],cup=[];
+        for(let k=0;k<n;k++){
+          const a=s*TAU*k/n,u=.5+.5*Math.cos(a),v=Math.sin(a)*(shape===0||shape===3?1.25-.86*u:1);
+          outer.push(pinna(u,v,.03,u>.88?b:dark));
+          rim.push(pinna(.075+.85*u,v*.78,-.15,soft));
+          if(detail)cup.push(pinna(.15+.66*u,v*.55,-.105,u>.5?b:dark));
+        }
+        stitch(outer,rim);
+        if(detail)stitch(rim,cup);
+        cap(detail?cup:rim,pinna(.48,0,-.045,dark));
+        cap(outer,pinna(.48,0,.20,c),true);
       }
       if(detail&&(cat||fox||hare)){
         for(let j=-1;j<=1;j++)sweep([[s*R*.45,Y-.06,Z-face*.77,.012,.012,belly],
@@ -28269,10 +29065,11 @@ function wildModel(t,detail,perched=false){
     }
     // One curved socket per side. The rim sinks into the cheek and the
     // iris brightens along its lower edge beneath the shadow of the lid.
-    const facets=detail?10:6,tilt=slit?.23:grazer?-.09:.04;
+    const facets=detail?14:6,tilt=slit?.23:grazer?-.09:[.04,.14,-.08,.02][eyeStyle];
+    const eyeAspect=insect?1.08:[.94,.82,1.11,.78][eyeStyle];
     const irisLight=b.map((v,i)=>v*.58+bone[i]*.42),irisShade=dye(b,.58);
     const orbit=(u,v,d,paint)=>point(ex+s*eye*(d+.707*u),
-      ey+eye*(v+tilt*u),ez+eye*(.707*u-d),paint);
+      ey+eye*(eyeAspect*v+tilt*u),ez+eye*(.707*u-d),paint);
     let ring=null;
     function orbitRing(w,h,depth,paint){
       const row=[];
@@ -28286,7 +29083,8 @@ function wildModel(t,detail,perched=false){
     if(detail)orbitRing(1.58,1.32,-.32,v=>v>.2?soft:v<-.3?belly:dark);
     orbitRing(1.24,slit?.92:1.14,.20,ink);
     orbitRing(.99,slit?.72:.93,.34,(v,j)=>insect&&j%2?irisShade:v>.3?irisShade:v<-.3?irisLight:b);
-    orbitRing(slit?.24:grazer?.76:.55,slit?.66:grazer?.30:.58,.47,ink);
+    if(detail)orbitRing(slit?.36:grazer?.85:.70,slit?.68:grazer?.42:.71,.43,irisLight);
+    orbitRing(slit?.24:grazer?.76:eyeStyle===1?.38:.55,slit?.66:grazer?.30:.58,.47,ink);
     cap(ring,orbit(0,0,.53,ink));
     if(detail){
       const shine=orbit(-.21,.22,.56,white);
@@ -28300,13 +29098,25 @@ function wildModel(t,detail,perched=false){
           [s*(.99-k*.045)*R,y-.05*R,Z-.19*R,.115*R,.15*R,k===0?b:soft],
           [s*R*(1.06+.09*fans-.07*k),y+lift*R,Z+R*(.27+.14*k),0,0,k%2?b:dark]],4);
       }
-      if(!insect&&!round&&!m.ape&&!saw&&t.snout!=='Trunk'){
+      if(beak){
+        const u=.8,curve=Math.sin(Math.PI*u);
+        const x=s*R*(tip+(root-tip)*u+(bill===4?-.235:bill===2?.08:.025)*curve)*.68;
+        const y=Y+R*(lift*(1-u)+(bill===0?.23:bill===5?-.13:.04)*curve+.72*(.068+arch*u+.11*curve));
+        const z=Z-face+(face-.74*R)*u;
+        sweep([[x*.78,y-.09*R,z,.09*R,.145*R,b],
+          [x,y+.01*R,z,.067*R,.115*R,bone],
+          [x*1.02,y+.022*R,z,.045*R,.09*R,ink]],6);
+      }else if(!insect&&!round&&!m.ape&&!saw&&t.snout!=='Trunk'){
         // Paired recessed nares on the sloping bridge.
-        const x=s*R*(beak?.21:jaw*.56),y=Y+R*(beak?.045:heavy?.26:.095);
-        const z=Z-face+(beak?.58:.08)*R;
-        sweep([[x,y-.13*R,z+.08*R,.135*R,.10*R,beak?b:dark],
-          [x,y+.035*R,z,.115*R,.072*R,soft],
-          [x,y+.022*R,z+.012*R,.077*R,.048*R,ink]],5);
+        const x=s*R*jaw*[.36,.64,.52,.44][noseStyle],y=Y+R*(heavy?.26:.095);
+        const z=Z-face-R*[.08,.012,.15,.045][noseStyle];
+        const w=R*[.115,.14,.135,.095][noseStyle],h=R*[.068,.047,.11,.098][noseStyle];
+        sweep([[x,y-.12*R,z+.24*R,w*1.6,h*1.6,dark],
+          [x,y+.025*R,z,w,h,noseStyle===2?b:dark],
+          [x,y+.025*R,z-.018*R,w*.76,h*.78,soft],
+          [x,y+.015*R,z+.009*R,w*.55,h*.53,ink]],7);
+        if(s===1&&noseStyle!==1)sweep([[0,y-.08*R,z+.18*R,jaw*R*.70,.14*R,c],
+          [0,y-.03*R,z+.025*R,jaw*R*.51,.096*R,dark]],7);
       }
     }
   }
@@ -28397,6 +29207,24 @@ function wildModel(t,detail,perched=false){
     const len=Math.hypot(v.nx,v.ny,v.nz)||1;v.nx/=len;v.ny/=len;v.nz/=len;
   }
   for(const i of collar)vertices[i].collar=true;
+  const pigment=[c,b,dark,soft,belly];
+  for(const v of vertices)v.pigment=pigment.indexOf(v.color);
+  // Cache leg groups once, including digit and fur vertices. Multi-legged
+  // rigs reuse gait channels, so group those by their physical socket.
+  const legs=new Map();
+  for(let i=0;i<vertices.length;i++){
+    const v=vertices[i],ch=Math.abs(v.joint);
+    if(!(ch===1||ch===4||ch===6)||v.weight<=0)continue;
+    const key=v.legSlot>=0?10+v.legSlot:v.joint;
+    if(!legs.has(key))legs.set(key,{points:[],sole:[],channel:ch,side:Math.sign(v.joint),low:Infinity});
+    const leg=legs.get(key);
+    leg.points.push(i);
+    if(!v.card&&v.weight>=.93){
+      leg.low=Math.min(leg.low,v.y);
+      leg.sole.push(i);
+    }
+  }
+  vertices.feet=[...legs.values()].filter(l=>l.low<H*.24);
   return body.models[cacheKey]={vertices,tailRest:perched?Array.from({length:PERCH_LINKS+1},(_,j)=>tailAt(j/PERCH_LINKS)[0]):null,climbCount,mouthY,hinge:Z-.38*R,indices:new Uint32Array(indices)};
 }
 const wildEbo=gl.createBuffer();
@@ -28466,16 +29294,18 @@ function hopPose(a,t){
 // transformed positions at neighbouring frames to skin the joints.
 function flightRig(a,t,phase,fold,wind,strike){
   const b=t.body,turn=clamp(a.turnBend||0,-1,1),look=a.look||0;
-  const wing=[],axis=[],beat=Math.sin(phase),air=1-fold;
+  const dive=a===wildRide?a.dive||0:0;
+  fold=Math.max(fold,a===wildRide?a.rollTuck||0:0);
+  const wing=[],axis=[],glide=a===wildRide?Math.max(a.glide||0,dive):0,beat=Math.sin(phase)*(1-glide),air=1-fold;
   for(const side of [-1,1]){
     const frames=[];let x=0,y=0,z=0;
     for(let j=0;j<=8;j++){
       const u=j/8,hand=smooth(.34,.88,u),p=phase-u*1.35;
       const flex=Math.max(0,Math.cos(p));
-      const lift=air*(.13+.61*Math.sin(p)-hand*.29*flex+side*turn*.17+.24*wind-.16*strike)
+      const lift=air*(.13-.27*dive+(.61*Math.sin(p)-hand*.29*flex)*(1-glide)+.06*hand*glide+side*turn*.17+.24*wind-.16*strike)
         +fold*(.045-.19*hand);
-      const sweep=air*(.05+.36*hand*flex+.1*strike)+fold*(j<2?1.34:j<4?-1.29:1.46);
-      const twist=air*(.24*Math.cos(p)*u+.12*hand)+fold*.54;
+      const sweep=air*(.05+dive*(.98+.34*hand)+hand*(.36*flex*(1-glide)+.18*glide)+.1*strike)+fold*(j<2?1.34:j<4?-1.29:1.46);
+      const twist=air*(.48*dive*hand+.24*Math.cos(p)*u*(1-glide)+.12*hand)+fold*.54;
       const c=Math.cos(lift),s=Math.sin(lift),d=Math.cos(sweep),e=Math.sin(sweep),ct=Math.cos(twist),st=Math.sin(twist);
       const frame={x,y,z,xx:c*d,xy:s,xz:c*e,yx:-s*d*ct-e*st,yy:c*ct,yz:-s*e*ct+d*st,
         zx:s*d*st-e*ct,zy:-c*st,zz:s*e*st+d*ct};
@@ -28518,7 +29348,7 @@ function wildPeripheral(a,t,vp){
 }
 function wildBuild(time,vp){
   sleepHeads.length=0;wildMesh.shadowCount=0;
-  wildMesh.n=0;if(!playing||!P.ready||STUDIO.open)return;
+  wildMesh.n=0;if(STUDIO.open&&STUDIO.tool==="rig"&&RIGED.subject==="creature"){rigCreaturePreview();return;}if(!playing||!P.ready||STUDIO.open)return;
   cbo=0;CBORG[0]=P.x;CBORG[1]=P.y;CBORG[2]=P.z;
   const dark=[35,31,44],ivory=[245,231,188],mint=[82,244,196];
   for(const trap of wild.traps){
@@ -28603,6 +29433,142 @@ function tailRest(t,u){
   return m.roo?-.38*u+.09*u*u:m.ape?-.21*u:f==='Marsh hopper'?-.11*u:
     f==='Snow hare'?.36*u:t.tail==='Grasping tail'&&f!=='Tree fox'?u*u*.93:f==='Tree fox'?.43*u:.15*Math.sin(6*u);
 }
+function pawSurface(x,y,z,reach){
+  if(!getChunk(Math.floor(x)>>4,Math.floor(z)>>4))return y;
+  const solid=h=>densAt(x,h,z)>0||(S.rockHit&&rockSolid(x,h,z,null,true))||structSolidAt(x,h,z);
+  let hi=y+reach,lo=y-reach;
+  if(solid(hi))return y;
+  // Search from above so a thin rock shelf can sit above a lower surface.
+  let found=false;
+  for(let i=1;i<=6;i++){
+    lo=y+reach*(1-i/3);
+    if(solid(lo)){found=true;break;}
+    hi=lo;
+  }
+  if(!found)return y;
+  for(let i=0;i<8;i++){
+    const mid=(lo+hi)*.5;
+    if(solid(mid))lo=mid;else hi=mid;
+  }
+  return hi;
+}
+function theropodStep(phase,side,run){
+  const cycle=(phase/(2*Math.PI)+(side<0?.5:0))%1;
+  const stance=.62-.23*run,u=clamp((cycle-stance)/(1-stance),0,1);
+  return {lift:Math.sin(Math.PI*u)**2,stance,sweep:cycle<stance?2*cycle/stance-1:1-2*smooth(0,1,u)};
+}
+function conformPaws(a,t,vertices,base,Y,steps,walking,grab){
+  const scale=t.s,H=t.body.height*scale,reach=Math.min(1.35,.72*H+.08);
+  for(const leg of vertices.feet){
+    if(grab&&leg.channel===4||leg.channel===6&&!walking)continue;
+    let sx=0,sz=0,low=Infinity;
+    for(const i of leg.sole){
+      const q=(base+i)*7;
+      sx+=CBf[q];sz+=CBf[q+2];low=Math.min(low,CBf[q+1]);
+    }
+    const x=CBORG[0]+sx/leg.sole.length,z=CBORG[2]+sz/leg.sole.length;
+    const floor=pawSurface(x,a.y,z,reach);
+    const airborne=a.moving&&(steps&&leg.channel===1?steps[leg.side>0?1:0].lift>0:true);
+    const swing=airborne?Math.max(0,low+CBORG[1]-Y-scale*leg.low):0;
+    const delta=floor+.006+swing-(low+CBORG[1]);
+    const bend=clamp(delta,-H*.4,H*.4)*(leg.channel===4?1:-1);
+    const sn=Math.sin(a.yaw),cs=Math.cos(a.yaw);
+    for(const i of leg.points){
+      const w=vertices[i].weight,q=(base+i)*7;
+      const offset=bend*.45*Math.max(0,1-Math.abs(w-.47)/.42);
+      CBf[q]+=offset*sn;CBf[q+2]+=offset*cs;
+      CBf[q+1]+=delta*smooth(.05,.93,w);
+    }
+  }
+}
+// Resolve the final skinned positions, including cards, tails and collapsed limbs.
+// Use the local density field so cave ceilings aren't mistaken for ground.
+function clearAnimalTerrain(a,t,base,count){
+  const ox=CBORG[0],oy=CBORG[1],oz=CBORG[2];
+  const pad=clamp(.018*t.s,.009,.045);
+  const solid=(x,y,z)=>densAt(x,y,z)>0||(S.rockHit&&rockSolid(x,y,z,null,true));
+  let cx=Infinity,cy=Infinity,cz=Infinity,empty=false,rocks=false,loaded=false;
+  let lastChunk=null;
+  const bounds=[];
+  const maxReach=Math.max(2,t.s*(t.body.len+t.body.height+t.body.tail));
+  for(let q=base*7,end=q+count*7;q<end;q+=7){
+    const x=CBf[q]+ox,y=CBf[q+1]+oy,z=CBf[q+2]+oz;
+    const ix=Math.floor(x),iy=Math.floor(y),iz=Math.floor(z);
+    if(ix!==cx||iy!==cy||iz!==cz){
+      cx=ix;cy=iy;cz=iz;
+      const chunk=getChunk(ix>>4,iz>>4);
+      loaded=!!chunk&&!!getChunk((ix+1)>>4,iz>>4)&&!!getChunk(ix>>4,(iz+1)>>4)&&!!getChunk((ix+1)>>4,(iz+1)>>4);
+      if(!loaded)continue;
+      // Trilinear density can't become positive in a fully empty cell.
+      empty=true;
+      for(let k=0;k<8;k++)if(denW(ix+(k&1),iy+((k>>1)&1),iz+(k>>2))>0){empty=false;break;}
+      rocks=false;
+      if(chunk!==lastChunk){
+        lastChunk=chunk;bounds.length=0;
+        if(S.rockHit&&chunk.rk)for(const r of chunk.rk)bounds.push(rockColInfo(r));
+      }
+      for(const b of bounds){
+        if(!b.colOff&&b.maxY>=iy&&b.minY<=iy+1&&b.maxX>=ix&&b.minX<=ix+1&&b.maxZ>=iz&&b.minZ<=iz+1){rocks=true;break;}
+      }
+    }
+    if(!loaded||empty&&!rocks||!solid(x,y,z))continue;
+    // Use the outward normal on steep banks and overhangs. For deep
+    // penetrations fall back to the direction of the animal's chest.
+    const rock=rocks&&rockSolid(x,y,z,null,true);
+    const g=rock?rockNormal(rock,x,y,z):gradAt(x,y,z);
+    const factor=(rock?1:-1)/(Math.hypot(...g)||1);
+    let dx=g[0]*factor,dy=g[1]*factor,dz=g[2]*factor;
+    if(dy>.72||dx*dx+dy*dy+dz*dz<.01){dx=dz=0;dy=1;}
+    let lo=0,hi=.04;
+    while(hi<maxReach&&solid(x+dx*hi,y+dy*hi,z+dz*hi)){lo=hi;hi*=2;}
+    if(hi>=maxReach){
+      dx=a.x-x;dy=a.y+t.s*t.body.height-y;dz=a.z-z;
+      lo=0;hi=1;
+      if(solid(x+dx,y+dy,z+dz))continue;
+    }
+    for(let j=0;j<8;j++){
+      const mid=(lo+hi)*.5;
+      if(solid(x+dx*mid,y+dy*mid,z+dz*mid))lo=mid;else hi=mid;
+    }
+    const safe=hi+pad/Math.max(.01,Math.hypot(dx,dy,dz));
+    if(!solid(x+dx*safe,y+dy*safe,z+dz*safe))hi=safe;
+    CBf[q]+=dx*hi;CBf[q+1]+=dy*hi;CBf[q+2]+=dz*hi;
+  }
+}
+// Offset the breathing cycle and glances per individual. Compute waves once per pose.
+const idleSeeds=new WeakMap();
+function animalIdle(a,t,time,amount){
+  let seed=idleSeeds.get(a);
+  if(seed==null){
+    seed=xmur3('idle|'+a.type+'|'+a.id+'|'+(a.born||0))()/4294967296;
+    idleSeeds.set(a,seed);
+  }
+  const p=seed*31.4,cycle=time*(2.65+.43*seed)/Math.sqrt(clamp(t.s,.45,2.8))+p;
+  const breath=amount*(Math.sin(cycle)*.82+.18*Math.sin(2*cycle-.65));
+  const glance=amount*smooth(.12,.92,Math.sin(time*.82+p))*Math.sin(time*1.43+p*.7)*.22;
+  return {breath,glance,nod:amount*.041*Math.sin(cycle-.62),tail:amount*.11*Math.sin(time*1.86+p-.8)};
+}
+const idlePoint=new Float64Array(6);
+function idleVertex(v,b,idle,x,y,z,nx,ny,nz){
+  const limb=v.joint&&v.joint!==3,weight=limb?1-smooth(.04,.78,v.weight):1;
+  const upper=weight*smooth(.1,.83,v.y/b.height);
+  const along=v.z/b.len,neck=upper*smooth(.54,1.08,-along);
+  const chest=upper*(1-smooth(.12,.92,Math.abs(along+.39)))*idle.breath;
+  x*=1+.042*chest;
+  y+=b.depth*(.064*chest+.038*idle.breath*neck);
+  const yaw=neck*idle.glance+(v.joint===3?idle.tail*v.weight:0);
+  if(yaw||neck){
+    const pivot=v.joint===3?b.len:-.62*b.len,rx=x,rz=z-pivot,n=nx;
+    const c=Math.cos(yaw),s=Math.sin(yaw);
+    x=c*rx+s*rz;z=pivot+c*rz-s*rx;
+    nx=c*n+s*nz;nz=c*nz-s*n;
+    const pitch=idle.nod*neck,ny0=ny,cp=Math.cos(pitch),sp=Math.sin(pitch),ry=y-b.height;
+    y=b.height+cp*ry-sp*(z-pivot);z=pivot+cp*(z-pivot)+sp*ry;
+    ny=cp*ny0-sp*nz;nz=cp*nz+sp*ny0;
+  }
+  idlePoint[0]=x;idlePoint[1]=y;idlePoint[2]=z;idlePoint[3]=nx;idlePoint[4]=ny;idlePoint[5]=nz;
+  return idlePoint;
+}
 function emitWildAnimal(a,t,time,dist,count,mint,ivory,peripheral=false){
     const s=t.s,body=t.body,sea=t.medium==='ocean';
     const family=t.marine?.includes('plates')||/Armadillo|crab|turtle|Mantid/.test(t.form)?4:
@@ -28612,10 +29578,12 @@ function emitWildAnimal(a,t,time,dist,count,mint,ivory,peripheral=false){
     const coatId=1+family*6+t.id%6;
     const core=t.leviathan?{x:0,y:0,z:0,n:0}:null;
     const detailed=!peripheral&&dist<14+9*s;
-    const detail=t.leviathan?Math.min(3,monsterLOD(Math.hypot(dist,a.y-P.y))+Number(peripheral)):Number(detailed);
+    const distantDino=t.parts&&!cbLocal&&a!==wildRide&&!a.perched&&dist>Math.max(32,25+6*s);
+    const detail=t.leviathan?Math.min(3,monsterLOD(Math.hypot(dist,a.y-P.y))+Number(peripheral)):distantDino?-1:Number(detailed);
     const onShoulder=a===wildGlider&&a.perched&&!shoulderHunts.has(a);
     const flexTail=onShoulder&&body.tail>=.72;
     const mesh=wildModel(t,flexTail?1:detail,flexTail),base=cbo/28;
+    const paint=animalPaint(t,animalCoatRoll(a));
     wildReserve(count+mesh.indices.length);
     for(let i=0;i<mesh.indices.length;i++)wildIndices[count++]=base+mesh.indices[i];
     const down=a.sleep||a.mode==='Dead',moving=a.moving&&!down,m=t.anatomy;
@@ -28647,6 +29615,7 @@ function emitWildAnimal(a,t,time,dist,count,mint,ivory,peripheral=false){
     const hanging=m.swing&&['swing','rest'].includes(a.tree?.stage);
     const climbing=a.tree&&['up','down'].includes(a.tree.stage);
     const tilt=a.tunnel&&!down?a.ridePitch||0:a===wildRide||(sea||t.medium==='air')&&!down?(a.ridePitch||0):climbing?1.05:hanging?.23:0,ct=Math.cos(tilt),st=Math.sin(tilt);
+    const bank=a===wildRide&&!down?a.bank||0:0,cbank=Math.cos(bank),sbank=Math.sin(bank);
 
     const swingTime=clamp((wild.time-(a.attackAt??-10))/.54,0,1);
     const style=walking?'Strike':wildStyle(t);
@@ -28661,15 +29630,16 @@ function emitWildAnimal(a,t,time,dist,count,mint,ivory,peripheral=false){
     const turn=down||tilt?0:a.turnBend||0;
     const quad=body.pairs===2&&!sea&&!down&&!tilt&&!bound;
     const runner=m.biped&&groundGait;
+    const steps=runner&&t.parts?[-1,1].map(side=>theropodStep(phase,side,smooth(0,5,a.gaitSpeed||0))):null;
     const tuck=quad||runner?clamp(a.airTuck||0,0,1):0;
     const worm=m.worm&&!down?wormSpine(a,body,detailed?24:12):null;
-    // Six axial pivots, interpolated by longitudinal position. Pelvis counter-rotates the shoulders.
+    // Axial pivots blend from the shoulder girdle through the lumbar region to the pelvis.
     // Accumulate a six-link tail centerline, then interpolate adjacent joint offsets.
     let rig=null;
     if(flyer&&!down){
       const dt=clamp(time-(a.wingTime??time),0,.1);a.wingTime=time;
       a.fold=(a.fold??+walking)+(+walking-(a.fold??+walking))*(1-Math.exp(-dt*7));
-      a.wingPhase=((a.wingPhase??a.type)+dt*(t.form==='Moth'?13:t.size>=2?5.25:6.9)*(1-a.fold))%(2*Math.PI);
+      a.wingPhase=((a.wingPhase??a.type)+dt*(t.form==='Moth'?13:t.size>=2?5.25:6.9)*(1-a.fold)*(1-.94*(a===wildRide?a.glide||0:0)))%(2*Math.PI);
       rig=flightRig(a,t,a.wingPhase,a.fold,wind,strike);
     }
     const dynamicTail=longLandTail(t)&&!a.perched;
@@ -28692,17 +29662,28 @@ function emitWildAnimal(a,t,time,dist,count,mint,ivory,peripheral=false){
       const yz=Math.hypot(ay,az),by=yz>.001?-az/yz:0,bz=yz>.001?ay/yz:1;
       return {sx,sy,sz,x,y,z,ax,ay,az,by,bz,rx:ay*bz-az*by,ry:-ax*bz,rz:ax*by};
     }):null;
-    const spine=quad||runner?Array.from({length:6},(_,i)=>{
-      const u=i*.4-1;
+    const landRig=t.medium==='land'&&!m.undulate&&!down&&!tilt;
+    const spine=landRig||quad||runner?Array.from({length:9},(_,i)=>{
+      const u=i*.25-1;
+      const hip=smooth(body.pairs===1?0:.22,body.pairs===1?.32:.66,u);
+      const thorax=1-smooth(-.67,-.12,u),lumbar=1-hip-thorax;
+      const cycle=Math.sin(phase),load=drive*(1-gallop)*(m.pillar?.55:1);
+      const roll=landRig?(hip-thorax*.68)*cycle*load*(m.jump?.012:.078):0;
+      const breath=landRig&&moving?thorax*.024*Math.sin(time*2.5+a.type):0;
       const angle=u*(drive*(runner?.046:.084)*(1-gallop)*Math.sin(phase*2+u*.54)+.014*Math.sin(time*2+a.type)
         +gallop*.21*Math.cos(phase-.55)+wind*.13-strike*.09);
       const yaw=drive*(runner?.19*u*Math.cos(phase):.086*Math.sin(phase+u*.73))-u*turn*.48;
-      return {z:u*body.len*.46,c:Math.cos(angle),s:Math.sin(angle),cy:Math.cos(yaw),sy:Math.sin(yaw)};
+      const pitch=angle+lumbar*gallop*.068*Math.cos(phase)+hip*(bound?.load||0)*.09;
+      return {z:u*body.len*.46,c:Math.cos(pitch),s:Math.sin(pitch),cy:Math.cos(yaw),sy:Math.sin(yaw),
+        cr:Math.cos(roll),sr:Math.sin(roll),breath};
     }):null;
     const perch=onShoulder?shoulderPose(a,t,mesh,time):null;
+    const rest=down||perch||grab||digging||a.tunnel||a.bound||a.leap||a.jumpPhase?0:
+      (1-smooth(.04,.82,drive))*(1-Math.max(wind,strike,bite));
+    const idle=rest>0?animalIdle(a,t,time,rest):null;
     for(const v of mesh.vertices){
       if(perch){
-        const color=v.collar?mint:v.color;
+        const color=v.collar?mint:paint[v.pigment]??v.color;
         cbVtx(...shoulderVertex(perch,v),v.cu??(.5+v.z/(4*body.len)),v.cv??(v.y/(2*body.height)),
           ...color,v.coat?225:241,249,0,flash,192+(v.card??coatId));
         continue;
@@ -28748,6 +29729,7 @@ function emitWildAnimal(a,t,time,dist,count,mint,ivory,peripheral=false){
             ny=ny*c+nz*sn;nz=nz1*cy-nx*sy;nx=nx*cy+nz1*sy;
           }
         }else{x+=wave*w*w*body.tail*(sea?.32:.16);y+=wave*w*.05;}
+        if(runner&&t.parts)x-=body.tail*w*w*.125*drive*Math.sin(phase-.36*w);
         if(bound&&m.roo){
           if(!dynamicTail)y+=w*(.19*bound.drive+.12*bound.load);
           y+=plant*w*(.12+.09*Math.cos(stepPhase)-y);
@@ -28804,6 +29786,16 @@ function emitWildAnimal(a,t,time,dist,count,mint,ivory,peripheral=false){
           y+=knee*(.13*load+.18*tuck)+ankle*(.13*arc+.05*load)
              +foot*(.105*load+.19*arc+.16*tuck);
         }
+      }else if(runner&&channel===1&&t.parts){
+        // The planted toe sweeps back as the pelvis advances. During
+        // recovery the knee leads, the hock folds and the toes swing through.
+        const {lift,stance,sweep}=steps[side>0?1:0];
+        const run=smooth(0,5,a.gaitSpeed||0),reach=body.height*(.48+.65*run)*stance;
+        const knee=Math.max(0,1-Math.abs(w-.47)/.34),hock=Math.max(0,1-Math.abs(w-.73)/.21);
+        const step=body.height*drive;
+        z+=w*reach*sweep*drive+step*lift*(.20*hock-.25*knee);
+        y+=step*lift*(.10*knee+.16*hock+w*(.13+.16*run));
+        x-=side*body.width*.26*w*drive;
       }else if(runner&&channel===1){
         const reach=drive*body.height*(.24+.22*drive),knee=Math.sin(w*Math.PI);
         const swing=side*Math.sin(phase),rise=(1+side*Math.cos(phase))*.5;
@@ -28835,6 +29827,16 @@ function emitWildAnimal(a,t,time,dist,count,mint,ivory,peripheral=false){
         z+=w*(gait*swing*(1+.6*wallReach)*(1-gallop)+gallop*reach);
         if(wallReach&&channel===4)z-=wallReach*w*.22;
         y+=w*((1-gallop)*Math.max(0,gait*rise)+gallop*flex*.29);
+        if(landRig&&channel===1){
+          // Fold the stifle forward and draw the hock back during swing.
+          const fold=drive*((1-gallop)*Math.max(0,gait*Math.cos(phase))+gallop*flex);
+          const knee=Math.max(0,1-Math.abs(w-.47)/.30);
+          const hock=Math.max(0,1-Math.abs(w-.73)/.21);
+          const reach=body.height*(m.pillar?.085:m.run?.19:.14)*fold;
+          z+=reach*(hock*.68-knee);
+          y+=reach*(knee*.44+hock*.56);
+          x+=side*reach*.19*knee;
+        }
         z+=gallop*flex*Math.sin(w*Math.PI)*(channel===4?.15:-.15);
         }
       }
@@ -28888,7 +29890,7 @@ function emitWildAnimal(a,t,time,dist,count,mint,ivory,peripheral=false){
         const axial=rig?rig.axis:spine;
         const bindZ=rig&&joint===2?-.35*body.len:v.z;
         const u=rig?clamp(bindZ<-body.len?4+4*(bindZ+body.len)/(.32+.41*body.rise):
-          4+3*(bindZ/body.len+1),0,9.99999):clamp((v.z/body.len+1)*2.5,0,4.99999),i=u|0;
+          4+3*(bindZ/body.len+1),0,9.99999):clamp((v.z/body.len+1)*4,0,7.99999),i=u|0;
         const X=x,Y=y,Z=z,NX=nx,NY=ny,NZ=nz;
         for(let k=0;k<2;k++){
           const j=axial[i+k],blend=(k?u-i:1-u+i)*(joint&&channel!==3&&!(rig&&channel===2)?1-w*.98:1);
@@ -28899,6 +29901,12 @@ function emitWildAnimal(a,t,time,dist,count,mint,ivory,peripheral=false){
           nx+=(NX*j.cy+n1*j.sy-NX)*blend;
           ny+=(NY*j.c-NZ*j.s-NY)*blend;
           nz+=(n1*j.cy-NX*j.sy-NZ)*blend;
+          if(landRig&&!rig){
+            x+=(X*(j.cr-1+j.breath)-dy*j.sr)*blend;
+            y+=(dy*(j.cr-1+j.breath)+X*j.sr)*blend;
+            nx+=(NX*(j.cr-1)-NY*j.sr)*blend;
+            ny+=(NY*(j.cr-1)+NX*j.sr)*blend;
+          }
         }
       }
       // Neck leads the turn. The pelvis and tail follow with a delay,
@@ -28922,6 +29930,13 @@ function emitWildAnimal(a,t,time,dist,count,mint,ivory,peripheral=false){
       if(bound){
         const weight=joint===3?1-w:joint?1-w:1;
         y-=z*(bound.lean-.27*plant)*weight;
+      }
+      if(idle)[x,y,z,nx,ny,nz]=idleVertex(v,body,idle,x,y,z,nx,ny,nz);
+      if(bank){
+        const dx=x,dy=y-body.height,n=nx;
+        x=dx*cbank-dy*sbank;y=body.height+dx*sbank+dy*cbank;
+        if(a===wildRide&&a.rollDir){x+=(a.rollX||0)/s;y+=(a.rollY||0)/s;}
+        nx=n*cbank-ny*sbank;ny=n*sbank+ny*cbank;
       }
       if(tilt&&!down){
         const ry=y-body.height;
@@ -28987,13 +30002,18 @@ function emitWildAnimal(a,t,time,dist,count,mint,ivory,peripheral=false){
         ny+=k*(r.ry*v.nx+r.by*v.nz-r.ay*v.ny-ny);
         nz+=k*(r.rz*v.nx+r.bz*v.nz-r.az*v.ny-nz);
       }
-      const color=v.collar?(a.mode!=='Wild'&&!down?mint:a.held>wild.time?ivory:v.color):v.color;
+      const color=v.collar&&a.mode!=='Wild'&&!down?mint:v.collar&&a.held>wild.time?ivory:paint[v.pigment]??v.color;
       if(v.core&&core){
         core.x+=a.x+s*(x*cs+z*sn);core.y+=Y+s*y;core.z+=a.z+s*(z*cs-x*sn);core.n++;
       }
       cbVtx(a.x+s*(x*cs+z*sn),Y+s*y,a.z+s*(z*cs-x*sn),
         nx*cs+nz*sn,ny,nz*cs-nx*sn,v.cu??(.5+v.z/(4*body.len)),v.cv??(v.y/(2*body.height)),color[0],color[1],color[2],v.coat?225:241,249,0,flash,(a===wildRide||a.perched||a===wildGlider?192:64)+(v.core?34:v.card??coatId));
     }
+    if(!cbLocal&&!onShoulder&&!down&&Math.abs(tilt)<.01&&!a.tree&&!a.swimming&&!a.tunnel&&!a.freeFall&&
+      (groundGait||bound&&!a.hop&&!a.jumpPhase)&&!(a.leap>0)&&!a.bound&&
+      (a!==wildRide||P.ground)&&dist<(moving?32:50))
+      conformPaws(a,t,mesh.vertices,base,Y,steps,walking,grab);
+    if(!cbLocal&&!a.tunnel)clearAnimalTerrain(a,t,base,mesh.vertices.length);
     if(mesh.climbCount&&!cbLocal)captureSeaSurface(a,base,mesh.climbCount);
     if(core?.n)coreCenters.set(a,{x:core.x/core.n,y:core.y/core.n,z:core.z/core.n});
     if(sleeping&&Number.isFinite(skullY)){
@@ -29014,7 +30034,9 @@ function finishWildBatch(count,priorRep){
     count=sleepSigns(x,y+.37,z,1,count);
   }
   cbRep=priorRep;
-  if(!count)return;
+  if(count)uploadWildBatch(count);
+}
+function uploadWildBatch(count){
   wildMesh.org[0]=P.x;wildMesh.org[1]=P.y;wildMesh.org[2]=P.z;
   streamUpload(wildMesh,CBu.subarray(0,cbo));
   gl.bindVertexArray(wildMesh.vao);
@@ -29026,7 +30048,71 @@ function finishWildBatch(count,priorRep){
   gl.bufferSubData(gl.ELEMENT_ARRAY_BUFFER,0,wildIndices.subarray(0,count));
   gl.bindVertexArray(null);wildMesh.n=count;
 }
-function wildFood(t){
+function tameMeals(a,t){return (t.diet==='Meat'?4:3)+Math.floor((a.level-1)/5);}
+function mealDelay(a){return Math.round(5+15*clamp((a.level-1)/19,0,1));}
+function preferredPlant(a,t){
+  if(!a||t.diet!=='Local plant')return;
+  if(a.plantId!=null)return SPECIES[a.plantId];
+  const x=a.hx??a.x,z=a.hz??a.z;
+  let best=32*32,id;
+  for(let i=-2;i<=2;i++)for(let j=-2;j<=2;j++){
+    const plants=chunks.get(ck(Math.floor(x/16)+i,Math.floor(z/16)+j))?.plants;
+    if(!plants)continue;
+    for(let k=0;k<plants.length;k+=7){
+      const px=plants[k],pz=plants[k+2],d=(px-x)**2+(pz-z)**2,sp=SPECIES[plants[k+5]];
+      if(d<best&&sp&&sp.cat!==2&&biomeAt(px,pz,terrainAt(px,pz))===t.bio){best=d;id=sp.id;}
+    }
+  }
+  a.plantId=id??-1;
+  return SPECIES[a.plantId];
+}
+function tameMeal(a,t){
+  if(!wildFeed(t,a)){a.hungry=true;return 'Need '+wildFood(t,a);}
+  a.hungry=false;a.meals=(a.meals||0)+1;a.nextMeal=wild.time+mealDelay(a);saveDirty=true;
+  if(a.meals<tameMeals(a,t))return;
+  recordFauna(a);
+  if(a.cache){a.cache.forEach((n,j)=>{if(n)addElem(t.gather[j],n);});a.cache=null;}
+  Object.assign(a,{mode:'Follow',recoil:null,sleep:false,collapse:null,torpor:0,held:0,wakeAt:0,fightUntil:0,fleeUntil:0,meals:0,food:(a.food||0)+1});
+  a.hp=Math.min(a.maxHp,a.hp+25);
+  companionPanel(a,t,true);
+}
+function petGoal(a){return 60+10*a.level;}
+function petExperience(a,n){
+  if(!a||a.stored||['Wild','Dead','Free'].includes(a.mode))return;
+  a.xp=(a.xp||0)+n;
+  while(a.xp>=petGoal(a)){
+    a.xp-=petGoal(a);a.level++;a.points=(a.points||0)+1;a.skill=1+Math.floor((a.level-1)/5);
+    toast((a.petName||wildType(a.type).name)+' reached level '+a.level+' · +1 stat point');saveDirty=true;
+  }
+}
+function companionPanel(a,t,naming){
+  const panel=$('petPanel');if(panel.open)return;
+  panel.onkeydown=e=>e.stopPropagation();
+  panel.onpointerdown=e=>e.stopPropagation();
+  const name=$('petInput');name.value=a.petName||t.name;
+  $('petHeading').textContent=naming?'Name your new companion':t.name+' · Level '+a.level;
+  function refresh(){
+    $('petInfo').textContent='XP '+Math.floor(a.xp||0)+' / '+petGoal(a)+'   ·   '+(a.points||0)+' points available';
+    for(const [key,label,value] of [['power','Attack',a.power],['maxHp','Health',Math.ceil(a.hp)+' / '+a.maxHp],['stamina','Stamina',Math.round(a.stamina)+' / '+Math.round(animalCapacity(a,t))]]){
+      const b=$('pet_'+key);b.disabled=!a.points;b.textContent=label+'   '+value+(a.points?'    +':'');
+      b.onclick=()=>{
+        if(!a.points)return;
+        if(key==='power')a.power+=Math.ceil(a.power*.1);
+        if(key==='maxHp'){const gain=Math.ceil(a.maxHp*.1);a.maxHp+=gain;a.hp+=gain;}
+        if(key==='stamina'){const prev=animalCapacity(a,t);a.staminaRanks=(a.staminaRanks||0)+1;a.stamina+=animalCapacity(a,t)-prev;}
+        a.points--;saveDirty=true;refresh();
+      };
+    }
+  }
+  refresh();panel.showModal();if(document.pointerLockElement)document.exitPointerLock();
+  if(naming){name.focus();name.select();}
+  panel.onclose=()=>{
+    a.petName=name.value.trim().slice(0,24)||t.name;saveDirty=true;saveWorld();
+    if(playing&&!touchMode)lockPointer();
+  };
+}
+function wildFood(t,a){
+  const plant=preferredPlant(a,t);if(plant)return '1 '+plant.name;
   return t.diet==='Elements'?t.needs.map(([e,n])=>n+' '+ALL_EL[e][0]).join(' + '):t.diet==='Meat'?'1 meat':'1 '+BIO_NAMES[t.bio]+' plant';
 }
 function wildPay(cost){
@@ -29034,11 +30120,13 @@ function wildPay(cost){
   for(const [e,n] of cost)LORE.elem[e]-=n;
   return true;
 }
-function wildFeed(t){
+function wildFeed(t,a){
   if(t.diet==='Elements')return wildPay(t.needs);
   if(t.diet==='Meat'){if(!wild.meat)return false;wild.meat--;return true;}
   if(!wild.plants[t.bio])return false;
-  const i=wild.plantStock.findIndex(([region])=>region===t.bio);
+  const plant=preferredPlant(a,t);
+  const i=wild.plantStock.findIndex(([region,id])=>region===t.bio&&(!plant||id===plant.id));
+  if(plant&&i<0)return false;
   if(i>=0)wild.plantStock.splice(i,1);
   wild.plants[t.bio]--;return true;
 }
@@ -29059,13 +30147,14 @@ function wildAction(action,i,arg){
     if(!hasBlueprint('trap_'+species.size))return 'Recover the trap recipe first';
     if(wild.traps.length>=10)return 'Collect a trap first';
     if(front.y<0||soil<cost*5)return 'Need solid ground or water and '+cost*5+' soil';
-    if(arg&&!wildFeed(species))return 'Need '+wildFood(species);
+    if(arg&&!wildFeed(species,wildFocus))return 'Need '+wildFood(species,wildFocus);
     soil-=cost*5;updateSoil();
     wild.traps.push({...front,size:species.size,bait:arg?i:null,serial:Math.floor(wild.time*100)});
     return;
   }
   if(action==='remove'){const [trap]=wild.traps.splice(i,1);soil=clamp(soil+(trap.size+1)*5,0,SOILMAX);updateSoil();return;}
   if(!a)return 'Animal unavailable';
+  if(action==='stats'&&!['Wild','Dead','Free'].includes(a.mode))return companionPanel(a,t,false);
   if(action==='release'){
     if(!a.stored||front.y<1)return 'Choose an open release site';
     if(t.medium==='ocean'&&!t.anatomy.amphibious){
@@ -29078,33 +30167,38 @@ function wildAction(action,i,arg){
   }
   if(action==='free'){
     if(a.stored)return 'Release the animal first';
+    if(!window.confirm(`Are you sure you want to set ${t.name} free?\n\nThis cannot be undone. Your tame will become passive and disappear when you move out of range.`))return 'Release cancelled';
     if(a===wildRide){wildRide=null;P.vx=P.vz=0;}
     if(a===wildGlider){wildGlider=null;shoulderHunts.delete(a);a.perched=false;}
+    a.airEscort=a.flying=false;
     a.mode='Free';a.temper='Neutral';a.aggro=false;a.target=null;a.fightUntil=0;a.fleeUntil=0;a.freeAt=wild.time;
     saveDirty=true;toast(t.name+' set free');return;
   }
   if(a.stored||a!==wildTarget())return 'Face the animal within 3.5 m';
   if(action==='butcher'&&a.mode!=='Dead')return 'Animal is alive';
   if(a.mode==='Wild'&&action!=='feed')return 'Tame first';
-  if(['Attack','Stay','Follow'].includes(action)){if(a===wildRide)wildRide=null;a.mode=action;return;}
+  if(['Attack','Stay','Follow'].includes(action)){if(a===wildRide)wildRide=null;if(action!=='Follow')a.airEscort=a.flying=false;a.mode=action;return;}
   if(action==='butcher'){wild.meat+=t.size+1;wild.animals.splice(i,1);return;}
   if(action==='feed'){
     if(a.mode==='Wild'){
       if(a.sleep&&t.temper!=='Aggressive')return 'Wait until awake to tame';
       if(t.temper==='Aggressive'&&!a.sleep)return 'Knock out with melee or a grapple kick first';
       if(t.temper==='Afraid'&&!(a.held>wild.time))return 'Use a baited trap first';
+      if(a.sleep&&wild.time>=a.wakeAt)return 'Animal waking up';
+      if(a.meals&&a.nextMeal>wild.time)return 'Still eating';
+      return tameMeal(a,t);
     }
-    if(!wildFeed(t))return 'Need '+wildFood(t);
+    if(!wildFeed(t,a))return 'Need '+wildFood(t,a);
     recordFauna(a);
-    if(a.mode==='Wild'&&a.cache){a.cache.forEach((n,j)=>{if(n)addElem(t.gather[j],n);});a.cache=null;}
-    if(a.mode==='Wild'){a.mode='Follow';a.recoil=null;a.sleep=false;a.collapse=null;a.torpor=a.held=a.wakeAt=a.fightUntil=a.fleeUntil=0;}
+    // Feeding an existing companion restores health.
+    a.meals=0;
     a.food++;a.hp=Math.min(a.maxHp,a.hp+25);
   }
   if(action==='collect'){addElem(t.waste,a.output);a.output=0;}
   if(action==='store'){
     if(!wild.pods)return 'Craft an empty stasis pod first';
     if(wildRide===a)wildRide=null;
-    recordFauna(a);wild.pods--;a.stored=true;
+    recordFauna(a);wild.pods--;a.stored=true;a.airEscort=a.flying=false;
   }
   if(action==='perch'){
     if(wildGlider===a){shoulderHunts.delete(a);beginShoulderDrop(a);return;}
@@ -29113,24 +30207,17 @@ function wildAction(action,i,arg){
   }
   if(action==='ride'){
     if(wildRide!==a){
-      if(!t.ride||P.fly||SCOUT_RIDE.ship||CLIMB.active)return 'Mount unavailable right now';
+      if(!t.ride||SCOUT_RIDE.ship||CLIMB.active)return 'Mount unavailable right now';
       if(t.medium==='ocean'&&!t.anatomy.amphibious&&P.waterDepth<.35)return 'Mount in water';
       if(t.medium!=='ocean'&&!t.anatomy.amphibious&&P.water)return 'Mount on land';
     }
     if(wildRide===a){
-      armGrab=null;wildRide=null;a.flying=false;a.ridePitch=0;
-      if(t.medium==='ocean'){a.mode='Follow';return;}
-      const gap=1.55+t.body.width*t.s;
-      for(const sign of [1,-1]){
-        const x=P.x+sign*Math.cos(P.yaw)*gap,z=P.z-sign*Math.sin(P.yaw)*gap,y=surfaceY(x,z);
-        if(Math.abs(y-P.y)>1.2||waterTop(x,z,y,true)>y||rockSolid(x,y+.5,z,null,true)||structSolidAt(x,y+.5,z))continue;
-        Object.assign(a,{x,y,z});break;
-      }
+      armGrab=null;
+      if(t.medium==='ocean'){wildRide=null;a.mode='Follow';return;}
+      if(!beginMountHop(a,'dismount'))return 'Move to a clear spot to dismount';return;
     }else{
       if(GRAPPLE.active)releaseGrapple(false);
-      JET.active=JET.seaGlide=false;JET.thrust=0;
-      wildRide=a;mountWeapon=true;MELEE.on=false;a.ridePitch=0;a.flying=false;a.swimming=P.water;
-      a.shore={x:P.x,z:P.z};a.wetTime=0;a.yaw=P.yaw;
+      beginMountHop(a,'mount');
     }
     a.mode='Follow';
   }
@@ -29163,7 +30250,8 @@ function wildlifeRows(add){
   function specimen(t,a,index){
     const cat=a?'Stasis':'Fauna',id=a?a.id:t.id;
     const tag=a?'Lv '+a.level+' · '+a.sex:speciesSize(t);
-    add(cat,id,t.name,wildTraits(t),{cat:'fauna',id:t.id,creature:t},{species:t,tag,animal:a,index});
+    const coatRoll=a?animalCoatRoll(a):wild.samples[t.id]?.coatRoll??0;
+    add(cat,id,t.name,wildTraits(t),{cat:'fauna',id:t.id,creature:t,coatRoll},{species:t,tag,animal:a,index});
   }
   for(const id of samples)specimen(wildType(id));
   for(const p of SPECIES)if(botany[p.id]){
@@ -29838,6 +30926,12 @@ function stepCombat(dt,time){
     }
   }
   for(const e of ENEMIES){
+    if(e.divePush&&!e.dead){
+      const p=e.divePush,step=p.speed*(1-Math.exp(-5*dt))/5;
+      const x=e.x+p.dx*step,z=e.z+p.dz*step;
+      if(!rockSolid(x,e.y,z)&&!structSolidAt(x,e.y,z)&&densAt(x,e.y,z)<0){e.x=x;e.z=z;}
+      p.speed*=Math.exp(-5*dt);if(p.speed<.25)e.divePush=null;
+    }
     if(e.hitT>0)e.hitT=Math.max(0,e.hitT-dt);
     if(e.stunT>0)e.stunT=Math.max(0,e.stunT-dt);
     if(e.slowT>0)e.slowT=Math.max(0,e.slowT-dt);
@@ -30817,6 +31911,10 @@ function buildEnemyMesh(time,list){
 
 function buildFxMesh(time){
   fxo=0;beamN=glowN=ringN=0;
+  const fireTime=performance.now();
+  if(playing&&!STUDIO.open)for(const f of activeFires.values()){
+    if(fireTime-f.now<550)flameGlow(f.x,f.y,f.z,f.heat,fireTime);
+  }
   // 1. Active Multi-Tool Energy Beam (Dig / Harvest / Build)
   if(GUN.beam.active&&playing){
     const k=clamp(GUN.beam.t/GUN.beam.maxT,0,1);
@@ -30993,8 +32091,9 @@ function buildFxMesh(time){
     if(st.type==='campfire'){
       if(Math.hypot(st.x-P.x,st.z-P.z)>70)continue;
       const flk=0.82+0.26*Math.sin(time*17+st.x*3);
-      fxCone([st.x,st.y+0.14,st.z],[0,1,0],0.62*flk,0.22*flk,[255,112,24],215);
-      fxCone([st.x,st.y+0.16,st.z],[0,1,0],0.38*flk,0.12*flk,[255,232,126],245);
+      fxCone([st.x,st.y+0.14,st.z],[0,1,0],0.62*flk,0.22*flk,[249,93,16],123);
+      fxCone([st.x,st.y+0.16,st.z],[0,1,0],0.38*flk,0.12*flk,[255,205,99],172);
+      flameGlow(st.x,st.y+.48,st.z,.62,fireTime);
     }
   }
   // 9. Live ARK/Rust Holographic Placement Ghost when in Build Mode
@@ -31033,7 +32132,7 @@ function buildFxMesh(time){
     // Tamed companion health bars. They stay narrow so the bar identifies the
     // companion without obscuring the animal or the scene.
     for(const a of wild.animals){
-      if(a.mode==='Wild'||a.mode==='Free'||a.mode==='Dead'||a.stored||a.shoulderDrop||a.shoulderWaterDrop)continue;
+      if(a.mode==='Wild'||a.mode==='Free'||a.mode==='Dead'||a.stored||a===wildRide||a.perched||a.shoulderDrop||a.shoulderWaterDrop)continue;
       const t=wildIndividual(a),dist=Math.hypot(a.x-P.x,a.z-P.z);
       if(dist>82)continue;
       // Keep the thin companion bar clearly above the silhouette at every scale.
@@ -31099,19 +32198,14 @@ function buildFxMesh(time){
       const bx=c.x+(-wS*d.wid*0.42)*cy+(d.len*0.08)*sy,bz=c.z-(-wS*d.wid*0.42)*sy+(d.len*0.08)*cy;
       // Flickering ember flame plume & intermittent electric breach sparks at the torn hull seam
       if(dist<155){
-        const flk=0.72+0.28*Math.sin(time*17.3+c.seed)*Math.cos(time*9.7+c.x);
+        const heat=.76+.14*Math.sin(time*7+c.x);
         const by=c.y+d.hgt*0.42;
-        fxCone([bx,by,bz],[0,1,0],1.45*flk,0.48,[255,126,38],145);
-        fxCone([bx,by+0.15,bz],[0,1,0],0.85*flk,0.24,[255,222,128],190);
+        craftPlume(c,bx,by,bz,heat);
+        // Electrical arcs remain visible between bursts of flame.
         const blink=Math.sin(time*4.8+c.seed)>0.68;
         if(blink){
           const sx=c.x+(wS*(d.wid*0.46+d.wingSpan*0.46))*cy,sz=c.z-(wS*(d.wid*0.46+d.wingSpan*0.46))*sy;
           fxCone([sx,c.y+d.hgt*0.65,sz],[0,1,0],0.65,0.22,c.faction==='federation'?[255,68,78]:[82,240,255],215);
-        }
-        // Rising 2D translucent normal-lit smoke circles & animated 2D breach sparks from torn hull / thruster
-        if(Math.random()<0.22){
-          if(Math.random()<0.38)sparks(bx+(Math.random()-0.5)*0.8,by+0.35,bz+(Math.random()-0.5)*0.8,[255,178,66],2,4.2);
-          else if(parts.length<380)smoke(bx+(Math.random()-0.5)*0.9,by+0.45,bz+(Math.random()-0.5)*0.9,[102,108,116],1,0.72,1.9,0.65);
         }
       }
       if(!playing||c.looted)continue;
@@ -32145,6 +33239,7 @@ function setCharModel(R){
 // ship: draw with the hull atlas (ships, wrecks, asteroids) instead of the character's; nFar: where its normal map has faded out
 function setCharU(vp,shadowOn,fogNear,fogFar,time,alpha=1,org=ORG0,ship=false,nFar=60,PR){
   PR=PR||PCHAR;const u=PR.u;gl.useProgram(PR.p);
+  setSssU(u);
   if(u.uOcclPl)gl.uniform4f(u.uOcclPl,0,0,0,0);
   if(u.uSuitRain)gl.uniform1f(u.uSuitRain,org===charMesh.org&&!ship?WEATHER.rainNow:0);
   const tex=ship?shipTex:charTex;
@@ -34481,6 +35576,12 @@ gl.uniform2f(PSH.u.uSun,ux,uy);gl.uniform1f(PSH.u.uK,shaftK*0.55);gl.uniform1f(P
 if(STUDIO.open&&STW.cap)studioCapHook(W,H);
 gl.bindFramebuffer(gl.FRAMEBUFFER,null);gl.viewport(0,0,W,H);gl.useProgram(PCO.p);
 studioPostU(PCO.u,W,H);
+const wave=!STUDIO.open&&!CINE.active&&SHOCKS.find(s=>s.dive&&s.r<8.3);
+if(wave){
+  gl.uniform4f(PCO.u.uDiveWave,wave.x,wave.y,wave.z,wave.r);
+  gl.uniformMatrix4fv(PCO.u.uWaveInverse,false,IVP);
+  gl.uniformMatrix4fv(PCO.u.uWaveVP,false,VP);
+}else gl.uniform4f(PCO.u.uDiveWave,0,0,0,0);
 gl.uniform1f(PCO.u.uBloomK,fx?(HDR?0.16:0.22):0);{const r=1.0*blurK*Math.max(1,H/900);gl.uniform2f(PCO.u.uBlurR,r/W,r/H);gl.uniform2f(PCO.u.uNF,blurNF[0],blurNF[1]);gl.uniform2f(PCO.u.uBlur,blurD[0],blurD[1]);}gl.uniform1f(PCO.u.uShaftOn,shaftK>0.01?1:0);gl.uniform1f(PCO.u.uUnder,headWater?1:0);gl.uniform1f(PCO.u.uPitch,f[1]);{const k=(1-L.night)*Math.exp(-Math.max(0,SEA-camPos[1])*0.06);gl.uniform3f(PCO.u.uRayCol,L.sunCol[0]*0.7*k+0.02,L.sunCol[1]*0.95*k+0.04,L.sunCol[2]*0.9*k+0.05);}gl.uniform1f(PCO.u.uTime,time);if(PCO.u.uGrappleBlur)gl.uniform1f(PCO.u.uGrappleBlur,GRAPPLE.blurS||0);if(PCO.u.uDmgFlash)gl.uniform1f(PCO.u.uDmgFlash,VITAL.dmgFlash||0);gl.drawArrays(gl.TRIANGLES,0,3);}
 
 // ================= HUD / UI =================
@@ -34726,12 +35827,12 @@ function specimenModel(F,item){
   }
 }
 
-function creaturePortrait(t){
+function creaturePortrait(t,coatRoll=0){
   // Use the same rig, packed material bytes and indexed geometry as a nearby animal.
   const prev=[cbo,cbRep,cbLocal];
   try{
     cbo=0;cbRep=127;cbLocal=1;
-    const a={type:t.id,x:0,y:P.y,z:0,yaw:0,mode:'Wild',level:1,landed:false};
+    const a={type:t.id,coatRoll,x:0,y:P.y,z:0,yaw:0,mode:'Wild',level:1,landed:false};
     const n=emitWildAnimal(a,t,0,0,0,[82,244,196],[245,231,188]);
     const bytes=CBu.slice(0,cbo),xyz=new Float32Array(bytes.buffer);
     for(let j=0;j<3;j++){
@@ -34811,7 +35912,7 @@ function drawGenome(F,code){
   rails.forEach((r,j)=>emitTube(F,r,.046,.046,7,CMAT.METAL,j?[58,161,229]:[52,217,163]));
 }
 function unlockGeometry(item){
-  if(item.creature)return creaturePortrait(item.creature);
+  if(item.creature)return creaturePortrait(item.creature,item.coatRoll);
   const F={p:[0,0,0],R:m3Y(0)},org=CBORG.slice(),mode=limbMode,offset=cbo;
   const backup=CBu.slice(0,cbo),verts=[],colors=[],normals=[],finishes=[];
   try{
@@ -34913,7 +36014,7 @@ let sampleDepth=new Float32Array(0);
 const sampleModels=new Map(),sampleImages=new Map();
 function itemModel(item){
   if(item.cat==='flora')return {plant:SPECIES.find(p=>String(p.id)===String(item.id))};
-  const key=item.egg?'egg'+item.egg.seed:item.element!=null?'el'+item.element:item.cat+'/'+item.id;
+  const key=item.egg?'egg'+item.egg.seed:item.element!=null?'el'+item.element:item.cat+'/'+item.id+(item.creature?'/'+SEEDN+'/'+item.coatRoll:'');
   if(!sampleModels.has(key)){
     if(sampleModels.size>=36)sampleModels.delete(sampleModels.keys().next().value);
     sampleModels.set(key,unlockGeometry(item));
@@ -35799,7 +36900,7 @@ function packThumb(row,canvas){
   if(row.tile!=null&&ICON[row.tile]){
     const im=new Image();im.onload=()=>canvas.getContext('2d').drawImage(im,53,4,150,150);im.src=ICON[row.tile];return;
   }
-  const key=row.lab?'lab/'+row.model.id:row.species?'fauna/'+row.species.id:row.key+(row.cat==='Flora'?SEEDN:'');
+  const key=row.lab?'lab/'+row.model.id:row.species?'fauna/'+SEEDN+'/'+row.species.id+'/'+row.model.coatRoll:row.key+(row.cat==='Flora'?SEEDN:'');
   if(!sampleImages.has(key)){
     const img=document.createElement('canvas');img.width=256;img.height=158;
     drawElView(0,img,0,row.model.creature?.68:.43,itemModel(row.model),row.model.creature?.15:.29);
@@ -39857,6 +40958,103 @@ function stwFormFields(bd,kind,onCh,ctx){const F=[{h:'Backdrop'},
 const RIGED={clip:'wave',t:0,sel:-1,subject:'player',speed:1,loop:true,clipboard:null,soldier:null,faceSeed:1234,search:'',saveT:0,turn:false,
  bd:(()=>{try{return stwFix(JSON.parse(localStorage.getItem('tetra.rig.bd')||'null'),'rig');}catch(_){return stwDefault('rig');}})()};
 function rigBdSave(){try{localStorage.setItem('tetra.rig.bd',JSON.stringify(RIGED.bd));}catch(_){}}
+const CREATURE_GROUPS=[RIG_GROUPS[0],RIG_GROUPS[1],['Tail and height',['lunge','hipDrop','rootY']],
+ ['Left forelimb / wing',RIG_GROUPS[2][1]],['Right forelimb / wing',RIG_GROUPS[3][1]],...RIG_GROUPS.slice(4,6)];
+const CREATURE_LABELS={lunge:'Tail yaw',hipDrop:'Tail pitch',lAX:'Lift',rAX:'Lift',lAY:'Sweep',rAY:'Sweep',lAZ:'Spread',rAZ:'Spread',lEl:'Fold',rEl:'Fold'};
+function rigCreatureFrame(){stCamOrbit(P.x,P.y+.95,P.z,Math.PI/2,-.1,5.6);}
+function rigPickSubject(k){
+ if(k===RIGED.subject)return;
+ if(k==='creature'){
+  const prev=Object.values(RIG_LIB.clips).find(c=>c.creatureForm===RIGED.form&&c.creatureForm)||Object.values(RIG_LIB.clips).find(c=>c.creatureForm);
+  if(!prev)return rigCreatureNew('Rest');
+  RIGED.clip=prev.name;rigCreatureFrame();
+ }else if(rigClip()?.creatureForm){RIGED.clip='wave';stCamOrbit(P.x,P.y+.95,P.z,CHAR.bodyYaw+Math.PI+.5,-.12,3.6);}
+ RIGED.sel=-1;RIGED.t=0;STX.undo.length=STX.redo.length=0;rigSubject(k);rigRefresh();
+}
+function rigCreatureUI(L){
+ L.appendChild(stEl('h4','','Body silhouette'));
+ const s=document.createElement('select');s.style.width='100%';
+ for(const form of Object.keys(wildFrames).sort())s.add(new Option(form,form));
+ s.value=rigClip().creatureForm;
+ s.onchange=()=>{stPush();rigClip().creatureForm=s.value;rigSave();rigRefresh();};L.appendChild(s);
+ L.appendChild(stEl('h4','','Create animation'));
+ const row=stEl('div','stRow');
+ for(const action of ['Attack','Death','Knockout']){
+  const b=stEl('button','sb',action);b.type='button';b.onclick=()=>rigCreatureNew(action);row.appendChild(b);
+ }
+ L.appendChild(row);L.appendChild(stEl('p','stNote','Each preset creates a new clip. Scrub the timeline and adjust joints to add keys. New starts at rest.'));
+}
+function rigCreatureNew(action){
+ const form=RIGED.form||'Tyrannosaurus',name=rigUniqueName(form+' '+action);
+ const buckle={lHip:.7,rHip:.48,lKnee:-1.25,rKnee:-1,lAX:-.6,rAX:-.35,lEl:1.35,rEl:1.12,tPitch:-.28,hdPitch:-.33};
+ const down={...buckle,pRoll:1.46,tPitch:-.14,hdPitch:-.58,lunge:.42,hipDrop:.15,lAZ:-.47,rAZ:.56};
+ const attack=action==='Attack',ko=action==='Knockout';
+ const frames=attack?[[0,{}],[.29,{tPitch:.22,hdPitch:.36,tYaw:-.26,lunge:.53,lAX:.76,rAX:.8}],
+ [.48,{tPitch:-.39,hdPitch:-.21,tYaw:.17,lunge:-.56,lAX:1.4,rAX:1.25,lHip:.44,rHip:-.4}],[.68,{tPitch:-.21,hdPitch:.08}],[1,{}]]:
+ ko?[[0,{}],[.15,buckle],[.36,down],[.48,{...down,pRoll:1.32}],[.68,{...down,pRoll:1.3,hdPitch:-.48}],[.86,buckle],[1,{}]]:
+ action==='Death'?[[0,{}],[.21,buckle],[.56,{...down,pRoll:1.68}],[.72,{...down,pRoll:1.35}],[1,down]]:[[0,{}],[1,{}]];
+ RIG_LIB.clips[name]={name,label:name,creatureForm:form,dur:attack?.92:ko?3.6:1.4,hitU:.48,attack,loop:false,builtin:false,tags:action.toLowerCase(),
+ keys:frames.map(([u,p])=>rigKey(u,p)),ease:frames.map(()=>'smooth')};
+ RIGED.clip=name;RIGED.t=0;RIGED.sel=0;STX.undo.length=STX.redo.length=0;rigSave();rigRefresh();
+}
+let rigAnimal=null;
+function rigAnimalModel(form){
+ if(!Object.hasOwn(wildFrames,form))form='Tyrannosaurus';
+ if(rigAnimal?.form===form)return rigAnimal;
+ const id=xmur3(form)(),t={form,id,col:[78,148,163],accent:[219,182,101],long:1,wide:1,
+ medium:['Drake','Kite','Moth'].includes(form)?'air':wildLimbs[form]?.[0]==='Natatorial'?'ocean':'land',size:2,s:1,parts:dinosaurForms.get(form)?.parts};
+ t.body=wildBody(t,mulberry32(id));wildAdapt(t);
+ const mesh=wildModel(t,1);let extent=1;
+ for(const v of mesh.vertices)extent=Math.max(extent,Math.abs(v.x),Math.abs(v.z),v.y);
+ return rigAnimal={form,mesh,body:t.body,scale:1.85/extent,points:new Float32Array(mesh.vertices.length*6)};
+}
+function rigAnimalPose({body,mesh,points},p){
+ const {height:H,width:W,len:L,pairs}=body;
+ let x,y,z,nx,ny,nz,i=0,low=Infinity;
+ // Rotate the position and normal together, distal joints before their parents.
+ function turn(axis,a,b,d){
+  if(!a)return;
+  const s=Math.sin(a),c=Math.cos(a);
+  if(axis===0){const q=y-b,n=ny;y=b+c*q-s*(z-d);z=d+s*q+c*(z-d);ny=c*n-s*nz;nz=s*n+c*nz;}
+  else if(axis===1){const q=x-b,n=nx;x=b+c*q+s*(z-d);z=d-s*q+c*(z-d);nx=c*n+s*nz;nz=-s*n+c*nz;}
+  else{const q=x-b,n=nx;x=b+c*q-s*(y-d);y=d+s*q+c*(y-d);nx=c*n-s*ny;ny=s*n+c*ny;}
+ }
+ for(const v of mesh.vertices){
+  ({x,y,z,nx,ny,nz}=v);
+  const j=Math.abs(v.joint),w=v.weight,side=x<0?'l':'r';
+  if(v.joint===3){turn(0,p.hipDrop*w,H,.7*L);turn(1,p.lunge*w,0,.7*L);}
+  else if(j===1||j===6){
+   const base=L*(pairs===1?.24:.61);
+   turn(0,p[side+'Ank']*clamp((.32*H-y)/(.13*H),0,1),.23*H,base);
+   turn(0,p[side+'Knee']*clamp((.68*H-v.y)/(.21*H),0,1),.55*H,base);
+   turn(0,p[side+'Hip']*w,H,base);turn(2,p[side+'HipZ']*w,Math.sign(v.x)*W,H);
+  }else if(j){
+   const wing=j===2||j>=7,b=wing?0:-.66*L,root=Math.sign(v.x)*W;
+   const delta=k=>(p[side+k]-RIG_REST[side+k])*w;
+   if(wing)turn(2,Math.sign(x)*delta('El')*w,root*1.6,H);
+   else turn(0,delta('El')*clamp((.7*H-y)/(.25*H),0,1),.55*H,b);
+   turn(0,delta('AX'),H,b);turn(1,delta('AY'),root,b);turn(2,delta('AZ'),root,H);
+  }else{
+   const h=v.skull?1:clamp((-z/L-.55)*1.7,0,1);
+   turn(0,p.hdPitch*h,H,-.7*L);turn(1,p.hdYaw*h,0,-.7*L);
+  }
+  turn(0,p.tPitch,H,0);turn(1,p.tYaw,0,0);turn(2,p.pRoll,0,H);
+  low=Math.min(low,y);points[i++]=x;points[i++]=y;points[i++]=z;points[i++]=nx;points[i++]=ny;points[i++]=nz;
+ }
+ return low;
+}
+function rigCreaturePreview(){
+ const c=rigClip();if(!c?.creatureForm)return;
+ const model=rigAnimalModel(c.creatureForm),{mesh,points:q,scale:s}=model;
+ const pose=rigSampleInto(c,RIGED.t/c.dur,{}),base=P.y+pose.rootY-s*rigAnimalPose(model,pose);
+ cbo=0;CBORG[0]=P.x;CBORG[1]=P.y;CBORG[2]=P.z;
+ const old=cbRep;cbRep=127;wildReserve(mesh.indices.length);wildIndices.set(mesh.indices);
+ let i=0;
+ for(const v of mesh.vertices){
+  cbVtx(P.x+s*q[i],base+s*q[i+1],P.z+s*q[i+2],q[i+3],q[i+4],q[i+5],v.cu??.5,v.cv??.5,...v.color,v.coat?225:241,249,0,0,192+(v.card||0));i+=6;
+ }
+ cbRep=old;uploadWildBatch(mesh.indices.length);
+}
 function rigClip(){return RIG_LIB.clips[RIGED.clip]||null;}
 function rigClipDur(){const c=rigClip();return c?c.dur:1;}
 function rigSnap(){const c=rigClip();return c?JSON.stringify({name:RIGED.clip,c}):null;}
@@ -39867,13 +41065,13 @@ function rigEnter(){if(!RIG_LIB.clips[RIGED.clip])RIGED.clip='wave';STUDIO.hideW
  if(blank){P.y=studioStandY(P.x,P.z);P.water=false;P.ground=true;}
  P.vx=P.vy=P.vz=0;CHAR.speedS=0;CHAR.swimS=0;CHAR.treadS=0;
  stCamOrbit(P.x,P.y+0.95,P.z,(CHAR.bodyYaw||P.yaw)+Math.PI+0.5,-0.12,3.6);STC.fov=40;RIGED.camPy=P.y;RIGED.userCam=false;
- rigSubject(RIGED.subject);rigRefresh();stHint('Drag to orbit · right-drag to pan · wheel to zoom · sliders key the pose at the playhead');}
+ rigSubject(RIGED.subject);if(RIGED.subject==='creature')rigCreatureFrame();rigRefresh();stHint('Drag to orbit · right-drag to pan · wheel to zoom · sliders key the pose at the playhead');}
 function rigLeave(){if(RGZ.svg)RGZ.svg.innerHTML='';RIGP.on=false;STUDIO.clr.fill(0);WX_FORCE=null;rigDropSoldier();STUDIO.hidePlayer=false;if(RIGED.saveT){rigSave();RIGED.saveT=0;}}
 function rigDropSoldier(){if(RIGED.soldier){const i=STUDIO.actors.indexOf(RIGED.soldier);if(i>=0)STUDIO.actors.splice(i,1);RIGED.soldier=null;}}
 function rigSubject(s){RIGED.subject=s;rigDropSoldier();
  if(s==='soldier'){const fem=RIGED.faceSeed%2===1,e=cutMakeSoldier({id:'rigprev',gender:fem?'female':'male',seed:RIGED.faceSeed,gear:RIGED.faceSeed*7+3,gun:false,helmet:false,faction:RIGED.faction||'human',outfit:RIGED.outfit||'tactical',cape:RIGED.cape||'auto',bodyType:RIGED.bodyType||'athletic'},P.x,P.z,CHAR.bodyYaw||P.yaw);
   e.y=P.y;RIGED.soldier=e;STUDIO.actors.push(e);STUDIO.hidePlayer=true;RIGP.on=false;}
- else{STUDIO.hidePlayer=false;}
+ else{STUDIO.hidePlayer=s==='creature';RIGP.on=false;}
  rigLeftUI();}
 function rigTick(dt,time){const c=rigClip(),bd=RIGED.bd,blank=bd.type==='studio'||bd.type==='pano'||bd.type==='planet';
  if(blank){const y=studioStandY(P.x,P.z);if(Math.abs(P.y-y)>0.02)P.y=y;P.water=false;P.ground=true;}
@@ -39892,7 +41090,7 @@ function rigTick(dt,time){const c=rigClip(),bd=RIGED.bd,blank=bd.type==='studio'
 // ---- left: clip library, attack slots, preview subject
 function rigLeftUI(){const L=$('stLeft');if(!L||STUDIO.tool!=='rig')return;L.innerHTML='';
  L.appendChild(stEl('h4','','Preview on'));const pr=stEl('div','stRow');
- for(const [k,lab] of [['player','Player robot'],['soldier','Soldier']]){const b=stEl('button','sb'+(RIGED.subject===k?' on':''),lab);b.type='button';b.addEventListener('click',()=>rigSubject(k));pr.appendChild(b);}
+ for(const [k,lab] of [['player','Player robot'],['soldier','Soldier'],['creature','Creature']]){const b=stEl('button','sb'+(RIGED.subject===k?' on':''),lab);b.type='button';b.addEventListener('click',()=>rigPickSubject(k));pr.appendChild(b);}
  if(RIGED.subject==='soldier'){const b=stEl('button','sb','🎲 Face');b.type='button';b.title='Another generated face';b.addEventListener('click',()=>{RIGED.faceSeed=(Math.random()*1e9)>>>0;rigSubject('soldier');});pr.appendChild(b);}
  L.appendChild(pr);
  if(RIGED.subject==='soldier'){
@@ -39902,12 +41100,14 @@ function rigLeftUI(){const L=$('stLeft');if(!L||STUDIO.tool!=='rig')return;L.inn
   const cs=document.createElement('select');cs.style.flex='1';for(const [v,t] of CAPE_LIST){const o=document.createElement('option');o.value=v;o.textContent=t;cs.appendChild(o);}cs.value=RIGED.cape||'auto';cs.addEventListener('change',()=>{RIGED.cape=cs.value;rigSubject('soldier');});
   sr.appendChild(fs);sr.appendChild(os);L.appendChild(sr);const sr2=stEl('div','stRow');sr2.appendChild(cs);L.appendChild(sr2);
  }
+ if(RIGED.subject==='creature')rigCreatureUI(L);else{
  L.appendChild(stEl('h4','','Attack slots (melee combo)'));
  const names=Object.keys(RIG_LIB.clips).sort((a,b)=>rigLabel(a).localeCompare(rigLabel(b)));
  for(let i=0;i<3;i++){const r=stEl('div','stF w2');r.appendChild(stEl('label','',`Hit ${i+1}`));const s=document.createElement('select');
-  for(const n of names){const c=RIG_LIB.clips[n];if(!(c.attack||c.tags==='attack'||!c.builtin))continue;const o=document.createElement('option');o.value=n;o.textContent=rigLabel(n);s.appendChild(o);}
+  for(const n of names){const c=RIG_LIB.clips[n];if(c.creatureForm)continue;if(!(c.attack||c.tags==='attack'||!c.builtin))continue;const o=document.createElement('option');o.value=n;o.textContent=rigLabel(n);s.appendChild(o);}
   s.value=RIG_LIB.slots[i];s.addEventListener('change',()=>{RIG_LIB.slots[i]=s.value;rigSave();rigLeftUI();stToast(`Combo hit ${i+1}: ${rigLabel(s.value)}`);});r.appendChild(s);L.appendChild(r);}
  L.appendChild(stEl('p','stNote','In game, melee (X) plays these three in turn. Custom clips can be attacks: tick “Use as attack” on the right.'));
+ }
  L.appendChild(stEl('h4','','Clips'));
  const tools=stEl('div','stRow');for(const [lab,fn,tt] of [['＋ New',rigNew,'New clip from the rest pose'],['Duplicate',rigDup,'Copy this clip'],['Delete',rigDel,'Delete this clip'],['Export',rigExport,'Download this clip as JSON'],['Import',rigImport,'Load clips from a JSON file'],['Code',rigCode,'Copy or paste clip code']]){
   const b=stEl('button','sb'+(lab==='Delete'?' dang':''),lab);b.type='button';b.title=tt;b.addEventListener('click',fn);tools.appendChild(b);}L.appendChild(tools);
@@ -39921,7 +41121,7 @@ function rigListUI(list){list.innerHTML='';const q=RIGED.search.trim().toLowerCa
   const sl=RIG_LIB.slots.indexOf(n);if(sl>=0)it.innerHTML+=`<i class="slot">Hit ${sl+1}</i>`;if(c.loop)it.innerHTML+='<i>loop</i>';if(c.upper)it.innerHTML+='<i>upper</i>';if(c.builtin)it.innerHTML+='<i title="Built in: edits make a copy">🔒</i>';
   it.addEventListener('click',()=>{RIGED.clip=n;RIGED.t=0;RIGED.sel=-1;STX.undo.length=0;STX.redo.length=0;rigRefresh();});list.appendChild(it);}}
 function rigUniqueName(base){let n=base.replace(/[^\w -]/g,'').trim()||'clip',k=n,i=2;while(RIG_LIB.clips[k])k=n+' '+(i++);return k;}
-function rigNew(){const n=rigUniqueName('New clip');RIG_LIB.clips[n]={name:n,label:n,dur:1.2,hitU:0.5,kick:false,upper:false,loop:false,attack:false,builtin:false,tags:'',keys:[rigKey(0,RIG_REST),rigKey(1,RIG_REST)],ease:['smooth','smooth']};
+function rigNew(){if(RIGED.subject==='creature')return rigCreatureNew('Rest');const n=rigUniqueName('New clip');RIG_LIB.clips[n]={name:n,label:n,dur:1.2,hitU:0.5,kick:false,upper:false,loop:false,attack:false,builtin:false,tags:'',keys:[rigKey(0,RIG_REST),rigKey(1,RIG_REST)],ease:['smooth','smooth']};
  RIGED.clip=n;RIGED.t=0;RIGED.sel=0;rigSave();rigRefresh();}
 function rigDup(){const c=rigClip();if(!c)return;const n=rigUniqueName((c.label||c.name)+' copy'),d=JSON.parse(JSON.stringify(c));d.name=n;d.label=n;d.builtin=false;if(!d.ease)d.ease=d.keys.map(()=>'smooth');RIG_LIB.clips[n]=d;RIGED.clip=n;rigSave();rigRefresh();return d;}
 async function rigDel(){const c=rigClip();if(!c)return;if(c.builtin){stToast('Built-in clips stay; duplicate one to change it');return;}if(!await stAsk(`Delete the clip “${c.label||c.name}”?`,'Delete',true))return;
@@ -39943,10 +41143,10 @@ function rigRightUI(){const R=$('stRight');if(!R||STUDIO.tool!=='rig')return;R.i
  stForm(R,[{h:'Clip'},{k:'label',label:'Name',type:'text',set:(o,v)=>{const e=rigEditable();e.label=v;}},
   {k:'dur',label:'Length (s)',type:'range',min:0.1,max:12,step:0.05,set:(o,v)=>{const e=rigEditable();e.dur=v;}},
   {k:'loop',label:'Loop',type:'check',set:(o,v)=>{rigEditable().loop=v;}},
-  {k:'upper',label:'Upper body only (legs keep walking)',type:'check',set:(o,v)=>{rigEditable().upper=v;}},
-  {k:'attack',label:'Use as attack (melee slots)',type:'check',set:(o,v)=>{rigEditable().attack=v;rigLeftUI();}}].concat(c.attack?[
+  ...(c.creatureForm?[]:[{k:'upper',label:'Upper body only (legs keep walking)',type:'check',set:(o,v)=>{rigEditable().upper=v;}},
+  {k:'attack',label:'Use as attack (melee slots)',type:'check',set:(o,v)=>{rigEditable().attack=v;rigLeftUI();}}])].concat(c.attack?[
   {k:'hitU',label:'Hit moment',type:'range',min:0,max:1,step:0.01,fmt:v=>(v*100|0)+'%',set:(o,v)=>{rigEditable().hitU=v;}},
-  {k:'kick',label:'Kick reach (low, longer hitbox)',type:'check',set:(o,v)=>{rigEditable().kick=v;}}]:[]),c,ch);
+  ...(c.creatureForm?[]:[{k:'kick',label:'Kick reach (low, longer hitbox)',type:'check',set:(o,v)=>{rigEditable().kick=v;}}])]:[]),c,ch);
  rigChannelBox(R);}
 function rigChannelBox(R){const c=rigClip();if(!c)return;
  const ki=rigKeyAt(),hdr=stEl('h4','',ki>=0?`Key ${ki+1} · ${(c.keys[ki][0]*c.dur).toFixed(2)} s`:`Pose at ${RIGED.t.toFixed(2)} s (editing adds a key)`);R.appendChild(hdr);
@@ -39956,8 +41156,8 @@ function rigChannelBox(R){const c=rigClip();if(!c)return;
  if(ki>=0&&ki<c.keys.length-1){const r=stEl('div','stF w2');r.appendChild(stEl('label','','Ease to next'));const s=document.createElement('select');for(const e of Object.keys(RIG_EASE)){const o=document.createElement('option');o.value=e;o.textContent=e;s.appendChild(o);}
   s.value=(c.ease&&c.ease[ki])||'smooth';s.addEventListener('change',()=>{stPush();const e=rigEditable();if(!e.ease)e.ease=e.keys.map(()=>'smooth');e.ease[rigKeyAt()]=s.value;rigSaveSoon();});r.appendChild(s);R.appendChild(r);}
  RIGUI.fields={};const cur=rigSampleInto(c,RIGED.t/c.dur,{});
- for(const [g,chs] of RIG_GROUPS){const det=stEl('details','stG');det.open=g!=='Body'||false;det.appendChild(stEl('summary','',g));const box=stEl('div');det.appendChild(box);
-  for(const k of chs){const [mn,mx]=RIG_RANGE[k];const row=stEl('div','stF');row.appendChild(stEl('label','',RIG_CHN[k]));const inp=document.createElement('input');inp.type='range';inp.min=mn;inp.max=mx;inp.step=0.01;inp.value=cur[k];
+ for(const [g,chs] of (c.creatureForm?CREATURE_GROUPS:RIG_GROUPS)){const det=stEl('details','stG');det.open=g!=='Body'||false;det.appendChild(stEl('summary','',g));const box=stEl('div');det.appendChild(box);
+  for(const k of chs){const [mn,mx]=c.creatureForm?[-3.14,3.14]:RIG_RANGE[k];const row=stEl('div','stF');row.appendChild(stEl('label','',(c.creatureForm&&CREATURE_LABELS[k])||RIG_CHN[k]));const inp=document.createElement('input');inp.type='range';inp.min=mn;inp.max=mx;inp.step=0.01;inp.value=cur[k];
    const o=stEl('output','',(+cur[k]).toFixed(2));let pushed=false;
    inp.addEventListener('input',()=>{if(!pushed){stPush();pushed=true;}rigSetCh(k,+inp.value);o.textContent=(+inp.value).toFixed(2);});inp.addEventListener('change',()=>{pushed=false;rigRightHeader();});
    inp.addEventListener('dblclick',()=>{stPush();rigSetCh(k,RIG_REST[k]||0);rigSliderSync();});
@@ -39966,7 +41166,7 @@ function rigChannelBox(R){const c=rigClip();if(!c)return;
     const up=()=>{o.removeEventListener('pointermove',mv);o.removeEventListener('pointerup',up);};o.addEventListener('pointermove',mv);o.addEventListener('pointerup',up);});
    row.appendChild(inp);row.appendChild(o);box.appendChild(row);RIGUI.fields[k]={inp,o};}
   R.appendChild(det);}
- R.appendChild(stEl('p','stNote','Channels are joint angles in radians. Raise lifts the arm forward and up; swing brings it across the chest; out lifts it to the side.'));}
+ R.appendChild(stEl('p','stNote',c.creatureForm?'Angles are in radians. Forelimb controls also pose wings and fins. Only parts present on this silhouette move.':'Channels are joint angles in radians. Raise lifts the arm forward and up; swing brings it across the chest; out lifts it to the side.'));}
 function rigRightHeader(){const c=rigClip();if(!c)return;const hs=[...$('stRight').querySelectorAll('h4')];const h=hs.find(x=>/^Key |^Pose /.test(x.textContent));const ki=rigKeyAt();if(h)h.textContent=ki>=0?`Key ${ki+1} · ${(c.keys[ki][0]*c.dur).toFixed(2)} s`:`Pose at ${RIGED.t.toFixed(2)} s (editing adds a key)`;}
 function rigSliderSync(){const c=rigClip();if(!c||!RIGUI.fields)return;const cur=rigSampleInto(c,RIGED.t/c.dur,{});for(const k in RIGUI.fields){const f=RIGUI.fields[k];if(document.activeElement===f.inp)continue;f.inp.value=cur[k];f.o.textContent=(+cur[k]).toFixed(2);}rigRightHeader();}
 function rigLeftListRefresh(){const L=$('stLeft');const l=L&&L.querySelector('.stList');if(l)rigListUI(l);}
@@ -39985,7 +41185,7 @@ function rigApplyPose(p){const c0=rigClip();if(!c0||!p)return;stPush();for(const
 function rigPaste(){if(!RIGED.clipboard){stToast('Copy a pose first');return;}rigApplyPose(RIGED.clipboard);}
 function rigMirror(){const c=rigClip();if(!c)return;const p=rigSampleInto(c,RIGED.t/c.dur,{}),m={};
  for(const k of RIG_CH){let src=k;if(k[0]==='l'&&RIG_CH.includes('r'+k.slice(1)))src='r'+k.slice(1);else if(k[0]==='r'&&RIG_CH.includes('l'+k.slice(1))&&k!=='rootY')src='l'+k.slice(1);
-  let v=p[src]||0;if(/AY$|AZ$|HipZ$/.test(k)||k==='tYaw'||k==='hdYaw'||k==='pRoll')v=-v;m[k]=v;}rigApplyPose(m);}
+  let v=p[src]||0;if((c.creatureForm&&k==='lunge')||/AY$|AZ$|HipZ$/.test(k)||k==='tYaw'||k==='hdYaw'||k==='pRoll')v=-v;m[k]=v;}rigApplyPose(m);}
 function rigRest(){rigApplyPose(Object.assign({},RIG_CH.reduce((o,k)=>(o[k]=RIG_REST[k]||0,o),{})));}
 // ---- timeline hooks
 function rigTLRows(){const c=rigClip();if(!c)return [];const ki=rigKeyAt();return [{id:'keys',label:'Pose keys',color:'#7fe8de',keys:c.keys.map((k,i)=>({t:k[0]*c.dur,sel:i===ki,i}))}];}
@@ -40011,12 +41211,12 @@ function rigTransUI(){const T=$('stTrans');T.innerHTML='';const add=(lab,fn,tt,i
  const tt=add('Turntable',()=>{RIGED.turn=!RIGED.turn;tt.classList.toggle('on',RIGED.turn);if(RIGED.turn&&STC.mode!=='orbit')rigView(0.5);},'Slowly orbit the subject while it plays');tt.classList.toggle('on',RIGED.turn);
  add('Try in game ▸',()=>{rigSave();closeStudio();try{play();}catch(_){}stToast('Melee (X) plays the combo slots');},'Close the studio and play','','acc');
  stTransSync();}
-function rigView(a){const y=(CHAR.bodyYaw||P.yaw)+Math.PI+a;stCamOrbit(P.x,P.y+0.95,P.z,y,-0.1,STC.mode==='orbit'?STC.dist:3.6);}
+function rigView(a){if(RIGED.subject==='creature')return stCamOrbit(P.x,P.y+.95,P.z,Math.PI/2+a,-.1,STC.dist);const y=(CHAR.bodyYaw||P.yaw)+Math.PI+a;stCamOrbit(P.x,P.y+0.95,P.z,y,-0.1,STC.mode==='orbit'?STC.dist:3.6);}
 function rigKeyDown(e,ctrl){if(!ctrl&&rgzKey(e))return;if(ctrl&&e.code==='KeyC'){e.preventDefault();rigCopy();return;}if(ctrl&&e.code==='KeyV'){e.preventDefault();rigPaste();return;}
  if(e.code==='KeyK'){e.preventDefault();rigAddKey(RIGED.t);return;}if(e.code==='Delete'||e.code==='Backspace'){e.preventDefault();rigDelKey();return;}
  if(e.code==='KeyM'){e.preventDefault();rigMirror();return;}if(e.code==='KeyF'){e.preventDefault();rigView(0);return;}
  if(e.code==='BracketLeft'||e.code==='BracketRight'){e.preventDefault();const c=rigClip();if(!c)return;const u=RIGED.t/c.dur;let best=null;for(const k of c.keys){if(e.code==='BracketRight'?k[0]>u+1e-4:k[0]<u-1e-4){if(best==null||(e.code==='BracketRight'?k[0]<best:k[0]>best))best=k[0];}}if(best!=null)stSeek(best*c.dur);}}
-function rigRefresh(){if(STUDIO.tool!=='rig')return;const c=rigClip();if(c)RIGED.t=clamp(RIGED.t,0,c.dur);$('stTopX').innerHTML='';rigLeftUI();rigRightUI();rigTransUI();stTLDraw();}
+function rigRefresh(){if(STUDIO.tool!=='rig')return;const c=rigClip();if(c&&!!c.creatureForm!==(RIGED.subject==='creature'))rigSubject(c.creatureForm?'creature':'player');if(c?.creatureForm&&RIGED.form!==c.creatureForm){RIGED.form=c.creatureForm;rigCreatureFrame();}if(c)RIGED.t=clamp(RIGED.t,0,c.dur);$('stTopX').innerHTML='';rigLeftUI();rigRightUI();rigTransUI();stTLDraw();}
 
 // ================= DEV STUDIO: rig gizmos (pose the rig in the viewport like an articulated doll) =================
 // Joint dots sit on the active rig (player robot or soldier, frames captured into CJ).
@@ -40052,7 +41252,7 @@ function rgzMV(R,v){return [R[0]*v[0]+R[1]*v[1]+R[2]*v[2],R[3]*v[0]+R[4]*v[1]+R[
 function rgzMTV(R,v){return [R[0]*v[0]+R[3]*v[1]+R[6]*v[2],R[1]*v[0]+R[4]*v[1]+R[7]*v[2],R[2]*v[0]+R[5]*v[1]+R[8]*v[2]];}
 // ---- whose rig: the Rig Animator's subject, or the cast member being rigged in the Cutscene Maker
 function rgzSrcOf(a){if(!a)return null;if(a.type==='player')return CJP;const e=CUT.ents&&CUT.ents[a.id];return e&&e._cj||null;}
-function rgzSrc(){if(STUDIO.tool==='rig')return RIGED.subject==='soldier'?(RIGED.soldier&&RIGED.soldier._cj||null):CJP;
+function rgzSrc(){if(STUDIO.tool==='rig')return RIGED.subject==='creature'?null:RIGED.subject==='soldier'?(RIGED.soldier&&RIGED.soldier._cj||null):CJP;
  if(STUDIO.tool==='cut'&&CUT.rig){const sc=cutScene(),a=sc&&sc.actors.find(x=>x.id===CUT.rig.id);return rgzSrcOf(a);}return null;}
 // point the shared CJ view at one rig (the active one unless another is given)
 function rgzBind(src){for(const k in CJ)delete CJ[k];CJ.ok=false;const s=src===undefined?rgzSrc():src;if(s&&s.ok)Object.assign(CJ,s);}
@@ -40061,7 +41261,7 @@ function rgzOthers(){if(STUDIO.tool!=='cut'||!CUT.rig)return [];const sc=cutScen
  for(const a of sc.actors){if(a.id===CUT.rig.id||(a.type!=='soldier'&&a.type!=='player'))continue;const s=rgzSrcOf(a);if(!s||!s.ok||!s.torso)continue;
   rgzBind(s);const P2={};for(const k in RGZ_J){const c=rgzPos(k);P2[k]=c?stProject(c[0],c[1],c[2]):null;}out.push({a,P2});}
  rgzBind();return out;}
-function rgzOk(){return (STUDIO.tool==='rig'||CUT.rig)&&CJ.ok&&CJ.torso&&CJ.shL&&CJ.shR&&CJ.hipL&&CJ.hipR&&CJ.head&&CJ.ankR&&CJ.elR;}
+function rgzOk(){return !(STUDIO.tool==="rig"&&RIGED.subject==="creature")&&(STUDIO.tool==='rig'||CUT.rig)&&CJ.ok&&CJ.torso&&CJ.shL&&CJ.shR&&CJ.hipL&&CJ.hipR&&CJ.head&&CJ.ankR&&CJ.elR;}
 function rgzPos(id){const j=RGZ_J[id],F=CJ[j.f];if(!F)return null;
  if(j.pt){const fa=CJ.soldier&&CJ.dims&&CJ.dims.faL?-CJ.dims.faL:j.pt[1];return xformPt(F,j.pt[0],fa,j.pt[2]);}
  return F.p.slice();}
@@ -41574,7 +42774,7 @@ function cutInspector(){const R=$('stRight');if(!R||STUDIO.tool!=='cut')return;R
   ],mv,()=>{cutSaveSoon();cutLeftUI();stTLDraw();});return;
  }
  const actorOpts=(extra)=>[['','— none —']].concat(extra||[]).concat(sc.actors.map(a=>[a.id,a.name||a.type]));
- const clipOpts=()=>[['','— none (idle / walk) —']].concat(Object.keys(RIG_LIB.clips).sort((a,b)=>rigLabel(a).localeCompare(rigLabel(b))).map(n=>[n,rigLabel(n)]));
+ const clipOpts=()=>[['','— none (idle / walk) —']].concat(Object.keys(RIG_LIB.clips).filter(n=>!RIG_LIB.clips[n].creatureForm).sort((a,b)=>rigLabel(a).localeCompare(rigLabel(b))).map(n=>[n,rigLabel(n)]));
  let exprs=['neutral'];try{exprs=Object.keys(FACELAB.EXPR);}catch(_){}
  if(!s){stForm(R,[{h:'Scene'},{k:'name',label:'Name',type:'text'},{k:'dur',label:'Length (s)',type:'range',min:2,max:600,step:0.5,dp:1},{btns:[['＋5 s',()=>cutExtend(5)],['＋15 s',()=>cutExtend(15)],['＋60 s',()=>cutExtend(60)]]}],sc,ch);
   const bd=cutBd(sc);stForm(R,stwFormFields(bd,'cut',re=>{cutSaveSoon();CUT.meshDirty=true;if(re)cutInspector();},{capture:cutCaptureSet}),bd,()=>{cutSaveSoon();CUT.meshDirty=true;});
@@ -45323,7 +46523,7 @@ if(locked&&(invOpen||loreOpen||bookOpen||alchOpen||pickerOpen||mapOpen)){
   // A pending relock can complete after another menu has already opened.
   document.exitPointerLock();return;
 }
-if(locked){dragMode=false;lockWorked=true;}else if(playing&&!pickerOpen&&!bookOpen&&!mapOpen&&!loreOpen&&!alchOpen&&!invOpen&&!procLogOpen&&!DISTRESS.scene.on&&!dragMode)pause();});
+if(locked){dragMode=false;lockWorked=true;}else if(!$("petPanel").open&&playing&&!pickerOpen&&!bookOpen&&!mapOpen&&!loreOpen&&!alchOpen&&!invOpen&&!procLogOpen&&!DISTRESS.scene.on&&!dragMode)pause();});
 document.addEventListener('pointerlockerror',()=>{if(playing){dragMode=true;toast('Drag to look, click to mine');}});
 if(isTouch){document.body.classList.add('touch-ui');$('keysDesk').hidden=true;$('keysTouch').hidden=false;}
 
@@ -46195,6 +47395,7 @@ if(!playing){if(e.code==='Enter'&&$('menu').classList.contains('show')){play();}
 if(e.code==='Escape'){if(!locked)pause();return;}
 if(['Space','ArrowUp','ArrowDown','ArrowLeft','ArrowRight','Tab'].includes(e.code))e.preventDefault();
 keys[e.code]=true;if(e.repeat)return;
+flyerKey(e.code,true,performance.now());
 switch(e.code){case 'Space':{jumpQ=true;break;}
 case 'ShiftLeft':case 'ShiftRight':{const n=performance.now();if(n-lastShift<280){triggerDash();lastShift=0;}else lastShift=n;break;}
 case 'KeyV':toggleCamera();break;
@@ -46222,7 +47423,7 @@ default:if(/^(Digit|Numpad)[1-9]$/.test(e.code)){
   }else if(gunPrefMode==='laser')toast('Assign this slot in Arsenal');
   else selectSlot(d);
 }}});
-addEventListener('keyup',e=>{keys[e.code]=false;if(STUDIO.keys)STUDIO.keys[e.code]=false;if(e.code==='KeyP')setWarp(false);});
+addEventListener('keyup',e=>{keys[e.code]=false;flyerKey(e.code,false,performance.now());if(STUDIO.keys)STUDIO.keys[e.code]=false;if(e.code==='KeyP')setWarp(false);});
 addEventListener('blur',()=>{for(const k in keys)keys[k]=false;hold.l=hold.r=false;setWarp(false);if(typeof unlockJoy==='function')unlockJoy();touchJump=touchDown=touchDive=touchCrouch=false;if(typeof priWheel==='object'&&priWheel.cancel)priWheel.cancel();if(typeof secWheel==='object'&&secWheel.cancel)secWheel.cancel();});
 function look(dx,dy){P.yaw-=dx*0.0023*S.sens;P.pitch=clamp(P.pitch-dy*0.0023*S.sens,-1.56,1.56);const thr=touchMode?9:2.5;if(Math.hypot(dx,dy)>thr&&(!hold.l||!touchMode)&&typeof AUTO_TARGET==='object'){AUTO_TARGET.lookOverrideT=touchMode?0.28:0.35;AUTO_TARGET.snapT=0;}}
 let drag=null;
@@ -46236,7 +47437,7 @@ addEventListener('mousemove',e=>{if(!playing||touchMode)return;if(locked)look(e.
 canvas.addEventListener('contextmenu',e=>e.preventDefault());
 canvas.addEventListener('wheel',e=>{if(!playing||touchMode)return;e.preventDefault();if(!e.deltaY)return;
   const step=e.deltaY>0?1:-1;
-  if(!wildRide&&wildHint(step)&&!$('wildPrev').hidden)return;
+  if(((!wildGlider&&!wildRide)||e.shiftKey)&&wildHint(step)&&!$('wildPrev').hidden)return;
   cycleGunMode(step);},{passive:false});
 let lookId=null,lookX=0,lookY=0,lookStartX=0,lookStartY=0,lookStartT=0,lookMoved=0,joyId=null;
 canvas.addEventListener('pointerdown',e=>{if(e.pointerType!=='touch')return;touchMode=true;document.body.classList.add('touch-ui');if(!GAME_FS.userExited&&!getFullscreenEl())enterGameFullscreen();e.preventDefault();if(!playing)return;if(lookId===null){lookId=e.pointerId;lookX=lookStartX=e.clientX;lookY=lookStartY=e.clientY;lookStartT=performance.now();lookMoved=0;try{canvas.setPointerCapture(e.pointerId);}catch(_){}}});
@@ -46772,6 +47973,7 @@ setGunMode('laser',true);updateAmmoUI();updateChip();updateSoil();updateJetUI();
 let lastHW=false,bubT=1,ventT=0;
 let last=performance.now(),fpsAcc=0,fpsN=0,hudT=1,saveT=0;
 function frame(now){requestAnimationFrame(frame);
+if($('petPanel').open){last=now;return;}
 if(gl.isContextLost())return;
 if(invOpen){
   if(elInspect>=0)drawElView(Math.min(.05,(now-last)/1000));
