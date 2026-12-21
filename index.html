@@ -2115,19 +2115,47 @@ const EX_COOL=[BIO_BASALT_COAST,BIO_VOLCANIC,BIO_GEYSER,BIO_CRYSTAL_SPIRES,BIO_O
 const EX_TEMP=[BIO_CRYSTAL_SPIRES,BIO_STONE_ARCHES,BIO_CHALICE_PLATEAU,BIO_OBSIDIAN_WASTES,BIO_TITAN_BONES,BIO_GLASS_CRATERS,BIO_KARST,BIO_CORAL_STEPPE];
 const EXo={nb:0,k:0};
 const TEMPLE_GRID_S=1400;
-const TPo={active:false,key:'',gx:0,gz:0,cx:0,cz:0,R:300,baseY:SEA+14,seed:1,sides:4,grid:12,k:0,d0:1e9};
+const TEMPLE_CELL_CACHE=new Map();
+const TPo={active:false,key:'',gx:0,gz:0,nx:0,nz:0,cx:0,cz:0,R:300,polyR:100,baseY:SEA+8,seed:1,sides:4,grid:12,k:0,d0:1e9};
+function templeNaturalH(nx,nz){
+  const dn=deepN(nx,nz),c=deepC(fbm2(nx*0.0019,nz*0.0019,4),dn),m=fbm2(nx*0.0037+71.3,nz*0.0037-33.1,3);
+  const mm=smooth(0.0,0.5,m)*smooth(-0.22,0.12,c);
+  const r1=1-Math.abs(noise2(nx*0.0105+5.2,nz*0.0105+9.7)),r2=1-Math.abs(noise2(nx*0.024-3.1,nz*0.024+1.3));
+  const ridge=r1*r1*0.72+r2*r2*0.28,hills=fbm2(nx*0.017,nz*0.017,3);
+  const pk=smooth(-0.06,0.14,c)*(1-smooth(0.15,0.6,mm)),u=pk>0?PLU(PLS(nx,nz),pk):0;
+  const lift=Math.min(NTIER,Math.floor(u+0.5))*DT;
+  const baseRelief=9*noise2((nx+OFX)/760+17,(nz+OFZ)/760-34)+4*noise2((nx+OFX)/305-56,(nz+OFZ)/305+12);
+  return SEA+3+baseRelief+c*26+hills*(2.6+mm*5)*(1-0.3*Math.min(1,u))+mm*ridge*44+lift;
+}
+// Temple sites live on a grid in noise space (world + OFX/OFZ), the space the climate and terrain are sampled in.
+// nx/nz is a site's centre there, cx/cz the same point in world space, where the player and the building are.
+// Mixing the two put each temple building up to ~14 km from its flattened plinth.
+let templeCellGen=-1;
 function templeCellInfo(a,b){
-  const roll=hash3(a,1841,b);if(roll>0.48)return null;
-  const cx=(a+0.25+hash3(a,1843,b)*0.5)*TEMPLE_GRID_S,cz=(b+0.25+hash3(a,1845,b)*0.5)*TEMPLE_GRID_S;
-  if(Math.hypot(cx-OFX-SPAWN_OX,cz-OFZ-SPAWN_OZ)<360)return null;
-  const c0=deepC(fbm2(cx*0.0019,cz*0.0019,4),deepN(cx,cz));
-  if(c0<0.015)return null;
-  const R=265+hash3(a,1847,b)*75;
-  const baseY=SEA+10+Math.floor(hash3(a,1849,b)*13);
-  const seed=1+(((Math.imul(a,73856093)^Math.imul(b,19349663)^0x5a17c3)>>>0)%999983);
+  if(templeCellGen!==CLGEN){TEMPLE_CELL_CACHE.clear();templeCellGen=CLGEN;}
+  const ck=a+','+b;
+  if(TEMPLE_CELL_CACHE.has(ck))return TEMPLE_CELL_CACHE.get(ck);
+  const roll=hash3(a,1841,b);
+  if(roll>0.48){TEMPLE_CELL_CACHE.set(ck,null);return null;}
+  const nx=(a+0.25+hash3(a,1843,b)*0.5)*TEMPLE_GRID_S,nz=(b+0.25+hash3(a,1845,b)*0.5)*TEMPLE_GRID_S;
+  const cx=nx-OFX,cz=nz-OFZ;
+  if(Math.hypot(cx-SPAWN_OX,cz-SPAWN_OZ)<360){TEMPLE_CELL_CACHE.set(ck,null);return null;}
+  const c0=deepC(fbm2(nx*0.0019,nz*0.0019,4),deepN(nx,nz));
+  if(c0<0.015){TEMPLE_CELL_CACHE.set(ck,null);return null;}
+  const R=275+hash3(a,1847,b)*75;
   const sides=[4,6,8][Math.floor(hash3(a,1851,b)*3)];
   const grid=12;
-  return {key:a+','+b,gx:a,gz:b,cx,cz,R,baseY,seed,sides,grid};
+  const polyR=sides===4?118:sides===6?98:92;
+  // Sample local natural ground around the site so the temple bottom sits just above ground level
+  const hC=templeNaturalH(nx,nz);
+  const hAvg=(templeNaturalH(nx+88,nz)+templeNaturalH(nx-88,nz)+templeNaturalH(nx,nz+88)+templeNaturalH(nx,nz-88))*0.25;
+  const gY=Math.min(hC,hAvg)*0.65+Math.min(hC,hAvg+2)*0.35;
+  const baseY=clamp(gY+0.25,SEA+1.8,SEA+38);
+  const seed=1+(((Math.imul(a,73856093)^Math.imul(b,19349663)^0x5a17c3)>>>0)%999983);
+  const info={key:ck,gx:a,gz:b,nx,nz,cx,cz,R,polyR,baseY,seed,sides,grid};
+  if(TEMPLE_CELL_CACHE.size>2048)TEMPLE_CELL_CACHE.clear();
+  TEMPLE_CELL_CACHE.set(ck,info);
+  return info;
 }
 function templeReg(x,z,c,mush,dp){
   TPo.active=false;TPo.k=0;TPo.d0=1e9;
@@ -2136,25 +2164,26 @@ function templeReg(x,z,c,mush,dp){
   const gx=Math.floor(wx/TEMPLE_GRID_S),gz=Math.floor(wz/TEMPLE_GRID_S);
   for(let j=-1;j<=1;j++)for(let i=-1;i<=1;i++){
     const info=templeCellInfo(gx+i,gz+j);if(!info)continue;
-    const d0=Math.hypot(x-info.cx,z-info.cz);
-    const dw=d0<175?d0:Math.hypot(wx-info.cx,wz-info.cz);
+    const d0=Math.hypot(x-info.nx,z-info.nz);
+    const dw=d0<info.polyR+40?d0:Math.hypot(wx-info.nx,wz-info.nz);
     if(dw>=info.R)continue;
     const k=smooth(info.R,info.R*0.58,dw)*smooth(-0.06,0.06,c);
     if(k>TPo.k){
       TPo.active=true;TPo.key=info.key;TPo.gx=info.gx;TPo.gz=info.gz;
-      TPo.cx=info.cx;TPo.cz=info.cz;TPo.R=info.R;TPo.baseY=info.baseY;
+      TPo.nx=info.nx;TPo.nz=info.nz;TPo.cx=info.cx;TPo.cz=info.cz;
+      TPo.R=info.R;TPo.polyR=info.polyR;TPo.baseY=info.baseY;
       TPo.seed=info.seed;TPo.sides=info.sides;TPo.grid=info.grid;
       TPo.k=k;TPo.d0=d0;
     }
   }
   return TPo.k>0.02;
 }
-function templeRegionsNear(x,z,range){
-  const out=[],pad=Math.ceil((range+360)/TEMPLE_GRID_S);
-  const gx=Math.floor(x/TEMPLE_GRID_S),gz=Math.floor(z/TEMPLE_GRID_S);
+function templeRegionsNear(wx0,wz0,range){
+  const out=[],pad=Math.ceil((range+380)/TEMPLE_GRID_S);
+  const gx=Math.floor((wx0+OFX)/TEMPLE_GRID_S),gz=Math.floor((wz0+OFZ)/TEMPLE_GRID_S);
   for(let j=-pad;j<=pad;j++)for(let i=-pad;i<=pad;i++){
     const info=templeCellInfo(gx+i,gz+j);if(!info)continue;
-    const d=Math.hypot(x-info.cx,z-info.cz);
+    const d=Math.hypot(wx0-info.cx,wz0-info.cz);
     if(d<=range+info.R)out.push({...info,dist:d});
   }
   out.sort((a,b)=>a.dist-b.dist);
@@ -2189,13 +2218,39 @@ function biomeStruct(nb,x,z,h,k,hills,ridge,curRt){
   if(k<0.04)return false;
   const lim=SEA+56,roofOK=curRt===0;
   if(nb===BIO_TEMPLE){
-    const d0=TPo.active?TPo.d0:999,by=TPo.baseY;
-    const flatK=smooth(245,148,d0);
-    // Depress the sacred moat ring slightly below the causeway/water level, keep the inner plinth flat.
-    const moatK=smooth(92,106,d0)*smooth(142,128,d0);
-    const target=by-0.18-moatK*1.85;
-    const outerRoll=noise2(x*0.018+5.2,z*0.018-3.7)*2.6*smooth(148,215,d0);
-    BSo.h=clamp(h+(target+outerRoll-h)*Math.max(flatK,k*0.65),SEA+2,lim);
+    if(!TPo.active)return false;
+    const d0=TPo.d0,by=TPo.baseY,pR=TPo.polyR,R=TPo.R;
+    // Slight organic radial warp in the feather so contour lines follow real hills and ridges
+    const dWarp=d0+noise2(x*0.009+4.1,z*0.009-6.7)*18*smooth(pR-10,pR+45,d0);
+    const rCore=pR+10,rFeather=R;
+    const u=clamp((dWarp-rCore)/Math.max(30,rFeather-rCore),0,1);
+    const f=u*u*(3-2*u);
+    // Keep the 4 grand entry stair approaches clear right down to base bottom level
+    const dx=x-TPo.nx,dz=z-TPo.nz;
+    const ax=Math.abs(dx),az=Math.abs(dz);
+    const entryBand=smooth(28,11,Math.min(ax,az))*smooth(72,88,d0)*smooth(pR+34,pR+10,d0);
+    // Height cap sits a little above the bottom of the temple base (by), tucked flush at entries
+    const capBase=by+1.75;
+    const capLocal=capBase-(1.85)*entryBand;
+    // Soft-knee terrain-integrated height cap:
+    // - Terrain below capLocal keeps its natural undulating heights unchanged
+    // - Terrain above capLocal is monotonically compressed using its own real excess height,
+    //   preserving ridges, mounds and valleys while feathering smoothly to 100% real height at rFeather
+    let hOut=h;
+    const excess=h-capLocal;
+    if(excess>0){
+      const softMax=1.35*(1-entryBand)+54.0*Math.pow(f,1.65);
+      const comp=(excess*softMax)/(excess+softMax);
+      const outExcess=comp+(excess-comp)*Math.pow(f,2.2);
+      hOut=capLocal+outExcess;
+    }
+    // Gently cradle deep dips directly beneath the temple footprint and entry stair landings so nothing floats
+    const underK=Math.max(smooth(pR+16,pR-6,d0),entryBand);
+    const floorMin=by-0.22;
+    if(underK>0&&hOut<floorMin){
+      hOut=hOut+(floorMin-hOut)*underK;
+    }
+    BSo.h=clamp(hOut,SEA+1.2,lim);
     return true;
   }
   if(nb>=BIO_TI&&nb<=BIO_POTASH){
@@ -2651,7 +2706,7 @@ case BIO_NUT:case BIO_CAUSEWAY:case BIO_PENITENTES:case BIO_DOLINES:case BIO_FUM
   top=pn>.24?bed[2]:bed[1];sub=bed[1];subD=6;break;
 }
 case BIO_CHALICE_PLATEAU:top=slope>0.75?-1:pn>0.3?M_TERRA_W:M_SANDSTONE;sub=M_TERRA_O;subD=3;C.bands=1;break;
-case BIO_TEMPLE:top=pn>0.36?M_MOSS:pn<-0.28?M_SANDSTONE:M_LUSHGRASS;sub=M_SANDSTONE;subD=4.5;break;}
+case BIO_TEMPLE:top=pn>0.36?M_MOSS:pn<-0.28?M_SAND:M_LUSHGRASS;sub=M_SANDSTONE;subD=4.5;break;}
 if(K.nst){top=K.nst;sub=K.nst;subD=Math.max(subD,4);}
 if(slope>1.05&&(K.pl>2||K.cyn>0.15)&&(bio===BIO_DESERT||bio===BIO_SAVANNA||bio===BIO_RED_DUNES||bio===BIO_STONE_ARCHES)){top=-1;sub=-1;subD=0;C.bands=2;}   // layered rock in dry canyon walls and escarpments
 else if(!K.nst&&slope>1.3&&bio!==BIO_DESERT&&bio!==BIO_RED_DUNES&&bio!==BIO_BEACH&&!isOceanB(bio)&&bio!==BIO_RIVER&&bio!==BIO_BADLANDS&&bio!==BIO_STONE_ARCHES&&bio!==BIO_CHALICE_PLATEAU&&bio!==BIO_GLACIER&&bio!==BIO_BASALT_COAST&&bio!==BIO_VOLCANIC&&bio!==BIO_OBSIDIAN_WASTES&&!(bio===BIO_ICESPIKES&&K.spk>0.4)){top=(bio===BIO_PEAKS&&h>SEA+46)?M_SNOW:M_STONE;sub=M_STONE;}
@@ -9165,10 +9220,123 @@ function agePawTrails(dt){
     if(!prints.length)pawTrails.delete(actor);
   }
 }
+// Wildlife footprints. Each body plan has its own print, stamped into the shared trail relief atlas, so
+// prints fade with the player's boot prints (about two minutes, sooner under falling snow).
+const FOOT_KIND=new WeakMap();
+function footKind(t){
+  let k=FOOT_KIND.get(t);if(k)return k;
+  const f=t.form||'',an=t.anatomy||{},pairs=t.body?t.body.pairs:2;
+  k=an.snake?'snake':an.worm||(pairs===0&&!an.biped&&t.medium==='land')?'worm':
+    f==='Kite'?'bird':f==='Drake'?'tri':f==='Moth'?'dot':
+    pairs>=3?'dot':                                  // crabs, mantids
+    an.biped?(an.web?'web':'tri'):                   // theropods, striders, runners
+    /Buck|ox\b/i.test(f)?'hoof':
+    an.pillar?'pad':                                 // mammoths, sauropods, ceratopsians
+    an.web?'web':                                    // seals, turtles, hoppers, divers
+    an.ape||/gecko/i.test(f)?'hand':
+    an.dig?'claw':                                   // moles, armadillos
+    t.parts&&t.parts.length?'blunt':'paw';           // duck-bills and other four-legged dinosaurs; mammals
+  FOOT_KIND.set(t,k);return k;
+}
+function footSize(t,k){
+  const s=clamp(t.s,.3,2.2);
+  return (.4+.75*s)*({pad:1.25,hoof:.8,tri:1.05,bird:.7,web:.95,hand:.85,claw:.9,dot:.4}[k]||1);
+}
+// Squared distance to a capsule, in units of its half-width.
+function footSeg(u,v,au,av,bu,bv,w){
+  const eu=bu-au,ev=bv-av,h=clamp(((u-au)*eu+(v-av)*ev)/(eu*eu+ev*ev),0,1),du=u-au-eu*h,dv=v-av-ev*h;
+  return (du*du+dv*dv)/(w*w);
+}
+const footEl=(u,v,cu,cv,ru,rv)=>((u-cu)/ru)**2+((v-cv)/rv)**2;
+// Print shape in foot units: u across the foot (mirrored), v forward. Below 1 is the impression, 1 to 2.8 the pushed-up rim.
+function footQ(k,u,v){
+  switch(k){
+    case 'hoof':return Math.min(footEl(u,v,.05,0,.042,.1),footEl(u,v,.045,-.155,.02,.018));     // two cleats, dewclaws behind
+    case 'pad':return Math.min(footEl(u,v,0,-.01,.15,.13),footEl(u,v,.045,.13,.032,.026),footEl(u,v,.11,.1,.03,.026));
+    case 'tri':return Math.min(footEl(u,v,0,-.05,.048,.05),footSeg(u,v,0,-.03,0,.2,.032),footSeg(u,v,0,-.03,.095,.155,.03));
+    case 'bird':return Math.min(footSeg(u,v,0,0,0,.18,.019),footSeg(u,v,0,0,.105,.135,.017),footSeg(u,v,0,0,0,-.09,.015));
+    case 'blunt':return Math.min(footEl(u,v,0,-.03,.075,.06),footSeg(u,v,0,0,0,.13,.048),footSeg(u,v,0,0,.085,.1,.042));
+    case 'web':{const toes=Math.min(footSeg(u,v,0,0,0,.16,.02),footSeg(u,v,0,0,.11,.13,.02),footEl(u,v,0,-.02,.04,.04));
+      return v>-.01&&v<.145&&u<.76*v+.012?Math.min(toes,.72):toes;}                              // shallower webbing between the toes
+    case 'hand':return Math.min(footEl(u,v,0,-.02,.075,.07),footSeg(u,v,0,.03,0,.135,.022),footSeg(u,v,0,.03,.065,.12,.021),footSeg(u,v,.02,0,.11,.05,.02));
+    case 'claw':return Math.min(footQ('paw',u,v),footSeg(u,v,.042,.17,.05,.24,.012),footSeg(u,v,.119,.118,.14,.185,.012));
+    case 'dot':return footEl(u,v,0,0,.05,.065);
+    default:return Math.min(footEl(u,v,0,-.055,.105,.09),footEl(u,v,.042,.106,.037,.061),footEl(u,v,.119,.063,.035,.052)); // pad and four toes
+  }
+}
+function stampFoot(x,y,z,fx,fz,size,soft,mat,kind,weightK){
+  const weight=soft*weightK,glaze=mat===M_MUD?.45:mat===M_SNOW?.18:.06;
+  const px=x*TRAIL_PPM,pz=z*TRAIL_PPM,unit=1/(size*TRAIL_PPM);
+  const rad=Math.ceil(.27/unit),span=2*rad+1,yb=trailYByte(y);
+  const x0=Math.floor(px)-rad,z0=Math.floor(pz)-rad;
+  let any=false;
+  for(let j=z0;j<z0+span;j++){
+    const dz=(j+.5-pz)*unit,tz=trailWrap(j);
+    for(let i=x0;i<x0+span;i++){
+      const dx=(i+.5-px)*unit,u=Math.abs(dz*fx-dx*fz),v=dx*fx+dz*fz;
+      const q=footQ(kind,u,v);
+      if(q>=2.8)continue;
+      const wall=smooth(0,.62,1-q),rim=q>1?Math.sin((q-1)*1.745):0;
+      const comp=weight*(q<=1?.6+.4*wall:.22*rim);
+      trailWrite(trailWrap(i),tz,weight*(q<=1?-.64*wall:.28*rim),comp,comp*glaze,yb,false);
+      any=true;
+    }
+  }
+  if(!any)return;
+  TRAIL.active=true;TRAIL.stamps++;trailUploadSpan(x0,z0,span,span);
+}
+// A legless body drags a furrow. Snakes leave a sine-wave groove (amp, wavelength lam), worms an almost straight one.
+// s0 is the distance travelled at the segment start, so consecutive segments join into one continuous track.
+function stampGroove(x0,z0,x1,z1,y,w,soft,mat,amp,lam,s0){
+  const dx=x1-x0,dz=z1-z0,len=Math.hypot(dx,dz);if(len<1e-3)return;
+  const fx=dx/len,fz=dz/len,pad=w*1.7+amp,yb=trailYByte(y),k=2*Math.PI/lam;
+  const glaze=mat===M_MUD?.45:mat===M_SNOW?.18:.06,weight=soft*.85;
+  const gx0=Math.floor((Math.min(x0,x1)-pad)*TRAIL_PPM),gx1=Math.ceil((Math.max(x0,x1)+pad)*TRAIL_PPM);
+  const gz0=Math.floor((Math.min(z0,z1)-pad)*TRAIL_PPM),gz1=Math.ceil((Math.max(z0,z1)+pad)*TRAIL_PPM);
+  for(let j=gz0;j<=gz1;j++){
+    const oz=(j+.5)/TRAIL_PPM-z0,tz=trailWrap(j);
+    for(let i=gx0;i<=gx1;i++){
+      const ox=(i+.5)/TRAIL_PPM-x0,al=ox*fx+oz*fz;
+      if(al<0||al>=len)continue;
+      const la=oz*fx-ox*fz-amp*Math.sin(k*(s0+al)),q=(la/w)**2;
+      if(q>=2.8)continue;
+      const wall=smooth(0,.62,1-q),rim=q>1?Math.sin((q-1)*1.745):0;
+      const comp=weight*(q<=1?.55+.4*wall:.2*rim);
+      trailWrite(trailWrap(i),tz,weight*(q<=1?-.5*wall:.26*rim),comp,comp*glaze,yb,true);
+    }
+  }
+  TRAIL.active=true;TRAIL.stamps++;trailUploadSpan(gx0,gz0,gx1-gx0+1,gz1-gz0+1);
+}
+// Footfalls of nearby walking animals, read from their conformed feet: a print wherever a foot comes down.
+const FOOT_STATE=new WeakMap(),FOOTB={n:0};
+function footState(a){
+  let st=FOOT_STATE.get(a);
+  if(!st){st={legs:new Map(),x:a.x,z:a.z,hx:Math.sin(a.yaw||0),hz:Math.cos(a.yaw||0),seen:-1};FOOT_STATE.set(a,st);}
+  const dx=a.x-st.x,dz=a.z-st.z,d=Math.hypot(dx,dz);
+  if(d>.02){if(d<3){st.hx=dx/d;st.hz=dz/d;}st.x=a.x;st.z=a.z;}
+  st.seen=wild.time;
+  return st;
+}
+function footFall(a,t,st,leg,x,z,y,lift){
+  const s=clamp(t.s,.3,2.2),down=lift<.025*s+.012;
+  let L=st.legs.get(leg);
+  if(!L){st.legs.set(leg,{x,z,up:!down});return;}
+  if(!down){if(lift>.05*s)L.up=true;return;}
+  // One print per footfall; a gait that barely lifts its feet still prints once per stride.
+  const gap=Math.hypot(x-L.x,z-L.z);
+  if(!(L.up&&gap>.18*s)&&gap<.6*s)return;
+  L.x=x;L.z=z;L.up=false;
+  if(gap>4||FOOTB.n>=8)return;
+  const {soft,mat}=softMatAt(x,y+.05,z);if(!soft)return;
+  FOOTB.n++;
+  const k=footKind(t);
+  stampFoot(x,y,z,st.hx,st.hz,footSize(t,k),soft,mat,k,clamp(.8+.2*s,.88,1.2));
+}
 let trackCursor=0;
+// Troopers, legless animals, and animals whose feet weren't conformed this frame (footFall covers the rest).
 function stampActorTracks(){
   const animals=wild.animals,n=animals.length+ENEMIES.length;
-  let budget=3;
+  let budget=4;
   for(let i=0;i<n&&budget;i++){
     const j=(trackCursor+i)%n,human=j>=animals.length;
     const a=human?ENEMIES[j-animals.length]:animals[j];
@@ -9176,57 +9344,34 @@ function stampActorTracks(){
       a.stored||a.mode==='Dead'||a.sleep||a===wildGlider||a.shoulderDrop||a.tree||a.tunnel||a.swimming||a.flying)continue;
     if(Math.abs(a.x*TRAIL_PPM-TRAIL.cx)>TRAIL_N*.5-TRAIL_PPM||
        Math.abs(a.z*TRAIL_PPM-TRAIL.cz)>TRAIL_N*.5-TRAIL_PPM||Math.abs(a.y-P.y)>8)continue;
+    if(!human&&FOOT_STATE.get(a)?.seen>wild.time-.35)continue;
     let c=trackContacts.get(a);
-    if(!c){trackContacts.set(a,{x:a.x,z:a.z,side:1});continue;}
+    if(!c){trackContacts.set(a,{x:a.x,z:a.z,side:1,s:0});continue;}
     const dx=a.x-c.x,dz=a.z-c.z,d2=dx*dx+dz*dz;
     if(d2<.055)continue;
     const t=human?null:wildType(a.type);
-    const scale=human?1:clamp(t.s,.48,1.9);
-    if(d2<(.55*scale)**2)continue;
+    const scale=human?1:clamp(t.s,.48,1.9),kind=human?'':footKind(t),legless=kind==='worm'||kind==='snake';
+    if(d2<(legless?.3*Math.max(.6,scale):.55*scale)**2)continue;
+    const d=Math.sqrt(d2),fx=dx/d,fz=dz/d,ox=c.x,oz=c.z;
     c.x=a.x;c.z=a.z;
     if(d2>6||!human&&(a.freeFall||a.hop>.04||a.leap>.04||a===wildRide&&!P.ground||
-      t.medium==='air'&&!a.landed&&a!==wildRide||t.body.pairs===0&&!t.anatomy.biped))continue;
-    const d=Math.sqrt(d2),fx=dx/d,fz=dz/d;
-    const x=a.x-fz*c.side*.14*scale,z=a.z+fx*c.side*.14*scale;
-    c.side*=-1;
+      t.medium==='air'&&!a.landed&&a!==wildRide))continue;
     budget--;
     if(!budget)trackCursor=(j+1)%n;
+    if(legless){
+      c.s+=d;
+      const {soft,mat}=softMatAt(a.x,a.y,a.z);if(!soft)continue;
+      const snake=kind==='snake',w=clamp((t.body.width||.3)*t.s*(snake?.32:.42),.05,.45);
+      stampGroove(ox,oz,a.x,a.z,a.y,w,soft,mat,snake?.2*scale:.025*scale,snake?1.25*scale:2.4*scale,c.s-d);
+      continue;
+    }
+    const x=a.x-fz*c.side*.14*scale,z=a.z+fx*c.side*.14*scale;
+    c.side*=-1;
     const {soft,mat}=softMatAt(x,a.y,z);
     if(!soft)continue;
     if(human)stampTrackPad(x,a.y,z,fx,fz,scale,true,soft);
-    else stampPaw(a,x,a.y,z,fx,fz,scale,soft,mat);
+    else stampFoot(x,a.y,z,fx,fz,footSize(t,kind),soft,mat,kind,clamp(.8+.2*scale,.88,1.15));
   }
-}
-function stampPaw(actor,x,y,z,fx,fz,scale,soft,mat){
-  const size=.55+.56*scale,weight=soft*clamp(.8+.2*scale,.88,1.15);
-  const glaze=mat===M_MUD?.45:mat===M_SNOW?.18:.06;
-  const px=x*TRAIL_PPM,pz=z*TRAIL_PPM,unit=1/(size*TRAIL_PPM);
-  const rad=Math.ceil(.25/unit),span=2*rad+1,yb=trailYByte(y);
-  const x0=Math.floor(px)-rad,z0=Math.floor(pz)-rad;
-  const data=new Uint32Array(span*span*2);
-  let used=0;
-  for(let j=z0;j<z0+span;j++){
-    const dz=(j+.5-pz)*unit,tz=trailWrap(j);
-    for(let i=x0;i<x0+span;i++){
-      const dx=(i+.5-px)*unit,tx=trailWrap(i),idx=tz*TRAIL_N+tx;
-      if(TRAIL_U32[idx]!==TRAIL_NEUT32)continue;
-      const u=Math.abs(dz*fx-dx*fz),v=dx*fx+dz*fz;
-      // Broad rear pad and two mirrored pairs of toes.
-      const q=Math.min((u/.105)**2+((v+.055)/.09)**2,
-        ((u-.042)/.037)**2+((v-.106)/.061)**2,
-        ((u-.119)/.035)**2+((v-.063)/.052)**2);
-      if(q>=2.8)continue;
-      const wall=smooth(0,.62,1-q),rim=q>1?Math.sin((q-1)*1.745):0;
-      const comp=weight*(q<=1?.6+.4*wall:.22*rim);
-      trailWrite(tx,tz,weight*(q<=1?-.64*wall:.28*rim),comp,comp*glaze,yb,false);
-      pawMask[idx>>>5]|=1<<(idx&31);
-      data[used++]=idx;data[used++]=TRAIL_U32[idx];
-    }
-  }
-  if(!used)return;
-  if(!pawTrails.has(actor))pawTrails.set(actor,[]);
-  pawTrails.get(actor).push({data,used,x0,z0,span,life:5});
-  TRAIL.active=true;TRAIL.stamps++;trailUploadSpan(x0,z0,span,span);
 }
 function stampTrackPad(x,y,z,fx,fz,scale,human,soft){
   // One elliptical depression with a narrow raised edge, no tread or skid simulation.
@@ -22613,8 +22758,16 @@ const TEMPLE_BIOME = (() => {
     return inst;
   }
 
+  let worldSig = '';
+  function reset() {
+    for (const T of loaded.values()) freeTemple(T);
+    loaded.clear();
+  }
   function update(px, pz) {
     if (typeof templeRegionsNear !== 'function') return;
+    // A new world seed moves every site, so temples built for the old one are freed.
+    const sig = OFX + ',' + OFZ + ',' + SEEDN;
+    if (sig !== worldSig) { reset(); worldSig = sig; }
     const near = templeRegionsNear(px, pz, 520);
     const keep = new Set();
     let builtThisFrame = false;
@@ -22855,6 +23008,7 @@ const TEMPLE_BIOME = (() => {
   return {
     loaded,
     update,
+    reset,
     drawShadow,
     drawOpaque,
     collide,
@@ -31659,7 +31813,7 @@ function wildPeripheral(a,t,vp){
   return false;
 }
 function wildBuild(time,vp){
-  sleepHeads.length=0;wildMesh.shadowCount=0;
+  sleepHeads.length=0;wildMesh.shadowCount=0;FOOTB.n=0;
   wildMesh.n=0;if(STUDIO.open&&STUDIO.tool==="rig"&&RIGED.subject==="creature"){rigCreaturePreview();return;}if(!playing||!P.ready||STUDIO.open)return;
   cbo=0;CBORG[0]=P.x;CBORG[1]=P.y;CBORG[2]=P.z;
   const dark=[35,31,44],ivory=[245,231,188],mint=[82,244,196];
@@ -31771,6 +31925,8 @@ function theropodStep(phase,side,run){
 }
 function conformPaws(a,t,vertices,base,Y,steps,walking,grab){
   const scale=t.s,H=t.body.height*scale,reach=Math.min(1.35,.72*H+.08);
+  const st=S.foot&&a.moving&&TRAIL.init&&Math.abs(a.y-P.y)<8&&Math.abs(a.x*TRAIL_PPM-TRAIL.cx)<TRAIL_N*.5-TRAIL_PPM&&
+    Math.abs(a.z*TRAIL_PPM-TRAIL.cz)<TRAIL_N*.5-TRAIL_PPM?footState(a):null;
   for(const leg of vertices.feet){
     if(grab&&leg.channel===4||leg.channel===6&&!walking)continue;
     let sx=0,sz=0,low=Infinity;
@@ -31780,6 +31936,7 @@ function conformPaws(a,t,vertices,base,Y,steps,walking,grab){
     }
     const x=CBORG[0]+sx/leg.sole.length,z=CBORG[2]+sz/leg.sole.length;
     const floor=pawSurface(x,a.y,z,reach);
+    if(st)footFall(a,t,st,leg,x,z,floor,low+CBORG[1]-Y-scale*leg.low);
     const airborne=a.moving&&(steps&&leg.channel===1?steps[leg.side>0?1:0].lift>0:true);
     const swing=airborne?Math.max(0,low+CBORG[1]-Y-scale*leg.low):0;
     const delta=floor+.006+swing-(low+CBORG[1]);
