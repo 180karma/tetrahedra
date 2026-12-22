@@ -2125,7 +2125,7 @@ const EX_TEMP=[BIO_CRYSTAL_SPIRES,BIO_STONE_ARCHES,BIO_CHALICE_PLATEAU,BIO_OBSID
 const EXo={nb:0,k:0};
 const TEMPLE_GRID_S=1400;
 const TEMPLE_CELL_CACHE=new Map();
-const TPo={active:false,key:'',gx:0,gz:0,nx:0,nz:0,cx:0,cz:0,R:300,polyR:100,baseY:SEA+8,seed:1,sides:4,grid:12,k:0,d0:1e9};
+const TPo={active:false,key:'',gx:0,gz:0,pad:0,nx:0,nz:0,cx:0,cz:0,R:300,polyR:100,baseY:SEA+8,seed:1,sides:4,grid:12,k:0,d0:1e9};
 function templeNaturalH(nx,nz){
   const dn=deepN(nx,nz),c=deepC(fbm2(nx*0.0019,nz*0.0019,4),dn),m=fbm2(nx*0.0037+71.3,nz*0.0037-33.1,3);
   const mm=smooth(0.0,0.5,m)*smooth(-0.22,0.12,c);
@@ -2180,8 +2180,19 @@ function templeCellInfo(a,b){
 // The site whose grid cell holds a world position. A temple and its land never leave their own cell.
 let tcA=1e9,tcB=1e9,tcG=-1,tcI=null;
 function templeSiteAt(x,z){const a=Math.floor((x+OFX)/TEMPLE_GRID_S),b=Math.floor((z+OFZ)/TEMPLE_GRID_S);if(a!==tcA||b!==tcB||tcG!==CLGEN){tcI=templeCellInfo(a,b);tcA=a;tcB=b;tcG=CLGEN;}return tcI;}
+// The portal stands in front of the temple, on the axis of its east stair, 50 m out from the foundation wall and facing it.
+const PORTAL_OUT=50;
+const templeWall=I=>I.polyR*Math.cos(Math.PI/I.sides)*1.045;
+const templePortal=I=>({x:I.cx+templeWall(I)+PORTAL_OUT,z:I.cz});
+// How much a point belongs to the level ground of the portal and of the walk that joins it to the stair (0 to 1).
+// dx,dz from the site's centre.
+function portalPad(I,dx,dz){
+  const a=templeWall(I)+8,b=templeWall(I)+PORTAL_OUT;if(dx<a-20||dx>b+26||Math.abs(dz)>26)return 0;
+  const u=clamp((dx-a)/(b-a),0,1),d=Math.hypot(dx-(a+(b-a)*u),dz),w=3.5+4.5*smooth(.72,1,u);
+  return smooth(w+16,w,d);
+}
 // True under a temple's plinth or its four entry stairs, where no plant, tree or rock may grow
-function underTemple(x,z,pad=1.2,y=-1e9){const I=templeSiteAt(x,z);if(I&&Math.hypot(x-I.cx-I.polyR-18,z-I.cz-26)<21)return true;if(!I||y>I.baseY+4)return false;const dx=x-I.cx,dz=z-I.cz,d=Math.hypot(dx,dz);if(d>I.polyR+36+pad)return false;
+function underTemple(x,z,pad=1.2,y=-1e9){const I=templeSiteAt(x,z);if(I&&y<=I.baseY+4&&portalPad(I,x-I.cx,z-I.cz)>.97)return true;if(!I||y>I.baseY+4)return false;const dx=x-I.cx,dz=z-I.cz,d=Math.hypot(dx,dz);if(d>I.polyR+36+pad)return false;
   const ap=I.polyR*Math.cos(Math.PI/I.sides)*1.045+pad;let inside=true;for(let k=0;k<I.sides;k++){const a=2*Math.PI*k/I.sides;if(dx*Math.cos(a)+dz*Math.sin(a)>ap){inside=false;break;}}
   return inside||Math.min(Math.abs(dx),Math.abs(dz))<12.5+pad&&d>I.polyR*.6;}
 // The biome whose plants, trees and weather a temple's land takes
@@ -2189,28 +2200,30 @@ const TEMPLE_FLORA=[BIO_TEMPLE,BIO_SNOW,BIO_DESERT,BIO_RAINFOREST];
 function floraBio(bio,x,z){if(bio!==BIO_TEMPLE)return bio;const I=templeSiteAt(x,z);return I?TEMPLE_FLORA[I.clime]:bio;}
 const bioV=(x,z,h)=>floraBio(biomeAt(x,z,h),x,z);
 function templeReg(x,z,c,mush,dp){
-  TPo.active=false;TPo.k=0;TPo.d0=1e9;
+  TPo.active=false;TPo.k=0;TPo.d0=1e9;TPo.pad=0;
   // an Inca mountain stands out of a lake or a strait as well; the other temples keep to dry land
   const own=templeCellInfo(Math.floor(x/TEMPLE_GRID_S),Math.floor(z/TEMPLE_GRID_S)),peak=!!own&&own.arch===4&&Math.hypot(x-own.nx,z-own.nz)<own.R;
   TPo.near=!!own&&Math.hypot(x-own.nx,z-own.nz)<own.polyR+18;
-  if(!peak&&(c<-0.06||mush>0.25||dp>0.25))return false;
+  const pad=own?portalPad(own,x-own.nx,z-own.nz):0;if(pad>.3)TPo.near=true;
+  if(!peak&&!pad&&(c<-0.06||mush>0.25||dp>0.25))return false;
   const wx=x+noise2(x*0.0022+17.3,z*0.0022-11.7)*48,wz=z+noise2(x*0.0022-23.1,z*0.0022+19.4)*48;
   const gx=Math.floor(wx/TEMPLE_GRID_S),gz=Math.floor(wz/TEMPLE_GRID_S);
   for(let j=-1;j<=1;j++)for(let i=-1;i<=1;i++){
     const info=templeCellInfo(gx+i,gz+j);if(!info)continue;
     const d0=Math.hypot(x-info.nx,z-info.nz);
     const dw=d0<info.polyR+40||info.arch===4?d0:Math.hypot(wx-info.nx,wz-info.nz);
-    if(dw>=info.R)continue;
-    const k=info.arch===4?smooth(info.R,info.R*0.72,dw):smooth(info.R,info.R*0.58,dw)*smooth(-0.06,0.06,c);
+    if(dw>=info.R&&!(pad&&info===own))continue;
+    let k=info.arch===4?smooth(info.R,info.R*0.72,dw):smooth(info.R,info.R*0.58,dw)*smooth(-0.06,0.06,c);
+    if(pad&&info===own)k=Math.max(k,pad);
     if(k>TPo.k){
       TPo.active=true;TPo.key=info.key;TPo.gx=info.gx;TPo.gz=info.gz;
       TPo.nx=info.nx;TPo.nz=info.nz;TPo.cx=info.cx;TPo.cz=info.cz;
       TPo.R=info.R;TPo.polyR=info.polyR;TPo.baseY=info.baseY;
       TPo.seed=info.seed;TPo.sides=info.sides;TPo.grid=info.grid;TPo.arch=info.arch;TPo.clime=info.clime;
-      TPo.k=k;TPo.d0=d0;
+      TPo.k=k;TPo.d0=d0;TPo.pad=info===own?pad:0;
     }
   }
-  return TPo.k>(TPo.arch===4?0:0.02);
+  return TPo.k>(TPo.arch===4||TPo.pad?0:0.02);
 }
 function templeRegionsNear(wx0,wz0,range){
   const out=[],pad=Math.ceil((range+380)/TEMPLE_GRID_S);
@@ -2269,7 +2282,7 @@ return H;}
 const BSo={h:0,rb:0,rt:0,nst:0};
 function biomeStruct(nb,x,z,h,k,hills,ridge,curRt){
   BSo.h=h;BSo.rb=0;BSo.rt=0;BSo.nst=0;
-  if(k<0.04&&!(nb===BIO_TEMPLE&&TPo.arch===4))return false;
+  if(k<0.04&&!(nb===BIO_TEMPLE&&(TPo.arch===4||TPo.pad)))return false;
   const lim=SEA+56,roofOK=curRt===0;
   if(nb===BIO_TEMPLE){
     if(!TPo.active)return false;
@@ -2304,6 +2317,11 @@ function biomeStruct(nb,x,z,h,k,hills,ridge,curRt){
     const floorMin=by-0.22;
     if(underK>0&&hOut<floorMin){
       hOut=hOut+(floorMin-hOut)*underK;
+    }
+    if(TPo.pad){
+      const pd=x-TPo.nx-templeWall(TPo),pz=Math.abs(z-TPo.nz);
+      hOut+=(by-.1-hOut)*TPo.pad;
+      if(pd>9&&pd<PORTAL_OUT+1&&pz<2.3+.5*noise2(x*.4,z*.4))nst=M_GRAVEL;else if(TPo.pad>.3&&nst===M_STONE)nst=0;
     }
     BSo.h=clamp(hOut,SEA+1.2,TPo.arch===4?SEA+132:lim);BSo.nst=nst;
     return true;
@@ -2620,7 +2638,7 @@ if(t<TQ[0]&&hu>=HQ[1]&&w<-0.12&&c>-0.04&&dp<0.2){const gk2=smooth(TQ[0],TQ[0]-0.
 // rainforest mossy stepped terraces & subtle cenotes
 if(t>=TQ[2]&&hu>=HQ[3]&&w<=0.08&&c>0.04&&dp<0.2&&mush<0.2){const rk2=smooth(HQ[3],HQ[3]+0.06,hu)*smooth(0.08,-0.02,w)*smooth(0.04,0.14,c);const v=(h-SEA)/3.8,fl=Math.floor(v);h+=(SEA+(fl+smooth(0.68,0.96,v-fl))*3.8-h)*rk2*0.42;}
 // large Temple biome and regional structural / fictional biomes on inland terrain
-if(templeReg(x,z,c,mush,dp)&&(nb===0||TPo.arch===4)){nb=BIO_TEMPLE;nk=TPo.k;}
+if(templeReg(x,z,c,mush,dp)&&(nb===0||TPo.arch===4||TPo.pad>0)){nb=BIO_TEMPLE;nk=TPo.k;}
 if(nb===0&&bd<0.45&&sw<0.45&&exoticReg(x,z,t,hu,c,mush,dp)){nb=EXo.nb;nk=EXo.k;}
 const hPre=h;
 // rivers carve their valley down to their tier's water level and a channel below it. Open valleys on low ground,
@@ -2657,7 +2675,7 @@ if(dreef>0.3){coral=Math.max(0,fbm2(x*0.07+4.1,z*0.07-9.2,2)+0.1)*4.5*dreef;reef
 const fz=smooth(TQ[0]+0.03,TQ[0]-0.05,t)*smooth(-0.13,-0.2,c)*(1-dp);let berg=0;
 if(fz>0&&h<SEA){const bn=noise2(x*0.022+71.1,z*0.022-13.7)*0.7+noise2(x*0.06-5.3,z*0.06+2.2)*0.3;if(bn>0.42){berg=smooth(0.42,0.6,bn)*fz;h+=(SEA+1.5+smooth(0.45,0.85,bn)*11*fz-h)*berg;}}
 if(dp>0.6&&di<0.25&&deepStruct(x,z,h)){sf=h;h=DSo.h;sm=DSo.sm;if(DSo.rt>0){rb=DSo.rb;rt=DSo.rt;}}
-const pkT=nb===BIO_TEMPLE&&TPo.arch===4;if(pkT)rt=0;
+const pkT=nb===BIO_TEMPLE&&(TPo.arch===4||TPo.pad>0);if(pkT)rt=0;
 if(nb>=BIO_KARST&&(pkT?nk>0:nk>0.04&&h>=SEA-1.5)&&(nb===BIO_TEMPLE||(rc*rk<0.25&&tc*tk<0.25))&&biomeStruct(nb,x,z,h,nk,hills,ridge,rt)){h=BSo.h;if(BSo.rt>0){rb=BSo.rb;rt=BSo.rt;}nst=BSo.nst;}
 // whatever the plateau's water level was, none of it stands over land a temple has lowered
 if(TPo.near)wl=SEA;
@@ -11538,7 +11556,23 @@ function landingPose(){
   return {k,spin,hero,skid,run,tuck,brace,dip,
     pitch:tuck?-.57:hero?-1.23:brace?-.5:run?-.26:-.18};
 }
-function portalDestination(site){const near=templeRegionsNear(site.cx,site.cz,60000).filter(t=>t.key!==site.key);return near.length?near[(site.gx*17+site.gz*31)>>>0%near.length]:null;}let portalLast=null;function stepPortal(){const site=templeSiteAt(P.x,P.z);if(!site||!P.ready||wildRide||DEATH.active)return false;const x=P.x-site.cx-site.polyR-18,z=P.z-site.cz-26;if(Math.abs(x)>2.1||Math.abs(z)>4)return false;const dest=portalDestination(site);if(!dest)return false;const tx=dest.cx+dest.polyR+18,tz=dest.cz+26+3;if(!teleportToXZ(tx,tz,true))return false;P.y=dest.baseY+.35;camY=P.y+EYE;toast("Portal · "+(dest.tiny?"Tiny Temple":"Temple"));return true;}
+// Each temple's portal leads to another temple, always the same one.
+function portalDestination(site){
+  let near=[];for(const r of [6000,14000,30000]){near=templeRegionsNear(site.cx,site.cz,r).filter(t=>t.key!==site.key);if(near.length>2)break;}
+  return near.length?near[((site.gx*17+site.gz*31)>>>0)%near.length]:null;
+}
+function stepPortal(){
+  if(!P.ready||wildRide||DEATH.active)return false;
+  const site=templeSiteAt(P.x,P.z);if(!site)return false;
+  const o=templePortal(site),x=P.x-o.x,z=P.z-o.z;
+  if(Math.abs(x)>.75||Math.abs(z)>1.9)return false;
+  const y=P.y-terrainAt(o.x,o.z);if(y<-1||y>4)return false;
+  const dest=portalDestination(site);if(!dest)return false;
+  // out on the temple's side of the other portal, looking up the walk to the stair
+  const q=templePortal(dest);if(!teleportToXZ(q.x-8,q.z,true))return false;
+  P.yaw=Math.PI/2;P.pitch=.06;P.vx=P.vy=P.vz=0;
+  toast('Portal · '+(dest.tiny?'Tiny Temple':'Temple'));return true;
+}
 function stepPlayer(dt){if(stepPortal())return;
 ledgeShapes=null;stepLanding(dt);
 if(stepMountHop(dt)){updateCamY(dt,17);return;}
@@ -13556,6 +13590,7 @@ if(typeof MISSILES!=='undefined'&&MISSILES.length){
 }
 }else{VENTS.length=0;}
 if(TFLORA)TEMPLE_BIOME.lights(cand);
+if(PORTAL.n){const x=PORTAL.x-P.x,y=PORTAL.y+3-camY,z=PORTAL.z-P.z,d=x*x+y*y+z*z;if(d<1600)cand.push([d*.15,PORTAL.x,PORTAL.y+3,PORTAL.z,1,[...PORTAL_GLOW[PORTAL.site.arch].map(v=>v*1.1),1.6]]);}
 if(STUDIO.open)for(const l of STUDIO.lights){const x=l.x-P.x,y=l.y-camY,z=l.z-P.z;cand.push([(x*x+y*y+z*z)*0.2,l.x,l.y,l.z,1,l.c]);}
 cand.sort((a,b)=>a[0]-b[0]);nLights=Math.min(STUDIO.open?12:11,cand.length);for(let i=0;i<nLights;i++){const c=cand[i],lc=c[5]||LIGHTCOL[c[4]];LU[i*4]=c[1];LU[i*4+1]=c[2];LU[i*4+2]=c[3];LU[i*4+3]=lc[3];LCu[i*3]=lc[0];LCu[i*3+1]=lc[1];LCu[i*3+2]=lc[2];}
 const depth=colTopAt(Math.floor(P.x),Math.floor(P.z))-camY;
@@ -21855,10 +21890,103 @@ function buildRuinMesh(){
   ruinMesh.n=cbo/28;
 }
 
+// ---- Temple portals: a ring of carved blocks between two piers on a stepped dais, cut from the temple's own kind of stone
+const PORTAL={site:null,mesh:null,x:0,y:0,z:0,yaw:0,boxes:[],n:0,tick:0};
+const PORTAL_STYLE=['angkor','persepolis','tikal','tikal','inca'],PORTAL_RY=2.65,PORTAL_RR=2.45;   // ring centre over the ground, inner radius
+const PORTAL_GLOW=[[.35,1,.72],[1,.62,.28],[.36,.85,1],[.45,1,.5],[.72,.6,1]];
+function updatePortal(){
+  if(PORTAL.site&&PORTAL.gen!==CLGEN){PORTAL.site=null;PORTAL.n=0;PORTAL.tick=0;}
+  const now=performance.now();if(now<PORTAL.tick)return;PORTAL.tick=now+400;
+  let best=null,bd=1100;const a=Math.floor((P.x+OFX)/TEMPLE_GRID_S),b=Math.floor((P.z+OFZ)/TEMPLE_GRID_S);
+  for(let j=-1;j<=1;j++)for(let i=-1;i<=1;i++){const I=templeCellInfo(a+i,b+j);if(!I)continue;const o=templePortal(I),d=Math.hypot(o.x-P.x,o.z-P.z);if(d<bd){bd=d;best=I;}}
+  if(best?.key===PORTAL.site?.key)return;
+  PORTAL.site=best;PORTAL.gen=CLGEN;PORTAL.n=0;PORTAL.boxes=[];if(best)buildPortal(best);
+}
+function buildPortal(I){
+  const o=templePortal(I),st=RUIN_STYLE_MAP[PORTAL_STYLE[I.arch]]||RUIN_STYLES[0],M=CMAT,A=I.arch,B=PORTAL.boxes;
+  PORTAL.x=o.x;PORTAL.z=o.z;PORTAL.y=terrainAt(o.x,o.z);
+  const keep=cbo,org=[...CBORG];cbo=0;CBORG[0]=PORTAL.x;CBORG[1]=PORTAL.y;CBORG[2]=PORTAL.z;
+  const F={p:[PORTAL.x,PORTAL.y,PORTAL.z],R:m3Y(0)},gl_=PORTAL_GLOW[A].map(v=>v*255|0),box=(cx,cy,cz,hx,hy,hz)=>B.push({cx,cy,cz,hx,hy,hz});
+  const block=(f,x,y,z,hx,hy,hz,col,t=1)=>emitChamferBox(f,x,y,z,hx,hz,hx*t,hz*t,hy*2,.05,M.ARMOR,col,185,250,255);
+  // three steps, sunk well into the ground
+  [[3.6,5.4,.2],[2.9,4.8,.4],[2.2,4.2,.6]].forEach(([hx,hz,t],i)=>{block(F,0,t/2-.6,0,hx,t/2+.6,hz,i&1?st.trim:st.base);box(0,t/2-.6,0,hx,t/2+.6,hz);});
+  // the ring: eighteen wedges, every third one carved with a lit sign
+  const N=18,Rm=PORTAL_RR+.42,cy=PORTAL_RY+.35;
+  for(let k=0;k<N;k++){
+    const a=(k+.5)/N*Math.PI*2,y=cy+Math.sin(a)*Rm,z=Math.cos(a)*Rm,f=childFrame(F,0,y,z,Math.PI/2-a,0,0),wide=Math.PI*Rm/N,sign=k%3===1;
+    if(y>-.3){block(f,0,0,0,sign?.62:.52,.42,wide*1.05,sign?st.trim:st.stone,1);
+      if(sign)for(const q of [-1,1]){emitGBox(f,q*.63,0,0,.03,.2,.09,M.ARMOR,gl_,230,255,255,235);emitGBox(f,q*.63,.02,0,.03,.06,.24,M.ARMOR,gl_,230,255,255,235);}
+      const h=Math.abs(Math.cos(a))*.42+Math.abs(Math.sin(a))*wide*.8,e=Math.abs(Math.sin(a))*wide+Math.abs(Math.cos(a))*.36;if(y+h>.7)box(0,y,z,.55,h,e*.9);}
+  }
+  // piers either side, built the way that people built
+  for(const q of [-1,1]){
+    const z=q*3.85,H=[6.2,6.6,5.4,5.8,4.9][A];
+    block(F,0,.95,z,.95,.4,.72,st.base);
+    if(A===1)emitRuinColumn(F,'persian',0,1.3,z,H-1.3,.42,st.stone,st.trim,255);
+    else for(let i=0,y=1.3;y<H-.05;i++){const h=Math.min(.78,H-y),t=A===4?1-.05*i:i&1?.93:1;block(F,0,y+h/2,z,.72*t,h/2,.52*t,i%3===2?st.trim:st.stone,A===4?.97:1);y+=h;}
+    box(0,H/2,z,.78,H/2,.58);
+    // the pier's head: a lotus bud, a dome, a serpent's stepped block or a plain cap
+    if(A===0)emitLathe(F,0,H,z,[[0,.62,.62,200],[.25,.78,.78,225],[.6,.6,.6,240],[1.15,.24,.24,250],[1.6,.04,.04,255]],10,'y',M.ARMOR,st.trim);
+    else if(A===1)emitLathe(F,0,H,z,[[0,.7,.7,200],[.3,.82,.82,230],[.8,.6,.6,245],[1.1,.14,.14,250],[1.5,.05,.05,255]],12,'y',M.ARMOR,st.stone);
+    else if(A===4)block(F,0,H+.16,z,.86,.16,.64,st.trim);
+    else for(let i=0;i<3;i++)block(F,0,H+.17+i*.34,z,.95-.22*i,.17,.68-.16*i,i&1?st.trim:st.stone);
+    // a lit bowl at the foot of the steps, on each side of the walk
+    for(const e of [-1,1]){
+      emitLathe(F,e*4.7,-.3,q*3.3,[[0,.34,.34,190],[.9,.24,.24,230],[1.05,.5,.5,245],[1.25,.56,.56,250]],10,'y',M.ARMOR,st.stone);
+      emitEllipsoid(F,e*4.7,.98,q*3.3,.36,.2,.36,8,5,M.ARMOR,gl_,230,255,255,235);box(e*4.7,.4,q*3.3,.45,.6,.45);
+    }
+  }
+  // the crown over the ring
+  const top=cy+Rm+.36;
+  if(A===0||A===1)for(let i=0;i<4;i++)block(F,0,top+.18+i*.36,0,.72-.1*i,.18,1.9-.44*i,i&1?st.trim:st.stone);
+  else if(A===4)block(F,0,top+.22,0,.8,.24,2.3,st.stone,.96);
+  else for(let i=0;i<3;i++)block(F,0,top+.2+i*.4,0,.8-.12*i,.2,2.5-.7*i,i&1?st.trim:st.stone);
+  markRuinStone(0,st);for(let i=0;i<cbo;i+=28)if(CBu[i+25]>200)CBu[i+27]=255;   // the lit signs are not stone
+  PORTAL.mesh??=makeCharMesh();streamUpload(PORTAL.mesh,CBu.subarray(0,cbo));PORTAL.n=cbo/28;PORTAL.mesh.org=[PORTAL.x,PORTAL.y,PORTAL.z];
+  cbo=keep;[CBORG[0],CBORG[1],CBORG[2]]=org;
+}
+const PORTAL_MAT=new Float32Array(16);
+let portalProg=null;
+// The stone, then the sheet of light in the ring. far: with the far land, in its depth range (vp).
+function drawPortalStone(vp,far,shadowOn,fogNear,fogFar,time){
+  if(!PORTAL.n)return;const cf=gl.isEnabled(gl.CULL_FACE);gl.disable(gl.CULL_FACE);
+  setCharU(vp,shadowOn&&!far,fogNear,fogFar,time,1,PORTAL.mesh.org);gl.uniformMatrix4fv(PCHAR.u.uVP,false,M4.at(PORTAL_MAT,vp,PORTAL.mesh.org));
+  if(PCHAR.u.uRuinStone)gl.uniform1i(PCHAR.u.uRuinStone,1);gl.bindVertexArray(PORTAL.mesh.vao);gl.drawArrays(gl.TRIANGLES,0,PORTAL.n);
+  if(PCHAR.u.uRuinStone)gl.uniform1i(PCHAR.u.uRuinStone,0);if(cf)gl.enable(gl.CULL_FACE);
+}
+function drawPortalLight(vp,fogNear,fogFar,time){
+  if(!PORTAL.n)return;
+  portalProg??=prog(`#version 300 es
+precision highp float;uniform mat4 uVP;uniform float uR,uCY;out vec2 vQ;out vec3 vP;
+void main(){vec2 q=vec2(gl_VertexID&1,gl_VertexID>>1)*2.0-1.0;vQ=q;vP=vec3(0.0,uCY+q.y*uR,q.x*uR);gl_Position=uVP*vec4(vP,1.0);}`,`#version 300 es
+precision highp float;in vec2 vQ;in vec3 vP;out vec4 o;uniform vec3 uCol,uEye;uniform vec2 uFog;uniform float uTime;
+float h(vec2 p){return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453);}
+float n(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*(3.0-2.0*f);return mix(mix(h(i),h(i+vec2(1,0)),f.x),mix(h(i+vec2(0,1)),h(i+vec2(1,1)),f.x),f.y);}
+void main(){
+  float r=length(vQ);if(r>1.0)discard;
+  // two layers of streaks wound tighter toward the middle and turning at different speeds
+  float w=1.9*log(r+0.12)-uTime*0.55,c=cos(w),s=sin(w);vec2 q=mat2(c,s,-s,c)*vQ;
+  float w2=-1.1*log(r+0.2)+uTime*0.32;vec2 p=mat2(cos(w2),sin(w2),-sin(w2),cos(w2))*vQ;
+  float a=n(q*4.0+uTime*0.12)*0.6+n(q*9.0-uTime*0.2)*0.4,b=n(p*6.0+7.0)*0.6+n(p*13.0)*0.4;
+  float v=smoothstep(0.32,0.86,a*0.6+b*0.4),rim=smoothstep(0.72,1.0,r),core=exp(-r*r*7.0);
+  float rip=0.5+0.5*sin(r*22.0-uTime*3.2);
+  vec3 col=uCol*(0.16+1.0*v+0.12*rip*(1.0-r))+mix(uCol,vec3(1.0),0.65)*(rim*rim*0.9+core*0.75+pow(v,4.0)*0.6);
+  float fade=1.0-smoothstep(uFog.x,uFog.y,distance(vP,uEye));
+  o=vec4(col*fade,(0.62+0.3*v+0.2*rim)*fade);
+}`);
+  const u=portalProg.u,c=PORTAL_GLOW[PORTAL.site.arch],o=PORTAL.mesh.org,cf=gl.isEnabled(gl.CULL_FACE);
+  gl.useProgram(portalProg.p);gl.enable(gl.DEPTH_TEST);gl.disable(gl.CULL_FACE);gl.depthMask(false);gl.enable(gl.BLEND);gl.blendFuncSeparate(gl.ONE,gl.ONE_MINUS_SRC_ALPHA,gl.ZERO,gl.ONE);
+  gl.uniformMatrix4fv(u.uVP,false,M4.at(PORTAL_MAT,vp,o));gl.uniform1f(u.uR,PORTAL_RR+.15);gl.uniform1f(u.uCY,PORTAL_RY+.35);gl.uniform3fv(u.uCol,c);
+  gl.uniform3f(u.uEye,camPos[0]-o[0],camPos[1]-o[1],camPos[2]-o[2]);gl.uniform2f(u.uFog,fogNear,fogFar);gl.uniform1f(u.uTime,time%1000);
+  gl.bindVertexArray(emptyVAO);gl.drawArrays(gl.TRIANGLE_STRIP,0,4);
+  gl.disable(gl.BLEND);gl.depthMask(true);if(cf)gl.enable(gl.CULL_FACE);
+}
+const portalDist=()=>PORTAL.n?Math.hypot(PORTAL.x-camPos[0],PORTAL.z-camPos[2]):1e9;
+const ruinSolids=()=>PORTAL.n?[...RUINS,PORTAL]:RUINS;
 function collideRuins(){
-  if(!RUINS.length)return false;
+  if(!RUINS.length&&!PORTAL.n)return false;
   let any=false;
-  for(const r of RUINS){
+  for(const r of ruinSolids()){
     const ddx=P.x-r.x,ddz=P.z-r.z;
     if(Math.abs(ddx)>16||Math.abs(ddz)>16||P.y>r.y+12||P.y+2.2<r.y-3)continue;
     const cy=Math.cos(r.yaw),sy=Math.sin(r.yaw);
@@ -25435,7 +25563,7 @@ const TEMPLE_BIOME = (() => {
       ox: reg.cx, oy: reg.baseY, oz: reg.cz,
       origin: new Float32Array([reg.cx, reg.baseY, reg.cz]),
       g, cs, gridO: [ox, oy],
-      csW: CELL_M, HF: 0.5 * CELL_M, tiny:reg.tiny, portalX:reg.polyR+18, R:Math.hypot(reg.polyR+33,41), Hmax: 1, minY: -CELL_M,
+      csW: CELL_M, HF: 0.5 * CELL_M, tiny:reg.tiny, R:Math.hypot(reg.polyR+33,41), Hmax: 1, minY: -CELL_M,
       list: [], units: [], blocks: [], bridges: [], chunks: [], base: null,
       pillars: [], pillarChunk: null, pillarSpans: [], hasUnderGap: false,
       entries: [], gates: [], rooms: null, roomTex: null, queue: [], ready: false
@@ -26815,9 +26943,9 @@ function templeSolidAt(x, y, z) { return TEMPLE_BIOME.solidAt(x, y, z); }
 function raycastTemples(ox, oy, oz, dx, dy, dz, maxD, minT = 0.08) { return TEMPLE_BIOME.raycast(ox, oy, oz, dx, dy, dz, maxD, minT); }
 
 function raycastRuins(ox,oy,oz,dx,dy,dz,maxD,minT=0.12){
-  if(!RUINS.length)return null;
+  if(!RUINS.length&&!PORTAL.n)return null;
   let best=maxD,hit=null;
-  for(const r of RUINS){
+  for(const r of ruinSolids()){
     const mx=r.x-ox,my=r.y+2.2-oy,mz=r.z-oz;
     const proj=mx*dx+my*dy+mz*dz;
     if(proj<-18||proj>best+18)continue;
@@ -27288,7 +27416,7 @@ function patrolJournal(e,rng){
   LOG_ENTRIES.push(log);LORE.customProcLogs.push(log);unlockLog(id,true);
   return log;
 }
-function droneLead(seed){const rng=mulberry32(seed>>>0),roll=rng();if(roll>=.8)return null;const kind=roll>=.5?3:Math.floor(rng()*3),ang=rng()*Math.PI*2,d=102000+24000*rng(),x=P.x+d*Math.cos(ang),z=P.z+d*Math.sin(ang);if(kind===3){const s=templeRegionsNear(x,z,5600).find(t=>t.tiny);return s?[s.tiny?'Tiny Temple':'Temple',s.cx+s.polyR+18,s.cz+26]:null;}if(kind===0){const p=findDryCraftSpot(x,z,680,1240,seed);if(p){createCraftAt(p.x,p.z,seed,CRAFTS.length%CRAFT_BP_TIERS.length,true);return ['Crashed ship',p.x,p.z];}}if(kind===2){const p=findDryRuinSpot(x,z,680,1240,seed);if(p){createRuinAt(p.x,p.z,seed,null,null,true);return ['Ancient ruin',p.x,p.z];}}return null;}
+function droneLead(seed){const rng=mulberry32(seed>>>0),roll=rng();if(roll>=.8)return null;const kind=roll>=.5?3:Math.floor(rng()*3),ang=rng()*Math.PI*2,d=102000+24000*rng(),x=P.x+d*Math.cos(ang),z=P.z+d*Math.sin(ang);if(kind===3){const s=templeRegionsNear(x,z,5600).find(t=>t.tiny);return s?[s.tiny?'Tiny Temple':'Temple',templePortal(s).x,templePortal(s).z]:null;}if(kind===0){const p=findDryCraftSpot(x,z,680,1240,seed);if(p){createCraftAt(p.x,p.z,seed,CRAFTS.length%CRAFT_BP_TIERS.length,true);return ['Crashed ship',p.x,p.z];}}if(kind===2){const p=findDryRuinSpot(x,z,680,1240,seed);if(p){createRuinAt(p.x,p.z,seed,null,null,true);return ['Ancient ruin',p.x,p.z];}}return null;}
 function searchDeadEnemy(e){
   if(!e||(!e.dead&&!canSearchSoldier(e))||e.searched)return false;
   if(e.dead&&e.patrolLooted&&e.fmc){
@@ -42086,7 +42214,7 @@ if(cineWorld){
   buildCineScene(CINE.t);
 }
 if(STUDIO.open||STW.hid)studioRestoreWorld();
-if(P.ready){FH.frame++;buildStructMesh();buildWreckMesh();buildRuinMesh();if(typeof TEMPLE_BIOME!=='undefined')TEMPLE_BIOME.update(P.x,P.z);buildEnemyMesh(time);buildDistressMeshes(time);buildCharacterMeshes(time);buildFxMesh(time);if(STUDIO.open)buildStudioMesh(time);}
+if(P.ready){FH.frame++;buildStructMesh();buildWreckMesh();buildRuinMesh();updatePortal();if(typeof TEMPLE_BIOME!=='undefined')TEMPLE_BIOME.update(P.x,P.z);buildEnemyMesh(time);buildDistressMeshes(time);buildCharacterMeshes(time);buildFxMesh(time);if(STUDIO.open)buildStudioMesh(time);}
 if(STUDIO.open)studioHideWorld();
 if(vaultShot||STUDIO.open&&STUDIO.hidePlayer){charMesh.n=0;fpGunMesh.n=0;}
 if(cineWorld&&CINE.t<CT.AFT){charMesh.n=0;fpGunMesh.n=0;}   // the robot is still aboard until the ship is down
@@ -42128,6 +42256,7 @@ if(wreckMesh.n){gl.uniformMatrix4fv(PS.u.uLVP,false,M4.at(RLVP,LVP,wreckMesh.org
 if(distressShipMesh.n){gl.uniformMatrix4fv(PS.u.uLVP,false,M4.at(RLVP,LVP,distressShipMesh.org));gl.bindVertexArray(distressShipMesh.vao);gl.drawArrays(gl.TRIANGLES,0,distressShipMesh.n);gl.uniformMatrix4fv(PS.u.uLVP,false,LVP);}
 if(distressCharMesh.n){gl.uniformMatrix4fv(PS.u.uLVP,false,M4.at(RLVP,LVP,distressCharMesh.org));gl.bindVertexArray(distressCharMesh.vao);gl.drawArrays(gl.TRIANGLES,0,distressCharMesh.n);gl.uniformMatrix4fv(PS.u.uLVP,false,LVP);}
 if(ENEMIES.length&&!(STUDIO.open&&(STUDIO.hideWorld||STW.hideAll))){for(const e of ENEMIES){if(e.kind!=='scout'||!e.mesh||!e.mesh.n||Math.hypot(e.x-P.x,e.z-P.z)>180)continue;gl.uniformMatrix4fv(PS.u.uLVP,false,M4.atR(RLVP,LVP,[e.x,e.y,e.z],e.R));gl.bindVertexArray(e.mesh.vao);gl.drawArrays(gl.TRIANGLES,0,e.mesh.n);}gl.uniformMatrix4fv(PS.u.uLVP,false,LVP);}
+if(PORTAL.n&&Math.hypot(PORTAL.x-P.x,PORTAL.z-P.z)<SHR+12){gl.uniformMatrix4fv(PS.u.uLVP,false,M4.at(RLVP,LVP,PORTAL.mesh.org));gl.bindVertexArray(PORTAL.mesh.vao);gl.drawArrays(gl.TRIANGLES,0,PORTAL.n);gl.uniformMatrix4fv(PS.u.uLVP,false,LVP);}
 if(ruinMesh.n){gl.uniformMatrix4fv(PS.u.uLVP,false,M4.at(RLVP,LVP,ruinMesh.org));gl.bindVertexArray(ruinMesh.vao);gl.drawArrays(gl.TRIANGLES,0,ruinMesh.n);if(vaultShot){gl.uniformMatrix4fv(PS.u.uLVP,false,M4.at(RLVP,LVP,vaultMesh.org));gl.bindVertexArray(vaultMesh.vao);gl.drawArrays(gl.TRIANGLES,0,vaultMesh.n);}gl.uniformMatrix4fv(PS.u.uLVP,false,LVP);}
 if(typeof TEMPLE_BIOME!=='undefined'&&!(STUDIO.open&&(STUDIO.hideWorld||STW.hideAll)))TEMPLE_BIOME.drawShadow(LVP);
 if(STUDIO.open)drawStudioShadows();
@@ -42149,7 +42278,7 @@ for(let Lv=1;Lv<=NL;Lv++){const ts=G[Lv].o;if(!ts.length)continue;setFadeU(PTS.u
 gl.disable(gl.CULL_FACE);for(let Lv=1;Lv<=NL;Lv++){const ts=G[Lv].s;if(!ts.length)continue;setImpU(VPL,fadeFor(Lv),fogNear,fogFar,Lv);for(const t of ts){gl.bindVertexArray(t.gS.vao);gl.drawArraysInstanced(gl.TRIANGLE_STRIP,0,6,t.gS.n);stats.splats+=t.gS.n;}}
 if(S.grass&&!DBG.noPS)for(let Lv=1;Lv<=NL;Lv++){const ts=G[Lv].p;if(!ts.length)continue;setCardU(VPL,fadeFor(Lv),fogNear,fogFar);for(const t of ts){gl.bindVertexArray(t.gP.vao);gl.drawArraysInstanced(gl.TRIANGLE_STRIP,0,4,t.gP.n);stats.splats+=t.gP.n;}}
 // temples past the detailed land, in the far rings' depth range
-if(!(STUDIO.open&&(STUDIO.hideWorld||STW.hideAll)))TEMPLE_BIOME.drawFar(VPL,S.rd*16,fogNear,fogFar,time);
+if(!(STUDIO.open&&(STUDIO.hideWorld||STW.hideAll))){TEMPLE_BIOME.drawFar(VPL,S.rd*16,fogNear,fogFar,time);const pd=portalDist();if(pd>S.rd*16-12&&pd<fogFar){drawPortalStone(VPL,true,false,fogNear,fogFar,time);drawPortalLight(VPL,fogNear,fogFar,time);}}
 // far reef corals as soft gaussians, drawn before the water so that it covers and tints them
 if(S.grass&&!DBG.noCoral){let set=false;for(let Lv=NL;Lv>=1;Lv--){const ts=G[Lv].c;if(!ts.length)continue;
 if(!set){gl.enable(gl.BLEND);gl.blendFuncSeparate(gl.ONE,gl.ONE_MINUS_SRC_ALPHA,gl.ONE,gl.ONE_MINUS_SRC_ALPHA);gl.depthMask(false);gl.disable(gl.CULL_FACE);set=true;}
@@ -42230,6 +42359,7 @@ if(structMesh.n||STRUCT_PARTS.some(p=>p.m&&p.m.n)||wildMesh.n||enemyMesh.n||wrec
   gl.enable(gl.CULL_FACE);
 }
 // 3rd-person PBR explorer character & transforming multi-tool (opaque when camera is clear; deferred to smooth depth-prepass blend when camera pulls close)
+const portalNear=portalDist()<(lodOn&&!headWater&&!(STW.on&&STW.noLod)?S.rd*16:fogFar)&&!cineWorld&&!(STUDIO.open&&(STUDIO.hideWorld||STW.hideAll));if(portalNear)drawPortalStone(VP,false,shadowOn,fogNear,fogFar,time);
 if(typeof TEMPLE_BIOME!=='undefined'&&!(STUDIO.open&&(STUDIO.hideWorld||STW.hideAll)))TEMPLE_BIOME.drawOpaque(VP,shadowOn,fogNear,fogFar,time,lodOn&&!headWater&&!(STW.on&&STW.noLod)?S.rd*16:Infinity);
 if(charMesh.n&&CHAR.alpha>=0.99){gl.disable(gl.CULL_FACE);setCharU(VP,shadowOn,fogNear,fogFar,time,1.0,charMesh.org);bindPlayerSkin(PCHAR);gl.bindVertexArray(charMesh.vao);gl.drawArrays(gl.TRIANGLES,0,charMesh.n);gl.enable(gl.CULL_FACE);}
 gl.useProgram(PTS.p);setTerrainU(PTS.u,VP,false,shadowOn,fogNear,fogFar,time,true);
@@ -42370,6 +42500,7 @@ if(charMesh.n&&CHAR.alpha<0.99){
   gl.drawArrays(gl.TRIANGLES,0,charMesh.n);
   gl.depthFunc(gl.LEQUAL);gl.depthMask(true);gl.enable(gl.CULL_FACE);
 }
+if(portalNear)drawPortalLight(VP,fogNear,fogFar,time);
 // ---- translucent energy FX: multi-tool beams, grapple tether, thruster plumes, 3D pulse scan dome & pings
 if(fxMesh.n){gl.useProgram(PFX.p);gl.uniformMatrix4fv(PFX.u.uVP,false,VP);gl.enable(gl.DEPTH_TEST);gl.depthMask(false);gl.disable(gl.CULL_FACE);gl.enable(gl.BLEND);gl.blendFunc(gl.SRC_ALPHA,gl.ONE);gl.bindVertexArray(fxMesh.vao);gl.drawArrays(gl.TRIANGLES,0,fxMesh.n);gl.depthMask(true);}
 drawGpuFx(VP,right,up);
@@ -54164,7 +54295,7 @@ function locateTemple(tiny=false){
   if(!t){toast('No Temple biome found nearby');return;}
   mapCX=t.cx;mapCZ=t.cz;mapHasCursor=false;
   if(mapScale>4)mapScale=4;
-  setWaypoint(t.cx+t.polyR+18,t.cz+26);
+  setWaypoint(templePortal(t).x,t.cz);
   toast((tiny?'Nearest Tiny Temple':'Nearest Temple')+' · '+fmtDist(t.dist));}
 $('bMapTemple').addEventListener('click',()=>locateTemple(false));$('bMapTinyTemple').addEventListener('click',()=>locateTemple(true));
 $('bMapCenter').addEventListener('click',()=>{mapCX=P.x;mapCZ=P.z;mapHasCursor=false;});
