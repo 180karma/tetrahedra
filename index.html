@@ -21758,7 +21758,7 @@ const TEMPLE_BIOME = (() => {
     gl_Position = uVP * vec4(aPos, 1.0);
   }`;
 
-  const tFS = `#version 300 es
+  const tFSBody = `
   precision highp float; precision highp sampler2DShadow;
   ${passages}
   in vec3 vW; in vec3 vN; flat in float vMP; in float vAO; in vec4 vLS; in vec2 vUV;
@@ -21774,6 +21774,7 @@ const TEMPLE_BIOME = (() => {
   float vnoise(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
     return mix(mix(h12(i), h12(i + vec2(1.0, 0.0)), f.x), mix(h12(i + vec2(0.0, 1.0)), h12(i + vec2(1.0, 1.0)), f.x), f.y); }
   float fbm(vec2 p) { float a = 0.5, s = 0.0; for (int i = 0; i < 4; i++) { s += a * vnoise(p); p = p * 2.03 + vec2(17.1, 9.7); a *= 0.5; } return s; }
+  float fbm2(vec2 p) { return 0.67 * vnoise(p) + 0.33 * vnoise(p * 2.03 + vec2(17.1, 9.7)); }
   vec2 rainRippleN(vec2 wp, float t, float rain) {
     vec2 acc = vec2(0.0);
     for (int k = 0; k < 2; k++) {
@@ -21910,17 +21911,9 @@ const TEMPLE_BIOME = (() => {
   float depthOf(int p) { return p == 1 ? 0.010 : p == 7 ? 0.012 : p == 6 ? 0.010 : p == 2 ? 0.008 : (p == 3 || p == 4) ? 0.006 : 0.004; }
   void main() {
     bool insideRoom = vMP >= 4096.0;
+#ifndef NO_DISCARD
     if (!insideRoom && passage(vW)) discard;
-    if (uCoverage.x > 0.0 || uCoverage.y < 1.0) {
-      ivec2 p = ivec2(gl_FragCoord.xy);
-      int rank = 0;
-      for (int i = 0; i < 3; ++i) {
-        rank = rank * 4 + 2 * ((p.x ^ p.y) & 1) + (p.y & 1);
-        p = p / 2;
-      }
-      float t = (float(rank) + 0.5) / 64.0;
-      if (t < uCoverage.x || t >= uCoverage.y) discard;
-    }
+#endif
     float code = mod(vMP, 4096.0);
     float mat = floor(code / 256.0 + 0.001);
     float rem = code - mat * 256.0;
@@ -21958,10 +21951,12 @@ const TEMPLE_BIOME = (() => {
       vec3 sc = vLS.xyz / vLS.w * 0.5 + 0.5;
       if (sc.x > 0.0 && sc.x < 1.0 && sc.y > 0.0 && sc.y < 1.0 && sc.z < 1.0) {
         float bias = 0.0007 + 0.0028 * (1.0 - clamp(dot(Ng, L), 0.0, 1.0));
-        vec2 tx = vec2(uTexel); sh = 0.0;
-        for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++)
-          sh += texture(uShadow, vec3(sc.xy + vec2(float(x), float(y)) * tx, sc.z - bias));
-        sh /= 9.0;
+        vec2 tx = vec2(uTexel);
+        sh = 0.25 * (
+          texture(uShadow, vec3(sc.xy + vec2(-0.5, -0.5) * tx, sc.z - bias)) +
+          texture(uShadow, vec3(sc.xy + vec2( 0.5, -0.5) * tx, sc.z - bias)) +
+          texture(uShadow, vec3(sc.xy + vec2(-0.5,  0.5) * tx, sc.z - bias)) +
+          texture(uShadow, vec3(sc.xy + vec2( 0.5,  0.5) * tx, sc.z - bias)));
       }
     }
 
@@ -21978,16 +21973,16 @@ const TEMPLE_BIOME = (() => {
       bool carveOn = (uFlags & 2) != 0 && resolved && ip != 10 && ip != 9;
       float dep = depthOf(ip) * uRelief;
       float parallaxFade = uLOD <= 2 ? fade : fade * (1.0 - smoothstep(0.004, 0.010, fw));
-      if ((uFlags & 4) != 0 && carveOn && parallaxFade > 0.05) {
+      bool pomPat = ip == 1 || ip == 2 || ip == 6 || ip == 7 || ip == 8;
+      if ((uFlags & 4) != 0 && carveOn && pomPat && parallaxFade > 0.08) {
         vec3 Vt = vec3(dot(V, Tt), dot(V, Bt), max(dot(V, Ng), 0.08));
         vec2 dir = Vt.xy / max(Vt.z, 0.28) * dep;
-        bool ornamental = ip == 1 || ip == 2 || ip == 7;
-        int steps = uLOD == 0 && ornamental ? 24 : (uLOD <= 1 ? 16 : uLOD == 2 ? 12 : 6);
+        int steps = uLOD <= 1 ? 8 : (uLOD == 2 ? 6 : 4);
         float dl = 1.0 / float(steps), d0 = 0.0;
         vec2 p = uv, dP = dir * dl;
         float hd = 1.0 - carve(ip, p, var), hdPrev = hd;
         vec2 pPrev = p;
-        for (int i = 0; i < 24; i++) {
+        for (int i = 0; i < 8; i++) {
           if (i >= steps || d0 >= hd) break;
           pPrev = p; hdPrev = hd;
           p -= dP; d0 += dl;
@@ -22023,17 +22018,18 @@ const TEMPLE_BIOME = (() => {
         float c0 = vnoise(qC), cx = vnoise(qC + vec2(0.32, 0.0)), cy = vnoise(qC + vec2(0.0, 0.32));
         vec2 gCoarse = vec2(cx - c0, cy - c0);
         float fmM = nearRough * (1.0 - smoothstep(0.004, 0.022, fw));
-        vec2 qM = uv * 138.0;
-        float m0 = vnoise(qM), mx = vnoise(qM + vec2(0.35, 0.0)), my = vnoise(qM + vec2(0.0, 0.35));
-        float ch = sin(uv.x * 780.0 + vnoise(uv * 36.0) * 6.0) * 0.5;
-        vec2 gMed = vec2((mx - m0) * 1.18 + ch * 0.09, (my - m0) * 1.18);
-        float fmF = nearRough * (1.0 - smoothstep(0.0015, 0.009, fw));
-        vec2 qF = uv * 330.0;
-        float f0 = vnoise(qF), fx = vnoise(qF + vec2(0.4, 0.0)), fy = vnoise(qF + vec2(0.0, 0.4));
-        vec2 gFine = vec2(fx - f0, fy - f0);
-        vec2 gTot = (gCoarse * (0.66 * nearRough) + gMed * (0.60 * fmM) + gFine * (0.48 * fmF)) * roughMul;
+        vec2 gMed = vec2(0.0);
+        float m0 = c0;
+        if (fmM > 0.02) {
+          vec2 qM = uv * 138.0;
+          m0 = vnoise(qM);
+          float mx = vnoise(qM + vec2(0.35, 0.0)), my = vnoise(qM + vec2(0.0, 0.35));
+          float ch = sin(uv.x * 780.0 + c0 * 6.0) * 0.5;
+          gMed = vec2((mx - m0) * 1.18 + ch * 0.09, (my - m0) * 1.18);
+        }
+        vec2 gTot = (gCoarse * (0.76 * nearRough) + gMed * (0.68 * fmM)) * roughMul;
         N = normalize(N - (Tt * gTot.x + Bt * gTot.y));
-        microGrain = c0 * 0.42 + m0 * 0.36 + f0 * 0.22;
+        microGrain = c0 * 0.55 + m0 * 0.45;
       }
       // Animated rain normal maps on exposed exterior stone (interiors & sheltered undercroft stay dry)
       float wetEff = 0.0;
@@ -22062,13 +22058,15 @@ const TEMPLE_BIOME = (() => {
       else if (im != 3) {
         vec2 bid = blockId(uv, ip == 5 ? 0.09 : 0.055, ip == 5 ? 0.16 : 0.12);
         alb *= 0.86 + 0.22 * h12(bid + var * 3.7);
-        alb *= 0.8 + 0.32 * fbm(uv * 7.0 + vec2(var));
+        alb *= 0.8 + 0.32 * fbm2(uv * 7.0 + vec2(var));
         alb *= mix(1.0, 0.83 + 0.34 * microGrain, nearRough * ((ip == 5 || ip == 0 || ip == 8) ? 0.88 : 0.58));
         float vert = 1.0 - abs(Ng.y);
-        float streak = fbm(vec2(uv.x * 28.0, uv.y * 1.6));
+        float streak = fbm2(vec2(uv.x * 28.0, uv.y * 1.6));
         alb *= mix(1.0, 0.6 + 0.4 * smoothstep(0.3, 0.75, streak), vert * 0.65);
-        float lich = smoothstep(0.55, 0.82, fbm(uv * 5.0 + 3.3)) * (0.45 + 0.55 * max(Ng.y, 0.0));
-        alb = mix(alb, vec3(0.19, 0.22, 0.14), lich * 0.5);
+        if (!insideRoom) {
+          float lich = smoothstep(0.55, 0.82, fbm2(uv * 5.0 + 3.3)) * (0.45 + 0.55 * max(Ng.y, 0.0));
+          alb = mix(alb, vec3(0.19, 0.22, 0.14), lich * 0.5);
+        }
         alb *= mix((ip == 3 || ip == 4) ? 0.7 : 0.45, 1.0, clamp(h0, 0.0, 1.0));
         if (ip == 6) {
           float p = fract(uv.x / 0.024) - 0.5; float r = balR(uv);
@@ -22115,6 +22113,9 @@ const TEMPLE_BIOME = (() => {
     fragColor = vec4(col, 0.82);
   }`;
 
+  const tFS = `#version 300 es\n${tFSBody}`;
+  const tFSRoom = `#version 300 es\n#define NO_DISCARD 1\n${tFSBody}`;
+
   const shVS = `#version 300 es
   layout(location = 0) in vec3 aPos;
   uniform mat4 uLightVP;
@@ -22127,7 +22128,7 @@ const TEMPLE_BIOME = (() => {
   in vec3 world; out vec4 o;
   void main() { if (passage(world)) discard; o = vec4(1.0); }`;
 
-  let tProg = null, shProg = null, TU = null, SHU = null;
+  let tProg = null, tRoomProg = null, shProg = null, TU = null, TRU = null, SHU = null;
   function makeProg(vs, fs) {
     const p = gl.createProgram();
     const s1 = sh(gl.VERTEX_SHADER, vs), s2 = sh(gl.FRAGMENT_SHADER, fs);
@@ -22137,11 +22138,14 @@ const TEMPLE_BIOME = (() => {
     return p;
   }
   function getU(p, names) { const o = {}; for (const n of names) o[n] = gl.getUniformLocation(p, n); return o; }
+  const TU_NAMES = ['uVP', 'uLightVP', 'uCamPos', 'uSun', 'uSunCol', 'uSkyCol', 'uGndCol', 'uFogCol', 'uFogR', 'uRain', 'uTime', 'uBaseTop', 'uCell', 'uRelief', 'uTexel', 'uLOD', 'uFlags', 'uShadowOn', 'uCoverage', 'uShadow', 'gridWalk', 'roomData'];
   function ensureShaders() {
     if (tProg) return;
     tProg = makeProg(tVS, tFS);
+    tRoomProg = makeProg(tVS, tFSRoom);
     shProg = makeProg(shVS, shFS);
-    TU = getU(tProg, ['uVP', 'uLightVP', 'uCamPos', 'uSun', 'uSunCol', 'uSkyCol', 'uGndCol', 'uFogCol', 'uFogR', 'uRain', 'uTime', 'uBaseTop', 'uCell', 'uRelief', 'uTexel', 'uLOD', 'uFlags', 'uShadowOn', 'uCoverage', 'uShadow', 'gridWalk', 'roomData']);
+    TU = getU(tProg, TU_NAMES);
+    TRU = getU(tRoomProg, TU_NAMES);
     SHU = getU(shProg, ['uLightVP', 'gridWalk', 'roomData']);
   }
 
@@ -23125,6 +23129,22 @@ const TEMPLE_BIOME = (() => {
       return { cx, cy: inst.HF + inst.csW * 1.0, cz, rad, lod, units: us };
     });
 
+    // O(1) per-cell spatial index of units (handles single modules, multi-cell towers, and bridges)
+    const unitBins = new Map();
+    const gox = inst.gridO[0] / inst.cs, goz = inst.gridO[1] / inst.cs, invCs = 1 / inst.csW;
+    for (const u of units) {
+      const b = u.bounds; if (!b) continue;
+      const i0 = Math.floor((b[0] - 2) * invCs - gox), i1 = Math.floor((b[3] + 2) * invCs - gox);
+      const j0 = Math.floor((b[2] - 2) * invCs - goz), j1 = Math.floor((b[5] + 2) * invCs - goz);
+      for (let cj = j0; cj <= j1; cj++) for (let ci = i0; ci <= i1; ci++) {
+        const k = cj * 64 + ci;
+        let arr = unitBins.get(k);
+        if (!arr) { arr = []; unitBins.set(k, arr); }
+        arr.push(u);
+      }
+    }
+    inst.unitBins = unitBins;
+
     // Plan giant decorative underside support pillar modules whenever terrain drops below the temple base skirt
     if (typeof terrainAt === 'function') {
       const csW = inst.csW, skirtY = -0.55 * csW, yCap = skirtY - 0.055 * csW, skirtWorldY = inst.oy + skirtY;
@@ -23320,15 +23340,17 @@ const TEMPLE_BIOME = (() => {
     insert(roomTri, ROOM_BIT);
     const map = new Map();
     for (const [k, list] of buckets) map.set(k, Int32Array.from(list));
+    const extCount = extTri ? (extTri.length / 9) | 0 : 0;
+    const roomCount = roomTri ? (roomTri.length / 9) | 0 : 0;
     return {
-      cs, inv, map, ext: extTri, room: roomTri,
+      cs, inv, map, ext: extTri, room: roomTri, extCount, totalTris: extCount + roomCount,
       bounds: [gx0 - 0.1, gy0 - 0.1, gz0 - 0.1, gx1 + 0.1, gy1 + 0.1, gz1 + 0.1]
     };
   }
 
   function ensurePillarGrid(p) {
     if (!p.triGrid && p.extTri && p.extTri.length) {
-      p.triGrid = buildTriGrid(p.extTri, null, 4.0);
+      p.triGrid = buildTriGrid(p.extTri, null, 3.0);
     }
     return p.triGrid;
   }
@@ -23336,7 +23358,7 @@ const TEMPLE_BIOME = (() => {
   function ensureUnitGrid(u) {
     if (!u.room) u.room = roomMesh(u.c);
     if (!u.triGrid) {
-      u.triGrid = buildTriGrid(u.extTri, u.c.roomTri, 3.0);
+      u.triGrid = buildTriGrid(u.extTri, u.c.roomTri, 1.5);
       const gb = u.triGrid.bounds, ub = u.bounds;
       if (ub && gb && isFinite(gb[0])) {
         if (gb[0] < ub[0]) ub[0] = gb[0];
@@ -23496,12 +23518,40 @@ const TEMPLE_BIOME = (() => {
 
   let drawnThisFrame = false;
   let onStair = false;
+  const _roomDraw = [], _extDraw = [], _farChunks = [];
+
+  function bindTempleFrame(prog, U, shadowOn, fogNear, fogFar, tNow) {
+    gl.useProgram(prog);
+    gl.activeTexture(gl.TEXTURE12); gl.bindTexture(gl.TEXTURE_2D, shadowTex); gl.uniform1i(U.uShadow, 12);
+    gl.uniform3fv(U.uSun, L.light);
+    gl.uniform3fv(U.uSunCol, L.sunCol);
+    gl.uniform3fv(U.uSkyCol, L.sky);
+    gl.uniform3fv(U.uGndCol, L.gnd);
+    gl.uniform3fv(U.uFogCol, L.fog);
+    gl.uniform2f(U.uFogR, fogNear, fogFar);
+    gl.uniform2f(U.uRain, WEATHER.wetS || 0, WEATHER.rainNow || 0);
+    gl.uniform1f(U.uTime, typeof tNow === 'number' ? tNow : 0);
+    gl.uniform1f(U.uTexel, 1 / SM);
+    gl.uniform1i(U.uShadowOn, shadowOn ? 1 : 0);
+    gl.uniform1i(U.uFlags, 1 | 2 | (S.pom ? 4 : 0));
+    gl.uniform1f(U.uRelief, 1.0);
+    gl.uniform2f(U.uCoverage, 0, 1);
+  }
+  function bindTempleInst(U, T, vpM, lvpM, ex, ey, ez) {
+    bindPaths(U, T);
+    gl.uniformMatrix4fv(U.uVP, false, vpM);
+    gl.uniformMatrix4fv(U.uLightVP, false, lvpM);
+    gl.uniform3f(U.uCamPos, ex, ey, ez);
+    gl.uniform1f(U.uCell, T.csW);
+    gl.uniform1f(U.uBaseTop, T.HF);
+  }
 
   function drawOpaque(VP, shadowOn, fogNear, fogFar, tNow) {
     drawnThisFrame = false;
     if (!loaded.size) return;
     ensureShaders();
     let used = false;
+    const camInRoom = isCovered(camPos[0], camPos[1], camPos[2]);
     for (const T of loaded.values()) {
       if (!T.ready) continue;
       const distC = Math.hypot(T.ox - camPos[0], T.oz - camPos[2]);
@@ -23511,80 +23561,87 @@ const TEMPLE_BIOME = (() => {
       TEMPLE = T;
       if (!used) {
         gl.disable(gl.CULL_FACE);
-        gl.useProgram(tProg);
-        gl.activeTexture(gl.TEXTURE12); gl.bindTexture(gl.TEXTURE_2D, shadowTex); gl.uniform1i(TU.uShadow, 12);
-        gl.uniform3fv(TU.uSun, L.light);
-        gl.uniform3fv(TU.uSunCol, L.sunCol);
-        gl.uniform3fv(TU.uSkyCol, L.sky);
-        gl.uniform3fv(TU.uGndCol, L.gnd);
-        gl.uniform3fv(TU.uFogCol, L.fog);
-        gl.uniform2f(TU.uFogR, fogNear, fogFar);
-        gl.uniform2f(TU.uRain, WEATHER.wetS || 0, WEATHER.rainNow || 0);
-        gl.uniform1f(TU.uTime, typeof tNow === 'number' ? tNow : 0);
-        gl.uniform1f(TU.uTexel, 1 / SM);
-        gl.uniform1i(TU.uShadowOn, shadowOn ? 1 : 0);
-        gl.uniform1i(TU.uFlags, 1 | 2 | (S.pom ? 4 : 0));
-        gl.uniform1f(TU.uRelief, 1.0);
-        gl.uniform2f(TU.uCoverage, 0, 1);
         used = true;
       }
-      bindPaths(TU, T);
       const ex = camPos[0] - T.ox, ey = camPos[1] - T.oy, ez = camPos[2] - T.oz;
-      gl.uniformMatrix4fv(TU.uVP, false, relVP(T.origin));
-      gl.uniformMatrix4fv(TU.uLightVP, false, M4.at(RLVP, LVP, T.origin));
-      gl.uniform3f(TU.uCamPos, ex, ey, ez);
-      gl.uniform1f(TU.uCell, T.csW);
-      gl.uniform1f(TU.uBaseTop, T.HF);
+      const vpM = relVP(T.origin);
+      const lvpM = M4.at(RLVP, LVP, T.origin);
 
       T.queue.length = 0;
+      _roomDraw.length = 0;
+      _extDraw.length = 0;
+      _farChunks.length = 0;
       const cs = T.csW;
-      let lastL = -1;
-      const drawMesh = (m, l) => {
-        if (!m || !m.count) return;
-        if (l !== lastL) { gl.uniform1i(TU.uLOD, l); lastL = l; }
-        gl.bindVertexArray(m.vao);
-        gl.drawArrays(gl.TRIANGLES, m.first || 0, m.count);
-      };
+      let roomsBuilt = 0;
 
-      // Base + causeways + underside cover
-      const baseL = distC < T.R * 2.2 ? 2 : distC < T.R * 3.8 ? 3 : 4;
-      drawMesh(T.base.lod[baseL], baseL);
-
-      // Giant decorative support pillar modules (per-module LOD 1/2/3/4)
-      if (T.pillarChunk && T.pillars.length) {
-        if (distC > T.R * 2.6) {
-          const pl = distC > T.R * 4.0 ? 4 : 3;
-          drawMesh(T.pillarChunk.lod[pl], pl);
-        } else {
-          for (const p of T.pillars) {
-            const dMod = Math.max(0, Math.abs(ex - p.cx) / cs - 0.5, Math.abs(ez - p.cz) / cs - 0.5, (ey - p.high) / cs, (p.low - ey) / cs);
-            let l = dMod < 1.3 ? 1 : dMod < 4.5 ? 2 : dMod < 9.0 ? 3 : 4;
-            if (l <= 1 && !p.l1) { T.queue.push(p); l = 2; }
-            drawMesh(l === 1 ? p.l1 : p.ranges[l], l);
-          }
-        }
-      }
-
-      // Modules + interiors
+      // Frustum-cull chunks and units, collecting interior rooms (Early-Z pass) & exterior shells (cutout pass)
       for (const ch of T.chunks) {
+        if (!boxVis(T.ox + ch.cx - ch.rad, T.oy + T.minY, T.oz + ch.cz - ch.rad, T.ox + ch.cx + ch.rad, T.oy + T.Hmax + 8, T.oz + ch.cz + ch.rad)) continue;
         const chD = Math.hypot(ch.cx - ex, ch.cz - ez);
         if (chD > T.R * 2.2 + ch.rad) {
           const cl = chD > T.R * 3.8 + ch.rad ? 4 : 3;
-          drawMesh(ch.lod[cl], cl);
+          _farChunks.push({ m: ch.lod[cl], l: cl });
           continue;
         }
         for (const u of ch.units) {
+          const ub = u.bounds;
+          if (ub && !boxVis(T.ox + ub[0], T.oy + ub[1], T.oz + ub[2], T.ox + ub[3], T.oy + ub[4], T.oz + ub[5])) continue;
           const blk = u.c.block, extra = blk && blk.anchor === u.c ? (blk.k - 1) * 0.5 : 0;
           const dMod = Math.max(0, Math.abs(ex - u.cx) / cs - extra, Math.abs(ez - u.cz) / cs - extra, (ey - u.high) / cs, (u.low - ey) / cs);
-          // Interior room mesh when close
-          if (dMod < 3.5) {
-            if (!u.room) u.room = roomMesh(u.c);
-            drawMesh(u.room, 2);
+          if (dMod < 2.6) {
+            if (!u.room && (dMod < 0.75 || roomsBuilt < 2)) { u.room = roomMesh(u.c); roomsBuilt++; }
+            if (u.room) _roomDraw.push({ m: u.room, d: dMod });
           }
           let l = dMod < 1.3 ? 1 : dMod < 4.5 ? 2 : dMod < 9.0 ? 3 : 4;
+          if (camInRoom && l < 2) l = 2;
           if (l <= 1 && !u.l1) { T.queue.push(u); l = 2; }
-          drawMesh(l === 1 ? u.l1 : u.ranges[l], l);
+          _extDraw.push({ m: l === 1 ? u.l1 : u.ranges[l], l });
         }
+      }
+
+      // Pass 1: NO_DISCARD shader (hardware Early-Z enabled) — draw closest rooms first, then base & pillars
+      bindTempleFrame(tRoomProg, TRU, shadowOn, fogNear, fogFar, tNow);
+      bindTempleInst(TRU, T, vpM, lvpM, ex, ey, ez);
+      let lastL = -1, lastVao = null;
+      const drawMesh = (U, m, l) => {
+        if (!m || !m.count) return;
+        if (l !== lastL) { gl.uniform1i(U.uLOD, l); lastL = l; }
+        if (m.vao !== lastVao) { gl.bindVertexArray(m.vao); lastVao = m.vao; }
+        gl.drawArrays(gl.TRIANGLES, m.first || 0, m.count);
+      };
+
+      if (_roomDraw.length > 1) _roomDraw.sort((a, b) => a.d - b.d);
+      for (let i = 0; i < _roomDraw.length; i++) drawMesh(TRU, _roomDraw[i].m, 2);
+
+      // Base + causeways + underside cover (never uses passage discard)
+      const baseL = distC < T.R * 2.2 ? 2 : distC < T.R * 3.8 ? 3 : 4;
+      drawMesh(TRU, T.base.lod[baseL], baseL);
+
+      // Giant decorative support pillar modules (frustum-culled, never uses passage discard)
+      if (T.pillarChunk && T.pillars.length) {
+        if (distC > T.R * 2.6) {
+          const pl = distC > T.R * 4.0 ? 4 : 3;
+          drawMesh(TRU, T.pillarChunk.lod[pl], pl);
+        } else {
+          for (const p of T.pillars) {
+            const pb = p.bounds;
+            if (pb && !boxVis(T.ox + pb[0], T.oy + pb[1], T.oz + pb[2], T.ox + pb[3], T.oy + pb[4], T.oz + pb[5])) continue;
+            const dMod = Math.max(0, Math.abs(ex - p.cx) / cs - 0.5, Math.abs(ez - p.cz) / cs - 0.5, (ey - p.high) / cs, (p.low - ey) / cs);
+            let l = dMod < 1.3 ? 1 : dMod < 4.5 ? 2 : dMod < 9.0 ? 3 : 4;
+            if (camInRoom && l < 2) l = 2;
+            if (l <= 1 && !p.l1) { T.queue.push(p); l = 2; }
+            drawMesh(TRU, l === 1 ? p.l1 : p.ranges[l], l);
+          }
+        }
+      }
+
+      // Pass 2: Passage-cutout shader for exterior modules (Early-Z rejects pixels behind rooms drawn in Pass 1)
+      if (_farChunks.length || _extDraw.length) {
+        bindTempleFrame(tProg, TU, shadowOn, fogNear, fogFar, tNow);
+        bindTempleInst(TU, T, vpM, lvpM, ex, ey, ez);
+        lastL = -1; lastVao = null;
+        for (let i = 0; i < _farChunks.length; i++) drawMesh(TU, _farChunks[i].m, _farChunks[i].l);
+        for (let i = 0; i < _extDraw.length; i++) drawMesh(TU, _extDraw[i].m, _extDraw[i].l);
       }
     }
     if (used) {
@@ -23594,7 +23651,17 @@ const TEMPLE_BIOME = (() => {
     }
   }
 
-  const _seenTri = new Set();
+  let _triMark = new Int32Array(4096), _triStamp = 0;
+  function nextTriStamp(n) {
+    if (_triMark.length < n) _triMark = new Int32Array(Math.max(n + 512, _triMark.length * 2));
+    if (++_triStamp >= 0x7ffffff0) { _triMark.fill(0); _triStamp = 1; }
+    return _triStamp;
+  }
+  function unitsAtLocal(T, lx, lz) {
+    const ci = Math.floor(lx / T.csW - T.gridO[0] / T.cs);
+    const cj = Math.floor(lz / T.csW - T.gridO[1] / T.cs);
+    return T.unitBins ? T.unitBins.get(cj * 64 + ci) : T.units;
+  }
   const _rampOut = { y: 0, nx: 0, ny: 1, nz: 0, kind: 0, ex: 0, ez: 0, ax: 0, az: 0, pad: 0, run: 0, hw: 0, c: null, d: 0, start: 0, hall: -1, lead: false, flank: 1 };
 
   // Smooth angled ramp collider for every temple staircase (exterior entries, doorway steps, stair halls, spiral stairs)
@@ -23704,13 +23771,13 @@ const TEMPLE_BIOME = (() => {
     const lx0 = P.x - T.ox, ly0 = P.y - T.oy, lz0 = P.z - T.oz;
     if (lx0 + rMax < b[0] || lx0 - rMax > b[3] || lz0 + rMax < b[2] || lz0 - rMax > b[5] || ly0 + 1.85 < b[1] || ly0 - 0.1 > b[4]) return false;
     let hit = false;
-    const inv = grid.inv, map = grid.map;
+    const inv = grid.inv, map = grid.map, extCount = grid.extCount;
     for (let s = 0; s < 3; s++) {
       let px = P.x - T.ox, py = P.y + SPH[s] - T.oy, pz = P.z - T.oz;
       const ix0 = Math.floor((px - rMax) * inv), ix1 = Math.floor((px + rMax) * inv);
       const iy0 = Math.floor((py - rMax) * inv), iy1 = Math.floor((py + rMax) * inv);
       const iz0 = Math.floor((pz - rMax) * inv), iz1 = Math.floor((pz + rMax) * inv);
-      _seenTri.clear();
+      const stamp = nextTriStamp(grid.totalTris);
       for (let iz = iz0; iz <= iz1; iz++)
         for (let iy = iy0; iy <= iy1; iy++)
           for (let ix = ix0; ix <= ix1; ix++) {
@@ -23718,11 +23785,13 @@ const TEMPLE_BIOME = (() => {
             if (!list) continue;
             for (let m = 0; m < list.length; m++) {
               const id = list[m];
-              if (_seenTri.has(id)) continue;
-              _seenTri.add(id);
               const isRoom = (id & ROOM_BIT) !== 0;
+              const idx = id & IDX_MASK;
+              const markIdx = isRoom ? extCount + idx : idx;
+              if (_triMark[markIdx] === stamp) continue;
+              _triMark[markIdx] = stamp;
               const arr = isRoom ? grid.room : grid.ext;
-              const o = (id & IDX_MASK) * 9;
+              const o = idx * 9;
               const ax = arr[o], ay = arr[o + 1], az = arr[o + 2];
               const bx = arr[o + 3], by = arr[o + 4], bz = arr[o + 5];
               const cx = arr[o + 6], cy = arr[o + 7], cz = arr[o + 8];
@@ -23793,20 +23862,23 @@ const TEMPLE_BIOME = (() => {
       }
       // 1. Exact base plinth, balustrades & arrival aprons (LOD 2 triangles)
       if (collideGrid(T, T.baseGrid, false, activeRamp)) any = true;
-      // 1b. Giant underside support pillar modules
+      // 1b. Giant underside support pillar modules (strictly below plinth y <= 0)
       const lx = P.x - T.ox, ly = P.y - T.oy, lz = P.z - T.oz;
-      if (T.pillars && T.pillars.length) {
+      if (ly < 0.5 && T.pillars && T.pillars.length) {
         for (const p of T.pillars) {
           const b = p.bounds;
           if (!b || lx + rMax < b[0] || lx - rMax > b[3] || lz + rMax < b[2] || lz - rMax > b[5] || ly + 1.9 < b[1] || ly - 0.15 > b[4]) continue;
           if (collideGrid(T, ensurePillarGrid(p), false, null)) any = true;
         }
       }
-      // 2. Exact module exterior (passage-cutout) + interior room triangles for any unit whose bounds overlap player
-      for (const u of T.units) {
-        const b = u.bounds;
-        if (!b || lx + rMax < b[0] || lx - rMax > b[3] || lz + rMax < b[2] || lz - rMax > b[5] || ly + 1.9 < b[1] || ly - 0.15 > b[4]) continue;
-        if (collideGrid(T, ensureUnitGrid(u), true, activeRamp)) any = true;
+      // 2. Exact module exterior (passage-cutout) + interior room triangles for nearby units only
+      const nearU = unitsAtLocal(T, lx, lz);
+      if (nearU) {
+        for (let ui = 0; ui < nearU.length; ui++) {
+          const u = nearU[ui], b = u.bounds;
+          if (!b || lx + rMax < b[0] || lx - rMax > b[3] || lz + rMax < b[2] || lz - rMax > b[5] || ly + 1.9 < b[1] || ly - 0.15 > b[4]) continue;
+          if (collideGrid(T, ensureUnitGrid(u), true, activeRamp)) any = true;
+        }
       }
       if (activeRamp && onStair && P.y < activeRamp.y) P.y = activeRamp.y;
     }
@@ -23867,11 +23939,14 @@ const TEMPLE_BIOME = (() => {
       if (rayGrid(T, T.baseGrid, rox, roy, roz, 0, -1, 0, 0.01, best, false, _rh) && _rh.ny > 0.5) {
         best = _rh.t; hitY = refY + 0.72 - _rh.t;
       }
-      for (const u of T.units) {
-        const b = u.bounds;
-        if (!b || rox < b[0] || rox > b[3] || roz < b[2] || roz > b[5]) continue;
-        if (rayGrid(T, ensureUnitGrid(u), rox, roy, roz, 0, -1, 0, 0.01, best, true, _rh) && _rh.ny > 0.5) {
-          best = _rh.t; hitY = refY + 0.72 - _rh.t;
+      const nearU = unitsAtLocal(T, rox, roz);
+      if (nearU) {
+        for (let ui = 0; ui < nearU.length; ui++) {
+          const u = nearU[ui], b = u.bounds;
+          if (!b || rox < b[0] || rox > b[3] || roz < b[2] || roz > b[5]) continue;
+          if (rayGrid(T, ensureUnitGrid(u), rox, roy, roz, 0, -1, 0, 0.01, best, true, _rh) && _rh.ny > 0.5) {
+            best = _rh.t; hitY = refY + 0.72 - _rh.t;
+          }
         }
       }
       return hitY;
@@ -23894,7 +23969,8 @@ const TEMPLE_BIOME = (() => {
     for (let i = 0; i < 5; i++) {
       const ex = ux * maxD + offsets5[i][0], ey = uy * maxD + offsets5[i][1], ez = uz * maxD + offsets5[i][2];
       const el = Math.hypot(ex, ey, ez) || 1;
-      const h = raycast(ox, oy, oz, ex / el, ey / el, ez / el, el, 0.04);
+      const castD = i === 0 ? el : Math.min(el, best + 0.38);
+      const h = raycast(ox, oy, oz, ex / el, ey / el, ez / el, castD, 0.04);
       if (h) {
         // Project hit back along primary boom axis and back off by near-plane clearance
         const proj = ((h.x - ox) * ux + (h.y - oy) * uy + (h.z - oz) * uz) - 0.24;
@@ -23914,15 +23990,16 @@ const TEMPLE_BIOME = (() => {
       if (pos[1] < T.oy + T.minY || pos[1] > T.oy + T.Hmax + 6) continue;
       TEMPLE = T;
       const pushFromGrid = (grid, checkPassage) => {
-        if (!grid) return;
+        if (!grid) return false;
         const b = grid.bounds;
         let lx = pos[0] - T.ox, ly = pos[1] - T.oy, lz = pos[2] - T.oz;
-        if (lx + radius < b[0] || lx - radius > b[3] || lz + radius < b[2] || lz - radius > b[5] || ly + radius < b[1] || ly - radius > b[4]) return;
-        const inv = grid.inv, map = grid.map, r2 = radius * radius;
+        if (lx + radius < b[0] || lx - radius > b[3] || lz + radius < b[2] || lz - radius > b[5] || ly + radius < b[1] || ly - radius > b[4]) return false;
+        const inv = grid.inv, map = grid.map, extCount = grid.extCount, r2 = radius * radius;
         const ix0 = Math.floor((lx - radius) * inv), ix1 = Math.floor((lx + radius) * inv);
         const iy0 = Math.floor((ly - radius) * inv), iy1 = Math.floor((ly + radius) * inv);
         const iz0 = Math.floor((lz - radius) * inv), iz1 = Math.floor((lz + radius) * inv);
-        _seenTri.clear();
+        const stamp = nextTriStamp(grid.totalTris);
+        let pushed = false;
         for (let iz = iz0; iz <= iz1; iz++)
           for (let iy = iy0; iy <= iy1; iy++)
             for (let ix = ix0; ix <= ix1; ix++) {
@@ -23930,10 +24007,12 @@ const TEMPLE_BIOME = (() => {
               if (!list) continue;
               for (let m = 0; m < list.length; m++) {
                 const id = list[m];
-                if (_seenTri.has(id)) continue;
-                _seenTri.add(id);
                 const isRoom = (id & ROOM_BIT) !== 0;
-                const arr = isRoom ? grid.room : grid.ext, o = (id & IDX_MASK) * 9;
+                const idx = id & IDX_MASK;
+                const markIdx = isRoom ? extCount + idx : idx;
+                if (_triMark[markIdx] === stamp) continue;
+                _triMark[markIdx] = stamp;
+                const arr = isRoom ? grid.room : grid.ext, o = idx * 9;
                 closestPtTri(lx, ly, lz, arr[o], arr[o + 1], arr[o + 2], arr[o + 3], arr[o + 4], arr[o + 5], arr[o + 6], arr[o + 7], arr[o + 8], _cp);
                 const ex = lx - _cp.x, ey = ly - _cp.y, ez = lz - _cp.z, d2 = ex * ex + ey * ey + ez * ez;
                 if (d2 >= r2) continue;
@@ -23942,25 +24021,31 @@ const TEMPLE_BIOME = (() => {
                   const dl = Math.sqrt(d2), push = radius - dl;
                   pos[0] += (ex / dl) * push; pos[1] += (ey / dl) * push; pos[2] += (ez / dl) * push;
                   lx = pos[0] - T.ox; ly = pos[1] - T.oy; lz = pos[2] - T.oz;
+                  pushed = true;
                 }
               }
             }
+        return pushed;
       };
       for (let iter = 0; iter < 3; iter++) {
-        pushFromGrid(T.baseGrid, false);
+        let moved = pushFromGrid(T.baseGrid, false);
         const lx = pos[0] - T.ox, ly = pos[1] - T.oy, lz = pos[2] - T.oz;
-        if (T.pillars && T.pillars.length) {
+        if (ly < 0.5 && T.pillars && T.pillars.length) {
           for (const p of T.pillars) {
             const b = p.bounds;
             if (!b || lx + radius < b[0] || lx - radius > b[3] || lz + radius < b[2] || lz - radius > b[5] || ly + radius < b[1] || ly - radius > b[4]) continue;
-            pushFromGrid(ensurePillarGrid(p), false);
+            if (pushFromGrid(ensurePillarGrid(p), false)) moved = true;
           }
         }
-        for (const u of T.units) {
-          const b = u.bounds;
-          if (!b || lx + radius < b[0] || lx - radius > b[3] || lz + radius < b[2] || lz - radius > b[5] || ly + radius < b[1] || ly - radius > b[4]) continue;
-          pushFromGrid(ensureUnitGrid(u), true);
+        const nearU = unitsAtLocal(T, lx, lz);
+        if (nearU) {
+          for (let ui = 0; ui < nearU.length; ui++) {
+            const u = nearU[ui], b = u.bounds;
+            if (!b || lx + radius < b[0] || lx - radius > b[3] || lz + radius < b[2] || lz - radius > b[5] || ly + radius < b[1] || ly - radius > b[4]) continue;
+            if (pushFromGrid(ensureUnitGrid(u), true)) moved = true;
+          }
         }
+        if (!moved) break;
       }
     }
   }
@@ -24000,17 +24085,20 @@ const TEMPLE_BIOME = (() => {
       if (Math.hypot(lx, lz) > T.R * 1.6 || ly < T.minY || ly > T.Hmax + 4) continue;
       TEMPLE = T;
       if (solidInGrid(T, T.baseGrid, lx, ly, lz, tol, false)) return true;
-      if (T.pillars && T.pillars.length) {
+      if (ly < 0.5 && T.pillars && T.pillars.length) {
         for (const p of T.pillars) {
           const b = p.bounds;
           if (!b || lx + tol < b[0] || lx - tol > b[3] || lz + tol < b[2] || lz - tol > b[5] || ly + tol < b[1] || ly - tol > b[4]) continue;
           if (solidInGrid(T, ensurePillarGrid(p), lx, ly, lz, tol, false)) return true;
         }
       }
-      for (const u of T.units) {
-        const b = u.bounds;
-        if (!b || lx + tol < b[0] || lx - tol > b[3] || lz + tol < b[2] || lz - tol > b[5] || ly + tol < b[1] || ly - tol > b[4]) continue;
-        if (solidInGrid(T, ensureUnitGrid(u), lx, ly, lz, tol, true)) return true;
+      const nearU = unitsAtLocal(T, lx, lz);
+      if (nearU) {
+        for (let ui = 0; ui < nearU.length; ui++) {
+          const u = nearU[ui], b = u.bounds;
+          if (!b || lx + tol < b[0] || lx - tol > b[3] || lz + tol < b[2] || lz - tol > b[5] || ly + tol < b[1] || ly - tol > b[4]) continue;
+          if (solidInGrid(T, ensureUnitGrid(u), lx, ly, lz, tol, true)) return true;
+        }
       }
     }
     return false;
@@ -24047,17 +24135,20 @@ const TEMPLE_BIOME = (() => {
     let tMaxY = stepY ? tStart + (((iy + (stepY > 0 ? 1 : 0)) * cs - sy) / dy) : 1e30;
     let tMaxZ = stepZ ? tStart + (((iz + (stepZ > 0 ? 1 : 0)) * cs - sz) / dz) : 1e30;
     let best = maxT, found = false, curT = tStart;
-    _seenTri.clear();
+    const extCount = grid.extCount;
+    const stamp = nextTriStamp(grid.totalTris);
     for (let steps = 0; steps < 96 && curT <= Math.min(tEnd, best); steps++) {
       const list = map.get(vkey(ix, iy, iz));
       if (list) {
         for (let m = 0; m < list.length; m++) {
           const id = list[m];
-          if (_seenTri.has(id)) continue;
-          _seenTri.add(id);
           const isRoom = (id & ROOM_BIT) !== 0;
+          const idx = id & IDX_MASK;
+          const markIdx = isRoom ? extCount + idx : idx;
+          if (_triMark[markIdx] === stamp) continue;
+          _triMark[markIdx] = stamp;
           const arr = isRoom ? grid.room : grid.ext;
-          const o = (id & IDX_MASK) * 9;
+          const o = idx * 9;
           const ax = arr[o], ay = arr[o + 1], az = arr[o + 2];
           const e1x = arr[o + 3] - ax, e1y = arr[o + 4] - ay, e1z = arr[o + 5] - az;
           const e2x = arr[o + 6] - ax, e2y = arr[o + 7] - ay, e2z = arr[o + 8] - az;
@@ -24117,8 +24208,8 @@ const TEMPLE_BIOME = (() => {
       };
       // 1. Exact base plinth, stairs & aprons
       if (rayGrid(T, T.baseGrid, rox, roy, roz, dx, dy, dz, minT, best, false, _rh)) accept();
-      // 1b. Giant underside support pillar modules
-      if (T.pillars && T.pillars.length) {
+      // 1b. Giant underside support pillar modules (strictly below plinth y <= 0)
+      if ((roy < 0.5 || roy + dy * best < 0.5) && T.pillars && T.pillars.length) {
         for (const p of T.pillars) {
           const b = p.bounds;
           if (!b || !rayBoundsRange(rox, roy, roz, dx, dy, dz, b, best, _rb)) continue;
@@ -24126,10 +24217,26 @@ const TEMPLE_BIOME = (() => {
         }
       }
       // 2. Exact module exterior (passage-cutout) & interior room triangles
-      for (const u of T.units) {
-        const b = u.bounds;
-        if (!b || !rayBoundsRange(rox, roy, roz, dx, dy, dz, b, best, _rb)) continue;
-        if (rayGrid(T, ensureUnitGrid(u), rox, roy, roz, dx, dy, dz, minT, best, true, _rh)) accept();
+      if (best < 6.0 && T.unitBins) {
+        const u0 = unitsAtLocal(T, rox, roz);
+        const u1 = unitsAtLocal(T, rox + dx * best, roz + dz * best);
+        if (u0) for (let ui = 0; ui < u0.length; ui++) {
+          const u = u0[ui], b = u.bounds;
+          if (!b || !rayBoundsRange(rox, roy, roz, dx, dy, dz, b, best, _rb)) continue;
+          if (rayGrid(T, ensureUnitGrid(u), rox, roy, roz, dx, dy, dz, minT, best, true, _rh)) accept();
+        }
+        if (u1 && u1 !== u0) for (let ui = 0; ui < u1.length; ui++) {
+          const u = u1[ui], b = u.bounds;
+          if (u0 && u0.indexOf(u) >= 0) continue;
+          if (!b || !rayBoundsRange(rox, roy, roz, dx, dy, dz, b, best, _rb)) continue;
+          if (rayGrid(T, ensureUnitGrid(u), rox, roy, roz, dx, dy, dz, minT, best, true, _rh)) accept();
+        }
+      } else {
+        for (const u of T.units) {
+          const b = u.bounds;
+          if (!b || !rayBoundsRange(rox, roy, roz, dx, dy, dz, b, best, _rb)) continue;
+          if (rayGrid(T, ensureUnitGrid(u), rox, roy, roz, dx, dy, dz, minT, best, true, _rh)) accept();
+        }
       }
     }
     return hit;
