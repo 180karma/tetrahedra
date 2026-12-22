@@ -2168,7 +2168,7 @@ function templeCellInfo(a,b){
 let tcA=1e9,tcB=1e9,tcG=-1,tcI=null;
 function templeSiteAt(x,z){const a=Math.floor((x+OFX)/TEMPLE_GRID_S),b=Math.floor((z+OFZ)/TEMPLE_GRID_S);if(a!==tcA||b!==tcB||tcG!==CLGEN){tcI=templeCellInfo(a,b);tcA=a;tcB=b;tcG=CLGEN;}return tcI;}
 // True under a temple's plinth or its four entry stairs, where no plant, tree or rock may grow
-function underTemple(x,z,pad=1.2){const I=templeSiteAt(x,z);if(!I)return false;const dx=x-I.cx,dz=z-I.cz,d=Math.hypot(dx,dz);if(d>I.polyR+36+pad)return false;
+function underTemple(x,z,pad=1.2,y=-1e9){const I=templeSiteAt(x,z);if(!I||y>I.baseY+4)return false;const dx=x-I.cx,dz=z-I.cz,d=Math.hypot(dx,dz);if(d>I.polyR+36+pad)return false;
   const ap=I.polyR*Math.cos(Math.PI/I.sides)*1.045+pad;let inside=true;for(let k=0;k<I.sides;k++){const a=2*Math.PI*k/I.sides;if(dx*Math.cos(a)+dz*Math.sin(a)>ap){inside=false;break;}}
   return inside||Math.min(Math.abs(dx),Math.abs(dz))<12.5+pad&&d>I.polyR*.6;}
 // The biome whose plants, trees and weather a temple's land takes
@@ -3184,7 +3184,11 @@ const ch=(bio===BIO_CRYSTAL_SPIRES||bio===BIO_BIOLUME_FEN)?0.85:(bio===BIO_AETHE
 if(hash3(gx,61,gz)>ch)continue;
 out.push({id:'c'+gx+','+gz,x:tx+0.5,z:tz+0.5,seed:hash3(gx,73,gz)});}
 return out;}
-function buildProps(c){const ox=c.cx*16,oz=c.cz*16,list=[];
+// Trees, shrubs, ground plants and vines that a temple's plan sets on its roofs, courts and walls. They are ordinary ones,
+// built, drawn, lit, chopped and picked like every other; only their places come from the plan (see growTemple).
+let TFLORA=null;
+function buildProps(c){const ox=c.cx*16,oz=c.cz*16,list=[];c.tfl=TFLORA?TFLORA.chunk(c.cx,c.cz):null;
+if(c.tfl)for(const p of c.tfl.trees)if(!removed.has(p.id))list.push({...p});
 for(const T of treesIn(ox,oz,ox+16,oz+16)){const id='t'+T.x+','+T.z;if(removed.has(id))continue;const sh=c.surf[((T.z-oz)<<4)+(T.x-ox)];if(sh<SEA+0.3)continue;list.push({id,type:'tree',x:T.x+0.5,z:T.z+0.5,y:sh-0.35,T});}
 for(const C of crystalsIn(ox,oz,ox+16,oz+16)){if(removed.has(C.id))continue;const sh=c.surf[((Math.floor(C.z)-oz)<<4)+(Math.floor(C.x)-ox)];if(sh<0)continue;list.push({id:C.id,type:'crystal',x:C.x,z:C.z,y:sh-0.35,seed:C.seed});}
 c.rockNear=[];for(const r of rocksIn(ox-12,oz-12,ox+28,oz+28).concat(giantsIn(ox,oz,ox+16,oz+16))){if(removed.has(r.id))continue;if(!r.shape)r.shape=rockShape(r);c.rockNear.push(r);
@@ -3204,12 +3208,35 @@ splatW(i,T.x+0.5,y+0.35,T.z+0.5,sc,cc,T.k|0,(hash4(T.x,T.z,9,91)*255)|0,hash4(T.
 function treeSplats(T,y0,detail,add){const Ts=TS(T),lc=Ts.lc,r=lc[0],g=lc[1],b=lc[2],x=T.x+0.5,z=T.z+0.5,top=y0+T.th;
 switch(T.sp){
 case SP_PINE:if(Ts.gw){add(x,y0+T.th*0.6,z,2.3*Ts.gw,T.th*0.2,r,g,b);add(x,y0+T.th*0.9,z,1.3*Ts.gw,T.th*0.14,r,g,b);break;}add(x,y0+2+T.th*0.3,z,2.0,2.3,r,g,b);add(x,y0+2+T.th*0.78,z,1.2,1.7,r,g,b);break;
-case SP_PALM:{const la=T.r*6.2832,o=T.th*0.15;add(x+Math.cos(la)*o,top,z+Math.sin(la)*o,2.5,0.9,r,g,b);break;}
+case SP_PALM:{const la=T.r*6.2832,o=T.th*0.15;add(x+Math.cos(la)*o,top,z+Math.sin(la)*o,Ts.lsz*1.7,1.2,r,g,b);break;}
 case SP_CACTUS:add(x,y0+T.th*0.5,z,0.45,T.th*0.5,r,g,b);return;
 case SP_BAMBOO:add(x,y0+T.th*0.72,z,T.R+0.7,T.th*0.32,r,g,b);break;
 default:{const cy=top+Ts.can[0],ys=Ts.can[1];add(x,cy,z,T.R*0.86,T.R*0.86/ys,r,g,b);
 if(detail){const a=T.r*6.28;add(x+Math.cos(a)*T.R*0.45,cy+0.4,z+Math.sin(a)*T.R*0.45,T.R*0.55,T.R*0.5/ys,Math.min(255,r*1.1),Math.min(255,g*1.1),Math.min(255,b*1.1));}}}
 if(detail){const lg=Ts.bc;add(x,y0+T.th*0.35,z,0.3,T.th*0.4,lg[0],lg[1],lg[2]);}}
+// ---------- palm fronds: each leaf is one long ribbon, folded along its midrib, that rises from the crown and arches over ----------
+// young leaves stand up in the middle, older ones reach out flat, the oldest hang down against the trunk
+const PALMN=T=>17+Math.floor(T.r2*5),PALMSEG=6;
+const palmTop=T=>{const a=T.r*6.2832,o=T.th*0.15;return [Math.cos(a)*o,T.th+0.05,Math.sin(a)*o];};
+function palmFrond(T,i){const n=PALMN(T),t=i/(n-1),H=q=>hash4(T.x,T.z,i*7+q,83),a=i*2.39996+T.r2*6.2832+(H(1)-0.5)*0.35,L=TS(T).lsz*(1.95+0.5*H(2))*(t<0.12?0.72:t>0.93?0.8:1);
+return {a,L,e:1.36-1.42*Math.pow(t,0.85)+(H(3)-0.5)*0.22,b:1.0+0.75*H(4)+(t>0.9?0.5:0),r:(H(5)-0.5)*0.7,old:t>0.93&&H(6)<0.6};}
+// points along a frond from the crown: [out, up, slope] at PALMSEG+1 stations
+const PFP=new Float64Array((PALMSEG+1)*3);
+function palmCurve(F){let r=0.1,y=0;const K=4;for(let j=0;j<=PALMSEG;j++){const u=j/PALMSEG,th=F.e-F.b*Math.pow(u,1.35);PFP[j*3]=r;PFP[j*3+1]=y;PFP[j*3+2]=th;if(j<PALMSEG)for(let q=0;q<K;q++){const w=(j+(q+0.5)/K)/PALMSEG,h=F.e-F.b*Math.pow(w,1.35);r+=Math.cos(h)*F.L/PALMSEG/K;y+=Math.sin(h)*F.L/PALMSEG/K;}}return PFP;}
+function palmMid(T,i){const F=palmFrond(T,i),C=palmCurve(F),q=3*(PALMSEG>>1),o=palmTop(T);return [o[0]+Math.cos(F.a)*C[q],o[1]+C[q+1],o[2]+Math.sin(F.a)*C[q]];}
+// one frond into the foliage buffer; (x,y,z) is its middle, as leafPoints gives it
+function palmFrondMesh(o,T,x,y,z,i,sky,fl){if(o+PALMSEG*288>SF.byteLength)growF();
+const S_=TS(T),F=palmFrond(T,i),C=palmCurve(F),m0=3*(PALMSEG>>1),ca=Math.cos(F.a),sa=Math.sin(F.a),bx=x-ca*C[m0],by=y-C[m0+1],bz=z-sa*C[m0],hw=F.L*0.155,h=hash4(T.x,T.z,i,84),tr=Math.min(255,128*(0.86+h*0.28))|0,ph=(h*255)|0;
+const cr=F.old?Math.min(255,tr*1.35)|0:tr,cg=F.old?(tr*0.78)|0:tr,cb=F.old?(tr*0.62)|0:tr;
+const V=(j,s,tile,v,q)=>{const u=j/PALMSEG,th=C[j*3+2],ux=-Math.sin(th)*ca,uy=Math.cos(th),uz=-Math.sin(th)*sa,ro=F.r*u,sx=-sa*Math.cos(ro)+ux*Math.sin(ro),sy=uy*Math.sin(ro),sz=ca*Math.cos(ro)+uz*Math.sin(ro),nx=ux*Math.cos(ro)+sa*Math.sin(ro),ny=uy*Math.cos(ro),nz=uz*Math.cos(ro)-ca*Math.sin(ro),fo=0.38+0.42*u,w=s*hw,d=-Math.abs(s)*hw*Math.sin(fo),c=Math.cos(fo);
+const tx=(tile%ACOLS)*AT,ty=((tile/ACOLS)|0)*AT;fv(q,bx+ca*C[j*3]+sx*w*c+nx*d,by+C[j*3+1]+sy*w*c+ny*d,bz+sa*C[j*3]+sz*w*c+nz*d,((tx+64+s*61)/ASZ*65535)|0,((ty+AT-3-v*(AT-6))/ASZ*65535)|0,cr,cg,cb,(150+105*Math.min(1,u*1.6))|0,sky,fl==null?16:fl,Math.min(255,26+u*u*230)|0,ph);};
+for(let j=0;j<PALMSEG;j++){const half=PALMSEG/2,tile=j<half?S_.tile:S_.ftiles[0],v0=(j%half)/half,v1=v0+1/half;
+for(const s of [-1,1]){V(j,0,tile,v0,o);V(j,s,tile,v0,o+24);V(j+1,s,tile,v1,o+48);V(j,0,tile,v0,o+72);V(j+1,s,tile,v1,o+96);V(j+1,0,tile,v1,o+120);o+=144;}}
+return o;}
+// the boot of old leaf bases under the crown, and a cluster of nuts
+function palmHead(p,put,n){const T=p.T,o=palmTop(T),x=p.x+o[0],y=p.y+o[1],z=p.z+o[2],r=TS(T).tr*0.98,m=TS(T).bark,ph=T.r2*3;
+ringSeg(put,x,y-0.95,z,r,x,y-0.35,z,r*1.42,n,ph,m,0,false);ringSeg(put,x,y-0.35,z,r*1.42,x,y+0.16,z,r*0.5,n,ph,m,0,true);
+const k=2+Math.floor(T.r*5);for(let i=0;i<k;i++){const a=i*2.1+T.r2*6,q=0.135+0.03*hash4(T.x,T.z,i,85),nx=x+Math.cos(a)*r*1.75,nz=z+Math.sin(a)*r*1.75,ny=y-0.5-0.12*(i%2);ringSeg(put,nx,ny-q,nz,q*0.35,nx,ny,nz,q,6,a,M_W_PALM,0,false);ringSeg(put,nx,ny,nz,q,nx,ny+q,nz,q*0.35,6,a,M_W_PALM,0,true);}}
 // leaf positions for a tree's billboards (deterministic per tree)
 function leafPoints(T,y0,cb){const sp=T.sp,x0=T.x+0.5,z0=T.z+0.5,top=y0+T.th;let k=0;const H=()=>hash4(T.x,T.z,k++,77);
 if((S.floraI|0)>0){const raw=cb;cb=(x,y,z,inner,seed)=>{if(floraKeep(seed))raw(x,y,z,inner,seed);};}
@@ -3220,9 +3247,8 @@ if(sp===SP_PINE&&TS(T).gw){const gw=TS(T).gw,b=y0+T.th*0.38,L=top+1.6-b;for(let 
 for(let i=0;i<n;i++){const a=H()*6.2832,rr=Math.pow(H(),0.62)*rad;cb(x0+Math.cos(a)*rr,y+H()*0.42,z0+Math.sin(a)*rr,rr/rad,k);}}return;}
 if(sp===SP_PINE){for(let y=y0+2;y<=top+1.2;y+=0.46){const rel=(y-y0-2)/T.th,rad=Math.max(0.28,((1-rel)*2.25+0.3)*((Math.round(y*2)&1)?1:0.82)),n=Math.round(rad*rad*3.3)+2;
 for(let i=0;i<n;i++){const a=H()*6.2832,rr=Math.pow(H(),0.65)*rad;cb(x0+Math.cos(a)*rr,y+H()*0.32,z0+Math.sin(a)*rr,rr/rad,k);}}return;}
-if(sp===SP_PALM){const la=T.r*6.2832,tx=x0+Math.cos(la)*T.th*0.15,tz=z0+Math.sin(la)*T.th*0.15;for(let i=0;i<6;i++)cb(tx+(H()-0.5)*0.55,top+(H()-0.3)*0.5,tz+(H()-0.5)*0.55,0.5,k);
-for(let a=0;a<7;a++){const ang=a*0.8976+T.r2*2;for(let s=0.55;s<=3.0;s+=0.38)cb(tx+Math.cos(ang)*s,top+0.25-0.13*s*s,tz+Math.sin(ang)*s,1,k++);}return;}
-const cy=top+TS(T).can[0],ys=TS(T).can[1],R=T.R,Rc=R*0.85,n=Math.round(4.19*R*R*R/ys*2.5);
+if(sp===SP_PALM){const n=PALMN(T);for(let i=0;i<n;i++){const m=palmMid(T,i);cb(x0+m[0],y0+m[1],z0+m[2],1,i);}return;}
+const cy=top+TS(T).can[0],ys=TS(T).can[1],R=T.R,Rc=R*0.85,n=Math.round(4.19*R*R*R/ys*2.5*(TS(T).ldn||1));
 for(let i=0;i<n;i++){let ux,uy,uz,l2;do{ux=H()*2-1;uy=H()*2-1;uz=H()*2-1;l2=ux*ux+uy*uy+uz*uz;}while(l2>1);cb(x0+ux*Rc,cy+uy*Rc/ys,z0+uz*Rc,Math.sqrt(l2),k);}}
 
 // ================= meshing: marching cubes, flat shaded, sorted by (section, facing) =================
@@ -3347,6 +3373,7 @@ upload(c.gO,new Uint8Array(SO2),oo);buildWater(c);
 let ns=0;for(const p of c.props)if(p.type==='tree')impW(ns++,p.T,p.y);
 if(!c.gS)c.gS=makeSplatMesh();gl.bindBuffer(gl.ARRAY_BUFFER,c.gS.vbo);gl.bufferData(gl.ARRAY_BUFFER,SPBu.subarray(0,ns*24),gl.STATIC_DRAW);c.gS.n=ns;
 if(climAt(ox+8,oz+8).dp>0.5)for(let z=0;z<16;z+=2)for(let x=0;x<16;x+=2){const K=climAt(ox+x,oz+z);if(K.sm===6&&hash3(ox+x,991,oz+z)<0.5)lights.push(ox+x+0.5,K.h+1.5,oz+z+0.5,3);}   // the glow in a vent's throat
+if(c.tfl){for(const v of c.tfl.grass)grass.push(v);for(const v of c.tfl.vines)vines.push(v);c.bush=c.bush.concat(c.tfl.bush);}
 c.grass=Float32Array.from(grass);c.wgrass=Float32Array.from(wgrass);c.vines=Float32Array.from(vines);linkFloraCards(c);c.folBuilt=false;c.tlBuilt=false;c.lights=lights;c.meshed=true;c.dirty=false;}
 // mid range: plant cards for the chunk out to the edge of full detail (up to three plants per 2 m square)
 // reef corals past the single cards: up to two per 2 m cell as larger cards standing for the clump, out to the edge of the
@@ -3870,6 +3897,16 @@ function emitLianas(p,put){
     }
   }
 }
+// a root or limb through [x,y,z,radius] points, in any direction, wound like ringSeg
+function limbSeg(put,A,B,n,ph,mat){const dx=B[0]-A[0],dy=B[1]-A[1],dz=B[2]-A[2],l=Math.hypot(dx,dy,dz);if(l<1e-4)return;const tx=dx/l,ty=dy/l,tz=dz/l;let ux=tz,uy=0,uz=-tx;const ul=Math.hypot(ux,uz);if(ul<0.05){ux=1;uz=0;}else{ux/=ul;uz/=ul;}
+const vx=ty*uz-tz*uy,vy=tz*ux-tx*uz,vz=tx*uy-ty*ux,mx=(A[0]+B[0])/2,my=(A[1]+B[1])/2,mz=(A[2]+B[2])/2;
+for(let k=0;k<n;k++){const a=ph+k*6.2832/n,b=ph+(k+1)*6.2832/n,c0=Math.cos(a),s0=Math.sin(a),c1=Math.cos(b),s1=Math.sin(b),r=(128*(0.9+((k*37)%10)*0.02))|0,q=(P,c,s)=>[P[0]+(ux*c+vx*s)*P[3],P[1]+(uy*c+vy*s)*P[3],P[2]+(uz*c+vz*s)*P[3]],a0=q(A,c0,s0),a1=q(A,c1,s1),b0=q(B,c0,s0),b1=q(B,c1,s1);
+put(...a0,...a1,...b1,mx,my,mz,r,0,0,225,0,mat);put(...a0,...b1,...b0,mx,my,mz,r,0,0,225,0,mat);}}
+// what a big fig puts out at its foot: buttress fins, and the roots its temple gives it to climb down
+function emitRoots(p,put,fine){const T=p.T,S_=TS(T);if(!S_.buttress)return;const r0=S_.tr*1.5,m=S_.bark,n=T.rt?4:7;
+for(let i=0;i<n;i++){const a=i*6.2832/n+T.r2*3,L=r0*(1.9+1.3*hash4(T.x,T.z,i,87))*(T.rt?0.62:1),h=r0*(1.7+1.6*hash4(T.x,T.z,i,88)),c=Math.cos(a),s=Math.sin(a),y=p.y+0.3;
+limbSeg(put,[p.x+c*r0*0.45,y+h,p.z+s*r0*0.45,r0*0.34],[p.x+c*L*0.5,y+h*0.3,p.z+s*L*0.5,r0*0.3],fine?7:4,a,m);limbSeg(put,[p.x+c*L*0.5,y+h*0.3,p.z+s*L*0.5,r0*0.3],[p.x+c*L,y-0.15,p.z+s*L,r0*0.12],fine?7:4,a,m);}
+if(T.rt)for(const R_ of T.rt)for(let i=0;i+7<R_.length;i+=4)limbSeg(put,R_.slice(i,i+4),R_.slice(i+4,i+8),fine?7:4,0.4,m);}
 function emitProp(p,putO,lights){
 if(p.type==='coral'){if(!(p.S&&(p.S.form==='tabular'||p.S.form==='freeliving')))emitCoral(p,putO);return;}
 if(p.type==='tree'){const T=p.T,lc=TS(T).bark,r0=TS(T).tr*(T.sp===SP_CACTUS||T.sp===SP_SHROOM?1:1.5);
@@ -3877,10 +3914,11 @@ if(T.sp===SP_CACTUS){ringSeg(putO,p.x,p.y-0.5,p.z,r0,p.x,p.y+T.th,p.z,r0*0.86,5,
 if(T.th>2){const a=T.r*6.28,ex=p.x+Math.cos(a)*0.75,ez=p.z+Math.sin(a)*0.75;ringSeg(putO,ex,p.y+T.th*0.45,ez,0.26,ex,p.y+T.th*0.85,ez,0.22,4,0,lc,0,true);ringSeg(putO,p.x,p.y+T.th*0.4,p.z,0.24,ex,p.y+T.th*0.5,ez,0.24,4,0,lc,0,false);}return;}
 if(T.sp===SP_SHROOM){ringSeg(putO,p.x,p.y-0.5,p.z,r0*1.15,p.x,p.y+T.th-0.15,p.z,r0*0.9,5,T.r2*3,M_STEM,0,false);shroomCap(putO,p.x,p.y+T.th,p.z,T,lc);return;}
 if(T.sp===SP_BAMBOO){bambooMesh(T,putO,p.x,p.y-0.4,p.z,lc,-1,null);return;}
-emitLianas(p,putO);
+emitLianas(p,putO);emitRoots(p,putO,false);
 const segs=Math.max(2,Math.ceil((T.th+0.5)*0.5)),la=T.r*6.2832,lean=T.sp===SP_PALM?T.th*0.15:0,ph=T.r2*3;
 for(let s=0;s<segs;s++){const t0=s/segs,t1=(s+1)/segs,y0=p.y-0.5+(T.th+0.5)*t0,y1=p.y-0.5+(T.th+0.5)*t1,o0=lean*t0*t0,o1=lean*t1*t1;
 ringSeg(putO,p.x+Math.cos(la)*o0,y0,p.z+Math.sin(la)*o0,r0*(1-0.35*t0),p.x+Math.cos(la)*o1,y1,p.z+Math.sin(la)*o1,r0*(1-0.35*t1),4,ph,lc,0,s===segs-1);}
+if(T.sp===SP_PALM)palmHead(p,putO,5);
 return;}
 if(p.type==='crystal'){const rnd=mulberry32(((p.seed||0.5)*4294967295)>>>0),n=3+Math.floor(rnd()*4);
 for(let k=0;k<n;k++){const tilt=k===0?rnd()*0.15:0.25+rnd()*0.5,az=rnd()*6.2832,dx=Math.sin(tilt)*Math.cos(az),dy=Math.cos(tilt),dz=Math.sin(tilt)*Math.sin(az);
@@ -3905,11 +3943,12 @@ if(T.sp===SP_CACTUS){ringSeg(put,p.x,p.y-0.5,p.z,r0,p.x,p.y+T.th,p.z,r0*0.86,10,
 if(T.th>2){const a=T.r*6.28,ex=p.x+Math.cos(a)*0.75,ez=p.z+Math.sin(a)*0.75;ringSeg(put,ex,p.y+T.th*0.45,ez,0.26,ex,p.y+T.th*0.85,ez,0.22,8,0,lc,0,true);ringSeg(put,p.x,p.y+T.th*0.4,p.z,0.24,ex,p.y+T.th*0.5,ez,0.24,8,0,lc,0,false);}return;}
 if(T.sp===SP_SHROOM){ringSeg(put,p.x,p.y-0.5,p.z,r0*1.15,p.x,p.y+T.th-0.15,p.z,r0*0.9,10,T.r2*3,M_STEM,0,false);return;}
 if(T.sp===SP_BAMBOO){bambooMesh(T,put,p.x,p.y-0.4,p.z,lc,-1,null,8);return;}
-emitLianas(p,put);
+emitLianas(p,put);emitRoots(p,put,true);
 const low=Math.max(2,Math.ceil((T.th+0.5)*0.5));let segs=Math.max(low,Math.ceil((T.th+0.5)/0.42));segs=Math.ceil(segs/low)*low;
 const la=T.r*6.2832,lean=T.sp===SP_PALM?T.th*0.15:0,ph=T.r2*3;
 for(let s=0;s<segs;s++){const t0=s/segs,t1=(s+1)/segs,y0=p.y-0.5+(T.th+0.5)*t0,y1=p.y-0.5+(T.th+0.5)*t1,o0=lean*t0*t0,o1=lean*t1*t1;
-ringSeg(put,p.x+Math.cos(la)*o0,y0,p.z+Math.sin(la)*o0,r0*(1-0.35*t0),p.x+Math.cos(la)*o1,y1,p.z+Math.sin(la)*o1,r0*(1-0.35*t1),12,ph,lc,0,s===segs-1);}}
+ringSeg(put,p.x+Math.cos(la)*o0,y0,p.z+Math.sin(la)*o0,r0*(1-0.35*t0),p.x+Math.cos(la)*o1,y1,p.z+Math.sin(la)*o1,r0*(1-0.35*t1),12,ph,lc,0,s===segs-1);}
+if(T.sp===SP_PALM)palmHead(p,put,10);}
 function updateNearTrunks(){if(!P.ready)return;const cx=Math.floor(camPos[0])>>4,cz=Math.floor(camPos[2])>>4,R=Math.ceil((TNEAR_KEEP+8)/16),cand=[];
 for(let dz=-R;dz<=R;dz++)for(let dx=-R;dx<=R;dx++){const c=chunks.get(ck(cx+dx,cz+dz));if(!c||!c.meshed||!c.props)continue;
 for(const p of c.props)if(p.type==='tree'){const g=trunkGap(p);if(g<(NEAR_TR.has(p.id)?TNEAR_KEEP:TNEAR))cand.push([g,p,c]);}}
@@ -3948,7 +3987,8 @@ if(S.grass&&c.bush)c.bush.forEach((B,j)=>SECS[clamp(Math.floor(B.h/16),0,NSEC-1)
 if(S.grass&&c.vines)for(let j=0;j<c.vines.length;j+=7)SECS[clamp(Math.floor(c.vines[j+1]/16),0,NSEC-1)].push(4,c.vines[j],c.vines[j+1],c.vines[j+2],0,j,null);
 if(c.props)for(const p of c.props)if(p.type==='coral'&&p.S&&(p.S.form==='tabular'||p.S.form==='freeliving'))SECS[clamp(Math.floor((p.y+0.2)/16),0,NSEC-1)].push(5,p.x,p.y,p.z,0,0,p);
 let o=0,np=0;const fF=c.fFst,fC=c.fCnt;
-for(let s=0;s<NSEC;s++){fF[s]=o/24;const L=SECS[s];
+for(let s=0;s<NSEC;s++){fF[s]=o/24;const L=SECS[s];let ly0=1e9,ly1=-1e9;for(let i=0;i<L.length;i+=7)if(L[i]===0||L[i]>2){const y=L[i+2];if(y<ly0)ly0=y;if(y>ly1)ly1=y;}
+if(ly1>ly0-1){if(ly0-1<c.secY0[s])c.secY0[s]=ly0-1;if(ly1+1.6>c.secY1[s])c.secY1[s]=ly1+1.6;if(ly1>(c.trY1||0))c.trY1=ly1;}
 for(let i=0;i<L.length;i+=7){const kind=L[i],x=L[i+1],y=L[i+2],z=L[i+3];
 if(kind===0){const inner=L[i+4],seed=L[i+5],T=L[i+6].T;o=leafQuads(o,T,x,y,z,inner,seed,skyFor(c,Math.floor(x),Math.floor(z),y),20);continue;}
 // a shrub: three crossed billboards (they fade with the leaves, not the grass), swaying gently at the top
@@ -4009,9 +4049,11 @@ function growTB(){const n=new ArrayBuffer(TBB.byteLength*2);new Uint8Array(n).se
 function tbW(i,x,y,z,dx,dy,dz,r0,r1,k,cv,sky,sd){if((i+1)*36>TBB.byteLength)growTB();const q=i*9,b=i*36;
 TBBf[q]=x;TBBf[q+1]=y;TBBf[q+2]=z;TBBf[q+3]=dx;TBBf[q+4]=dy;TBBf[q+5]=dz;TBBf[q+6]=r0;TBBf[q+7]=r1;
 TBBu[b+32]=k&255;TBBu[b+33]=cv&255;TBBu[b+34]=sky&255;TBBu[b+35]=sd&255;}
+const PALMCARD=4.7;   // width of a palm's crown card against its leaf size
 function buildTreeLOD(c){let nl=0,nt=0;
-for(const p of c.props)if(p.type==='tree'){const T=p.T,Sp=TS(T),rl=removedLeaves.get(p.id),tile=Sp.tile,noTilt=T.sp===SP_PALM||T.sp===SP_BAMBOO;
-leafPoints(T,p.y,(x,y,z,inner,seed)=>{if((rl&&rl.has(seed))||!leafKeep(T,inner,seed))return;
+for(const p of c.props)if(p.type==='tree'){const T=p.T,Sp=TS(T),rl=removedLeaves.get(p.id),tile=Sp.tile,noTilt=T.sp===SP_BAMBOO;
+if(T.sp===SP_PALM){if(!rl||rl.size<PALMN(T)*0.6){const o=palmTop(T),x=p.x+o[0],y=p.y+o[1],z=p.z+o[2];if((nl+1)*24>SPB.byteLength)growSP();const q=nl*6,b=nl*24;SPBf[q]=x;SPBf[q+1]=y;SPBf[q+2]=z;SPBf[q+3]=Sp.lsz*PALMCARD;SPBf[q+4]=255+((T.r*255)|0)*256+(T.r2<0.5?65536:0);const t=Sp.ftiles[1];SPBu[b+20]=t&255;SPBu[b+21]=tileG(t,1);SPBu[b+22]=235;SPBu[b+23]=128;nl++;}}
+else leafPoints(T,p.y,(x,y,z,inner,seed)=>{if((rl&&rl.has(seed))||!leafKeep(T,inner,seed))return;
 const H=n=>hash4(T.x,T.z,seed,n),h1=H(1),h2=H(2),h3=H(3),h4=H(4),h5=H(5);
 const sz=Sp.lsz*(0.86+h3*0.30)*1.06,m=0.84+h4*0.32,ao=(255*(0.52+0.48*inner))|0,sky=skyFor(c,Math.floor(x),Math.floor(z),y);
 const ph=(h5*255)|0,flp=((h1*16)|0)&1,tl=noTilt?128:clamp(Math.round(h2*255),0,255);
@@ -4402,8 +4444,14 @@ for(let variety=0;variety<5;variety++){
     blades:[tile++,tile++,tile++]});
   SPECIES.push(ear);BUSHSP.push(ear);id++;
 }
+// the fig that grows over ruins: made like the other canopy trees, wider, buttressed, and able to send roots down a wall
+FIGK=k;{const fig=genTree(id,k,HAB_JUNGLE,SP_JUNGLE,mulberry32(xmur3(seedStr+'|temple fig|'+k)()),used);
+  Object.assign(fig,{th0:15,thv:6,R0:6.2,Rv:1.6,can:[1.1,1.55],tr:0.92,lsz:2.5,ldn:0.42,liana:true,buttress:true,tile:tile++,w:0.5,name:'Temple strangler fig',latin:'Ficus '+HABLAT[HAB_JUNGLE],
+    barkC:{h:32,s:0.13,l:0.5},desc:'A giant fig of the dense jungle. Its seed sprouts on a roof or a tower, and its pale roots pour down the stone to the ground and hold the building in a cage.'});
+  fig.bc=hslRgb(fig.barkC);SPECIES.push(fig);TREESP.push(fig);k++;id++;}
+for(const S of TREESP)if(S.arch===SP_PALM)S.ftiles=[tile++,tile++];
 if(tile>ACOLS*ACOLS)console.warn('atlas full',tile);
-{const usedT=new Set();for(const S of SPECIES){usedT.add(S.tile);if(S.ear)for(const t of [S.stem,...S.blades])usedT.add(t);if(S.tile2!=null)usedT.add(S.tile2);}CAP_TILE=-1;for(let t=ACOLS*ACOLS-1;t>=16;t--)if(!usedT.has(t)){CAP_TILE=t;break;}}
+{const usedT=new Set();for(const S of SPECIES){usedT.add(S.tile);if(S.ear)for(const t of [S.stem,...S.blades])usedT.add(t);if(S.tile2!=null)usedT.add(S.tile2);if(S.ftiles)for(const t of S.ftiles)usedT.add(t);}CAP_TILE=-1;for(let t=ACOLS*ACOLS-1;t>=16;t--)if(!usedT.has(t)){CAP_TILE=t;break;}}
 for(const S of SPECIES)S.nOff=[hash3(S.id,5,77)*900+40,hash3(S.id,9,79)*900+40];assembleGuilds();}
 // ---------- painters (128-unit tile, ground at y=124) ----------
 const qpt=(x0,y0,cx,cy,x1,y1,t)=>{const u=1-t;return [u*u*x0+2*u*t*cx+t*t*x1,u*u*y0+2*u*t*cy+t*t*y1];};
@@ -4587,7 +4635,7 @@ function paintSpecies(g,S){const R=mulberry32(S.seed);g.save();g.lineCap='round'
 switch(S.form){case 'tree':pTreeTile(g,S,R);break;case 'filament':pFilament(g,S,R);break;case 'sheet':pSheet(g,S,R);break;case 'cyano':pCyano(g,S,R);break;case 'kelp':pKelp(g,S,R);break;case 'glow':pGlow(g,S,R);break;case 'ribbon':pRibbon(g,S,R);break;case 'pondweed':pPondweed(g,S,R);break;
 case 'lily':case 'rosette':case 'duckweed':case 'mat':pPad(g,S,R);break;case 'grass':pGrass(g,S,R);break;case 'fern':pFern(g,S,R);break;case 'mushroom':pMush(g,S,R);break;case 'succulent':case 'ball':pSucc(g,S,R);break;case 'reed':pReed(g,S,R);break;case 'cushion':pCushion(g,S,R);break;case 'horsetail':pHorsetail(g,S,R);break;case 'shoot':pShoot(g,S,R);break;case 'clubmoss':pClubmoss(g,S,R);break;case 'berry':pBerry(g,S,R);break;case 'staghorn':case 'brain':case 'fan':case 'tube':case 'table':case 'soft':case 'pillar':pCoral(g,S,R);break;case 'arborescent':case 'corymbose':case 'columnar':case 'digitate':case 'foliose':case 'freeliving':case 'massive':case 'tabular':case 'encrusting':pCoral3(g,S,R);break;case 'frond':pFrond(g,S,R);break;case 'grape':pGrape(g,S,R);break;case 'moss':pMoss(g,S,R);break;case 'bloom':pSeaBloom(g,S,R);break;case 'bush':pBush(g,S,R);break;case 'vine':pVine(g,S,R);break;default:pHerb(g,S,R);}g.restore();}
 function paintFlora(cv){const g=cv.getContext('2d'),one=(tile,fn)=>{const x=(tile%ACOLS)*AT,y=((tile/ACOLS)|0)*AT;g.clearRect(x,y,AT,AT);g.save();g.beginPath();g.rect(x+3,y+3,AT-6,AT-6);g.clip();g.translate(x,y);g.lineCap='round';g.lineJoin='round';fn();g.restore();};
-for(const S of SPECIES){if(S.ear){one(S.stem,()=>pBush(g,S,null,true));S.blades.forEach((t,i)=>one(t,()=>paintEarBlade(g,S,i)));}one(S.tile,()=>paintSpecies(g,S));if(S.tile2!=null)one(S.tile2,()=>pBloom(g,S,mulberry32(S.seed^77)));}
+for(const S of SPECIES){if(S.ear){one(S.stem,()=>pBush(g,S,null,true));S.blades.forEach((t,i)=>one(t,()=>paintEarBlade(g,S,i)));}one(S.tile,()=>paintSpecies(g,S));if(S.ftiles){one(S.ftiles[0],()=>pPalmLeaf(g,S,mulberry32(S.seed^41),1));one(S.ftiles[1],()=>pPalmCrown(g,S,mulberry32(S.seed^43)));}if(S.tile2!=null)one(S.tile2,()=>pBloom(g,S,mulberry32(S.seed^77)));}
 if(CAP_TILE>=0)one(CAP_TILE,()=>{const grd=g.createRadialGradient(64,64,1,64,64,56);grd.addColorStop(0,'#ffffff');grd.addColorStop(0.5,'#fbfbfa');grd.addColorStop(0.78,'#f3f1ee');grd.addColorStop(0.93,'rgba(232,226,218,.94)');grd.addColorStop(1,'rgba(210,204,196,0)');g.fillStyle=grd;g.beginPath();g.arc(64,64,56,0,6.2832);g.fill();});}
 // encyclopedia pictures: each species painted once per size and kept as a canvas, so the book copies them onto its own
 // little canvases (no image encoding or decoding); an undiscovered species' silhouette is cut from the same painting
@@ -4660,7 +4708,7 @@ const TARCH=[{th0:4,thv:3,R0:2.3,Rv:0.8,can:[-0.3,1.25],lsz:1.3,tr:0.4},{th0:5,t
 const TNOUN=[['oak','beech','elm','linden','ash'],['birch','aspen','alder'],['pine','spruce','fir','larch'],['cherry','plum','almond','apple'],['maple','sycamore','planetree'],['palm','date-palm','coco-palm'],['saguaro','candelabra','cereus'],['acacia','thorn-tree','umbrella-thorn'],['kapok','mahogany','fig','teak'],['willow','sallow','osier'],['roof-oak','ironwood','yew','hornbeam'],['toadstool','bracket-cap','giant cap','parasol'],['bamboo','cane','timber bamboo']];
 const TSUF=[['ercus','odendron','alis','ifolia'],['etula','ula','ulus'],['inus','ies','ea','uga'],['unus','alus','ia'],['acer','anus','ophyl'],['ocos','alma','oenix'],['ocereus','untia','actus'],['acia','osopis','olobium'],['ceiba','ficus','swietenia'],['salix','ix','ula'],['robur','taxus','ostrya'],['agaricus','amanita','omyces'],['bambusa','ostachys','ocalamus']];
 const TDESC=['broad, spreading tree','slender tree','conifer','blossoming tree','tall broadleaf tree','palm','columnar cactus','flat-topped savanna tree','towering jungle tree','weeping tree','dark-crowned broadleaf','giant mushroom','clump of giant bamboo'];
-let TREESP=[],TBIO={};const TS=T=>TREESP[T&&T.k]||TREESP[0];
+let TREESP=[],TBIO={},FIGK=-1;const TS=T=>TREESP[T&&T.k]||TREESP[0];
 function genTree(id,k,hab,arch,R,used,pref){const pick=a=>a[Math.floor(R()*a.length)],rng=(a,b)=>a+R()*(b-a),B=TARCH[arch],gi=!!(pref&&pref.giant),bb=arch===SP_BAMBOO;
 const S={id,k,hab,cat:2,form:'tree',arch,seed:(R()*4294967295)>>>0,guilds:[]};const rr=R();S.rar=rr<0.5?0:rr<0.82?1:2;S.w=[1,0.45,0.16][S.rar];
 const sc=rng(0.85,1.3);S.th0=Math.max(2,Math.round(B.th0*sc));S.thv=B.thv;S.R0=B.R0*rng(0.85,1.15);S.Rv=B.Rv;S.can=[B.can[0],B.can[1]*rng(0.85,1.15)];S.lsz=B.lsz*rng(0.9,1.12);S.tr=B.tr*rng(0.9,1.12);
@@ -4844,7 +4892,7 @@ for(let i=0;i<Y.ids.length;i++){const id=Y.ids[i];if(ok&&!ok(id))continue;const 
 // how much of a bloom field covers a spot (0 outside): low-frequency patches, generous in meadows, rare in woods and cold lands
 const FPATCH=[0.16,0.52,0.48,0.42,0.5,0.24,1,0.36,0.44,0.28,0.56,1,1,0.34,0.6,0.5,1];
 function flowerField(x,z,hab){const n=noise2((x+OFX)*0.0085+71,(z+OFZ)*0.0085-13)*0.72+noise2((x+OFX)*0.03-5,(z+OFZ)*0.03+9)*0.28,t=FPATCH[hab];return n<=t?0:Math.min(1,(n-t)/0.12);}
-function plantAt(x,y,z,mm,r1,r2){if(underTemple(x,z))return -1;const hab=habAt(x,y,z,mm),[gx,gz]=patchOf(x,z,GCELL),G=guildAt(hab,gx,gz);PLANT_PK=hab+':'+gx+':'+gz;if(!G)return -1;
+function plantAt(x,y,z,mm,r1,r2){if(underTemple(x,z,1.2,y))return -1;const hab=habAt(x,y,z,mm),[gx,gz]=patchOf(x,z,GCELL),G=guildAt(hab,gx,gz);PLANT_PK=hab+':'+gx+':'+gz;if(!G)return -1;
 // forbs grow in their own clumps (about 4-6 m across); between the clumps, grass swathes (10-15 m). Flowering forbs
 // are held to the flower mask: broad bloom fields (tens of metres) in the meadows, alpine pastures and savanna, a few
 // smaller ones elsewhere, and outside them only the odd single flower; grass fills the rest
@@ -4879,6 +4927,21 @@ const b=ledgerBal(M,A,alive),r={};let health=1;for(const e of BIOE){r[e]=b.d[e]>
 function canRegrow(pk,sp){if(sp<0||!pk)return true;const B=balanceOf(pk);if(!B)return true;for(const [e] of SPECIES[sp].needs)if(BIOE.includes(e)&&B.ratio[e]<1)return false;return true;}
 
 // ---------- painters: tree foliage tiles, tree portraits, water plants ----------
+// a palm leaf laid straight up the tile, two tiles long: half 0 is the stalk end, half 1 the tip. Its leaflets reach the
+// tile's sides, so on the mesh they are half a metre long and a few centimetres wide
+function pPalmLeaf(g,S,R,half){const L=S.lh,rr=(a,b)=>a+R()*(b-a);g.save();g.translate(0,half?122:0);
+const Y=t=>125-244*t,W=t=>60*Math.min(1,Math.pow(Math.max(0,(t-0.035)/0.2),0.7))*Math.sqrt(Math.max(0,1.06-Math.pow(t,2.6)));
+for(let lay=1;lay<2;lay++)for(let i=0;i<37;i++)for(const s of [-1,1]){const t=0.05+0.945*(i+(s>0?0.5:0)+rr(-0.14,0.14))/37,w=W(t)*rr(0.86,1.02),y=Y(t),up=w*(0.26+0.5*t)+rr(-2,3),k=rr(0.84,1.22),wd=1.9+0.9*Math.min(1,w/40);if(w<2)continue;
+g.fillStyle=hslS({h:L.h+rr(-7,7),s:L.s,l:clamp(L.l*k,0.05,0.8)});g.beginPath();g.moveTo(64,y+wd*0.6);g.quadraticCurveTo(64+s*w*0.5,y-up*0.34+wd,64+s*w,y-up);g.quadraticCurveTo(64+s*w*0.5,y-up*0.52-wd,64,y-wd*0.6);g.closePath();g.fill();
+if(lay){g.strokeStyle=hslS(L,0.8,1.5);g.globalAlpha=0.5;g.lineWidth=0.7;g.beginPath();g.moveTo(64,y);g.quadraticCurveTo(64+s*w*0.5,y-up*0.42,64+s*w*0.92,y-up*0.93);g.stroke();g.globalAlpha=1;}}
+const rib={h:L.h-22,s:Math.min(0.7,L.s*0.9),l:Math.min(0.62,L.l*1.55)};for(let i=0;i<24;i++){const t0=i/24,t1=(i+1.1)/24;g.strokeStyle=hslS(rib,1,0.8+0.25*t0);g.lineWidth=6.4*(1-t0*0.86);g.lineCap='butt';g.beginPath();g.moveTo(64,Y(t0));g.lineTo(64,Y(t1));g.stroke();g.strokeStyle=hslS(rib,1,1.25);g.lineWidth=1.6*(1-t0*0.7);g.beginPath();g.moveTo(63,Y(t0));g.lineTo(63,Y(t1));g.stroke();}
+g.restore();}
+// the crown from the side, drawn from the same curves as the mesh, for the single card further out
+function pPalmCrown(g,S,R){const T={x:S.id*7+3,z:S.seed%977,k:S.k,sp:SP_PALM,th:0,r:0.3,r2:0.6},n=PALMN(T),px=122/(S.lsz*PALMCARD),L=S.lh,O=[...Array(n).keys()].map(i=>[Math.sin(palmFrond(T,i).a),i]).sort((a,b)=>a[0]-b[0]);
+for(const [dz,i] of O){const F=palmFrond(T,i),C=Float64Array.from(palmCurve(F)),ca=Math.cos(F.a),k0=0.72+0.36*(dz*0.5+0.5),P=u=>{const j=Math.min(PALMSEG-1e-6,u*PALMSEG),a=j|0,f=j-a;return [64+ca*(C[a*3]*(1-f)+C[a*3+3]*f)*px,64-(C[a*3+1]*(1-f)+C[a*3+4]*f)*px];};
+for(let q=0;q<46;q++){const u=0.05+0.95*q/46,p=P(u),p2=P(Math.min(1,u+0.03)),w=F.L*0.155*px*Math.min(1,Math.pow(u/0.2,0.7))*Math.sqrt(Math.max(0,1.05-Math.pow(u,2.6))),fx=(p2[0]-p[0])*2.4,fy=(p2[1]-p[1])*2.4;
+for(const s of [-1,1]){const vx=dz*s*w*0.8,vy=w*0.5+(s>0?w*0.12:0);g.strokeStyle=hslS({h:L.h+R()*12-6,s:L.s,l:clamp(L.l*k0*(0.8+R()*0.5)*(F.old?1.2:1),0.05,0.8)});g.lineWidth=1.05;g.beginPath();g.moveTo(p[0],p[1]);g.quadraticCurveTo(p[0]+vx*0.6+fx*0.5,p[1]+vy*0.25+fy*0.5,p[0]+vx+fx,p[1]+vy+fy);g.stroke();}}
+g.strokeStyle=hslS(L,0.8,1.5*k0);g.lineWidth=1.3;g.beginPath();for(let q=0;q<=12;q++){const p=P(q/12);g.lineTo(p[0],p[1]);}g.stroke();}}
 function pTreeTile(g,S,R){const rr=(a,b)=>a+R()*(b-a),L=S.lh,pal=k=>hslS({h:L.h+rr(-8,8),s:L.s*rr(0.85,1.1),l:L.l*rr(0.78,1.28)}),tw=hslS(S.barkC,1,0.8);
 const cluster=(n,rad,fn)=>{for(let i=0;i<n;i++){const a=rr(0,6.2832),r=Math.sqrt(R())*rad;fn(64+Math.cos(a)*r,64+Math.sin(a)*r);}};
 const twigs=(n,len,w)=>{for(let i=0;i<n;i++){const a=rr(0,6.2832);strokeQ(g,64,64,64+Math.cos(a)*len*0.5+rr(-6,6),64+Math.sin(a)*len*0.5,64+Math.cos(a)*len,64+Math.sin(a)*len,w,tw);}};
@@ -4889,9 +4952,7 @@ if(S.arch===SP_SHROOM){g.fillStyle=hslS(S.lh);g.fillRect(4,4,120,120);g.fillStyl
 if(sh==='needle'){for(let b=0;b<8;b++){const a=b/8*6.283+rr(-0.2,0.2),Ln=rr(32,42);strokeQ(g,64,64,64+Math.cos(a)*Ln*0.5,64+Math.sin(a)*Ln*0.5,64+Math.cos(a)*Ln,64+Math.sin(a)*Ln,3,tw);
 for(let t=0.08;t<1;t+=0.048){const px=64+Math.cos(a)*Ln*t,py=64+Math.sin(a)*Ln*t,nl=rr(10,16)*(1.12-t*0.48);for(const s of [-1,1]){const na=a+s*0.95;g.strokeStyle=pal();g.lineWidth=2.1;g.beginPath();g.moveTo(px,py);g.lineTo(px+Math.cos(na)*nl,py+Math.sin(na)*nl);g.stroke();}}}
 cluster(60,20,(x,y)=>{const a=rr(0,6.28);g.strokeStyle=pal();g.lineWidth=2.1;g.beginPath();g.moveTo(x,y);g.lineTo(x+Math.cos(a)*13,y+Math.sin(a)*13);g.stroke();});return;}
-if(sh==='frond'){const P0=[10,116],P1=[46,26],P2=[118,14],at=t=>[(1-t)*(1-t)*P0[0]+2*(1-t)*t*P1[0]+t*t*P2[0],(1-t)*(1-t)*P0[1]+2*(1-t)*t*P1[1]+t*t*P2[1]];
-for(let t=0.06;t<0.98;t+=0.036){const p=at(t),q=at(t+0.01),ta=Math.atan2(q[1]-p[1],q[0]-p[0]);for(const s of [-1,1])drawLeaf(g,p[0],p[1],30*(1-t*0.55)+8,4.4,ta+s*1.0+0.35,'lance',{h:L.h,s:L.s,l:L.l*rr(0.85,1.2)},false);}
-strokeQ(g,P0[0],P0[1],P1[0],P1[1],P2[0],P2[1],3,hslS(S.barkC,1,1.1));return;}
+if(sh==='frond'){pPalmLeaf(g,S,mulberry32(S.seed^41),0);return;}
 twigs(sh==='round'||S.arch===SP_BIRCH?6:7,35,S.arch===SP_BIRCH?1.6:2.4);
 const n=S.arch===SP_CHERRY?22:Math.round(S.lf.n*1.2),sz=S.arch===SP_BIRCH?[9,13]:sh==='palmate'?[11,16]:[14,21];
 if(sh==='palmate')cluster(38,34,(x,y)=>{const Rr=rr(sz[0],sz[1]),rot=rr(0,6.28);g.fillStyle=pal();g.beginPath();for(let k=0;k<10;k++){const rad=k%2?Rr*0.42:Rr,a=rot+k*0.6283;g.lineTo(x+Math.cos(a)*rad,y+Math.sin(a)*rad);}g.closePath();g.fill();g.strokeStyle=hslS(L,0.5,0.55);g.lineWidth=1;g.stroke();});
@@ -12162,10 +12223,10 @@ function pickBlock(){const h=target;if(!h||h.obj||!h.mat||!PLACE.includes(h.mat)
 // move; the terrain shader maps their textures in that frame, so bark stays put on a falling trunk instead of sliding.
 const flying=[],DYN=[],FALLD=160;let holdHits=0;
 const leafKeep=(T,inner,k)=>!(inner<0.45&&hash4(T.x,T.z,k,5)<0.3);
-const leafRad=(T,k)=>TS(T).lsz*(0.86+hash4(T.x,T.z,k,3)*0.30)*0.42;
+const leafRad=(T,k)=>T.sp===SP_PALM?TS(T).lsz*0.5:TS(T).lsz*(0.86+hash4(T.x,T.z,k,3)*0.30)*0.42;
 // the 3 crossed quads of one leaf cluster (shared with the chunk foliage, so a fallen tree's leaves match exactly).
 // standing crowns pass flag 20 so they hand off to the single-card LOD 1 billboards; fallen crowns keep flag 16 and fade with the other cards
-function leafQuads(o,T,x,y,z,inner,seed,sky,fl){const tile=TS(T).tile,H=n=>hash4(T.x,T.z,seed,n);
+function leafQuads(o,T,x,y,z,inner,seed,sky,fl){if(T.sp===SP_PALM)return palmFrondMesh(o,T,x,y,z,seed,sky,fl);const tile=TS(T).tile,H=n=>hash4(T.x,T.z,seed,n);
 const h1=H(1),h2=H(2),h3=H(3),h4=H(4),h5=H(5);if(inner<0.45&&h5<0.3)return o;
 const sz=TS(T).lsz*(0.86+h3*0.30),yaw=h1*Math.PI,ph=(h5*255)|0,m=0.84+h4*0.32,tr=Math.min(255,128*m)|0,ao=(255*(0.52+0.48*inner))|0,nq=floraQuads(0);
 for(let p=0;p<3;p++){if(p>=nq)break;if(p===2&&h2>0.55)break;
@@ -12229,7 +12290,7 @@ function fallenBuild(F){F.lt=buildTrunk(F,F.pc);F.lf=buildLeaves(F,F.pc);fallR(F
 // the angle at which the trunk first touches the ground along its fall (more than 90 degrees when it falls downhill)
 function restAngle(F){const a=F.dir,dx=Math.cos(a),dz=Math.sin(a);
 for(let deg=8;deg<=125;deg+=1.5){const th=deg*Math.PI/180,s=Math.sin(th),c=Math.cos(th);
-for(let f=0.3;f<=1.001;f+=0.1){const yo=F.yB*f,wx=F.B[0]+dx*yo*s,wz=F.B[2]+dz*yo*s,wy=F.B[1]+yo*c,g=surfaceY(wx,wz);if(g>0&&wy-radAt(F,yo)-0.05<g)return th;}}
+for(let f=0.3;f<=1.001;f+=0.1){const yo=F.yB*f,wx=F.B[0]+dx*yo*s,wz=F.B[2]+dz*yo*s,wy=F.B[1]+yo*c,g=F.T.fy!=null?F.T.fy:surfaceY(wx,wz);if(g>0&&wy-radAt(F,yo)-0.05<g)return th;}}
 return 125*Math.PI/180;}
 function fellTree(c,p,fx,fz){c.props=c.props.filter(q=>q!==p);removed.add(p.id);c.dirty=true;saveDirty=true;
 let dx,dz;if(fx!=null&&fz!=null){dx=fx;dz=fz;}else{dx=p.x-P.x;dz=p.z-P.z;}
@@ -13157,6 +13218,7 @@ if(dens<0)dens=noise2((x+OFX)*0.011+3.3,(z+OFZ)*0.011-7.7)>0.32?0.6:0.15;if(hash
 if(Math.max(Math.abs(MH[q+1]-MH[q]),Math.abs(MH[q+A]-MH[q]))/sp>(bio===BIO_BEACH?1.5:1.2))continue;
 const k=treeAt(x,z,bio);if(k<0||removed.has('t'+x+','+z))continue;const Tsp=TREESP[k],r=hash3(gx,41,gz),r2=hash3(gx,43,gz);
 TF.x=x;TF.z=z;TF.k=k;TF.sp=Tsp.arch;TF.th=Tsp.th0+Math.floor(r*Tsp.thv);TF.R=Tsp.R0+r2*Tsp.Rv;TF.r=r;TF.r2=r2;ns=treeSplatW(ns,TF,h-0.35,tier-1,wk);}
+if(TFLORA)for(const p of TFLORA.within(tx,tz,size))if(!removed.has(p.id))ns=treeSplatW(ns,p.T,p.y,tier-1,1);
 return ns;}
 // near rings: a card for each flowering clump, on every other sample (2-4 m apart); at this range each is a pixel or two
 // far reef corals as soft gaussians in each species' mean colour: clusters of three per 2 m on the nearest rings, one per
@@ -13271,6 +13333,7 @@ if(w){tl.gW=makeMesh();upload(tl.gW,STu,w);}yield;rp();
 if(tier===0){let ns=0;
 for(const T of treesIn(tx,tz,tx+size,tz+size)){if(removed.has('t'+T.x+','+T.z))continue;const i=Math.min(N,Math.max(0,Math.round((T.x+0.5-tx)/sp))),j=Math.min(N,Math.max(0,Math.round((T.z+0.5-tz)/sp)));
 let base=-1;for(let k=NY;k>=0;k--){const g=(k*NC+j)*NC+i,v=gd[g];if(v>0){const up=k<NY?gd[g+NN]:-1;base=y0+(k+v/(v-up))*sp;break;}}if(base<SEA-0.6)continue;impW(ns++,T,base-0.35);}
+if(TFLORA)for(const p of TFLORA.within(tx,tz,size))if(!removed.has(p.id))impW(ns++,p.T,p.y);
 if(ns){tl.gS=makeSplatMesh();gl.bindBuffer(gl.ARRAY_BUFFER,tl.gS.vbo);gl.bufferData(gl.ARRAY_BUFFER,SPBu.subarray(0,ns*24),gl.STATIC_DRAW);tl.gS.n=ns;}}
 // far vines as dot clouds, and far trees (past the impostor rings) as soft gaussians, both drawn after the water
 if(S.grass&&vlTex){const nv=vineTileW(tx,tz,N,NC,A,sp,Math.max(1,tier),0);if(nv){tl.gVD=makeFarVineMesh();gl.bindBuffer(gl.ARRAY_BUFFER,tl.gVD.vbo);gl.bufferData(gl.ARRAY_BUFFER,SPBu.subarray(0,nv*24),gl.STATIC_DRAW);tl.gVD.n=nv;}}
@@ -21477,7 +21540,7 @@ const TEMPLE_BIOME = (() => {
     place(0);
     if (!c.pool) mb.quad([-0.5, F, -0.5], [0.5, F, -0.5], [0.5, F, 0.5], [-0.5, F, 0.5], P);
     for (let d = 0; d < 4; d++) {
-      const nbF = c.nb[d] < 0 ? 0 : list[c.nb[d]].F;
+      const nbF = c.nb[d] < 0 ? c.sideF[d] : list[c.nb[d]].F;
       if (nbF >= F - 1e-4) continue;
       place((d - 1) * Math.PI / 2);
       const h = F - nbF;
@@ -21587,11 +21650,10 @@ const TEMPLE_BIOME = (() => {
   const CLIMES = ['current', 'snow', 'desert', 'jungle'];
   const WALLS = ['tiles', 'pilasters', 'niches', 'courses', 'lattice', 'buttresses', 'medallions', 'relief'];
   const WINDOWS = ['balusters', 'ogee', 'oculus', 'slits', 'jali', 'balcony', 'corbelled', 'shutters'];
-  const YARD_CENTRE = ['shrine', 'fountain', 'tree', 'obelisk', 'head', 'gazebo', 'well', 'idol', 'altar', 'lotus', 'arch', 'rocks', 'circle', 'none'];
+  const YARD_CENTRE = ['totem', 'sunwheel', 'trilithon', 'ziggurat', 'spiral', 'colossus', 'shrine', 'fountain', 'tree', 'tree', 'obelisk', 'head', 'gazebo', 'well', 'idol', 'altar', 'lotus', 'arch', 'rocks', 'circle', 'none'];
   const YARD_CORNER = ['lantern', 'urn', 'planter', 'statue', 'lion', 'bench', 'column', 'rubble', 'boulder', 'bamboo', 'banner', 'brazier', 'stele', 'none'];
   const YARD_FLOOR = ['pave', 'lawn', 'ring', 'gravel', 'checker'];
   const YARD_EDGE = ['none', 'wall', 'balustrade', 'hedge', 'pergola'];
-  const NOMESH = new Proxy({}, { get: () => () => {}, set: () => true });
 
   // ---- extra primitives on the mesh builder ----
   // a tapering pipe through [x, y, z, radius] points, smooth-shaded
@@ -21631,17 +21693,6 @@ const TEMPLE_BIOME = (() => {
       if (j < rows - 1 || !j) this.tri(P[j][i], P[j + 1][q], P[j + 1][i], m);
     }
   };
-  // a leaf card: base centre, half-width vector, full height vector, atlas tile. The top sways, the base does not.
-  MB.prototype.card = function (p, w, h, tile, m, sway = 0.5, n = null, hang = false) {
-    this.ensure(6);
-    const u0 = (tile % 4 + 0.012) / 4, u1 = (tile % 4 + 0.988) / 4, v0 = ((tile >> 2) + 0.988) / 3, v1 = ((tile >> 2) + 0.012) / 3;
-    n = n || [0, 1, 0];
-    const at = (s, t) => { this.v(p[0] + w[0] * s + h[0] * t, p[1] + w[1] * s + h[1] * t, p[2] + w[2] * s + h[2] * t, n[0], n[1], n[2], m, s < 0 ? u0 : u1, t ? v1 : v0); this.f[(this.n - 1) * VSTRIDE + 7] = (hang ? 1 - t : t) * sway; };
-    at(-1, 0); at(1, 0); at(1, 1); at(-1, 0); at(1, 1); at(-1, 1);
-  };
-  const TILE = { CLUMP: 0, FERN: 1, VINE: 2, IVY: 3, GRASS: 4, BIGLEAF: 5, BOUGH: 6, PALM: 7, BLOOM: 8, DRAPE: 9, TWIG: 10, CROWN: 11 };
-  const leafM = (v, keep = 0) => mpk(MAT.LEAF, 0, v) + keep;
-
   // put a small free-standing piece at (x, y, z) in the cell, turned and scaled
   function put(mb, c, x, y, z, ang = 0, s = 1) {
     mb.xf(c.wx + x * TEMPLE.csW, TEMPLE.HF + y * TEMPLE.csW, c.wz + z * TEMPLE.csW, TEMPLE.csW * s, ang);
@@ -21837,84 +21888,23 @@ const TEMPLE_BIOME = (() => {
   // where the outer face of a window stands, measured from the cell centre
   const sideDepth = c => c.st > 1 ? 0.431 : c.kind === 'gallery' ? T_HW : T_HC;
 
-  // ---- vegetation -------------------------------------------------------------------------------------
-  // A forest giant. mb takes the wood, vb the leaves; one of them is a dud, so the rolls have to match on every call.
-  function giantTree(mb, vb, lod, x, y, z, H, r0, kind, seed, keep, tint) {
-    const R = mulberry32(seed), bark = mpk(MAT.BARK, PAT.BARK, tint) + keep, lf = leafM(tint, keep), sides = [9, 9, 7, 5, 3][lod];
-    const lx = (R() - 0.5) * 0.3 * H, lz = (R() - 0.5) * 0.3 * H, ph = R() * 6.28, wob = kind === 1 ? 0.05 : 0.025;
-    const at = t => [x + lx * t * t + wob * H * (Math.sin(t * 4 + ph) - Math.sin(ph)) * t, y + H * t, z + lz * t * t + wob * H * (Math.cos(t * 3.4 + ph) - Math.cos(ph)) * t];
-    const rad = t => r0 * (1 - (kind === 2 ? 0.93 : kind === 1 ? 0.35 : 0.68) * t) * (1 + (kind === 1 ? 0.5 : 1.1) * Math.exp(-t * 16));
-    const tTop = kind === 0 ? 0.74 : 1, n = [9, 9, 7, 4, 2][lod], path = [];
-    for (let i = 0; i <= n; i++) { const t = tTop * Math.pow(i / n, 1.35); path.push([...at(t), rad(t)]); }
-    path[0][1] -= 0.03; mb.tube(path, sides, bark);
-    const leaf = (p, size, tile, lift, nrm, sw = 0.7) => { const a = R() * 3.1416, w = [Math.cos(a) * size, (R() - 0.5) * 0.5 * size, Math.sin(a) * size], k = (R() - 0.5) * 1.3; vb.card([p[0] - Math.sin(a) * k * size * 0.8, p[1] - size * lift, p[2] + Math.cos(a) * k * size * 0.8], w, [Math.sin(a) * k * size * 1.6, size * 1.7, -Math.cos(a) * k * size * 1.6], tile, lf, sw, nrm); };
-    if (kind === 0 || kind === 3) {
-      if (r0 > 0.03) for (let i = 0; i < 6; i++) {           // buttress roots
-        const a = i * 1.047 + R() * 0.7, L = r0 * (2.1 + 1.4 * R()), h = r0 * (3.2 + 2.6 * R()), c = Math.cos(a), s = Math.sin(a), w = r0 * 0.16; if (lod === 4) continue;
-        const P = (r, yy, q) => [x + c * r - s * q * w, y + yy, z + s * r + c * q * w];
-        for (const q of [-1, 1]) { mb.quad(P(r0 * 0.6, 0, q), P(L * 0.55, 0, q), P(L * 0.5, h * 0.28, q * 0.6), P(r0 * 0.7, h, q * 0.3), bark); mb.tri(P(L * 0.55, 0, q), P(L, -0.01, q * 0.4), P(L * 0.5, h * 0.28, q * 0.6), bark); }
-        mb.quad(P(L * 0.5, h * 0.28, -0.6), P(L * 0.5, h * 0.28, 0.6), P(r0 * 0.7, h, 0.3), P(r0 * 0.7, h, -0.3), bark); mb.tri(P(L, -0.01, 0), P(L * 0.5, h * 0.28, -0.6), P(L * 0.5, h * 0.28, 0.6), bark);
-      }
-      const nb = 10, top = at(0.95), crown = [top[0], y + H * 0.72, top[2]];
-      for (let i = 0; i < nb; i++) {
-        const t = 0.42 + 0.32 * (i + R() * 0.6) / nb, a = i * 2.4 + R() * 0.7, L = H * (0.24 + 0.2 * R()) * (1.12 - 0.35 * (i / nb)), up = H * (0.1 + 0.16 * R()) + (0.74 - t) * H * 0.25, p = at(t), c = Math.cos(a), s = Math.sin(a), rb = rad(t) * 0.55;
-        const B = u => [p[0] + c * L * u, p[1] + up * (1 - (1 - u) * (1 - u)) + 0.02 * H * Math.sin(u * 5 + ph), p[2] + s * L * u];
-        if (lod < 4 || i % 3 === 0) mb.tube((lod <= 2 ? [0, 0.35, 0.7, 1] : [0, 0.5, 1]).map(u => [...B(u), rb * (1 - 0.82 * u)]), Math.max(3, sides - 3), bark);
-        for (let k = 0; k < 3; k++) {
-          const q = B(0.5 + 0.25 * k), N = [q[0] - crown[0], 0.35 * H + (q[1] - crown[1]) * 0.6, q[2] - crown[2]], l = Math.hypot(...N), nrm = N.map(e => e / l), size = H * (0.1 + 0.045 * R());
-          if (kind === 3) { if (k === 2 && lod <= 3) leaf(q, size * 0.7, TILE.TWIG, 0.3, nrm); else { R(); R(); R(); } continue; }
-          const cards = lod <= 2 ? 4 : lod === 3 ? 2 : 1, big = lod <= 2 ? 1.12 : lod === 3 ? 1.55 : 2.0;
-          const keepR = [R(), R(), R()], RR = mulberry32((keepR[0] * 1e9) | 0);
-          if (lod === 4 && k === 1) continue;
-          for (let j = 0; j < cards; j++) {
-            const b = RR() * 6.28, e = RR() * size * 0.7, a2 = RR() * 3.14, k2 = (RR() - 0.5) * 1.5, z2 = size * big * (0.85 + 0.3 * RR()), o = [q[0] + Math.cos(b) * e, q[1] + (RR() - 0.35) * size * 0.8, q[2] + Math.sin(b) * e];
-            vb.card([o[0] - Math.sin(a2) * k2 * z2 * 0.7, o[1] - z2 * 0.7, o[2] + Math.cos(a2) * k2 * z2 * 0.7], [Math.cos(a2) * z2, 0, Math.sin(a2) * z2], [Math.sin(a2) * k2 * z2 * 1.4, z2 * 1.5, -Math.cos(a2) * k2 * z2 * 1.4], lod >= 3 ? TILE.CROWN : TILE.CLUMP, lf, 0.6, nrm);
-          }
-        }
-        const vl = H * (0.12 + 0.3 * R()), vu = 0.45 + 0.5 * R(), vt = R();
-        if (kind === 0 && lod <= 3 && (lod < 3 || i % 2)) { const q = B(vu), w = lod === 3 ? 0.06 : 0.035; vb.card([q[0], q[1] - vl, q[2]], [Math.cos(ph + i) * w, 0, Math.sin(ph + i) * w], [0, vl, 0], vt < 0.7 ? TILE.VINE : TILE.DRAPE, lf, 0.5, [0, 0.8, 0.6], true); }
-      }
-    } else if (kind === 1) {
-      const p = at(1), nf = lod <= 2 ? 13 : lod === 3 ? 9 : 6;
-      for (let i = 0; i < nf; i++) {
-        const a = i * 6.283 / nf + ph, L = H * 0.3, c = Math.cos(a), s = Math.sin(a), up = [1.15, 0.55, 0.1, -0.3][i % 4], w = L * 0.24 * (lod > 2 ? 1.4 : 1), m = [p[0] + c * L * 0.55, p[1] + L * (0.25 + up * 0.6), p[2] + s * L * 0.55];
-        vb.card(p, [-s * w, 0, c * w], [m[0] - p[0] + c * L * 0.42, m[1] - p[1] - L * 0.3, m[2] - p[2] + s * L * 0.42], TILE.PALM, lf, 0.8, [c * 0.3, 0.95, s * 0.3]);
-        if (lod <= 2) vb.card([p[0], p[1] - 0.01, p[2]], [-s * w * 0.8, 0, c * w * 0.8], [c * L * 0.75, L * (0.1 - up * 0.5), s * L * 0.75], TILE.PALM, lf, 0.8, [c * 0.5, 0.8, s * 0.5]);
-      }
-    } else if (kind === 2) {
-      const tiers = lod <= 2 ? 11 : lod === 3 ? 7 : 4, per = lod <= 2 ? 6 : lod === 3 ? 4 : 3;
-      for (let j = 0; j < tiers; j++) {
-        const t = 0.2 + 0.79 * j / tiers, p = at(t), L = H * 0.27 * Math.pow(1.02 - t, 0.8);
-        for (let i = 0; i < per; i++) { const a = i * 6.283 / per + j * 1.3 + ph, c = Math.cos(a), s = Math.sin(a), w = L * (lod === 4 ? 1.1 : lod === 3 ? 0.8 : 0.58); vb.card(p, [-s * w, 0, c * w], [c * L, -L * 0.28, s * L], TILE.BOUGH, lf, 0.4, [c * 0.45, 0.9, s * 0.45]); }
-      }
-      const e = at(0.94); for (const a of [0, 1.57]) vb.card([e[0], e[1], e[2]], [Math.cos(a) * H * 0.03, 0, Math.sin(a) * H * 0.03], [0, H * 0.12, 0], TILE.BOUGH, lf, 0.3, [0, 1, 0]);
-    }
-  }
-  const TREE_BY = [[0, 0, 0, 1], [2, 2, 2, 3], [1, 1, 1, 3], [0, 0, 0, 0, 0, 1]];
-  const SHRUB_BY = [[1, 4, 5, 8, 4], [4, 10, 6, 10], [10, 4, 10, 7], [1, 5, 1, 8, 5, 0]];
-  // a tuft of ground plants: crossed cards
-  function tuft(vb, lod, x, y, z, size, tile, tint, keep, a) {
-    if (lod > 3) return;
-    const n = lod <= 2 ? 3 : 2, w = size * (tile === TILE.GRASS ? 0.55 : 0.75);
-    for (let i = 0; i < n; i++) { const b = a + i * 3.1416 / n; vb.card([x, y - size * 0.05, z], [Math.cos(b) * w, 0, Math.sin(b) * w], [0, size, 0], tile, leafM(tint, keep), 0.5, [0, 1, 0]); }
-  }
-
   // ---- free-standing pieces for courts and terraces ----
-  function prop(mb, vb, lod, c, type, x, z, seed, s, keep) {
-    if (type === 'none') return;
+  function prop(mb, lod, c, type, x, z, seed, s, keep) {
+    if (type === 'none' || type === 'bamboo' || type === 'tree') return;
     const R = mulberry32(seed), v = c.var, y = c.F + 0.006, k = keep, S = mpk(MAT.SAND, PAT.ASHLAR, v) + k, LOT = mpk(MAT.SAND, PAT.LOTUS, v) + k, FR = mpk(MAT.SAND, PAT.FRIEZE, v) + k, DV = mpk(MAT.SAND, PAT.DEVATA, v) + k, RK = mpk(MAT.ROCK, PAT.ROCK, v) + k,
           BR = mpk(MAT.GOLD, PAT.PLAIN, v) + k, GL = mpk(MAT.GLOW, PAT.PLAIN, v) + k, clime = TEMPLE.clime, seg = [10, 10, 7, 5, 4][lod], ang = R() * 6.28, far = lod >= 3, sq = Math.round(R() * 4) * Math.PI / 2;
-    if (lod === 4 && !/column|stele|bamboo/.test(type)) return;
+    if (lod === 4 && !/column|stele|totem|ziggurat|trilithon|obelisk|head|gazebo|arch|mural/.test(type)) return;
     const lat = (rings, m = S) => mb.lathe(0, 0, far ? [rings[0], rings[rings.length >> 1], rings[rings.length - 1]] : rings, seg, m);
     put(mb, c, x, y, z, sq, s);
-    if (type === 'lantern') {
+    if (artPiece(mb, lod, c, type, x, y, z, sq, s, R, { S, LOT, FR, DV, RK, BR, GL })) return;
+    if (type === 'kerb') { if (lod <= 3) mb.ringStack(circlePlan(lod <= 2 ? 12 : 8), [[0.13, 0], [0.13, 0.014], [0.112, 0.018], [0.108, 0.004]], LOT, 0, 0, true, 0.005, mpk(MAT.EARTH, PAT.PLAIN, v) + k); }
+    else if (type === 'lantern') {
       lat([[0.045, 0], [0.04, 0.015], [0.016, 0.022], [0.014, 0.07], [0.032, 0.08], [0.032, 0.088]]);
       mb.ringStack(PLAN_SQ4, [[0.018, 0.088], [0.018, 0.118]], GL); for (const [a, b] of PLAN_SQ4) mb.box(a * 0.026, 0.088, b * 0.026, a * 0.018, 0.118, b * 0.018, S);
       mb.ringStack(PLAN_SQ4, [[0.046, 0.116], [0.044, 0.124], [0.014, 0.144], [0.012, 0.15], [0, 0.17]], LOT);
     } else if (type === 'urn') lat([[0.03, 0], [0.032, 0.012], [0.016, 0.022], [0.042, 0.06], [0.046, 0.082], [0.026, 0.104], [0.034, 0.116], [0.024, 0.113]], R() < 0.3 ? BR : LOT);
     else if (type === 'planter') {
       mb.box(-0.055, 0, -0.055, 0.055, 0.045, 0.055, FR); mb.box(-0.062, 0.04, -0.062, 0.062, 0.052, 0.062, LOT); mb.quad([-0.05, 0.0525, -0.05], [0.05, 0.0525, -0.05], [0.05, 0.0525, 0.05], [-0.05, 0.0525, 0.05], mpk(MAT.EARTH, PAT.PLAIN, v) + k);
-      put(vb, c, x, y, z, 0, s); const L = SHRUB_BY[clime]; for (let i = 0; i < 3; i++) tuft(vb, lod, (R() - 0.5) * 0.05, 0.05, (R() - 0.5) * 0.05, 0.09 + 0.07 * R(), L[(R() * L.length) | 0], (R() * 16) | 0, k, R() * 3);
     } else if (type === 'statue' || type === 'idol') {
       const q = type === 'idol' ? 1.9 : 1; put(mb, c, x, y, z, sq, s * q);
       mb.ringStack(PLAN_R1, [[0.05, 0], [0.05, 0.012], [0.04, 0.02], [0.04, 0.045], [0.05, 0.052], [0.05, 0.06]], LOT, 0, 0, true);
@@ -21932,13 +21922,6 @@ const TEMPLE_BIOME = (() => {
       for (let i = 0; i < (far ? 2 : 6); i++) { const a = R() * 6.28, r = R() * 0.07, b = 0.014 + 0.02 * R(), t = R(); put(mb, c, x + Math.cos(a) * r * s, y + (i > 3 ? 0.02 : 0), z + Math.sin(a) * r * s, R() * 6.28, s); mb.box(-b * 1.6, -0.004, -b, b * 1.6, b * 1.3, b, t < 0.3 ? FR : S); }
     } else if (type === 'boulder' || type === 'rocks') {
       const n = type === 'rocks' ? 5 : 2; for (let i = 0; i < n; i++) { const a = i * 2.2 + ang, r = i ? 0.05 + 0.05 * R() : 0, q = (i ? 0.03 : type === 'rocks' ? 0.075 : 0.05) * (0.8 + 0.5 * R()); mb.blob(Math.cos(a) * r, q * 0.45, Math.sin(a) * r, q, q * (0.7 + 0.5 * R()), q * (0.8 + 0.4 * R()), far ? 5 : 8, far ? 3 : 5, RK, R()); }
-      put(vb, c, x, y, z, 0, s); const L = SHRUB_BY[clime]; for (let i = 0; i < 4; i++) { const a = R() * 6.28, r = 0.05 + 0.05 * R(); tuft(vb, lod, Math.cos(a) * r, 0, Math.sin(a) * r, 0.05 + 0.05 * R(), L[(R() * L.length) | 0], (R() * 16) | 0, k, R() * 3); }
-    } else if (type === 'bamboo') {
-      const n = far ? 3 : 7, dry = clime === 1 || clime === 2; put(vb, c, x, y, z, sq, s);
-      if (dry) { giantTree(mb, vb, lod, 0, 0, 0, 0.42 + 0.2 * R(), 0.014, clime === 1 ? 2 : 1, seed ^ 77, k, v); return; }
-      for (let i = 0; i < 7; i++) { const a = R() * 6.28, r = R() * 0.045, h = 0.4 + 0.35 * R(), lx = (R() - 0.5) * 0.16, lz = (R() - 0.5) * 0.16, X = Math.cos(a) * r, Z = Math.sin(a) * r; if (i >= n) continue;
-        mb.tube([[X, 0, Z, 0.0065], [X + lx * 0.3, h * 0.55, Z + lz * 0.3, 0.0055], [X + lx, h, Z + lz, 0.002]], 5, mpk(MAT.WOOD, PAT.PLAIN, 14) + k);
-        for (let j = 0; j < 3; j++) { const t = 0.5 + 0.22 * j, b = a + j * 2; vb.card([X + lx * t * t, h * t, Z + lz * t * t], [Math.cos(b) * 0.06, 0, Math.sin(b) * 0.06], [Math.sin(b) * 0.05, 0.11, -Math.cos(b) * 0.05], TILE.CLUMP, leafM(v, k), 0.8, [0, 1, 0]); } }
     } else if (type === 'banner') {
       mb.lathe(0, 0, [[0.024, 0], [0.02, 0.016], [0.0045, 0.022], [0.004, 0.32], [0.009, 0.33], [0, 0.35]], 5, BR); const m = mpk(MAT.CLOTH, PAT.PLAIN, (R() * 16) | 0) + k;
       mb.box(0, 0.3, -0.002, 0.062, 0.305, 0.002, BR); mb.quad([0.006, 0.3, 0], [0.06, 0.3, 0], [0.056, 0.13, 0.012], [0.006, 0.13, -0.006], m); for (const [a, b] of [[0.006, 0.03], [0.032, 0.056]]) mb.tri([a, 0.13, 0], [b, 0.13, 0.006], [(a + b) / 2, 0.1, 0.004], m);
@@ -21948,7 +21931,7 @@ const TEMPLE_BIOME = (() => {
       const O = circlePlan(lod <= 2 ? 8 : 6), W = mpk(MAT.WATER, PAT.PLAIN) + k;
       mb.ringStack(type === 'lotus' ? PLAN_SQ4 : O, [[0.15, 0], [0.155, 0.01], [0.145, 0.02], [0.145, 0.045], [0.155, 0.055], [0.13, 0.055], [0.13, 0.01]], LOT); mb.ringStack(type === 'lotus' ? PLAN_SQ4 : O, [[0.13, 0.041]], W, 0, 0, true);
       if (type === 'fountain') { mb.lathe(0, 0, [[0.03, 0.02], [0.016, 0.06], [0.02, 0.09], [0.066, 0.115], [0.068, 0.124], [0.02, 0.118], [0.012, 0.16], [0.036, 0.175], [0.036, 0.182], [0.008, 0.18], [0.014, 0.2], [0, 0.23]], seg + 2, S); if (!far) for (let i = 0; i < 6; i++) { const a = i * 1.047; mb.tube([[Math.cos(a) * 0.066, 0.122, Math.sin(a) * 0.066, 0.004], [Math.cos(a) * 0.088, 0.1, Math.sin(a) * 0.088, 0.0035], [Math.cos(a) * 0.096, 0.041, Math.sin(a) * 0.096, 0.003]], 4, W); } }
-      else { put(vb, c, x, y, z, 0, s); for (let i = 0; i < 9; i++) { const a = R() * 6.28, r = R() * 0.1, q = 0.018 + 0.012 * R(), X = Math.cos(a) * r, Z = Math.sin(a) * r; if (!far) { mb.lathe(X, Z, [[q, 0.0425], [0, 0.0432]], 7, mpk(MAT.EARTH, PAT.PLAIN, v) + k); if (i % 3 === 0) tuft(vb, lod, X, 0.042, Z, 0.035, TILE.BLOOM, 3, k, a); } } }
+      else { for (let i = 0; i < 9; i++) { const a = R() * 6.28, r = R() * 0.1, q = 0.018 + 0.012 * R(), X = Math.cos(a) * r, Z = Math.sin(a) * r; if (!far) { mb.lathe(X, Z, [[q, 0.0425], [0, 0.0432]], 7, mpk(MAT.EARTH, PAT.PLAIN, v) + k); } } }
     } else if (type === 'obelisk') { mb.ringStack(PLAN_SQ4, [[0.085, 0], [0.085, 0.02], [0.07, 0.024], [0.07, 0.045], [0.055, 0.05], [0.055, 0.07]], LOT); mb.ringStack(PLAN_SQ4, [[0.042, 0.07], [0.028, 0.46]], lod <= 2 ? DV : S); mb.ringStack(PLAN_SQ4, [[0.028, 0.46], [0, 0.5]], BR); }
     else if (type === 'head') {                              // a great stone face, sunk to the chin
       put(mb, c, x, y - 0.02, z, sq, s); const w = 0.1, h = 0.27; mb.ringStack(PLAN_SQ4, [[w, 0], [w, h], [w * 0.8, h + 0.02], [w * 0.45, h + 0.07], [0, h + 0.1]], S);
@@ -21963,10 +21946,226 @@ const TEMPLE_BIOME = (() => {
     else if (type === 'shrine') { mb.ringStack(PLAN_R1, [[0.07, 0], [0.07, 0.035], [0.05, 0.05], [0.05, 0.1]], lod <= 2 ? DV : S); mb.ringStack(PLAN_R1, [[0.065, 0.1], [0.065, 0.115]], LOT, 0, 0, true); lat([[0.025, 0.115], [0.025, 0.16], [0, 0.19]]); }
   }
 
+  // ---- extra ancient art for courts and platforms ----
+  // footprint radius of every free-standing piece at scale 1, so a filler only takes what fits inside its edges
+  const FOOT = { lantern: .05, urn: .05, planter: .09, statue: .072, idol: .137, lion: .066, bench: .08, column: .125, rubble: .125, boulder: .13, stele: .056, banner: .07, brazier: .05,
+    shrine: .1, fountain: .158, lotus: .222, obelisk: .122, head: .19, gazebo: .214, well: .1, altar: .186, arch: .165, circle: .15, rocks: .2,
+    totem: .098, sunwheel: .14, ziggurat: .3, trilithon: .15, spiral: .19, mural: .2, colossus: .24 };
+  const ART_BIG = ['ziggurat', 'colossus', 'lotus', 'gazebo', 'mural', 'head', 'spiral', 'altar', 'fountain', 'arch', 'trilithon', 'circle', 'sunwheel', 'idol', 'obelisk', 'totem', 'shrine', 'well'];
+  const ART_SMALL = ['lantern', 'urn', 'statue', 'lion', 'stele', 'column', 'rubble', 'planter', 'brazier', 'banner', 'bench', 'boulder', 'totem', 'statue', 'stele'];
+  function artPiece(mb, lod, c, type, x, y, z, sq, s, R, M) {
+    const { S, LOT, FR, DV, RK, BR, GL } = M, far = lod >= 3, seg = [12, 12, 8, 6, 5][lod], face = (w, h, y0, a, d = 0.36) => { put(mb, c, x, y, z, sq + a, s); if (lod <= 3) mb.faceGrid(w, 0, y0, w * 2, h, w * d, lod <= 1 ? 16 : lod === 2 ? 11 : 5, lod <= 1 ? 20 : lod === 2 ? 13 : 6, mpk(MAT.TOWER, PAT.FACE, c.var) + KEEP); };
+    put(mb, c, x, y, z, sq, s);
+    if (type === 'totem') {                                  // faces stacked on faces
+      mb.ringStack(PLAN_SQ4, [[0.069, 0], [0.069, 0.02], [0.058, 0.028]], LOT); const n = 3 + (R() < 0.4); let q = 0.028;
+      for (let i = 0; i < n; i++) { const w = 0.05 - i * 0.004, h = 0.115 - i * 0.006; put(mb, c, x, y, z, sq, s); mb.ringStack(PLAN_SQ4, [[w, q], [w, q + h], [w + 0.008, q + h + 0.004], [w + 0.008, q + h + 0.016], [w - 0.006, q + h + 0.022]], i & 1 ? DV : S, 0, 0, true); if (!far) for (const a of [0, 1, 2, 3]) face(w, h, q, a * Math.PI / 2); q += h + 0.022; }
+      put(mb, c, x, y, z, sq, s); for (const k of [-1, 1]) mb.tube([[0, q, k * 0.03, 0.012], [0, q + 0.04, k * 0.075, 0.009], [0, q + 0.09, k * 0.085, 0.002]], far ? 3 : 6, BR);
+    } else if (type === 'sunwheel') {                        // a calendar stone, stood on edge
+      mb.box(-0.05, 0, -0.1, 0.05, 0.022, 0.1, LOT); mb.box(-0.034, 0.022, -0.07, 0.034, 0.05, 0.07, FR); const n = far ? 10 : 22, cy = 0.165, r = 0.125, P = (a, q, X) => [X, cy + Math.sin(a) * q, Math.cos(a) * q];
+      for (let i = 0; i < n; i++) { const a = i * 6.2832 / n, b = (i + 1) * 6.2832 / n; for (const k of [-1, 1]) { mb.quad(P(a, r, k * 0.018), P(b, r, k * 0.018), P(b, r * 0.8, k * 0.018), P(a, r * 0.8, k * 0.018), LOT); mb.quad(P(a, r * 0.8, k * 0.013), P(b, r * 0.8, k * 0.013), P(b, r * 0.3, k * 0.013), P(a, r * 0.3, k * 0.013), FR); mb.tri(P(a, r * 0.3, k * 0.02), P(b, r * 0.3, k * 0.02), [k * 0.03, cy, 0], BR); if (!far) mb.quad(P(a, r * 0.8, k * 0.018), P(b, r * 0.8, k * 0.018), P(b, r * 0.8, k * 0.013), P(a, r * 0.8, k * 0.013), S); } mb.quad(P(a, r, -0.018), P(b, r, -0.018), P(b, r, 0.018), P(a, r, 0.018), S); }
+      if (!far) for (let i = 0; i < 8; i++) { const a = i * 0.7854 + 0.39; for (const k of [-1, 1]) mb.tri(P(a - 0.16, r * 0.34, k * 0.021), P(a + 0.16, r * 0.34, k * 0.021), P(a, r * 0.74, k * 0.017), BR); }
+    } else if (type === 'ziggurat') {
+      for (let i = 0; i < 4; i++) mb.ringStack(PLAN_SQ4, [[0.21 - i * 0.045, i * 0.048], [0.206 - i * 0.045, i * 0.048 + 0.038], [0.21 - i * 0.045, i * 0.048 + 0.04], [0.21 - i * 0.045, i * 0.048 + 0.048]], i & 1 && !far ? FR : S, 0, 0, true);
+      const st = far ? 4 : 11; for (let i = 0; i < st; i++) mb.box(0.075, 0, -0.032, 0.214 - i * 0.135 / st, 0.192 * (i + 1) / st, 0.032, S, false, 1); if (!far) for (const k of [-1, 1]) mb.tube([[0.214, 0.014, k * 0.04, 0.009], [0.08, 0.2, k * 0.04, 0.009]], 5, LOT);
+      mb.ringStack(PLAN_SQ4, [[0.045, 0.192], [0.045, 0.206], [0.034, 0.21], [0.034, 0.26], [0.046, 0.266], [0.046, 0.274], [0, 0.31]], LOT); mb.blob(0, 0.32, 0, 0.012, 0.012, 0.012, 5, 3, BR, 0.2);
+    } else if (type === 'trilithon') { for (const k of [-1, 1]) { mb.box(-0.026, -0.004, k * 0.105, 0.026, 0.23, k * 0.055, RK); } mb.box(-0.032, 0.23, -0.125, 0.032, 0.275, 0.12, RK, true); if (!far) mb.box(-0.027, 0.09, -0.058, -0.022, 0.18, 0.058, FR); }
+    else if (type === 'spiral') { const n = far ? 9 : 19; for (let i = 0; i < n; i++) { const t = i / (n - 1), a = t * 8.4, r = 0.03 + 0.14 * t, h = 0.13 - 0.105 * t; put(mb, c, x + Math.cos(a) * r * s, y, z + Math.sin(a) * r * s, a, s); mb.box(-0.011, -0.004, -0.014, 0.011, h, 0.014, i % 3 ? RK : DV); } }
+    else if (type === 'mural') {                             // a curved wall of carved panels
+      const n = 5; for (let i = 0; i < n; i++) { const a = (i - 2) * 0.42, a0 = sq + a; put(mb, c, x + (Math.cos(a0) * 0.19 - Math.cos(sq) * 0.06) * s, y, z + (Math.sin(a0) * 0.19 - Math.sin(sq) * 0.06) * s, a0, s); const h = 0.15 + 0.03 * Math.cos(a * 1.8); mb.box(-0.014, 0, -0.04, 0.014, h, 0.04, lod <= 2 ? DV : S); mb.box(-0.02, h, -0.044, 0.02, h + 0.014, 0.044, LOT, true); mb.box(-0.02, 0, -0.044, 0.02, 0.018, 0.044, LOT); }
+    } else if (type === 'colossus') {                        // two feet on a plinth, and the face that fell from above them
+      mb.box(-0.055, 0, -0.085, 0.055, 0.045, 0.085, FR); mb.box(-0.062, 0.045, -0.092, 0.062, 0.056, 0.092, LOT, true);
+      for (const k of [-1, 1]) { mb.box(-0.03, 0.056, k * 0.022, 0.048, 0.078, k * 0.062, S); mb.lathe(-0.008, k * 0.042, [[0.026, 0.056], [0.022, 0.1], [0.03, k > 0 ? 0.2 : 0.15], [0.012, k > 0 ? 0.215 : 0.158]], seg, S); }
+      const hx = x + Math.cos(sq) * 0.145 * s, hz = z + Math.sin(sq) * 0.145 * s, w = 0.055, a = sq + 0.5; put(mb, c, hx, y - 0.02, hz, a, s); mb.ringStack(PLAN_SQ4, [[w, 0], [w, 0.12], [w * 0.7, 0.14], [w * 0.3, 0.165], [0, 0.17]], S); if (lod <= 3) mb.faceGrid(w, 0, 0, w * 2, 0.12, w * 0.36, lod <= 1 ? 22 : lod === 2 ? 15 : 6, lod <= 1 ? 26 : lod === 2 ? 18 : 7, mpk(MAT.TOWER, PAT.FACE, c.var) + KEEP);
+    } else return false;
+    return true;
+  }
+
+  // ---- fillers: courts and platforms cut to the foundation's own outline ------------------------------
+  // Modules stand only where their whole footprint is on the foundation. What is left between them and its edge becomes
+  // open platforms: the grid square clipped to the polygon, grouped into terraces, with a parapet that follows the edge.
+  function planFillers(inst, list, NXc, NYc) {
+    const cs = inst.cs, n = inst.sides, A = inst.g.Aw / inst.csW - 0.025, [nx, nz] = inst.polyN, R = mulberry32((inst.seed ^ 0x35a1c0d7) >>> 0), pick = a => a[(R() * a.length) | 0], fm = new Map(), cells = [];
+    const kept = (i, j) => inst.cellMap.get(j * 64 + i), KEY = (i, j) => (j + 1) * 64 + i + 1, OFF = [[0, -1], [1, 0], [0, 1], [-1, 0]];
+    const isKept = (i, j) => i >= 0 && j >= 0 && i < NXc && j < NYc ? kept(i, j) : undefined;
+    for (let j = -1; j <= NYc; j++) for (let i = -1; i <= NXc; i++) {
+      if (isKept(i, j)) continue;
+      const X = inst.gridO[0] / cs + i + 0.5, Z = inst.gridO[1] / cs + j + 0.5;
+      let P = [[X - 0.5, Z - 0.5, 0], [X + 0.5, Z - 0.5, 1], [X + 0.5, Z + 0.5, 2], [X - 0.5, Z + 0.5, 3]];
+      for (let k = 0; k < n && P.length; k++) {               // third number: which side the edge to the next point is (4+k: rim k)
+        const Q = [], d = p => p[0] * nx[k] + p[1] * nz[k] - A;
+        P.forEach((a, q) => { const b = P[(q + 1) % P.length], da = d(a), db = d(b), t = da / (da - db), m = [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]; if (da <= 0) { Q.push(a); if (db > 0) Q.push([m[0], m[1], 4 + k]); } else if (db <= 0) Q.push([m[0], m[1], a[2]]); });
+        P = Q.filter((p, q) => Math.hypot(p[0] - Q[(q + 1) % Q.length][0], p[1] - Q[(q + 1) % Q.length][1]) > 1e-6);
+      }
+      let ar = 0; P.forEach((a, q) => { const b = P[(q + 1) % P.length]; ar += (a[0] * b[1] - b[0] * a[1]) / 2; });
+      if (P.length < 3 || Math.abs(ar) < 0.004) continue;
+      const f = { i, j, X, Z, P, area: Math.abs(ar), F: null, g: null }; cells.push(f); fm.set(KEY(i, j), f);
+    }
+    inst.fmap = fm; inst.fillers = [];
+    // a platform is as high as the lowest module beside it, or as the stairs that cross it
+    for (const f of cells) for (const [a, b] of OFF) { const c = isKept(f.i + a, f.j + b); if (c && (f.F === null || c.F < f.F)) f.F = c.F; }
+    for (let k = 0; k < 6; k++) for (const f of cells) if (f.F === null) for (const [a, b] of OFF) { const o = fm.get(KEY(f.i + a, f.j + b)); if (o && o.F !== null) f.F = f.F === null ? o.F : Math.min(f.F, o.F); }
+    const lanes = inst.entries.map(e => ({ x: e.x, z: e.z, d: offsets[e.d], F: e.c.F }));
+    const side = (L, x, z) => (z - L.z) * L.d[0] - (x - L.x) * L.d[1], along = (L, x, z) => (x - L.x) * L.d[0] + (z - L.z) * L.d[1];
+    for (const f of cells) { if (f.F === null) f.F = 0.03; for (const L of lanes) for (let a = 0.02; a < 3; a += 0.1) for (const q of [-0.31, 0, 0.31]) { const x = L.x + L.d[0] * a - L.d[1] * q, z = L.z + L.d[1] * a + L.d[0] * q; if (Math.abs(x - f.X) < 0.5 && Math.abs(z - f.Z) < 0.5) f.F = L.F; } }
+    // what a module meets on each side, so its walls and steps go down to the platform and no further
+    for (const c of list) c.sideF = OFF.map(([a, b]) => { const f = isKept(c.i + a, c.j + b) ? null : fm.get(KEY(c.i + a, c.j + b)); return f ? f.F : 0; });
+    cells.sort((a, b) => Math.atan2(a.Z, a.X) - Math.atan2(b.Z, b.X));
+    for (const f0 of cells) {
+      if (f0.g) continue;
+      const G = [f0]; f0.g = G; let area = f0.area;
+      for (let q = 0; q < G.length && G.length < 5 && area < 1.5; q++) for (const [a, b] of OFF) { const o = fm.get(KEY(G[q].i + a, G[q].j + b)); if (o && !o.g && o.F === f0.F && area + o.area < 2.3 && G.length < 5) { o.g = G; G.push(o); area += o.area; } }
+      let wx = 0, wz = 0; for (const f of G) { wx += f.X / G.length; wz += f.Z / G.length; }
+      const patch = templeTerrainNoise(wx * cs / FILL, wz * cs / FILL, inst.seed + 409) * 0.75 + R() * 0.25, rate = [0.34, 0.27, 0.25, 0.66][inst.clime];
+      const c = { filler: true, kind: 'filler', court: true, F: f0.F, L: 0, st: 1, doors: 0, i: Math.max(0, f0.i), j: Math.max(0, f0.j), nb: [-1, -1, -1, -1], exits: [[null, null, null, null]], bridges: null, block: null, wins: null, var: (R() * 16) | 0,
+        overSeed: 1 + ((R() * 2147483000) | 0), over: patch > 0.82 - rate * 0.62, wx: wx * inst.csW, wz: wz * inst.csW, cells: G, items: [], plants: [], roomTri: new Float32Array(0), area };
+      const inP = (f, x, z) => { let s0 = 0; for (let q = 0; q < f.P.length; q++) { const a = f.P[q], b = f.P[(q + 1) % f.P.length], k = (b[0] - a[0]) * (z - a[1]) - (b[1] - a[1]) * (x - a[0]); if (k * s0 < 0) return false; if (k) s0 = k; } return true; };
+      c.inside = (x, z) => G.some(f => inP(f, x, z));
+      // outline: every edge that no other square of the group shares
+      c.edges = []; for (const f of G) f.P.forEach((a, q) => { const b = f.P[(q + 1) % f.P.length], t = a[2]; let lo = 0; if (t < 4) { const o = [f.i + OFF[t][0], f.j + OFF[t][1]], k = isKept(...o), m = k || fm.get(KEY(...o)); if (m && m.g === G) return; lo = m ? m.F : 0; } c.edges.push({ a, b, t, lo }); });
+      c.lanes = lanes; c.laneAt = (x, z) => Math.min(9, ...lanes.map(L => { const u = along(L, x, z); return u < -0.1 || u > 4 ? 9 : Math.abs(side(L, x, z)) - 0.33; }));
+      const seg = (E, x, z) => { const ux = E.b[0] - E.a[0], uz = E.b[1] - E.a[1], t = clamp(((x - E.a[0]) * ux + (z - E.a[1]) * uz) / (ux * ux + uz * uz), 0, 1); return Math.hypot(x - E.a[0] - ux * t, z - E.a[1] - uz * t); };
+      const pts = []; for (const f of G) for (let a = -0.47; a < 0.5; a += 0.055) for (let b = -0.47; b < 0.5; b += 0.055) { const x = f.X + a, z = f.Z + b; if (!inP(f, x, z)) continue; let r = c.laneAt(x, z); for (const E of c.edges) r = Math.min(r, seg(E, x, z) - (E.t > 3 ? 0.055 : 0.012)); if (r > 0.045) pts.push([x, z, r]); }
+      const take = (p, r) => { for (const q of pts) q[2] = Math.min(q[2], Math.hypot(q[0] - p[0], q[1] - p[1]) - r); };
+      c.style = pick(['balustrade', 'wall', 'merlons', 'stelae', 'balustrade', 'merlons']); c.floor = c.over ? pick(['lawn', 'lawn', 'pave']) : pick(['pave', 'pave', 'lawn', 'pave']);
+      let best = null; for (const p of pts) if (!best || p[2] > best[2]) best = p;
+      const big = inst.clime === 1 ? 0.9 : 1;
+      if (best && best[2] > 0.13 && R() < (c.over ? 0.62 : 0.3)) { c.plants.push(['tree', best[0], best[1], best[2]]); c.items.push({ type: 'kerb', x: best[0], z: best[1], s: Math.min(1, best[2] / 0.13), seed: 3 }); take(best, Math.min(0.17, best[2])); }
+      else if (best && best[2] > 0.07) {
+        const fit = ART_BIG.filter(t => FOOT[t] * 0.62 < best[2] && FOOT[t] * 1.9 > best[2]), t = fit.length ? pick(fit) : pick(['shrine', 'totem', 'stele', 'statue']), s = Math.min(1.45 * big, best[2] * 0.97 / FOOT[t]);
+        if (s > 0.5) { c.ring = best[2] > 0.2 && R() < 0.6 ? best[2] * 0.98 : 0; c.items.push({ type: t, x: best[0], z: best[1], s, seed: 1 + ((R() * 1e9) | 0) }); c.mid = [best[0], best[1]]; take(best, Math.max(c.ring, FOOT[t] * s)); }
+      }
+      const small = c.over ? ['boulder', 'rubble', 'column', 'statue', 'stele', 'boulder', 'totem'] : ART_SMALL, two = [pick(small), pick(small)], want = Math.min(9, Math.round(2 + area * 4));
+      for (let k = 0; k < want; k++) {
+        const t = R() < 0.6 ? two[k & 1] : pick(small), s = 0.85 + 0.3 * R(), q = FOOT[t] * s, C = pts.filter(p => p[2] > q && p[2] < q + 0.05); if (!C.length) continue;
+        const p = pick(C); c.items.push({ type: t, x: p[0], z: p[1], s, seed: 1 + ((R() * 1e9) | 0) }); if (t === 'planter') c.plants.push(['pot', p[0], p[1], s]); take(p, q + 0.02);
+      }
+      if (R() < (c.over ? 0.9 : 0.5)) for (let k = 0; k < 2 + (R() * 3 | 0); k++) { const C = pts.filter(p => p[2] > 0.07); if (!C.length) break; const p = pick(C); c.plants.push([R() < 0.35 ? 'small' : 'bush', p[0], p[1], p[2]]); take(p, 0.08); }
+      c.free = pts.filter(p => p[2] > 0.02);
+      inst.fillers.push(c);
+    }
+  }
+  function fillerGeo(mb, lod, c) {
+    const T = TEMPLE, cs = T.csW, v = c.var, F = c.F, K = KEEP, P = mpk(MAT.PAVE, PAT.PAVE, v) + K, S = mpk(MAT.SAND, PAT.ASHLAR, v) + K, LOT = mpk(MAT.SAND, PAT.LOTUS, v) + K, FR = mpk(MAT.SAND, PAT.FRIEZE, v) + K, DV = mpk(MAT.SAND, PAT.DEVATA, v) + K, E = mpk(MAT.EARTH, PAT.PLAIN, v) + K;
+    mb.xf(0, T.HF, 0, cs, 0); mb.floor = F - 0.1; mb.noAO = false;
+    for (const f of c.cells) for (let q = 1; q < f.P.length - 1; q++) mb.tri([f.P[0][0], F, f.P[0][1]], [f.P[q][0], F, f.P[q][1]], [f.P[q + 1][0], F, f.P[q + 1][1]], c.floor === 'lawn' ? E : P);
+    for (const e of c.edges) {
+      const ax = e.a[0], az = e.a[1], L = Math.hypot(e.b[0] - ax, e.b[1] - az), rim = e.t > 3, lo = e.lo; if (L < 1e-4) continue;
+      const ang = Math.atan2(e.b[1] - az, e.b[0] - ax), nx = rim ? T.polyN[0][e.t - 4] : offsets[e.t][0], nz = rim ? T.polyN[1][e.t - 4] : offsets[e.t][1], o = -Math.sin(ang) * nx + Math.cos(ang) * nz > 0 ? 1 : -1;
+      mb.xf(ax * cs, T.HF, az * cs, cs, ang); mb.floor = lo - 0.02;
+      if (F > lo + 1e-4) {
+        mb.quad([0, lo, 0], [L, lo, 0], [L, F, 0], [0, F, 0], S);
+        if (rim && lod <= 3) { mb.box(0, F - 0.03, 0, L, F, o * 0.02, lod <= 2 ? LOT : S, true, o > 0 ? 4 : 8); if (lod <= 2 && F - lo > 0.12) { mb.box(0, lo, 0, L, lo + 0.05, o * 0.022, LOT, false, o > 0 ? 4 : 8); mb.box(0, F - 0.1, 0, L, F - 0.045, o * 0.012, FR, false, o > 0 ? 4 : 8); for (let i = 1, n = Math.max(1, Math.round(L / 0.24)); i < n; i++) mb.box(i * L / n - 0.02, lo, 0, i * L / n + 0.02, F - 0.03, o * 0.016, S, false, o > 0 ? 4 : 8); } }
+      }
+      if (lod > 3 || !rim && c.floor !== 'lawn') continue;
+      // paved band along the edge, then the parapet; both stop where the entry stairs come through
+      const gaps = []; for (const l of c.lanes) { const f = (x, z) => (z - l.z) * l.d[0] - (x - l.x) * l.d[1], s0 = f(ax, az), s1 = f(e.b[0], e.b[1]), m = (e.b[0] + ax) / 2, u = (m - l.x) * l.d[0] + ((e.b[1] + az) / 2 - l.z) * l.d[1]; if (u < 0 || u > 4) continue; if (Math.abs(s1 - s0) < 1e-6) { if (Math.abs(s0) < 0.36) gaps.push([0, L]); continue; } const t0 = (-0.36 - s0) / (s1 - s0) * L, t1 = (0.36 - s0) / (s1 - s0) * L; gaps.push([Math.min(t0, t1), Math.max(t0, t1)]); }
+      let runs = [[0, L]]; for (const [a, b] of gaps) runs = runs.flatMap(([p, q]) => b <= p || a >= q ? [[p, q]] : [[p, a], [b, q]].filter(r => r[1] - r[0] > 0.02));
+      for (const [t0, t1] of runs) {
+        const l = t1 - t0, Z = d => -o * d; mb.floor = F - 0.04;
+        if (c.floor === 'lawn') mb.quad([t0, F + 0.004, 0], [t1, F + 0.004, 0], [t1, F + 0.004, Z(0.062)], [t0, F + 0.004, Z(0.062)], P);
+        else if (lod <= 2) mb.quad([t0, F + 0.003, Z(0.055)], [t1, F + 0.003, Z(0.055)], [t1, F + 0.003, Z(0.085)], [t0, F + 0.003, Z(0.085)], FR);
+        if (!rim) continue;
+        const st = lod === 3 ? 'wall' : c.style, h = st === 'wall' ? 0.075 : 0.068, m0 = Z(0.004), m1 = Z(0.034);
+        if (st === 'wall') { mb.box(t0, F, m0, t1, F + h, m1, lod <= 2 ? FR : S); if (lod <= 2) mb.box(t0, F + h, m0, t1, F + h + 0.014, Z(0.04), LOT, true); }
+        else if (st === 'balustrade') { mb.box(t0, F, m0, t1, F + 0.01, m1, S); mb.box(t0, F + 0.055, m0, t1, F + h, m1, S, true); const n = Math.max(1, Math.round(l / 0.045)); for (let i = 0; i < n; i++) { const x = t0 + l * (i + 0.5) / n; if (lod <= 1) mb.lathe(x, Z(0.019), [[0.009, F + 0.01], [0.006, F + 0.024], [0.01, F + 0.036], [0.006, F + 0.055]], 6, S); else mb.box(x - 0.006, F + 0.01, Z(0.013), x + 0.006, F + 0.055, Z(0.025), S, false, 16); } }
+        else if (st === 'merlons') { mb.box(t0, F, m0, t1, F + 0.035, m1, S); const n = Math.max(1, Math.round(l / 0.07)); for (let i = 0; i < n; i++) { const x = t0 + l * (i + 0.5) / n; mb.spike(x, F + 0.035, Z(0.019), 0.014, 0.05, 0, 0, LOT); } }
+        else { mb.box(t0, F, m0, t1, F + 0.028, m1, LOT); const n = Math.max(1, Math.round(l / 0.13)); for (let i = 0; i < n; i++) { const x = t0 + l * (i + 0.5) / n, k = 0.1 + 0.03 * ((i * 7 + v) % 3); mb.box(x - 0.026, F + 0.028, Z(0.009), x + 0.026, F + k, Z(0.029), DV); mb.quad([x - 0.026, F + k, Z(0.009)], [x + 0.026, F + k, Z(0.009)], [x, F + k + 0.025, Z(0.019)], [x, F + k + 0.025, Z(0.019)], LOT); mb.quad([x - 0.026, F + k, Z(0.029)], [x + 0.026, F + k, Z(0.029)], [x, F + k + 0.025, Z(0.019)], [x, F + k + 0.025, Z(0.019)], LOT); } }
+      }
+    }
+    const bx = c.wx / cs, bz = c.wz / cs;
+    if (c.ring && lod <= 3) { put(mb, c, c.mid[0] - bx, 0, c.mid[1] - bz); const r = c.ring, n = lod <= 2 ? 20 : 10; mb.ringStack(circlePlan(n), [[r, F], [r, F + 0.007], [r * 0.93, F + 0.009], [r * 0.72, F + 0.009]], LOT); mb.ringStack(circlePlan(n), [[r * 0.72, F + 0.009], [r * 0.5, F + 0.009]], FR, 0, 0, true, F + 0.009, P); }
+    for (const it of c.items) prop(mb, lod, c, it.type, it.x - bx, it.z - bz, it.seed, it.s, K);
+  }
+
+  // ---- planting --------------------------------------------------------------------------------------
+  // The temple grows nothing of its own. This lists where the world's own trees, shrubs, ground plants and vines stand on
+  // it; each world chunk picks its share up when it is made (see TFLORA) and treats it like the rest of its plants.
+  function growTemple(T) {
+    const R = mulberry32((T.seed ^ 0x2f6e2b1) >>> 0), pick = a => a[(R() * a.length) | 0], cs = T.csW, cl = T.clime, lush = cl === 0 || cl === 3, B = b => TBIO[b] || [], floorY = F => T.oy + T.HF + (F + 0.006) * cs;
+    T.flora = new Map(); T.trees = [];
+    const at = (x, z) => { const k = Math.floor(x / 16) + ',' + Math.floor(z / 16); let e = T.flora.get(k); if (!e) T.flora.set(k, e = { trees: [], grass: [], bush: [], vines: [] }); return e; }, X = x => T.ox + x * cs, Z = z => T.oz + z * cs;
+    const TALLT = [[...B(BIO_JUNGLE), ...B(BIO_FOREST), ...B(BIO_JUNGLE), FIGK], [...B(BIO_SNOW), ...B(BIO_SNOW), ...B(BIO_OLDGROWTH).slice(0, 2)], [...B(BIO_BEACH), ...B(BIO_BEACH), ...B(BIO_SAVANNA)], [...B(BIO_JUNGLE), ...B(BIO_RAINFOREST).slice(-2), FIGK, FIGK, ...B(BIO_BEACH).slice(0, 1)]][cl];
+    const LOW = [[...B(BIO_CHERRY), ...B(BIO_FOREST), ...B(BIO_BAMBOO)], B(BIO_SNOW), [...B(BIO_DESERT), ...B(BIO_BEACH)], [...B(BIO_BAMBOO), ...B(BIO_BAMBOO), ...B(BIO_BEACH), ...B(BIO_JUNGLE)]][cl];
+    const SH = BUSHSP.filter(s => [[HAB_JUNGLE, HAB_MEADOW], [HAB_TUNDRA, HAB_TAIGA], [HAB_DESERT], [HAB_JUNGLE]][cl].includes(s.hab)), VN = VINESP.filter(s => [[HAB_JUNGLE, HAB_WOOD], [HAB_TAIGA], [HAB_DESERT], [HAB_JUNGLE, HAB_SWAMP, HAB_BAMBOO]][cl].includes(s.hab));
+    const soil = [M_LUSHGRASS, M_SNOW, M_SAND, M_LUSHGRASS][cl], many = 1 / Math.max(0.12, PDENS[soil] || 0.12), used = new Set();
+    const tree = (x, z, y, k, h = 1, rt = null) => {
+      if (!(k >= 0) || !TREESP[k]) return; const S = TREESP[k], ix = Math.floor(X(x)), iz = Math.floor(Z(z)), id = 't' + ix + ',' + iz, r = R(), r2 = R(); if (used.has(id)) return; used.add(id);
+      const t = { x: ix, z: iz, y0: Math.floor(y), sp: S.arch, k, th: Math.max(2, Math.round((S.th0 + Math.floor(r * S.thv)) * h)), R: (S.R0 + r2 * S.Rv) * h, r, r2, fy: y }; if (rt) t.rt = rt;
+      const p = { id, type: 'tree', x: ix + 0.5, z: iz + 0.5, y: y - 0.35, T: t }; at(ix, iz).trees.push(p); T.trees.push(p);
+    };
+    const grass = (x, z, y) => { const wx = X(x), wz = Z(z); at(wx, wz).grass.push(wx, y, wz, soil); };
+    const bush = (x, z, y, s = 1) => { if (!SH.length) return; const S = pick(SH), wx = X(x), wz = Z(z); at(wx, wz).bush.push({ x: wx, z: wz, h: y, sp: S.id, s: s * (0.75 + 0.4 * R()), f: R() < 0.5, key: (R() * 16777216) | 0 }); };
+    const vine = (x, z, y, nx, nz) => { if (!VN.length) return; const wx = X(x), wz = Z(z); at(wx, wz).vines.push(wx, y, wz, nx, 0, nz, pick(VN).id); };
+    const scatter = (n, fn) => { for (let i = 0, m = Math.round(n * many); i < m; i++) fn(); };
+    for (const c of T.list) {
+      const cx = c.wx / cs, cz = c.wz / cs, y = floorY(c.F), Y = c.yard, open = (x, z) => !(Math.min(Math.abs(x), Math.abs(z)) < 0.15 && c.exits[0][Math.abs(x) > Math.abs(z) ? (x > 0 ? 1 : 3) : (z > 0 ? 2 : 0)]);
+      if (Y) {
+        const ct = Y.centre === 'tree' && !c.pier && !c.under; if (ct) tree(cx, cz, y, pick(TALLT), c.over ? 1 : 0.8);
+        Y.corners.forEach((t, q) => { const [a, b] = PLAN_SQ4[q], x = cx + a * 0.255, z = cz + b * 0.255; if (t === 'planter') bush(x, z, y + 0.05 * cs, 0.62); else if (t === 'bamboo' && !c.under) tree(x, z, y, pick(LOW), 0.75); else if (t === 'boulder') for (let i = 0; i < 6 * many; i++) grass(x + (R() - 0.5) * 0.2, z + (R() - 0.5) * 0.2, y); });
+        if (Y.edge === 'hedge') for (let d = 0; d < 4; d++) for (let t = -0.4; t <= 0.41; t += 0.1) { if (Math.abs(t) < 0.17 && c.exits[0][d]) continue; const [dx, dz] = offsets[d]; bush(cx + dx * 0.425 + (dx ? 0 : t), cz + dz * 0.425 + (dz ? 0 : t), y + 0.015 * cs, 0.72); }
+        if (Y.edge === 'pergola' && lush) for (let d = 0; d < 4; d++) for (let t = -0.4; t <= 0.41; t += 0.08) { if (Math.abs(t) < 0.17 && c.exits[0][d] || R() < 0.35) continue; const [dx, dz] = offsets[d]; vine(cx + dx * 0.38 + (dx ? 0 : t), cz + dz * 0.38 + (dz ? 0 : t), y + 0.2 * cs, -dx, -dz); }
+        const lawn = Y.floor === 'lawn' || Y.floor === 'ring', in0 = Y.centre === 'none' ? 0 : ct ? 0.1 : 0.2;
+        scatter((lawn ? 80 : 9) * (c.over ? 1.5 : 1), () => { const e = !lawn && R() < 0.75, x = e ? (R() < 0.5 ? -1 : 1) * (0.4 + 0.08 * R()) : R() * 0.94 - 0.47, z = R() * 0.94 - 0.47, s = R() < 0.5; const a = s ? x : z, b = s ? z : x; if (Math.hypot(a, b) > in0 && open(a, b)) grass(cx + a, cz + b, y); });
+        if (c.over || lawn) for (let i = 0; i < (c.over ? 7 : 3); i++) { const a = R() * 0.84 - 0.42, b = R() * 0.84 - 0.42; if (Math.hypot(a, b) > 0.22 && Math.min(Math.abs(a), Math.abs(b)) > 0.16) bush(cx + a, cz + b, y); }
+        continue;
+      }
+      if (c.court) continue;
+      const st = c.st, WT = wallH(st), eave = T_WH * 0.62, K = c.block, tall = isTall(c), top = c.F + 0.32 + (st - 1) * T_SH;
+      if (c.over && !c.under && (!K || K.anchor === c)) {
+        if (c.kind === 'gallery' && lush) {                  // a fig on the ridge, its roots running down roof and wall to the ground
+          const alongX = c.doors === 10, hw = T_HW + 0.035, x0 = (R() - 0.5) * 0.3, r0 = 0.03 + 0.012 * R(), rt = [];
+          const roof = q => tall && q >= hw && q < 0.46 ? top : q < hw ? c.F + WT + T_VH * (1 - q * q / (hw * hw)) : q < 0.45 ? c.F + T_WH - 0.08 - (q - hw) * 0.35 : c.F, W = (a, q, h, r) => [X(cx + (alongX ? a : q)), T.oy + T.HF + h * cs, Z(cz + (alongX ? q : a)), r * cs];
+          for (let i = 0; i < 9; i++) {
+            const s = i & 1 ? 1 : -1, xe = clamp(x0 + (i - 4) * 0.1 + (R() - 0.5) * 0.09, -0.47, 0.47), rr = r0 * (0.55 + 0.5 * R()), ph = R() * 6.28, d = alongX ? (s > 0 ? 2 : 0) : (s > 0 ? 1 : 3), xe2 = c.exits[0][d] && Math.abs(xe) < 0.18 ? 0.19 * Math.sign(xe || 1) : xe, Q = [0, 0.08, 0.17, 0.25, 0.3, 0.315, 0.36, 0.43, 0.465, 0.47, 0.485], path = [];
+            Q.forEach((q, j) => { const u = j / 10; let h = q < 0.46 ? roof(q) : c.F; if (tall) { if (j === 7) h = top; if (j === 8) h = c.F + (top - c.F) * 0.66; if (j === 9) h = c.F + (top - c.F) * 0.3; } else { if (j === 5) h = c.F + WT - 0.09; if (j === 8) h = c.F + eave + 0.02; if (j === 9) h = c.F + eave * 0.45; } path.push(...W(x0 + (xe2 - x0) * Math.min(1, u * 1.5) + 0.018 * Math.sin(u * 9 + ph), s * q, h + rr * 0.5, rr * (1 - 0.5 * u))); }); rt.push(path);
+          }
+          tree(cx + (alongX ? x0 : 0), cz + (alongX ? 0 : x0), T.oy + T.HF + (c.F + WT + T_VH - 0.03) * cs, FIGK, 0.62 + 0.3 * R(), rt);
+        } else if (c.kind !== 'gallery') {
+          const k = K ? K.k : 1, e = K ? k / 2 - 0.075 : 0.425, ox = K ? K.wx / cs : cx, oz = K ? K.wz / cs : cz, q0 = (R() * 4) | 0, P = lush ? TALLT.filter(q => q !== FIGK) : TALLT;
+          for (let i = 0; i < (k > 1 ? 2 : 1); i++) { const [a, b] = PLAN_SQ4[(q0 + i * 2) % 4]; tree(ox + a * e, oz + b * e, y, pick(P), 0.85); }
+        }
+        if (c.kind === 'gallery' && !tall) scatter(5, () => { const a = R() * 0.9 - 0.45, q = (R() - 0.5) * 0.36, ax = c.doors === 10; grass(cx + (ax ? a : q), cz + (ax ? q : a), T.oy + T.HF + (c.F + WT + T_VH * (1 - q * q / 0.093) - 0.012) * cs); });
+      }
+      // vines from the eaves: thick where the forest has moved in, a few elsewhere
+      const nv = c.over ? (lush ? 6 : 2) : [1.1, 0.3, 0.25, 3][cl];
+      if (tall) for (let d = 0; d < 4; d++) {
+        const o = T.list[c.nb[d]]; if (K && o && o.block === K || o && !o.court && topOf(o) > top - 0.1) continue; const [dx, dz] = offsets[d];
+        for (let i = 0, m = Math.floor(nv + R()); i < m; i++) { const t = (R() < 0.6 ? (R() < 0.5 ? -1 : 1) * (0.18 + 0.24 * R()) : R() * 0.8 - 0.4), h = c.F + 0.3 + (top - c.F - 0.3) * R(); vine(cx + dx * (TALL + 0.012) + (dx ? 0 : t), cz + dz * (TALL + 0.012) + (dz ? 0 : t), T.oy + T.HF + (i % 2 ? top : h) * cs, dx, dz); }
+      } else if (!K && c.kind !== 'library') for (let d = 0; d < 4; d++) {
+        if (!((c.doors >> d) & 1)) continue; const [dx, dz] = offsets[d];
+        for (const s of [-1, 1]) for (let i = 0, m = Math.floor(nv * 0.45 + R()); i < m; i++) { const u = 0.12 + 0.34 * R(), low = R() < 0.6, q = s * (low ? aisleAxis + 0.05 : T_HW + 0.045), h = c.F + (low ? eave + 0.03 : WT + 0.01); vine(cx + dx * u - dz * q, cz + dz * u + dx * q, T.oy + T.HF + h * cs, -dz * s, dx * s); }
+      }
+      // what roots in the joints at the foot of the walls
+      scatter(c.over ? 18 : [4, 1.5, 1.5, 10][cl], () => { const d = (R() * 4) | 0, t = R() * 0.94 - 0.47, q = 0.455 + 0.035 * R(), [dx, dz] = offsets[d]; if (Math.abs(t) > 0.16) grass(cx + dx * q + (dx ? 0 : t), cz + dz * q + (dz ? 0 : t), y); });
+    }
+    for (const c of T.fillers) {
+      const y = floorY(c.F);
+      for (const [t, x, z, r] of c.plants) { if (t === 'tree') tree(x, z, y, pick(TALLT.filter(k => TREESP[k] && TREESP[k].R0 < 5 || r > 0.24)), 0.65 + Math.min(0.35, r)); else if (t === 'small') tree(x, z, y, pick(LOW), 0.7); else if (t === 'pot') bush(x, z, y + 0.05 * r * cs, 0.62); else bush(x, z, y, 1); }
+      const lawn = c.floor === 'lawn'; if (c.free.length) scatter(c.area * (lawn ? 85 : c.over ? 24 : 7), () => { const p = pick(c.free), x = p[0] + (R() - 0.5) * 0.05, z = p[1] + (R() - 0.5) * 0.05; if (c.inside(x, z)) grass(x, z, y); });
+      if (lush || c.over) for (const e of c.edges) if (e.t > 3 && c.F > 0.2) { const L = Math.hypot(e.b[0] - e.a[0], e.b[1] - e.a[1]); for (let i = 0, m = Math.floor(L * (c.over ? 5 : 1.6) + R()); i < m; i++) { const t = R(); vine(e.a[0] + (e.b[0] - e.a[0]) * t, e.a[1] + (e.b[1] - e.a[1]) * t, T.oy + T.HF + (c.F + 0.005) * cs, T.polyN[0][e.t - 4], T.polyN[1][e.t - 4]); } }
+    }
+  }
+  const TFL = {
+    ensure(I) {
+      const sig = OFX + ',' + OFZ + ',' + SEEDN; if (sig !== worldSig) { reset(); worldSig = sig; nearX = 1e9; }
+      let T = loaded.get(I.key); if (!T) { const was = TEMPLE; T = buildTempleInstance(I); if (T) loaded.set(I.key, T); TEMPLE = was || T; } return T;
+    },
+    chunk(cx, cz) { const x = cx * 16 + 8, z = cz * 16 + 8, I = templeSiteAt(x, z); if (!I || Math.hypot(x - I.cx, z - I.cz) > I.polyR + 14) return null; const T = TFL.ensure(I); return T && T.flora.get(cx + ',' + cz) || null; },
+    // every temple tree on a square of land, for the far rings
+    within(x0, z0, size) {
+      const out = [], S = TEMPLE_GRID_S;
+      for (let b = Math.floor((z0 + OFZ) / S); b <= Math.floor((z0 + size + OFZ) / S); b++) for (let a = Math.floor((x0 + OFX) / S); a <= Math.floor((x0 + size + OFX) / S); a++) {
+        const I = templeCellInfo(a, b); if (!I || Math.hypot(clamp(I.cx, x0, x0 + size) - I.cx, clamp(I.cz, z0, z0 + size) - I.cz) > I.polyR) continue;
+        const T = size <= 512 ? TFL.ensure(I) : loaded.get(I.key); if (T) for (const p of T.trees) if (p.T.x >= x0 && p.T.x < x0 + size && p.T.z >= z0 && p.T.z < z0 + size) out.push(p);
+      }
+      return out;
+    }
+  };
+
   // ---- a courtyard: floor, edges, centrepiece and four corners, each rolled on its own ----
-  function yardGeo(mb, vb, lod, c) {
+  function yardGeo(mb, lod, c) {
     const Y = c.yard, v = c.var, F = c.F + 0.006, k = KEEP, R = mulberry32(Y.seed), S = mpk(MAT.SAND, PAT.ASHLAR, v) + k, LOT = mpk(MAT.SAND, PAT.LOTUS, v) + k, P = mpk(MAT.PAVE, PAT.PAVE, v) + k, FR = mpk(MAT.SAND, PAT.FRIEZE, v) + k;
-    const over = c.over, clime = TEMPLE.clime, SH = SHRUB_BY[clime], seg = lod <= 2 ? 16 : 8;
+    const over = c.over, seg = lod <= 2 ? 16 : 8;
     put(mb, c, 0, 0, 0);
     if (lod <= 3) {
       const lanes = Y.floor !== 'pave' ? c.exits[0].map((e, d) => e ? d : -1).filter(d => d >= 0) : [];
@@ -21977,99 +22176,35 @@ const TEMPLE_BIOME = (() => {
     }
     if (!c.pier) {
       const tree = Y.centre === 'tree';
-      if (tree) { const H = 1.5 + 1.1 * R(), kind = TREE_BY[clime][(R() * TREE_BY[clime].length) | 0]; put(mb, c, 0, 0, 0); put(vb, c, 0, 0, 0); if (!c.under) giantTree(mb, vb, lod, 0, F, 0, kind === 1 ? H * 0.75 : H, kind === 1 ? 0.028 : 0.062 + 0.03 * R(), kind, Y.seed ^ 0x51, k, v); }
-      else if (lod < 4 || /obelisk|head|gazebo|arch/.test(Y.centre)) prop(mb, vb, lod, c, Y.centre, 0, 0, Y.seed ^ 0x99, 1, k);
+      if (tree) prop(mb, lod, c, 'kerb', 0, 0, 1, 1, k);
+      else if (lod < 4 || /obelisk|head|gazebo|arch/.test(Y.centre)) prop(mb, lod, c, Y.centre, 0, 0, Y.seed ^ 0x99, 1, k);
     }
-    for (let q = 0; q < 4; q++) { const [a, b] = PLAN_SQ4[q]; prop(mb, vb, lod, c, Y.corners[q], a * 0.255, b * 0.255, Y.seed + q * 71, 0.9 + 0.25 * R(), k); }
+    for (let q = 0; q < 4; q++) { const [a, b] = PLAN_SQ4[q]; prop(mb, lod, c, Y.corners[q], a * 0.255, b * 0.255, Y.seed + q * 71, 0.9 + 0.25 * R(), k); }
     if (lod <= 3 && Y.edge !== 'none') for (let d = 0; d < 4; d++) {
-      const turn = m => { m.xf(c.wx, TEMPLE.HF, c.wz, TEMPLE.csW, (d - 1) * Math.PI / 2); m.floor = c.F - 0.04; }; turn(mb); turn(vb);
+      const turn = m => { m.xf(c.wx, TEMPLE.HF, c.wz, TEMPLE.csW, (d - 1) * Math.PI / 2); m.floor = c.F - 0.04; }; turn(mb);
       for (const [z0, z1] of c.exits[0][d] ? [[-0.43, -0.15], [0.15, 0.43]] : [[-0.43, 0.43]]) {
         const L = z1 - z0, x = 0.425;
         if (Y.edge === 'wall') { mb.box(x - 0.014, F - 0.006, z0, x + 0.014, F + 0.075, z1, lod <= 2 ? FR : S); if (lod <= 2) mb.box(x - 0.02, F + 0.072, z0 - 0.004, x + 0.02, F + 0.088, z1 + 0.004, LOT, true); }
         else if (Y.edge === 'balustrade') { mb.box(x - 0.009, F + 0.055, z0, x + 0.009, F + 0.068, z1, S, true); const n = Math.max(2, Math.round(L / (lod <= 2 ? 0.045 : 0.14))); for (let i = 0; i <= n; i++) { const z = z0 + L * i / n; if (lod <= 1) mb.lathe(x, z, [[0.009, F - 0.006], [0.006, F + 0.02], [0.01, F + 0.035], [0.006, F + 0.056]], 6, S); else mb.box(x - 0.006, F - 0.006, z - 0.006, x + 0.006, F + 0.056, z + 0.006, S, false, 16); } }
-        else if (Y.edge === 'hedge') { mb.box(x - 0.022, F - 0.006, z0, x + 0.022, F + 0.02, z1, LOT); const n = Math.round(L / 0.09), t = clime === 2 ? TILE.TWIG : clime === 1 ? TILE.BOUGH : over ? TILE.BIGLEAF : TILE.CLUMP; for (let i = 0; i < n; i++) tuft(vb, Math.max(2, lod), x, F + 0.012, z0 + L * (i + 0.5) / n, 0.09 + 0.035 * R(), t, v, k, R() * 3); }
-        else if (Y.edge === 'pergola') { const n = Math.max(1, Math.round(L / 0.2)); for (let i = 0; i <= n; i++) { const z = z0 + L * i / n; for (const u of [x - 0.045, x + 0.035]) mb.box(u - 0.008, F - 0.006, z - 0.008, u + 0.008, F + 0.2, z + 0.008, S, false, 16); mb.box(x - 0.075, F + 0.21, z - 0.006, x + 0.065, F + 0.222, z + 0.006, mpk(MAT.WOOD, PAT.BARK, v) + k, true); } for (const u of [x - 0.045, x + 0.035]) mb.box(u - 0.008, F + 0.2, z0 - 0.01, u + 0.008, F + 0.211, z1 + 0.01, mpk(MAT.WOOD, PAT.BARK, v) + k, true); if (clime === 0 || clime === 3 || over) for (let i = 0; i < n * 2; i++) { const z = z0 + L * (i + R()) / (n * 2), h = 0.06 + 0.09 * R(); vb.card([x - 0.05, F + 0.215 - h, z], [0, 0, 0.035], [0, h, 0], TILE.VINE, leafM(v, k), 0.4, [-0.6, 0.8, 0], true); } }
+        else if (Y.edge === 'hedge') { mb.box(x - 0.022, F - 0.006, z0, x + 0.022, F + 0.02, z1, LOT); }
+        else if (Y.edge === 'pergola') { const n = Math.max(1, Math.round(L / 0.2)); for (let i = 0; i <= n; i++) { const z = z0 + L * i / n; for (const u of [x - 0.045, x + 0.035]) mb.box(u - 0.008, F - 0.006, z - 0.008, u + 0.008, F + 0.2, z + 0.008, S, false, 16); mb.box(x - 0.075, F + 0.21, z - 0.006, x + 0.065, F + 0.222, z + 0.006, mpk(MAT.WOOD, PAT.BARK, v) + k, true); } for (const u of [x - 0.045, x + 0.035]) mb.box(u - 0.008, F + 0.2, z0 - 0.01, u + 0.008, F + 0.211, z1 + 0.01, mpk(MAT.WOOD, PAT.BARK, v) + k, true); }
       }
     }
     if (over) {                                              // the forest coming up through the paving
-      put(mb, c, 0, 0, 0); put(vb, c, 0, 0, 0);
-      const n = lod <= 2 ? 26 : lod === 3 ? 9 : 0;
-      for (let i = 0; i < 26; i++) { const a = R() * 6.28, r = 0.15 + 0.3 * Math.sqrt(R()), x = Math.cos(a) * r, z = Math.sin(a) * r, q = R(), h = 0.05 + 0.1 * q * q, t = SH[(R() * SH.length) | 0], w = (R() * 16) | 0, b = R() * 3; if (i >= n || (Math.min(Math.abs(x), Math.abs(z)) < 0.1 && r > 0.2)) continue; tuft(vb, lod, x, F, z, h, t, w, k, b); }
+      put(mb, c, 0, 0, 0);
       if (lod <= 3) for (let i = 0; i < 4; i++) { const a = R() * 6.28, r = 0.33 + 0.08 * R(), q = 0.02 + 0.03 * R(), x = Math.cos(a) * r, z = Math.sin(a) * r, e = R(); if (Math.min(Math.abs(x), Math.abs(z)) < 0.17) continue; mb.blob(x, F + q * 0.3, z, q * 1.2, q, q, lod <= 2 ? 7 : 5, lod <= 2 ? 4 : 3, mpk(MAT.ROCK, PAT.ROCK, v) + k, e); }
     }
   }
 
-  // ---- overgrowth on buildings: giants on the roof with roots down the walls, ivy, hanging vines, fallen stone ----
-  function overGeo(mb, vb, lod, c) {
-    const F = c.F, v = c.var, st = c.st, clime = TEMPLE.clime, B = c.block, R = mulberry32(c.overSeed), bark = mpk(MAT.BARK, PAT.BARK, v), SH = SHRUB_BY[clime], WT = wallH(st), ph = T_WH * 0.62;
-    put(mb, c, 0, 0, 0); put(vb, c, 0, 0, 0);
-    if (B && B.anchor !== c) return;
-    if (c.kind === 'gallery') {
-      const alongX = c.doors === 10, hw = T_HW + 0.035, P = (a, q, y, r) => alongX ? [a, y, q, r] : [q, y, a, r];
-      const tall = st > 1, boxTop = F + 0.32 + (st - 1) * T_SH, roof = q => tall && q >= hw && q < 0.46 ? boxTop : q < hw ? F + WT + T_VH * (1 - q * q / (hw * hw)) : q < 0.45 ? F + T_WH - 0.08 - (q - hw) * 0.35 : F;
-      const x0 = (R() - 0.5) * 0.3, r0 = 0.055 + 0.03 * R(), kind = clime === 1 ? 3 : clime === 2 ? 3 : 0, H = (1.25 + 0.9 * R()) * (kind === 3 ? 0.55 : 1), o = P(x0, 0, F + WT + T_VH - 0.02, 0);
-      if (!c.under) {
-        giantTree(mb, vb, lod, o[0], o[1], o[2], H, r0, kind, c.overSeed ^ 0x33, 0, v);
-        const nr = lod <= 2 ? 11 : lod === 3 ? 6 : 3;
-        for (let i = 0; i < 11; i++) {
-          const s = i & 1 ? 1 : -1, xe = clamp(x0 + (i - 5) * 0.085 + (R() - 0.5) * 0.09, -0.47, 0.47), rr = r0 * (0.3 + 0.3 * R()), ph1 = R() * 6.28, d = alongX ? (s > 0 ? 2 : 0) : (s > 0 ? 1 : 3); if (i >= nr) continue;
-          const xe2 = c.exits[0][d] && Math.abs(xe) < 0.18 ? 0.19 * Math.sign(xe || 1) : xe;
-          const qs = lod <= 2 ? [0, 0.08, 0.17, 0.25, 0.3, 0.315, 0.36, 0.43, 0.465, 0.47, 0.485] : [0, 0.17, 0.3, 0.45, 0.48];
-          const path = qs.map((q, j) => { const u = j / (qs.length - 1), wob = 0.018 * Math.sin(u * 9 + ph1); let y = q < 0.46 ? roof(q) : F; if (tall) { if (qs.length > 6) { if (j === 7) y = boxTop; if (j === 8) y = F + (boxTop - F) * 0.66; if (j === 9) y = F + (boxTop - F) * 0.3; } else if (j === 3) y = boxTop; } else if (qs.length > 6) { if (j === 5) y = F + WT - 0.09; if (j === 8) y = F + ph + 0.02; if (j === 9) y = F + ph * 0.45; } else if (j === 3) y = F + ph; return P(x0 + (xe2 - x0) * Math.min(1, u * 1.5) + wob, s * q, y + rr * 0.55 * (1 - u * 0.4), rr * (1 - 0.55 * u)); });
-          mb.tube(path, lod <= 1 ? 7 : lod === 2 ? 5 : 3, bark);
-        }
-      }
-    } else {
-      const k = B ? B.k : 1, e = B ? k / 2 - 0.075 : 0.425, ox = B ? (B.wx - c.wx) / TEMPLE.csW : 0, oz = B ? (B.wz - c.wz) / TEMPLE.csW : 0;
-      const kind = TREE_BY[clime][(R() * TREE_BY[clime].length) | 0], n = B && k > 1 ? 2 : 1, q0 = (R() * 4) | 0;
-      for (let i = 0; i < n; i++) {
-        const [a, b] = PLAN_SQ4[(q0 + i * 2) % 4], H = (1.1 + 0.8 * R()) * (1 + 0.3 * (k - 1)), r0 = kind === 1 ? 0.024 : 0.042 + 0.02 * R(), x = ox + a * e, z = oz + b * e; if (c.under) continue;
-        giantTree(mb, vb, lod, x, F, z, H, r0, kind, c.overSeed + i * 131, 0, v);
-        if (lod <= 3) for (let j = 0; j < 5; j++) { const t = (j + 1) / 5, h = (0.2 + 0.4 * R()) * (1 + 0.5 * (k - 1)), w = 0.012 + 0.01 * R(), u = j & 1, L = 0.14 + 0.2 * t; const X = u ? x - a * L : x - a * 0.07, Z = u ? z - b * 0.07 : z - b * L; mb.tube([[x, F + 0.03, z, w * 1.5], [(x + X) / 2, F + h * 0.4, (z + Z) / 2, w * 1.2], [X, F + h, Z, w * 0.4]], lod <= 2 ? 5 : 3, bark); }
-      }
+  // fallen stone at the foot of buildings the forest has taken
+  function overGeo(mb, lod, c) {
+    if (lod > 3 || c.block && c.block.anchor !== c) return;
+    const R = mulberry32(c.overSeed), v = c.var, S = mpk(MAT.SAND, PAT.ASHLAR, v), RK = mpk(MAT.ROCK, PAT.ROCK, v);
+    for (let i = 0; i < 6; i++) {
+      const side = (R() * 4) | 0, t = (R() - 0.5) * 0.9, r = 0.455 + 0.015 * R(), [dx, dz] = offsets[side], q = R(), a = R() * 6.28, b = 0.009 + 0.009 * R();
+      if (Math.abs(t) < 0.17 && c.exits[0][side]) continue;
+      put(mb, c, dx * r + (dx ? 0 : t), c.F, dz * r + (dz ? 0 : t), a); if (q < 0.5) mb.blob(0, b * 0.6, 0, b * 1.3, b, b * 1.1, lod <= 2 ? 6 : 4, 3, RK, q); else mb.box(-b * 1.5, -0.003, -b, b * 1.5, b * 1.3, b, S);
     }
-    if (lod > 3) return;
-    // ivy sheets and hanging vines on the arms' walls and eaves; only shrubs where it is too cold or dry for them
-    const lush = clime === 0 || clime === 3, lf = leafM(v), m = lod === 3 ? 0.5 : 1;
-    if (isTall(c)) for (let d = 0; d < 4; d++) {
-      const nb = TEMPLE.list[c.nb[d]]; if (B && nb && nb.block === B) continue;
-      vb.xf(c.wx, TEMPLE.HF, c.wz, TEMPLE.csW, (d - 2) * Math.PI / 2); const top = F + 0.32 + (st - 1) * T_SH;
-      for (let i = 0; i < 7; i++) {
-        const x = (R() < 0.5 ? -1 : 1) * (0.2 + 0.22 * R()), w = 0.07 + 0.07 * R(), h = 0.15 + 0.22 * R(), y = F + (top - F - h) * R(), h2 = 0.12 + 0.3 * R(), t = R(), x2 = (R() - 0.5) * 0.8; if (!lush && t > 0.3 || i >= 7 * m) continue;
-        vb.card([x, y, TALL + 0.013], [w * 1.3, 0, 0], [0, h, 0.006], TILE.IVY, lf, 0.05, [0, 0.35, 0.93]);
-        vb.card([x2, top + 0.02 - h2, TALL + 0.04], [0.045, 0, 0], [0, h2, 0], t < 0.6 ? TILE.VINE : TILE.DRAPE, lf, 0.3, [0, 0.6, 0.8], true);
-      }
-    }
-    if (!B && !isTall(c)) for (let d = 0; d < 4; d++) {
-      if (!((c.doors >> d) & 1)) continue;
-      vb.xf(c.wx, TEMPLE.HF, c.wz, TEMPLE.csW, (d - 1) * Math.PI / 2);
-      for (const s of [-1, 1]) for (let i = 0; i < 3; i++) {
-        const x = 0.1 + 0.36 * R(), w = 0.05 + 0.05 * R(), h = 0.12 + 0.2 * R(), t = R(), y = F + 0.02 + (WT - 0.1 - h) * R(), h2 = 0.06 + 0.14 * R(), x2 = 0.05 + 0.42 * R(); if (!lush && t > 0.35 || i >= 3 * m) continue;
-        vb.card([x, y, s * (T_HW + 0.014)], [w * 1.4, 0, 0], [0, h, s * 0.006], TILE.IVY, lf, 0.05, [0, 0.35, s * 0.93]);
-        vb.card([x2, F + ph + 0.03 - h2, s * (aisleAxis + 0.044)], [0.04, 0, 0], [0, h2, 0], t < 0.5 ? TILE.VINE : TILE.DRAPE, lf, 0.35, [0, 0.6, s * 0.8], true);
-        vb.card([x2, F + WT + 0.02 - h2 * 1.3, s * (T_HW + 0.05)], [0.045, 0, 0], [0, h2 * 1.3, 0], TILE.VINE, lf, 0.3, [0, 0.6, s * 0.8], true);
-      }
-      // plants rooted in the roof
-      for (let i = 0; i < 3; i++) { const x = 0.05 + 0.42 * R(), q = (R() - 0.5) * 0.4, h = 0.05 + 0.08 * R(), t = SH[(R() * SH.length) | 0], a = R() * 3; tuft(vb, lod, x, F + WT + T_VH * (1 - q * q / 0.093) - 0.008, q, h, t, v, 0, a); }
-    }
-    put(vb, c, 0, 0, 0); put(mb, c, 0, 0, 0);
-    for (let i = 0; i < 14; i++) {
-      const side = (R() * 4) | 0, t = (R() - 0.5) * 0.94, r = 0.465 + 0.03 * R(), [dx, dz] = offsets[side], x = dx * r + (dx ? 0 : t), z = dz * r + (dz ? 0 : t), h = 0.05 + 0.1 * R(), tl = SH[(R() * SH.length) | 0], a = R() * 3, q = R();
-      if (Math.abs(t) < 0.16 && c.exits[0][side] || i >= 14 * m) continue;
-      if (q < 0.22) mb.blob(x, F + 0.012, z, 0.02 + 0.02 * R(), 0.018, 0.022, 6, 3, mpk(MAT.ROCK, PAT.ROCK, v), R()); else { R(); R(); tuft(vb, lod, x, F, z, h, tl, (q * 16) | 0, 0, a); }
-    }
-  }
-  // the odd fern and grass tuft in the joints of cells the forest has not taken yet
-  function lightGrowth(vb, lod, c) {
-    if (lod > 2 || c.over) return;
-    const clime = TEMPLE.clime, n = [6, 2, 2, 11][clime], R = mulberry32(c.overSeed ^ 0x77), SH = SHRUB_BY[clime]; put(vb, c, 0, 0, 0);
-    for (let i = 0; i < n; i++) { const side = (R() * 4) | 0, t = (R() - 0.5) * 0.94, r = 0.47 + 0.025 * R(), [dx, dz] = offsets[side], h = 0.03 + 0.05 * R(), tl = R() < 0.55 ? TILE.GRASS : SH[(R() * SH.length) | 0], a = R() * 3; if (Math.abs(t) < 0.16) continue; tuft(vb, lod, dx * r + (dx ? 0 : t), c.F, dz * r + (dz ? 0 : t), h, tl, i, 0, a); }
-    if ((clime === 0 || clime === 3) && !c.court && !c.block && !isTall(c) && R() < (clime === 3 ? 0.8 : 0.35)) for (let d = 0; d < 4; d++) if ((c.doors >> d) & 1) { vb.xf(c.wx, TEMPLE.HF, c.wz, TEMPLE.csW, (d - 1) * Math.PI / 2); for (const s of [-1, 1]) { const x = 0.1 + 0.36 * R(), h = 0.05 + 0.1 * R(); vb.card([x, c.F + T_WH * 0.62 + 0.03 - h, s * (aisleAxis + 0.044)], [0.035, 0, 0], [0, h, 0], TILE.VINE, leafM(c.var), 0.35, [0, 0.6, s * 0.8], true); } }
-  }
-  function vegGeo(vb, lod, c) {
-    vb.noAO = true;
-    if (c.yard) yardGeo(NOMESH, vb, lod, c); else if (c.over && !c.court) overGeo(NOMESH, vb, lod, c);
-    lightGrowth(vb, lod, c);
   }
 
   // ---- layout rolls. They use their own random stream, so the plan of existing temples does not move ----
@@ -22083,7 +22218,7 @@ const TEMPLE_BIOME = (() => {
       const patch = templeTerrainNoise(c.qx / FILL, c.qy / FILL, inst.seed + 409) * 0.75 + R() * 0.25;   // the forest moves in from one side
       c.over = patch > 0.82 - rate * 0.62 && c.kind !== 'library';
       if (c.court && !c.pool) {
-        const wild = c.over ? ['tree', 'tree', 'tree', 'tree', 'rocks', 'rocks', 'head', 'arch', 'idol', 'fountain'] : YARD_CENTRE;
+        const wild = c.over ? ['tree', 'tree', 'tree', 'tree', 'rocks', 'totem', 'head', 'arch', 'idol', 'fountain', 'colossus', 'trilithon'] : YARD_CENTRE;
         const cor = c.over ? ['boulder', 'boulder', 'rubble', 'column', 'bamboo', 'statue', 'none', 'stele'] : YARD_CORNER, two = [pick(cor), pick(cor)], sym = R() < 0.55;
         c.yard = { seed: 1 + ((R() * 2147483000) | 0), floor: c.over ? pick(['lawn', 'lawn', 'checker', 'pave']) : cl === 2 ? pick(['pave', 'gravel', 'ring', 'gravel', 'checker']) : pick(YARD_FLOOR), edge: pick(YARD_EDGE), centre: pick(wild), corners: [0, 1, 2, 3].map(i => sym ? two[i & 1] : pick(cor)) };
       }
@@ -22104,43 +22239,12 @@ const TEMPLE_BIOME = (() => {
     }
   }
 
-  // ---- leaf atlas, painted once: 4 x 3 tiles ----
-  let leafTex = null;
-  function paintLeaves() {
-    const N = 256, cv = document.createElement('canvas'); cv.width = N * 4; cv.height = N * 3;
-    const g = cv.getContext('2d', { willReadFrequently: true }), R = mulberry32(90210), hsl = (h, s, l) => `hsl(${h},${s}%,${l}%)`;
-    const leaf = (x, y, L, W, a, col, rib) => { g.save(); g.translate(x, y); g.rotate(a); g.fillStyle = col; g.beginPath(); g.moveTo(0, 0); g.quadraticCurveTo(L * 0.35, -W, L, 0); g.quadraticCurveTo(L * 0.35, W, 0, 0); g.fill(); if (rib) { g.strokeStyle = rib; g.lineWidth = Math.max(0.8, W * 0.09); g.beginPath(); g.moveTo(0, 0); g.lineTo(L * 0.94, 0); g.stroke(); } g.restore(); };
-    const tile = (i, f) => { g.save(); g.beginPath(); g.rect((i % 4) * N, (i >> 2) * N, N, N); g.clip(); g.translate((i % 4) * N, (i >> 2) * N); f(); g.restore(); };
-    const green = (k, d = 0) => hsl(88 + 34 * R() + d, 42 + 22 * R(), 13 + 25 * k + 6 * R());
-    const clump = (n, r, L, sq) => { for (let i = 0; i < n; i++) { const k = i / n, a = R() * 6.28, q = r * Math.sqrt(R()) * (1 - 0.12 * k), len = L * (0.7 + 0.6 * R()); leaf(128 + Math.cos(a) * q, 128 + Math.sin(a) * q * sq, len, len * 0.3, a + (R() - 0.5) * 2.2, green(k), hsl(80, 40, 40)); } };
-    tile(0, () => clump(150, 92, 34, 0.95));
-    tile(1, () => { for (let f = 0; f < 9; f++) { const a = -1.57 + (f - 4) * 0.27 + (R() - 0.5) * 0.1, L = 215 - Math.abs(f - 4) * 14; for (let i = 0; i < 22; i++) { const t = (i + 2) / 24, bend = (f - 4) * 0.12 * t * t, x = 128 + Math.cos(a + bend) * L * t, y = 250 + Math.sin(a + bend) * L * t * (1 - 0.12 * Math.abs(f - 4) * t), w = 34 * Math.sin(Math.PI * Math.min(1, t * 0.85 + 0.15)) + 4; for (const s of [-1, 1]) leaf(x, y, w, 4.4, a + bend + s * 1.15, green(0.25 + 0.7 * t), null); } } });
-    tile(2, () => { g.lineWidth = 4; g.strokeStyle = hsl(60, 30, 20); g.beginPath(); for (let y = 0; y <= 246; y += 6) g.lineTo(128 + Math.sin(y * 0.045) * 16, y); g.stroke(); for (let i = 0; i < 46; i++) { const y = 4 + i * 5.2, x = 128 + Math.sin(y * 0.045) * 16, s = i & 1 ? 1 : -1, L = (34 + 26 * R()) * (1.1 - y / 420); leaf(x, y, L, L * 0.36, (s > 0 ? 0.6 : 2.54) + (R() - 0.5) * 0.9, green(0.3 + 0.6 * R()), hsl(80, 40, 42)); } });
-    tile(3, () => { for (let i = 0; i < 260; i++) { const k = i / 260, a = R() * 6.28, q = 118 * Math.sqrt(R()), e = 1 - 0.28 * Math.sin(a * 5 + 1) * Math.sin(a * 3), x = 128 + Math.cos(a) * q * e, y = 128 + Math.sin(a) * q * e; for (const b of [-0.75, 0, 0.75]) leaf(x, y, 17, 6.5, 1.57 + b + (R() - 0.5) * 0.8, green(k * 0.9), null); } });
-    tile(4, () => { for (let i = 0; i < 80; i++) { const x = 128 + (R() - 0.5) * 80, a = -1.57 + (x - 128) * 0.011 + (R() - 0.5) * 0.5, L = 120 + 120 * R(); g.strokeStyle = green(0.2 + 0.8 * i / 80, -14); g.lineWidth = 5; g.beginPath(); g.moveTo(x, 254); g.quadraticCurveTo(x + Math.cos(a) * L * 0.4, 254 + Math.sin(a) * L * 0.75, x + Math.cos(a) * L * 1.1, 254 + Math.sin(a) * L); g.stroke(); } });
-    tile(5, () => { for (let i = 0; i < 9; i++) { const a = -1.57 + (i - 4) * 0.33 + (R() - 0.5) * 0.12, L = 150 + 60 * R(), k = 0.3 + 0.6 * R(); g.strokeStyle = green(k); g.lineWidth = 4; g.beginPath(); g.moveTo(128, 254); g.lineTo(128 + Math.cos(a) * L * 0.4, 254 + Math.sin(a) * L * 0.4); g.stroke(); leaf(128 + Math.cos(a) * L * 0.3, 254 + Math.sin(a) * L * 0.3, L * 0.86, 38, a, green(k), hsl(75, 45, 45)); g.globalCompositeOperation = 'destination-out'; for (let j = 1; j < 6; j++) for (const s of [-1, 1]) { const t = 0.3 + 0.8 * j / 7, x = 128 + Math.cos(a) * L * t, y = 254 + Math.sin(a) * L * t; leaf(x + Math.cos(a + s * 1.57) * 24, y + Math.sin(a + s * 1.57) * 24, 22, 2.4, a + s * 1.3, '#000', null); } g.globalCompositeOperation = 'source-over'; } });
-    tile(6, () => { const br = (x, y, a, L, w) => { for (let i = 0; i < L / 2.2; i++) { const t = i / (L / 2.2), X = x + Math.cos(a) * L * t, Y = y + Math.sin(a) * L * t; for (const s of [-1, 1]) { g.strokeStyle = hsl(128 + 24 * R(), 26 + 14 * R(), 14 + 17 * R()); g.lineWidth = 2.4; g.beginPath(); g.moveTo(X, Y); g.lineTo(X + Math.cos(a + s * 0.75) * w, Y + Math.sin(a + s * 0.75) * w); g.stroke(); } } }; br(128, 252, -1.57, 236, 18); for (let i = 0; i < 9; i++) for (const s of [-1, 1]) br(128, 236 - i * 23, -1.57 + s * 0.95, 112 * (1 - i / 11), 15); });
-    tile(7, () => { for (let i = 0; i < 58; i++) { const t = i / 58, y = 250 - 240 * t, w = 118 * Math.pow(Math.sin(Math.PI * Math.min(1, 0.12 + t * 0.86)), 0.7); for (const s of [-1, 1]) leaf(128, y, w, 5.4, -1.57 + s * (1.15 - 0.55 * t), green(0.3 + 0.6 * R(), -8), null); } g.strokeStyle = hsl(62, 45, 42); g.lineWidth = 5; g.beginPath(); g.moveTo(128, 254); g.lineTo(128, 12); g.stroke(); });
-    tile(8, () => { clump(130, 90, 32, 0.95); const h = [330, 8, 46, 280, 0]; for (let i = 0; i < 26; i++) { const a = R() * 6.28, q = 88 * Math.sqrt(R()), x = 128 + Math.cos(a) * q, y = 118 + Math.sin(a) * q, c = h[(R() * 5) | 0]; for (let j = 0; j < 5; j++) leaf(x, y, 13, 5.5, j * 1.257 + a, hsl(c, c ? 72 : 10, 58 + 22 * R()), null); g.fillStyle = hsl(48, 90, 60); g.beginPath(); g.arc(x, y, 2.6, 0, 7); g.fill(); } });
-    tile(9, () => { for (let i = 0; i < 110; i++) { const x = 12 + 232 * R(), L = (70 + 170 * R()) * (0.6 + 0.4 * Math.sin(x * 0.04)); g.strokeStyle = hsl(74 + 26 * R(), 30 + 14 * R(), 18 + 20 * R()); g.lineWidth = 3.2; g.beginPath(); g.moveTo(x, 0); g.bezierCurveTo(x + 9 * (R() - 0.5), L * 0.4, x + 16 * (R() - 0.5), L * 0.7, x + 12 * (R() - 0.5), L); g.stroke(); } });
-    tile(10, () => { const br = (x, y, a, L, w) => { const X = x + Math.cos(a) * L, Y = y + Math.sin(a) * L; g.strokeStyle = hsl(28 + 12 * R(), 24, 20 + 16 * R()); g.lineWidth = w; g.beginPath(); g.moveTo(x, y); g.lineTo(X, Y); g.stroke(); if (w > 1.4) for (let i = 0; i < 3; i++) br(X, Y, a + (R() - 0.5) * 1.5, L * (0.62 + 0.25 * R()), w * 0.66); else for (let i = 0; i < 3; i++) leaf(X, Y, 11, 3, a + (R() - 0.5) * 2, hsl(58 + 20 * R(), 28, 34), null); }; for (let i = 0; i < 5; i++) br(128 + (i - 2) * 9, 254, -1.57 + (i - 2) * 0.3, 58, 6); });
-    tile(11, () => clump(330, 104, 23, 0.92));
-    const im = g.getImageData(0, 0, cv.width, cv.height), D = im.data;
-    // spread each tile's mean colour under its transparent texels, or the mip chain rims every leaf in black
-    for (let t = 0; t < 12; t++) { let r = 0, gg = 0, b = 0, n = 0; const X = (t % 4) * N, Y = (t >> 2) * N; for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) { const o = ((Y + y) * cv.width + X + x) * 4; if (D[o + 3] > 200) { r += D[o]; gg += D[o + 1]; b += D[o + 2]; n++; } } n = n || 1; for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) { const o = ((Y + y) * cv.width + X + x) * 4; if (D[o + 3] < 8) { D[o] = r / n; D[o + 1] = gg / n; D[o + 2] = b / n; } } }
-    const at = gl.getParameter(gl.ACTIVE_TEXTURE); gl.activeTexture(gl.TEXTURE13);
-    const keep = gl.getParameter(gl.TEXTURE_BINDING_2D);
-    leafTex = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, leafTex); gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, cv.width, cv.height, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(D.buffer));
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAX_LEVEL, 5); gl.generateMipmap(gl.TEXTURE_2D);
-    gl.bindTexture(gl.TEXTURE_2D, keep); gl.activeTexture(at);
-  }
-
   function cellGeo(mb, lod, c, list) {
     const place = ang => mb.xf(c.wx, TEMPLE.HF, c.wz, TEMPLE.csW, ang);
+    if (c.filler) return fillerGeo(mb, lod, c);
     mb.floor = c.F; mb.noAO = false;
     terraceGeo(mb, lod, c, list, place);
-    if (c.yard) yardGeo(mb, NOMESH, lod, c);
+    if (c.yard) yardGeo(mb, lod, c);
     else if (c.court) courtGeo(mb, lod, c, list, place);
     else if (c.kind === "library") { place((c.libDir - 1) * Math.PI / 2); libraryGeo(mb, lod, c); }
     else {
@@ -22156,12 +22260,12 @@ const TEMPLE_BIOME = (() => {
     }
     if (c.wins && !(c.block && (c.block.k > 1 || c.block.design === 2))) c.wins.forEach((row, l) => row.forEach((w, d) => { if (w === 1 || w === 2 && lod <= 2 && c.kind !== 'gallery') sideGeo(mb, lod, c, d, l, w === 1); }));
     if (isTall(c)) facadeGeo(mb, lod, c, list);
-    if (c.over && !c.court) overGeo(mb, NOMESH, lod, c);
+    if (c.over && !c.court) overGeo(mb, lod, c);
     for (const br of c.bridges || []) bridgeGeo(mb, lod, br);
   }
   function endInfo(c, d, list) {
     const nbI = c.nb[d];
-    if (nbI < 0) return { cap: true, door: true, stepTo: 0 };
+    if (nbI < 0) return { cap: true, door: true, stepTo: c.sideF[d] < c.F - 1e-4 ? c.sideF[d] : null };
     const nb = list[nbI];
     if (nb.court) return { cap: true, door: true, stepTo: nb.F < c.F - 1e-4 ? nb.F : null };
     if (Math.abs(nb.F - c.F) < 1e-4 && nb.st === c.st && !nb.block) return { cap: false, door: false, stepTo: null };
@@ -22393,7 +22497,11 @@ const TEMPLE_BIOME = (() => {
   uniform float uCell, uRelief, uTexel, uTime, uBaseTop;
   uniform int uLOD, uFlags, uShadowOn;
   uniform sampler2DShadow uShadow;
+  uniform highp sampler2DArray uTex, uDet;            // the terrain's painted textures, and their maps: normal, height, occlusion
   out vec4 fragColor;
+  // which of them a temple material is cut from, and how much its colour takes from the picture
+  int layOf(int im) { return im == 0 || im == 7 || im == 5 ? ${TX.CORAL} : im == 1 ? ${TX.TERRA_R} : im == 2 ? ${TX.SCHIST} : im == 6 ? (uClime.y > 0.5 ? ${TX.SNOW} : uClime.z > 0.5 ? ${TX.SAND} : ${TX.LUSHGRASS}) : im == 11 ? ${TX.ROCK} : im == 12 ? ${TX.METAL} : im == 9 || im == 15 ? ${TX.OAK} : -1; }
+  vec3 toned(int lay, vec2 t, vec2 gx, vec2 gy) { vec3 a = textureLod(uTex, vec3(t, float(lay)), 12.0).rgb; return clamp(textureGrad(uTex, vec3(t, float(lay)), gx, gy).rgb / max(a, vec3(0.04)), 0.25, 2.4); }
   const float TAU = 6.28318530718;
   float h12(vec2 p) { vec3 p3 = fract(vec3(p.xyx) * 0.1031); p3 += dot(p3, p3.yzx + 33.33); return fract((p3.x + p3.y) * p3.z); }
   float vnoise(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
@@ -22537,6 +22645,11 @@ const TEMPLE_BIOME = (() => {
     if (p == 12) return rockH(uv);
     return 1.0;
   }
+  // the carving with the stone's own grain worked into it, for the parallax march
+  float relief(int p, vec2 uv, float var, int lay, float K, vec2 gx, vec2 gy, float dep, float gd) {
+    float c = p == 9 || p == 10 ? 1.0 : carve(p, uv, var);
+    return lay < 0 ? c : (c * dep + textureGrad(uDet, vec3(uv * K, float(lay)), gx, gy).b * gd) / (dep + gd);
+  }
   float depthOf(int p) { return p == 11 ? 0.011 : p == 12 ? 0.02 : p == 1 ? 0.010 : p == 7 ? 0.012 : p == 6 ? 0.010 : p == 2 ? 0.008 : (p == 3 || p == 4) ? 0.006 : 0.004; }
   void main() {
     bool insideRoom = vMP >= 4096.0 && vMP < 8192.0;   // 8192 up: open-air pieces that the cut-outs leave alone
@@ -22600,23 +22713,28 @@ const TEMPLE_BIOME = (() => {
       col = mix(vec3(0.02, 0.065, 0.07), skyc * 1.2, fr) * (0.65 + 0.35 * sh)
           + uSunCol * pow(max(dot(R, L), 0.0), 120.0) * 1.8 * sh;
     } else {
+      vec4 det = vec4(0.5, 0.5, 0.6, 1.0); vec3 tone = vec3(1.0);
       bool carveOn = (uFlags & 2) != 0 && resolved && ip != 10 && ip != 9;
       float dep = depthOf(ip) * uRelief;
-      float parallaxFade = uLOD <= 2 ? fade : fade * (1.0 - smoothstep(0.004, 0.010, fw));
-      bool pomPat = ip == 1 || ip == 2 || ip == 6 || ip == 7 || ip == 8;
-      if ((uFlags & 4) != 0 && carveOn && pomPat && parallaxFade > 0.08) {
+      float parallaxFade = (1.0 - smoothstep(24.0, 48.0, camDist)) * (uLOD <= 2 ? fade : fade * (1.0 - smoothstep(0.004, 0.010, fw)));
+      int lay = layOf(im);
+      float K = uCell * ${STONE_REPEAT.toFixed(2)} * (lay == ${TX.CORAL} ? 0.5 : 0.3);   // pattern units to the terrain's texture scale
+      vec2 tgx = dFdx(uv) * K, tgy = dFdy(uv) * K;
+      float cdep = ip == 9 ? 0.0 : dep, gd = lay < 0 ? 0.0 : im == 6 ? 0.0075 : im == 11 ? 0.0085 : im == 12 ? 0.001 : 0.0042;
+      dep = cdep + gd;
+      if ((uFlags & 4) != 0 && ip != 10 && resolved && dep > 0.0 && parallaxFade > 0.08) {
         vec3 Vt = vec3(dot(V, Tt), dot(V, Bt), max(dot(V, Ng), 0.08));
         vec2 dir = Vt.xy / max(Vt.z, 0.28) * dep;
         int steps = uLOD <= 1 ? 8 : (uLOD == 2 ? 6 : 4);
         float dl = 1.0 / float(steps), d0 = 0.0;
         vec2 p = uv, dP = dir * dl;
-        float hd = 1.0 - carve(ip, p, var), hdPrev = hd;
+        float hd = 1.0 - relief(ip, p, var, lay, K, tgx, tgy, cdep, gd), hdPrev = hd;
         vec2 pPrev = p;
         for (int i = 0; i < 8; i++) {
           if (i >= steps || d0 >= hd) break;
           pPrev = p; hdPrev = hd;
           p -= dP; d0 += dl;
-          hd = 1.0 - carve(ip, p, var);
+          hd = 1.0 - relief(ip, p, var, lay, K, tgx, tgy, cdep, gd);
         }
         float a0 = hd - d0, a1 = hdPrev - (d0 - dl);
         float t = clamp(a0 / (a0 - a1 + 1e-5), 0.0, 1.0);
@@ -22627,7 +22745,7 @@ const TEMPLE_BIOME = (() => {
         float e = 0.0012;
         h0 = carve(ip, uv, var);
         float hx = carve(ip, uv + vec2(e, 0.0), var), hy = carve(ip, uv + vec2(0.0, e), var);
-        float k = dep / e * fade * (uLOD <= 2 || masonry ? 1.0 : 0.55);
+        float k = cdep / e * fade * (uLOD <= 2 || masonry ? 1.0 : 0.55);
         N = normalize(N - (Tt * (hx - h0) + Bt * (hy - h0)) * k);
       } else if (resolved && ip != 10) h0 = carve(ip, uv, var);
       if (ip == 10 && uLOD == 3) {
@@ -22640,28 +22758,13 @@ const TEMPLE_BIOME = (() => {
       // Where the carving is too fine to resolve, use the shade it averages to, so distant stone matches the same stone up close
       float meanH = ip == 1 ? 0.62 : ip == 2 ? 0.66 : ip == 7 ? 0.72 : (ip == 3 || ip == 4) ? 0.68 : ip == 8 ? 0.7 : masonry ? 0.9 : 1.0;
       h0 = mix(meanH, h0, uLOD == 4 ? fade * pixelDetail : fade);
-      // Close-up sandstone & floor roughness (richly rough up close, smoother only at distance)
-      float distSmooth = smoothstep(14.0, 56.0, camDist);
-      float nearRough = 1.0 - distSmooth;
-      float microGrain = 0.5;
-      if ((uFlags & 1) != 0 && im != 3 && im != 6 && nearRough > 0.01) {
-        float roughMul = (ip == 5 || ip == 0 || ip == 8) ? 1.50 : 1.05;
-        vec2 qC = uv * 42.0;
-        float c0 = vnoise(qC), cx = vnoise(qC + vec2(0.32, 0.0)), cy = vnoise(qC + vec2(0.0, 0.32));
-        vec2 gCoarse = vec2(cx - c0, cy - c0);
-        float fmM = nearRough * (1.0 - smoothstep(0.004, 0.022, fw));
-        vec2 gMed = vec2(0.0);
-        float m0 = c0;
-        if (fmM > 0.02) {
-          vec2 qM = uv * 138.0;
-          m0 = vnoise(qM);
-          float mx = vnoise(qM + vec2(0.35, 0.0)), my = vnoise(qM + vec2(0.0, 0.35));
-          float ch = sin(uv.x * 780.0 + c0 * 6.0) * 0.5;
-          gMed = vec2((mx - m0) * 1.18 + ch * 0.09, (my - m0) * 1.18);
-        }
-        vec2 gTot = (gCoarse * (0.76 * nearRough) + gMed * (0.68 * fmM)) * roughMul;
-        N = normalize(N - (Tt * gTot.x + Bt * gTot.y));
-        microGrain = c0 * 0.55 + m0 * 0.45;
+      // The surface itself: the terrain's texture, bent by its normal map and shaded by its occlusion map
+      float nearRough = 1.0 - smoothstep(14.0, 56.0, camDist), distSmooth = 1.0 - nearRough, microGrain = 0.5, detK = 1.0 - smoothstep(30.0, 95.0, camDist);
+      if (lay >= 0 && uLOD <= 3) {
+        vec2 t = uv * K; det = textureGrad(uDet, vec3(t, float(lay)), tgx, tgy); tone = toned(lay, t, tgx, tgy);
+        vec2 dn = (det.rg * 2.0 - 1.0) * detK * (im == 12 ? 0.35 : im == 6 ? 1.0 : ip == 1 || ip == 2 || ip == 7 || ip == 10 ? 0.6 : 1.1);
+        N = normalize(N + Tt * dn.x + Bt * dn.y);
+        microGrain = det.b;
       }
       // Animated rain normal maps on exposed exterior stone (interiors & sheltered undercroft stay dry)
       float wetEff = 0.0;
@@ -22689,7 +22792,9 @@ const TEMPLE_BIOME = (() => {
                : im == 14 ? (mod(var, 5.0) < 1.0 ? vec3(0.48, 0.05, 0.035) : mod(var, 5.0) < 2.0 ? vec3(0.62, 0.30, 0.04) : mod(var, 5.0) < 3.0 ? vec3(0.05, 0.20, 0.26) : mod(var, 5.0) < 4.0 ? vec3(0.30, 0.06, 0.20) : vec3(0.58, 0.52, 0.40))
                : vec3(0.53, 0.49, 0.42);
       float fineK = 1.0 - smoothstep(0.02, 0.10, fw);         // surface noise averages out as it shrinks below a pixel
-      if (im == 6) { alb = mix(vec3(0.115, 0.17, 0.055), vec3(0.22, 0.23, 0.10), fbm(vW.xz * 0.55)); alb *= mix(1.0, 0.62 + 0.75 * vnoise(vW.xz * 21.0), fineK); if (uClime.z > 0.5) alb = vec3(0.56, 0.42, 0.25) * (0.85 + 0.3 * fbm2(vW.xz * 0.7)); }
+      float carved = ip == 1 || ip == 2 || ip == 7 || ip == 10 ? 0.55 : 1.0;
+      alb *= mix(vec3(1.0), tone, im == 6 ? 1.0 : (lay == ${TX.CORAL} ? 0.6 : 0.85) * carved);
+      if (im == 6) { alb = tone * mix(vec3(0.115, 0.17, 0.055), vec3(0.22, 0.23, 0.10), fbm(vW.xz * 0.55)); if (uClime.y > 0.5) alb = tone * vec3(0.56, 0.61, 0.68); if (uClime.z > 0.5) alb = tone * vec3(0.56, 0.42, 0.25) * (0.85 + 0.3 * fbm2(vW.xz * 0.7)); }
       else if (im >= 9) {
         alb *= mix(1.0, 0.7 + 0.6 * fbm2(uv * 6.0 + var), fineK) * mix(0.70, 1.0, clamp(h0, 0.0, 1.0));
         if (im == 14) alb *= 0.9 + 0.12 * sin(uv.x * 190.0);
@@ -22720,18 +22825,20 @@ const TEMPLE_BIOME = (() => {
         float m = 0.50 * n1 + 0.50 * n2 + 0.20 * up + 0.24 * low + (1.0 - up) * (run - 0.5) * 0.30 + (h12(vec2(var, 7.3)) - 0.5) * 0.26 + (uClime.x - 0.5) * 0.62;
         m = smoothstep(0.56, 0.80, m) * (insideRoom ? 0.35 : 1.0) * (im == 12 ? 0.3 : 1.0);
         if (m > 0.01) {
-          float g0 = vnoise(uv * 120.0), gx = vnoise(uv * 120.0 + vec2(0.4, 0.0)), gy = vnoise(uv * 120.0 + vec2(0.0, 0.4)), g2 = vnoise(uv * 27.0 + 4.0);
+          vec2 mt = uv * K; vec4 md = textureGrad(uDet, vec3(mt, ${TX.MOSS}.0), tgx, tgy); float g0 = md.b, g2 = vnoise(uv * 27.0 + 4.0);
           vec3 mossC = mix(vec3(0.070, 0.105, 0.028), vec3(0.215, 0.265, 0.070), mix(0.5, g0, fineK) * 0.55 + g2 * 0.5);
+          mossC *= mix(vec3(1.0), toned(${TX.MOSS}, mt, tgx, tgy), 0.8) * mix(1.0, md.a, 0.6);
           alb = mix(alb, mossC, m * 0.93); h0 = mix(h0, 0.95, m * 0.6);
-          N = normalize(N - (Tt * (gx - g0) + Bt * (gy - g0)) * 1.5 * m * nearRough * fineK);
+          N = normalize(N + (Tt * (md.r * 2.0 - 1.0) + Bt * (md.g * 2.0 - 1.0)) * 1.3 * m * detK);
         }
         if (!insideRoom && uClime.y > 0.0) {
           float s = uClime.y * smoothstep(0.30, 0.62, up + (fbm2(uv * 4.0) - 0.5) * 0.45 + low * 0.10) + uClime.y * 0.5 * smoothstep(0.62, 0.85, n2 + low * 0.35) * (1.0 - up);
-          s = clamp(s, 0.0, 1.0); alb = mix(alb, vec3(0.56, 0.61, 0.68) * (0.86 + 0.2 * vnoise(uv * 9.0) + 0.08 * (vnoise(uv * 70.0) - 0.5) * fineK), s); h0 = mix(h0, 1.0, s); N = normalize(mix(N, normalize(vN) * sign(dot(vN, Ng)), s * 0.7));
+          s = clamp(s, 0.0, 1.0); vec4 sd = textureGrad(uDet, vec3(uv * K, ${TX.SNOW}.0), tgx, tgy); alb = mix(alb, vec3(0.56, 0.61, 0.68) * toned(${TX.SNOW}, uv * K, tgx, tgy) * mix(1.0, sd.a, 0.4), s); h0 = mix(h0, 1.0, s); N = normalize(mix(N, normalize(vN) * sign(dot(vN, Ng)), s * 0.7) + (Tt * (sd.r * 2.0 - 1.0) + Bt * (sd.g * 2.0 - 1.0)) * s * detK * 0.9);
         }
         if (!insideRoom && uClime.z > 0.0) {
           float s = smoothstep(0.42, 0.78, low * 0.62 + up * 0.42 + vnoise(vW.xz * 0.23) * 0.42 - 0.12 + (n2 - 0.5) * 0.3) * uClime.z;
-          alb = mix(alb, vec3(0.63, 0.46, 0.27) * (0.92 + 0.12 * sin((vW.x + vW.z * 0.4) * 7.0 + n2 * 9.0)), s * 0.9); h0 = mix(h0, 1.0, s * 0.8);
+          vec4 sd = textureGrad(uDet, vec3(uv * K, ${TX.SAND}.0), tgx, tgy); N = normalize(N + (Tt * (sd.r * 2.0 - 1.0) + Bt * (sd.g * 2.0 - 1.0)) * s * detK);
+          alb = mix(alb, vec3(0.63, 0.46, 0.27) * toned(${TX.SAND}, uv * K, tgx, tgy) * (0.92 + 0.12 * sin((vW.x + vW.z * 0.4) * 7.0 + n2 * 9.0)), s * 0.9); h0 = mix(h0, 1.0, s * 0.8);
         }
       }
       if (insideRoom) {
@@ -22746,7 +22853,7 @@ const TEMPLE_BIOME = (() => {
       float wrapNdl = max((dot(N, L) + 0.35) / 1.35, 0.0);
       float shSoft = mix(0.38, 1.0, sh);
       float aoLift = mix(0.70, 1.0, vAO);
-      float reliefLit = mix(0.76, 1.0, clamp(h0, 0.0, 1.0));
+      float reliefLit = mix(0.76, 1.0, clamp(h0, 0.0, 1.0)) * mix(1.0, det.a, 0.65 * detK);
       vec3 skyFill = uSkyCol * 1.45 + vec3(0.26, 0.24, 0.20);
       vec3 gndFill = uGndCol * 1.35 + vec3(0.28, 0.22, 0.16);
       vec3 amb = mix(gndFill, skyFill, N.y * 0.5 + 0.5);
@@ -22777,60 +22884,6 @@ const TEMPLE_BIOME = (() => {
   const tFS = `#version 300 es\n${tFSBody}`;
   const tFSRoom = `#version 300 es\n#define NO_DISCARD 1\n${tFSBody}`;
 
-  // Leaves: alpha-tested cards that sway, lit through from behind
-  const sway = `
-  uniform float uTime;
-  vec3 swayed(vec3 p, float k) { float a = uTime * 1.3 + p.x * 0.35 + p.z * 0.27; return p + vec3(sin(a) + 0.4 * sin(a * 2.7 + p.y), 0.0, cos(a * 0.9) + 0.4 * sin(a * 2.3 + p.x)) * 0.11 * k; }`;
-  const vVS = `#version 300 es
-  precision highp float;
-  layout(location = 0) in vec3 aPos; layout(location = 1) in vec3 aNrm; layout(location = 2) in vec2 aMat; layout(location = 3) in vec2 aUV;
-  uniform mat4 uVP, uLightVP;
-  ${sway}
-  out vec3 vW; out vec3 vN; flat out float vMP; out vec4 vLS; out vec2 vUV;
-  void main() { vW = swayed(aPos, aMat.y); vN = aNrm; vMP = aMat.x; vUV = aUV; vLS = uLightVP * vec4(vW, 1.0); gl_Position = uVP * vec4(vW, 1.0); }`;
-  const vFS = `#version 300 es
-  precision highp float; precision highp sampler2DShadow;
-  ${passages}
-  in vec3 vW; in vec3 vN; flat in float vMP; in vec4 vLS; in vec2 vUV;
-  uniform sampler2D uLeaf; uniform sampler2DShadow uShadow;
-  uniform vec3 uCamPos, uSun, uSunCol, uSkyCol, uGndCol, uFogCol, uCam, uSunDir, uOrg;
-  uniform vec2 uFog, uRain; uniform vec4 uClime; uniform float uUnder, uFar, uCut, uTexel; uniform int uShadowOn;
-  ${FOGFN}
-  out vec4 fragColor;
-  float h1(float x) { return fract(sin(x * 91.7) * 4375.5); }
-  void main() {
-    vec4 t = texture(uLeaf, vUV);
-    // keep the leaves' coverage as the mips average it away
-    vec2 px = vUV * vec2(1024.0, 768.0); float lod = 0.5 * log2(max(dot(dFdx(px), dFdx(px)), dot(dFdy(px), dFdy(px))) + 1e-6);
-    if (t.a * (1.0 + max(lod, 0.0) * 0.28) < 0.45) discard;
-    if (uCut > 0.5 && vMP < 4096.0 && passage(vW)) discard;
-    float var = mod(vMP, 16.0);
-    vec3 alb = pow(t.rgb, vec3(1.75)); alb = mix(vec3(dot(alb, vec3(0.30, 0.60, 0.10))), alb, 0.62) * vec3(1.08, 0.86, 0.80);
-    float dead = step(alb.g, alb.r * 0.96);
-    alb *= mix(mix(vec3(0.72, 0.95, 0.62), vec3(1.25, 1.12, 0.70), h1(var + 1.0)), vec3(1.0), dead) * (0.85 + 0.3 * h1(var + 9.0));
-    if (uClime.z > 0.5) alb = mix(alb, vec3(dot(alb, vec3(0.4, 0.5, 0.1))) * vec3(1.25, 1.12, 0.68), 0.45);
-    vec3 N = normalize(vN), L = normalize(uSun), V = normalize(uCamPos - vW);
-    if (uClime.y > 0.5) alb = mix(alb, vec3(0.55, 0.60, 0.67), smoothstep(0.35, 0.85, fract(vUV.y * 3.0) * -0.8 + 0.75 + 0.35 * h1(floor(vUV.x * 160.0) + floor(vUV.y * 120.0) * 7.0)) * 0.75);
-    float sh = 1.0;
-    if (uShadowOn == 1) { vec3 sc = vLS.xyz / vLS.w * 0.5 + 0.5; if (sc.x > 0.0 && sc.x < 1.0 && sc.y > 0.0 && sc.y < 1.0 && sc.z < 1.0) sh = 0.5 * (texture(uShadow, vec3(sc.xy + vec2(-0.6) * uTexel, sc.z - 0.0022)) + texture(uShadow, vec3(sc.xy + vec2(0.6) * uTexel, sc.z - 0.0022))); }
-    float nl = dot(N, L), wrap = clamp((nl + 0.55) / 1.55, 0.0, 1.0), thru = pow(max(dot(-V, L), 0.0), 3.0);
-    vec3 amb = mix(uGndCol * 1.2 + vec3(0.10, 0.11, 0.07), uSkyCol * 1.35 + vec3(0.14, 0.15, 0.12), N.y * 0.5 + 0.5);
-    vec3 col = alb * (uSunCol * (1.15 * wrap * mix(0.25, 1.0, sh)) + amb) + alb * vec3(1.15, 1.25, 0.45) * uSunCol * thru * 1.1 * mix(0.2, 1.0, sh);
-    col = fogApply(col * (1.0 - 0.3 * uRain.x), vW + uOrg);
-    fragColor = vec4(col, uFar > 0.5 ? 1.0 : 0.82);
-  }`;
-  const svVS = `#version 300 es
-  layout(location = 0) in vec3 aPos; layout(location = 2) in vec2 aMat; layout(location = 3) in vec2 aUV;
-  uniform mat4 uLightVP;
-  ${sway}
-  out vec3 world; out vec2 vUV; flat out float vMP;
-  void main() { world = swayed(aPos, aMat.y); vUV = aUV; vMP = aMat.x; gl_Position = uLightVP * vec4(world, 1.0); }`;
-  const svFS = `#version 300 es
-  precision highp float;
-  ${passages}
-  uniform sampler2D uLeaf; in vec3 world; in vec2 vUV; flat in float vMP; out vec4 o;
-  void main() { if (texture(uLeaf, vUV).a < 0.4 || vMP < 4096.0 && passage(world)) discard; o = vec4(1.0); }`;
-
   const shVS = `#version 300 es
   layout(location = 0) in vec3 aPos;
   layout(location = 2) in vec2 aMat;
@@ -22844,7 +22897,7 @@ const TEMPLE_BIOME = (() => {
   in vec3 world; flat in float vMP; out vec4 o;
   void main() { if (vMP < 4096.0 && passage(world)) discard; o = vec4(1.0); }`;
 
-  let tProg = null, tRoomProg = null, shProg = null, vProg = null, shVeg = null, TU = null, TRU = null, SHU = null, VU = null, SVU = null;
+  let tProg = null, tRoomProg = null, shProg = null, TU = null, TRU = null, SHU = null;
   function makeProg(vs, fs) {
     const p = gl.createProgram();
     const s1 = sh(gl.VERTEX_SHADER, vs), s2 = sh(gl.FRAGMENT_SHADER, fs);
@@ -22854,7 +22907,7 @@ const TEMPLE_BIOME = (() => {
     return p;
   }
   function getU(p, names) { const o = {}; for (const n of names) o[n] = gl.getUniformLocation(p, n); return o; }
-  const TU_NAMES = ['uVP', 'uLightVP', 'uCamPos', 'uSun', 'uSunCol', 'uSkyCol', 'uGndCol', 'uFogCol', 'uFog', 'uFogK', 'uFogG', 'uFogS', 'uFogP', 'uUnder', 'uCam', 'uSunDir', 'uOrg', 'uClime', 'uFar', 'uCut', 'uMaxD', 'uLeaf', 'uRain', 'uTime', 'uBaseTop', 'uCell', 'uRelief', 'uTexel', 'uLOD', 'uFlags', 'uShadowOn', 'uShadow', 'gridWalk', 'roomData'];
+  const TU_NAMES = ['uVP', 'uLightVP', 'uCamPos', 'uSun', 'uSunCol', 'uSkyCol', 'uGndCol', 'uFogCol', 'uFog', 'uFogK', 'uFogG', 'uFogS', 'uFogP', 'uUnder', 'uCam', 'uSunDir', 'uOrg', 'uClime', 'uFar', 'uCut', 'uMaxD', 'uTex', 'uDet', 'uRain', 'uTime', 'uBaseTop', 'uCell', 'uRelief', 'uTexel', 'uLOD', 'uFlags', 'uShadowOn', 'uShadow', 'gridWalk', 'roomData'];
   function ensureShaders() {
     if (tProg) return;
     tProg = makeProg(tVS, tFS);
@@ -22863,8 +22916,6 @@ const TEMPLE_BIOME = (() => {
     TU = getU(tProg, TU_NAMES);
     TRU = getU(tRoomProg, TU_NAMES);
     SHU = getU(shProg, ['uLightVP', 'gridWalk', 'roomData']);
-    vProg = makeProg(vVS, vFS); shVeg = makeProg(svVS, svFS);
-    VU = getU(vProg, TU_NAMES); SVU = getU(shVeg, ['uLightVP', 'gridWalk', 'roomData', 'uLeaf', 'uTime']);
   }
 
   function uploadArray(f, n) {
@@ -22880,10 +22931,10 @@ const TEMPLE_BIOME = (() => {
     return { vao, buf: b, count: n };
   }
   const uploadMesh = mb => uploadArray(mb.f, mb.n);
-  function freeMesh(m) { if (m) { gl.deleteBuffer(m.buf); gl.deleteVertexArray(m.vao); } }
+  function freeMesh(m) { if (m && m.vao) { gl.deleteBuffer(m.buf); gl.deleteVertexArray(m.vao); } }
   function freeTemple(T) {
     if (!T) return;
-    for (const ch of T.chunks) { ch.lod.forEach(freeMesh); ch.veg.forEach(freeMesh); }
+    for (const ch of T.chunks) ch.lod.forEach(freeMesh);
     for (const u of T.units) { freeMesh(u.room); freeMesh(u.l1); }
     if (T.pillarChunk) T.pillarChunk.lod.forEach(freeMesh);
     if (T.pillars) for (const p of T.pillars) freeMesh(p.l1);
@@ -23616,22 +23667,22 @@ const TEMPLE_BIOME = (() => {
   // ---- building in stages. A distant temple is its plan plus the lightest mesh; the rest follows over several
   // frames as the player comes near, so neither the far view nor the approach stalls a frame.
   function chunkLod(T, ch, l) {
-    const mb = new MB(), vb = new MB(), list = T.list;
+    const mb = new MB(), list = T.list;
     for (const u of ch.units) {
-      const first = mb.n, vf = vb.n;
-      cellGeo(mb, l, u.c, list); vegGeo(vb, l, u.c);
-      u.ranges[l] = { first, count: mb.n - first }; u.veg[l] = { first: vf, count: vb.n - vf };
+      const first = mb.n;
+      cellGeo(mb, l, u.c, list);
+      u.ranges[l] = { first, count: mb.n - first };
       if (l !== 2) continue;
       const roomLo = T.HF + (u.c.F - 0.08) * T.csW, roomHi = T.HF + (u.c.F + u.c.st * T_SH + 0.45) * T.csW, half = 0.54 * T.csW;
       const B = [u.c.wx - half, roomLo, u.c.wz - half, u.c.wx + half, roomHi, u.c.wz + half];
       const grow = (f, a, b) => { for (let j = a * VSTRIDE; j < b * VSTRIDE; j += VSTRIDE) for (let k = 0; k < 3; k++) { if (f[j + k] < B[k]) B[k] = f[j + k]; if (f[j + k] > B[k + 3]) B[k + 3] = f[j + k]; } };
       grow(mb.f, first, mb.n); u.low = B[1]; u.high = B[4];
       const pad = T.csW * 0.14; u.bounds = [B[0] - pad, B[1] - pad, B[2] - pad, B[3] + pad, B[4] + pad, B[5] + pad];
-      grow(vb.f, vf, vb.n); u.view = [B[0] - 1, B[1] - 1, B[2] - 1, B[3] + 1, B[4] + 1, B[5] + 1];   // leaves are seen, not touched
+      u.view = u.bounds;
       u.extTri = extractTris(mb.f, first, mb.n, 1); u.keepTri = extractTris(mb.f, first, mb.n, 2);
     }
-    ch.lod[l] = uploadMesh(mb); ch.veg[l] = vb.n ? uploadMesh(vb) : null;
-    for (const u of ch.units) { u.ranges[l].vao = ch.lod[l].vao; if (ch.veg[l]) u.veg[l].vao = ch.veg[l].vao; }
+    ch.lod[l] = uploadMesh(mb);
+    for (const u of ch.units) u.ranges[l].vao = ch.lod[l].vao;
   }
   function pillarLod(T, l) {
     if (!T.pillars.length) return;
@@ -23694,15 +23745,14 @@ const TEMPLE_BIOME = (() => {
     const nx_ = [], ny_ = [];
     for (let k = 0; k < n; k++) { nx_.push(Math.cos(2 * Math.PI * k / n)); ny_.push(Math.sin(2 * Math.PI * k / n)); }
     inst.polyN = [nx_, ny_];
-    const inside = (qx, qy) => { for (let k = 0; k < n; k++) if (qx * nx_[k] + qy * ny_[k] >= ap) return false; return true; };
+    const inside = (qx, qy) => { for (let k = 0; k < n; k++) if (qx * nx_[k] + qy * ny_[k] >= ap + 0.06 * cs) return false; return true; };
 
     const rng = mulberry32((reg.seed * 2654435761) >>> 0);
     const grid = new Int32Array(NXc * NYc).fill(-1), list = [];
     for (let j = 0; j < NYc; j++) for (let i = 0; i < NXc; i++) {
       const qx0 = ox + i * cs, qy0 = oy + j * cs;
-      let inn = 0;
-      for (let b = 0; b < 4; b++) for (let a = 0; a < 4; a++) if (inside(qx0 + (a + 0.5) * cs / 4, qy0 + (b + 0.5) * cs / 4)) inn++;
-      if (inn < 9) continue;
+      // a module stands only where all of it, terrace mouldings included, is on the foundation; planFillers takes the rest
+      if (![-0.53, 0.53].every(a => [-0.53, 0.53].every(b => inside(qx0 + (0.5 + a) * cs, qy0 + (0.5 + b) * cs)))) continue;
       const qxc = qx0 + cs / 2, qyc = qy0 + cs / 2;
       const raw = cymaticEnergy(qxc, qyc, n, reg.seed);
       grid[j * NXc + i] = list.length;
@@ -23845,7 +23895,7 @@ const TEMPLE_BIOME = (() => {
       const cy = inst.HF + inst.csW * (c.F + hTop) / 2;
       rad = Math.max(rad, inst.csW * (hTop - c.F) * 0.55);
       c.unitIndex = index;
-      return { index, c, cx, cy, cz, rad, l1: null, room: null, ranges: [], veg: [], bounds: null, view: null, low: 0, high: 0 };
+      return { index, c, cx, cy, cz, rad, l1: null, room: null, ranges: [], bounds: null, view: null, low: 0, high: 0 };
     });
     inst.units = units;
     inst.gates = Array.from({ length: 4 }, (_, i) => {
@@ -23854,7 +23904,12 @@ const TEMPLE_BIOME = (() => {
     }).flat();
     connectRooms(list);
     rollWindows(inst, list);
-
+    planFillers(inst, list, NXc, NYc);
+    for (const c of inst.fillers) {
+      let r = 0; for (const f of c.cells) for (const p of f.P) r = Math.max(r, Math.hypot(p[0] * inst.csW - c.wx, p[1] * inst.csW - c.wz));
+      const y = inst.HF + inst.csW * c.F; c.unitIndex = units.length;
+      units.push({ index: units.length, c, cx: c.wx, cy: y + 3, cz: c.wz, rad: r + 3, l1: null, room: { vao: null, buf: null, count: 0 }, ranges: [], bounds: null, view: null, low: 0, high: 0 });
+    }
     const roomData = new Float32Array(32 * 288 * 4);
     roomData.fill(9, 4096);
     for (const c of list) {
@@ -23879,7 +23934,7 @@ const TEMPLE_BIOME = (() => {
     inst.chunks = [...chunkMap.values()].map(us => {
       let cx = 0, cz = 0; for (const u of us) { cx += u.c.wx / us.length; cz += u.c.wz / us.length; }
       let rad = inst.csW * CHUNK * 0.75; for (const u of us) rad = Math.max(rad, Math.hypot(u.cx - cx, u.cz - cz) + u.rad, Math.hypot(u.c.wx - cx, u.c.wz - cz) + inst.csW * (u.c.over || u.c.yard ? 1.35 : 0.8));
-      return { cx, cy: inst.HF + inst.csW * 1.0, cz, rad, lod: [], veg: [], units: us };
+      return { cx, cy: inst.HF + inst.csW * 1.0, cz, rad, lod: [], units: us };
     });
 
     // Plan giant decorative underside support pillar modules whenever terrain drops below the temple base skirt
@@ -23974,6 +24029,7 @@ const TEMPLE_BIOME = (() => {
       }
     }
 
+    growTemple(inst);
     inst.base = { lod: [] };
     baseLod(inst, 4); pillarLod(inst, 4);
     for (const ch of inst.chunks) chunkLod(inst, ch, 4);
@@ -24199,12 +24255,6 @@ const TEMPLE_BIOME = (() => {
     gl.activeTexture(gl.TEXTURE11); gl.bindTexture(gl.TEXTURE_2D, T.roomTex);
     gl.uniform1i(u.roomData, 11);
   }
-  function bindLeaves(u) {
-    if (!leafTex) paintLeaves();
-    gl.activeTexture(gl.TEXTURE13); gl.bindTexture(gl.TEXTURE_2D, leafTex); gl.uniform1i(u.uLeaf, 13);
-  }
-  const unbindLeaves = () => { gl.activeTexture(gl.TEXTURE13); gl.bindTexture(gl.TEXTURE_2D, atlasNTex); };
-
   function drawShadow(LVP) {
     if (!loaded.size) return;
     let used = false;
@@ -24221,12 +24271,8 @@ const TEMPLE_BIOME = (() => {
       for (const ch of T.chunks) if (inMap(ch)) go(ch.lod[3]);
       go(T.base.lod[3]);
       if (T.pillarChunk) go(T.pillarChunk.lod[3]);
-      gl.useProgram(shVeg); bindPaths(SVU, T); bindLeaves(SVU);
-      gl.uniformMatrix4fv(SVU.uLightVP, false, lvp); gl.uniform1f(SVU.uTime, floraTime);
-      for (const ch of T.chunks) if (inMap(ch)) go(ch.veg[3]);
     }
     if (used) {
-      unbindLeaves();
       gl.activeTexture(gl.TEXTURE0);
       gl.bindVertexArray(null);
       gl.useProgram(PS.p);
@@ -24236,12 +24282,12 @@ const TEMPLE_BIOME = (() => {
 
   let drawnThisFrame = false;
   let onStair = false;
-  const _roomDraw = [], _extDraw = [], _farDraw = [], _vegDraw = [], FVP = new Float32Array(16);
+  const _roomDraw = [], _extDraw = [], _farDraw = [], FVP = new Float32Array(16);
 
   // The same air as the terrain: fog range, haze thickness, low mist, sunset glow and the sun's aureole.
   function bindTempleFrame(prog, U, shadowOn, fogNear, fogFar, tNow, isFar) {
     gl.useProgram(prog);
-    gl.activeTexture(gl.TEXTURE12); gl.bindTexture(gl.TEXTURE_2D, shadowTex); gl.uniform1i(U.uShadow, 12);
+    gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, shadowTex); gl.uniform1i(U.uShadow, 1); gl.uniform1i(U.uTex, 4); gl.uniform1i(U.uDet, 12);
     gl.uniform3fv(U.uSun, L.light);
     gl.uniform3fv(U.uSunDir, L.light);
     gl.uniform3fv(U.uSunCol, L.sunCol);
@@ -24282,16 +24328,16 @@ const TEMPLE_BIOME = (() => {
       if (!used) { ensureShaders(); gl.disable(gl.CULL_FACE); used = true; }
       TEMPLE = T;
       const ex = camPos[0] - T.ox, ey = camPos[1] - T.oy, ez = camPos[2] - T.oz, vpM = M4.at(FVP, VPL, T.origin), lvpM = RLVP;
-      _farDraw.length = 0; _vegDraw.length = 0;
+      _farDraw.length = 0;
       for (const ch of T.chunks) {
         const d = Math.hypot(ch.cx - ex, ch.cz - ez);
         if (d + ch.rad < cut) continue;
         if (!boxVis(T.ox + ch.cx - ch.rad, T.oy + T.minY, T.oz + ch.cz - ch.rad, T.ox + ch.cx + ch.rad, T.oy + T.Hmax, T.oz + ch.cz + ch.rad)) continue;
-        const l = ch.lod[3] && ch.veg[3] !== undefined && d < 430 ? 3 : 4;
-        if (l === 4 || d - ch.rad > cut) { _farDraw.push({ m: ch.lod[l], l }); if (ch.veg[l]) _vegDraw.push(ch.veg[l]); continue; }
+        const l = ch.lod[3] && d < 430 ? 3 : 4;
+        if (l === 4 || d - ch.rad > cut) { _farDraw.push({ m: ch.lod[l], l }); continue; }
         for (const u of ch.units) {
           if (Math.hypot(u.cx - ex, u.cz - ez) + T.csW * 0.8 < cut) continue;
-          _farDraw.push({ m: u.ranges[3], l }); if (u.veg[3].count) _vegDraw.push(u.veg[3]);
+          _farDraw.push({ m: u.ranges[3], l });
         }
       }
       const bl = distC < 430 && T.base.lod[3] ? 3 : 4;
@@ -24300,11 +24346,6 @@ const TEMPLE_BIOME = (() => {
       bindTempleFrame(tRoomProg, TRU, false, fogNear, fogFar, tNow, true);
       bindTempleInst(TRU, T, vpM, lvpM, ex, ey, ez);
       for (const { m, l } of _farDraw) { gl.uniform1i(TRU.uLOD, l); gl.bindVertexArray(m.vao); gl.drawArrays(gl.TRIANGLES, m.first || 0, m.count); }
-      if (_vegDraw.length) {
-        bindTempleFrame(vProg, VU, false, fogNear, fogFar, tNow, true); bindTempleInst(VU, T, vpM, lvpM, ex, ey, ez); bindLeaves(VU);
-        for (const m of _vegDraw) { gl.bindVertexArray(m.vao); gl.drawArrays(gl.TRIANGLES, m.first || 0, m.count); }
-        unbindLeaves();
-      }
     }
     if (used) { gl.activeTexture(gl.TEXTURE0); gl.bindVertexArray(null); }
   }
@@ -24328,7 +24369,6 @@ const TEMPLE_BIOME = (() => {
       T.queue.length = 0;
       _roomDraw.length = 0;
       _extDraw.length = 0;
-      _vegDraw.length = 0;
       const cs = T.csW;
       let roomsBuilt = 0;
 
@@ -24351,7 +24391,6 @@ const TEMPLE_BIOME = (() => {
           if (camInRoom && l < 2) l = 2;
           if (l <= 1 && !u.l1) { T.queue.push(u); l = 2; }
           _extDraw.push({ m: l === 1 ? u.l1 : u.ranges[l], l, open });
-          const vm = u.veg[Math.max(2, l)]; if (vm.count) _vegDraw.push({ m: vm, open, d: dMod });
         }
       }
 
@@ -24390,12 +24429,6 @@ const TEMPLE_BIOME = (() => {
       if (!whole) { gl.uniform1f(TU.uMaxD, cut + 6); drawMesh(TU, T.base.lod[baseL], baseL); gl.uniform1f(TU.uMaxD, 0); }
       gl.uniform1f(TU.uCut, 1);
       for (const e of _extDraw) if (e.open) drawMesh(TU, e.m, e.l);
-      if (_vegDraw.length) {
-        bindTempleFrame(vProg, VU, shadowOn, fogNear, fogFar, tNow); bindTempleInst(VU, T, vpM, lvpM, ex, ey, ez); bindLeaves(VU);
-        _vegDraw.sort((a, b) => a.d - b.d); let op = -1;
-        for (const { m, open } of _vegDraw) { if (open !== op) gl.uniform1f(VU.uCut, op = open); gl.bindVertexArray(m.vao); gl.drawArrays(gl.TRIANGLES, m.first || 0, m.count); }
-        unbindLeaves();
-      }
     }
     if (used) {
       gl.activeTexture(gl.TEXTURE0);
@@ -24997,6 +25030,7 @@ const TEMPLE_BIOME = (() => {
 
   return {
     CELL_M,
+    flora: TFL,
     get drawn() { return drawnThisFrame; },
     get onStair() { return onStair; },
     loaded,
@@ -25015,6 +25049,7 @@ const TEMPLE_BIOME = (() => {
     nearest: (x, z, range = 3000) => templeRegionsNear(x, z, range)[0] || null
   };
 })();
+TFLORA = TEMPLE_BIOME.flora;
 function collideTemples() { return TEMPLE_BIOME.collide(); }
 function templeSolidAt(x, y, z) { return TEMPLE_BIOME.solidAt(x, y, z); }
 function raycastTemples(ox, oy, oz, dx, dy, dz, maxD, minT = 0.08) { return TEMPLE_BIOME.raycast(ox, oy, oz, dx, dy, dz, maxD, minT); }
