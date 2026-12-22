@@ -5735,10 +5735,16 @@ vec3 trailAt(vec2 xz){
   vec4 t=texture(uTrail,xz/uTrailC.z);
   return vec3((t.r-128.0/255.0)*2.0,t.g,t.b)*m;
 }
+// Signed trail relief only (-1 floor, 0 undisturbed, + pushed-up rim) for the footprint parallax march. The texel
+// position is smoothstepped before the bilinear fetch, so round walls come out curved instead of faceted at 2.5 cm texels.
+float trailH(vec2 xz){
+  vec2 q=xz/uTrailC.z*uTrailC.w+0.5,i=floor(q),f=fract(q);f=f*f*(3.0-2.0*f);
+  return (texture(uTrail,(i+f-0.5)/uTrailC.w).r-128.0/255.0)*2.0;
+}
 float detH1(vec2 uv,vec2 ddx,vec2 ddy,int lay){
   float h=textureGrad(uDet,vec3(uv,float(lay)),ddx,ddy).b;
   if(gTrailComp>0.001||abs(gTrailH)>0.001){
-    float hBase=mix(h,0.72,clamp(gTrailComp*0.65,0.0,0.75));
+    float hBase=mix(h,0.72,clamp(gTrailComp*0.95,0.0,0.9));
     h=clamp(hBase+gTrailH*0.83,0.0,1.0);
   }
   return h;
@@ -5801,7 +5807,7 @@ float outK=1.0-smoothstep(uFadeOut.x,uFadeOut.y,hd);if(uAlphaFade==1){keepA=outK
 if(th<1.0-inK)discard;
 }
 bool emi=(vF&1)!=0;vec3 V=normalize(uCam-vW);float dist=length(vW-uCam);
-vec3 n,alb;float spec=0.0,spw=16.0,metal=0.0,pomSh=1.0,pomH=0.5,pomOn=0.0,trCav=0.0,trComp=0.0;int md=0;
+vec3 n,alb;float spec=0.0,spw=16.0,metal=0.0,pomSh=1.0,pomH=0.5,pomOn=0.0,trCav=0.0,trComp=0.0,trSh=1.0;bool trPar=false;int md=0;
 if(vM.x>0){n=normalize(vNF);TW=vW;vec3 nT=n;bool up=n.y>0.0;vec3 vT=V,lT=uSunDir;if(uObj==1){mat3 Rt=transpose(uOR);TW=Rt*(vW-uOT.xyz)/uOT.w+uOO;nT=Rt*n;vT=normalize(Rt*V);lT=normalize(Rt*uSunDir);up=true;}
 vec3 w=pow(abs(nT),vec3(4.0));w/=w.x+w.y+w.z;
 uvX=TW.zy*TSC;uvZ=TW.xy*TSC;uvY=TW.xz*TSC;
@@ -5811,6 +5817,42 @@ bool singleM=(vM.y==vM.x&&vM.z==vM.x);
 vec3 b=vec3(clamp(vB,0.0,1.0),max(1.0-vB.x-vB.y,0.0));
 int pomM=singleM?vM.x:(b.x>=b.y&&b.x>=b.z?vM.x:(b.y>=b.z?vM.y:vM.z));
 float pk=uPom*texPom(pomM,up)*pomFade;
+// Footprint parallax. March the view ray through the trail relief (prints, slides, furrows) from just above the
+// pushed-up rims down to the deepest floor, then read the ground textures where it lands: the far inner wall shows,
+// the near rim hides part of the floor and the sand or snow inside sits lower. A short march toward the sun from
+// the landing point lets a rim shade the print when the sun is low.
+if(uPom>0.5&&uTrailC.w>0.5&&up&&uObj==0&&w.y>0.5&&vT.y>0.05){
+  gFoot=softGround(pomM);gFootY=vW.y;
+  float tD=(pomM==${M_SNOW}?0.145:pomM==${M_MUD}?0.135:(pomM==${M_SAND}||pomM==${M_REDSAND})?0.125:0.095)*(1.0-smoothstep(12.0,26.0,dist));
+  if(gFoot>0.01&&tD>0.004){
+    vec2 par=-vT.xz/(vT.y+0.25);                 // horizontal travel per metre the ray descends
+    float top=0.35*tD,m=max(trailMask(TW.xz),trailMask(TW.xz+par*tD));
+    if(m>0.002){
+      float s=m*tD,hPrev=top;vec2 xPrev=TW.xz-par*top;float fPrev=trailH(xPrev)*s;
+      vec2 xHit=xPrev;float hHit=hPrev;
+      if(fPrev<hPrev){
+        for(int i=1;i<=${isTouch?'7':'11'};i++){
+          float h=top-(top+tD)*float(i)/${isTouch?'7.0':'11.0'};vec2 x=TW.xz-par*h;float f=trailH(x)*s;
+          xHit=x;hHit=h;
+          if(h<=f){
+            // Bisect the crossing so steep walls and toe pits land cleanly instead of in steps.
+            vec2 xa=xPrev,xb=x;float ha=hPrev,hb=h;
+            for(int r=0;r<3;r++){vec2 xm=0.5*(xa+xb);float hm=0.5*(ha+hb);if(hm<=trailH(xm)*s){xb=xm;hb=hm;}else{xa=xm;ha=hm;}}
+            xHit=0.5*(xa+xb);hHit=0.5*(ha+hb);break;
+          }
+          hPrev=h;fPrev=f;xPrev=x;
+        }
+      }
+      if(lT.y>0.02){
+        vec2 sp=lT.xz/(lT.y+0.25);float occ=0.0;
+        for(int k=1;k<=3;k++){float rise=(top-hHit)*float(k)/3.0;occ=max(occ,clamp((trailH(xHit+sp*rise)*s-(hHit+rise))/(0.22*tD),0.0,1.0));}
+        trSh=1.0-0.5*occ;
+      }
+      uvY+=(xHit-TW.xz)*TSC;trPar=true;
+    }
+  }
+  gFoot=0.0;
+}
 if(pk>0.002){
   // Single unified 3-plane POM pass before albedo & normal lookup (replaces duplicated singleM / multi-material passes)
   ivec2 Lr=rawLay(pomM);int lySide=pickLay(Lr.y),lyTop=(up&&Lr.x!=Lr.y)?pickLay(Lr.x):lySide;
@@ -5822,7 +5864,7 @@ if(pk>0.002){
   if(w.z>0.08){float sz=nT.z>=0.0?1.0:-1.0,hh=0.5;vec2 du=(-vT.xy/(max(vT.z*sz,0.0)+0.35))*pk;uvZ=pomPlane(uvZ,du,gxZ,gyZ,lySide,steps,hh);hAcc+=hh*w.z;wAcc+=w.z;if(lT.z*sz>0.05){vec2 su=uvZ+(lT.xy/(lT.z*sz+0.35))*pk*0.72;float hs=textureGrad(uDet,vec3(su,float(lySide)),gxZ,gyZ).b;shAcc+=clamp((hs-hh)*2.2,0.0,0.56)*w.z;}}
   gFoot=float(up&&uObj==0)*softGround(pomM);gFootY=vW.y;
   gTrailH=0.0;gTrailComp=0.0;
-  if(uTrailC.w>0.5&&gFoot>0.01){vec3 tr=trailAt(uvY/TSC);gTrailH=tr.x;gTrailComp=tr.y;}
+  if(uTrailC.w>0.5&&gFoot>0.01){vec3 tr=trailAt(uvY/TSC);gTrailH=trPar?0.0:tr.x;gTrailComp=tr.y;}
   if(w.y>0.08){float sy=nT.y>=0.0?1.0:-1.0,hh=0.5;vec2 du=(-vT.xz/(max(vT.y*sy,0.0)+0.35))*pk;uvY=pomPlane(uvY,du,gxY,gyY,lyTop,steps,hh);hAcc+=hh*w.y;wAcc+=w.y;if(lT.y*sy>0.05){vec2 sunDirUV=(lT.xz/(lT.y*sy+0.35))*pk;float hs1=detH1(uvY+sunDirUV*0.58,gxY,gyY,lyTop);float hs=hs1;if(gFoot>0.01)hs=max(hs1,detH1(uvY+sunDirUV*1.02,gxY,gyY,lyTop));shAcc+=clamp((hs-hh)*2.2,0.0,0.56)*w.y;}}
   gFoot=0.0;gTrailH=0.0;gTrailComp=0.0;
   if(wAcc>0.01){pomH=hAcc/wAcc;pomSh=1.0-shAcc/wAcc;pomOn=pomFade;}
@@ -5873,11 +5915,13 @@ if(gFoot>0.01&&uTrailC.w>0.5){
     vec3 tX=cross(nT,vec3(0.0,0.0,1.0));
     if(dot(tX,tX)<1e-5)tX=vec3(1.0,0.0,0.0);else tX=normalize(tX);
     vec3 tZ=cross(tX,nT);
-    n=normalize(mix(n,nT,clamp(comp*0.52,0.0,0.52)));
+    n=normalize(mix(n,nT,clamp(comp*0.9,0.0,0.85)));
     float trDepth=md==${M_SNOW}?0.145:md==${M_MUD}?0.135:(md==${M_SAND}||md==${M_REDSAND})?0.125:0.095;
     vec2 trSlope=clamp(gTr*trDepth*1.15,vec2(-1.65),vec2(1.65));
     n=normalize(n-(tX*trSlope.x+tZ*trSlope.y));
-    dAO*=clamp(1.0-trCav*(isSnow>0.5?0.24:0.32)+berm*0.07,0.58,1.08);
+    // Read the print as a dent in any light: sky light falls off on its steep walls and deep floor, the pushed-up rim catches more.
+    float wallK=clamp(length(gTr)*trDepth*0.55,0.0,1.0);
+    dAO*=clamp(1.0-trCav*(isSnow>0.5?0.42:0.5)-wallK*0.18+berm*0.1,0.42,1.12);
     if(md==${M_SNOW}){
       alb*=1.0-trCav*0.14+berm*0.04;
       alb=mix(alb,alb*vec3(0.82,0.90,1.0),clamp(comp*0.58+trCav*0.34,0.0,0.82));
@@ -5912,7 +5956,7 @@ float isSnowL=float(md==${M_SNOW});
 float ndlRaw=dot(n,uSunDir),ndl=max(ndlRaw,0.0);
 float ndlLit=mix(ndl,clamp((ndlRaw+0.24)/1.24,0.0,1.0),isSnowL*0.52);
 float pomShEff=mix(pomSh,mix(1.0,pomSh,0.42+0.50*clamp(trCav+trComp*0.5,0.0,1.0)),isSnowL);
-float shd=((uShadowOn==1&&ndlLit>0.0)?shadowF(vL):1.0)*pomShEff;
+float shd=((uShadowOn==1&&ndlLit>0.0)?shadowF(vL):1.0)*pomShEff*trSh;
 float sk=vSky;vec3 amb=mix(uGndCol,uSkyCol,n.y*0.5+0.5);
 if(isSnowL>0.5)amb=mix(amb,uSkyCol*vec3(0.92,0.96,1.05)+vec3(0.14,0.16,0.20),0.36);
 vec3 lit=amb*vAO*dAO*((0.15+0.85*sk)*sk+0.06*(1.0-sk))+uSunCol*ndlLit*shd*smoothstep(0.08,0.55,sk)*mix(0.7,1.0,vAO)*mix(1.0,dAO,isSnowL>0.5?0.24:0.45)+vec3(0.0245,0.028,0.035)*vAO*dAO;
