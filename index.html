@@ -21036,14 +21036,15 @@ const TEMPLE_BIOME = (() => {
       if (this.ultra && this.ref && DISP.has(Math.floor(m / 16) % 16) && this.dispQuad(a, b, c, d, m)) return;
       this.tri(a, b, c, m); this.tri(a, c, d, m);
     }
-    box(x0, y0, z0, x1, y1, z1, m, bottom) {
+    // skip: faces hidden by neighbouring stone. 1 = -x, 2 = +x, 4 = -z, 8 = +z, 16 = top.
+    box(x0, y0, z0, x1, y1, z1, m, bottom, skip = 0) {
       if (x0 > x1) [x0, x1] = [x1, x0]; if (y0 > y1) [y0, y1] = [y1, y0]; if (z0 > z1) [z0, z1] = [z1, z0];
       const keep = this.ref; this.ref = [(x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2];
-      this.quad([x0, y1, z0], [x1, y1, z0], [x1, y1, z1], [x0, y1, z1], m);
-      this.quad([x0, y0, z0], [x1, y0, z0], [x1, y1, z0], [x0, y1, z0], m);
-      this.quad([x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1], m);
-      this.quad([x0, y0, z0], [x0, y0, z1], [x0, y1, z1], [x0, y1, z0], m);
-      this.quad([x1, y0, z0], [x1, y0, z1], [x1, y1, z1], [x1, y1, z0], m);
+      if (!(skip & 16)) this.quad([x0, y1, z0], [x1, y1, z0], [x1, y1, z1], [x0, y1, z1], m);
+      if (!(skip & 4)) this.quad([x0, y0, z0], [x1, y0, z0], [x1, y1, z0], [x0, y1, z0], m);
+      if (!(skip & 8)) this.quad([x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1], m);
+      if (!(skip & 1)) this.quad([x0, y0, z0], [x0, y0, z1], [x0, y1, z1], [x0, y1, z0], m);
+      if (!(skip & 2)) this.quad([x1, y0, z0], [x1, y0, z1], [x1, y1, z1], [x1, y1, z0], m);
       if (bottom) this.quad([x0, y0, z0], [x1, y0, z0], [x1, y0, z1], [x0, y0, z1], m);
       this.ref = keep;
     }
@@ -21065,12 +21066,13 @@ const TEMPLE_BIOME = (() => {
       for (const [x, cm] of [[x0, cap0], [x1, cap1]]) if (cm != null)
         for (let i = 0; i < n - 1; i++) this.tri([x, cy, cz], [x, prof[i][1], prof[i][0]], [x, prof[i + 1][1], prof[i + 1][0]], cm);
     }
-    ringStack(plan, rings, m, cx = 0, cz = 0, capTop = false, capY = null, capM = null) {
+    ringStack(plan, rings, m, cx = 0, cz = 0, capTop = false, capY = null, capM = null, back = null) {
       const np = plan.length, keep = this.ref; this.refHoriz = true;
       for (let r = 0; r < rings.length - 1; r++) {
         const sa = rings[r][0], ya = rings[r][1], sb = rings[r + 1][0], yb = rings[r + 1][1];
         this.ref = [cx, (ya + yb) / 2, cz];
         for (let k = 0; k < np; k++) {
+          if (back && back.has(k)) continue;
           const p = plan[k], q = plan[(k + 1) % np];
           this.quad([cx + p[0] * sa, ya, cz + p[1] * sa], [cx + q[0] * sa, ya, cz + q[1] * sa],
                     [cx + q[0] * sb, yb, cz + q[1] * sb], [cx + p[0] * sb, yb, cz + p[1] * sb], m);
@@ -21085,7 +21087,8 @@ const TEMPLE_BIOME = (() => {
         }
       }
     }
-    lathe(cx, cz, rings, segs, m) { this.ringStack(circlePlan(segs), rings, m, cx, cz, true); }
+    // face: outward direction of the wall this turned piece stands against; the segments turned to the wall are left out.
+    lathe(cx, cz, rings, segs, m, face) { this.ringStack(circlePlan(segs), rings, m, cx, cz, !face, null, null, face ? wallSegs(segs, face) : null); }
     spike(x, y, z, w, h, ox, oz, m) {
       const A = [x + ox, y + h, z + oz], p = [[x - w, y, z - w], [x + w, y, z - w], [x + w, y, z + w], [x - w, y, z + w]];
       for (let k = 0; k < 4; k++) this.tri(p[k], p[(k + 1) % 4], A, m);
@@ -21118,27 +21121,38 @@ const TEMPLE_BIOME = (() => {
   function circlePlan(n) {
     return circleCache[n] || (circleCache[n] = Array.from({ length: n }, (_, k) => [Math.cos(k * 2 * Math.PI / n), Math.sin(k * 2 * Math.PI / n)]));
   }
+  const wallSegCache = new Map();
+  function wallSegs(n, [dx, dz]) {
+    const key = n + '|' + dx + '|' + dz;
+    let s = wallSegCache.get(key);
+    if (!s) {
+      const d = k => { const a = (k + 0.5) * 2 * Math.PI / n; return (Math.cos(a) * dx + Math.sin(a) * dz) / Math.hypot(dx, dz); };
+      s = new Set(Array.from({ length: n }, (_, k) => k).sort((a, b) => d(a) - d(b)).slice(0, Math.floor(n / 4)));
+      wallSegCache.set(key, s);
+    }
+    return s;
+  }
   function polyPlan(n) { return Array.from({ length: n }, (_, k) => [Math.cos((k + 0.5) * 2 * Math.PI / n), Math.sin((k + 0.5) * 2 * Math.PI / n)]); }
   function quadPlan(q) {
     const out = [];
     for (let r = 0; r < 4; r++) {
       const c = Math.round(Math.cos(r * Math.PI / 2)), s = Math.round(Math.sin(r * Math.PI / 2));
-      for (let i = 0; i < q.length - 1; i++) out.push([q[i][0] * c - q[i][1] * s, q[i][0] * s + q[i][1] * c]);
+      for (let i = 0; i < q.length; i++) out.push([q[i][0] * c - q[i][1] * s, q[i][0] * s + q[i][1] * c]);
     }
     return out;
   }
   const PLAN_SQ4 = [[1, 1], [-1, 1], [-1, -1], [1, -1]];
-  const PLAN_R1 = quadPlan([[1, 0], [1, 0.62], [0.82, 0.62], [0.82, 0.82], [0.62, 0.82], [0.62, 1], [0, 1]]);
-  const PLAN_R2 = quadPlan([[1, 0], [1, 0.55], [0.9, 0.55], [0.9, 0.75], [0.75, 0.75], [0.75, 0.9], [0.55, 0.9], [0.55, 1], [0, 1]]);
-  const PLAN_R3 = quadPlan([[1, 0], [1, 0.42], [0.94, 0.42], [0.94, 0.58], [0.86, 0.58], [0.86, 0.72], [0.72, 0.72], [0.72, 0.86], [0.58, 0.86], [0.58, 0.94], [0.42, 0.94], [0.42, 1], [0, 1]]);
+  const PLAN_R1 = quadPlan([[1, 0.62], [0.82, 0.62], [0.82, 0.82], [0.62, 0.82], [0.62, 1]]);
+  const PLAN_R2 = quadPlan([[1, 0.55], [0.9, 0.55], [0.9, 0.75], [0.75, 0.75], [0.75, 0.9], [0.55, 0.9], [0.55, 1]]);
+  const PLAN_R3 = quadPlan([[1, 0.42], [0.94, 0.42], [0.94, 0.58], [0.86, 0.58], [0.86, 0.72], [0.72, 0.72], [0.72, 0.86], [0.58, 0.86], [0.58, 0.94], [0.42, 0.94], [0.42, 1]]);
   const planFor = lod => lod <= 1 ? PLAN_R3 : lod === 2 ? PLAN_R2 : lod === 3 ? PLAN_R1 : PLAN_SQ4;
   const ANTE8 = [[1, 0], [0, 1], [-1, 0], [0, -1], [0.76, 0.76], [-0.76, 0.76], [-0.76, -0.76], [0.76, -0.76]];
   const ANTE16 = ANTE8.concat([[1, 0.5], [1, -0.5], [-1, 0.5], [-1, -0.5], [0.5, 1], [-0.5, 1], [0.5, -1], [-0.5, -1]]);
   const budTower = t => 1-.79*Math.pow(t,1.42)+.064*Math.sin(2*Math.PI*t);
   const budRoof = t => 1 - 0.72 * Math.pow(t, 0.9);
 
-  function vaultProf(hw, h, lod) {
-    const K = lod <= 1 ? 10 : lod === 2 ? 6 : lod === 3 ? 3 : 1, a = [];
+  function vaultProf(hw, h, lod, segs) {
+    const K = segs || (lod <= 1 ? 10 : lod === 2 ? 6 : lod === 3 ? 3 : 1), a = [];
     for (let k = 0; k <= K; k++) { const t = k / K; a.push([hw * (1 - t), h * (1 - (1 - t) * (1 - t))]); }
     const out = a.slice(); for (let k = K - 1; k >= 0; k--) out.push([-a[k][0], a[k][1]]);
     return out;
@@ -21152,22 +21166,23 @@ const TEMPLE_BIOME = (() => {
       if(prof===budTower && lod<=2){
         // Projecting stone cornice with a recessed neck and a second narrow lip.
         const lip=[[sa,ya],[sa*1.075,ya+.07*d],[sa*1.075,ya+.15*d],
-          [sa*.965,ya+.21*d],[sa*.965,ya+.28*d],[sa*1.005,ya+.32*d],[sa*1.005,ya+.38*d]];
+          [sa*.965,ya+.21*d],[sa*.965,ya+.28*d],[sa*1.005,ya+.36*d]];
         mb.ringStack(plan,lip,mpk(MAT.SAND,PAT.FRIEZE,m&15),cx,cz);
-        mb.ringStack(plan,[lip[6],[sb,yb]],m,cx,cz,k===T-1);
+        mb.ringStack(plan,[lip[5],[sb,yb]],m,cx,cz,k===T-1);
         ants.push([sa,ya+.14*d,d]);
       }else if (lod <= 2) { rings.push([sa * 1.08, ya], [sa * 1.08, ya + 0.12 * d], [sa * 0.96, ya + 0.18 * d], [sb, yb]); ants.push([sa * 1.08, ya + 0.12 * d, d]); }
       else if (lod === 3) rings.push([sa * 1.06, ya], [sa * 0.96, ya + 0.15 * d], [sb, yb]);
+      else if (lod === 4 && T === 2 && k === 1) rings.push([sa, ya], [0, yb + 0.3 * s0]);
       else rings.push([sa, ya], [sb, yb]);
     }
-    if(rings.length)mb.ringStack(plan, rings, m, cx, cz, true);
+    if(rings.length)mb.ringStack(plan, rings, m, cx, cz, lod !== 4);
     if(ante && prof===budTower && lod<=2){
       const trim=mpk(MAT.SAND,PAT.LOTUS,m&15);
       for(const [s,y,d] of ants)for(const [px,pz] of ANTE8){
         const corner=px*pz!==0,rad=Math.min(s*.12,d*.225),h=Math.min(rad*4.4,d*(corner ? .72 : .54));
         const x=cx+px*s*.98,z=cz+pz*s*.98;
         mb.lathe(x,z,[[rad,y],[rad,y+h*.14],[rad*.63,y+h*.21],
-          [rad*.86,y+h*.42],[rad*.51,y+h*.69],[0,y+h]],lod<=1?8:5,trim);
+          [rad*.86,y+h*.42],[rad*.51,y+h*.69],[0,y+h]],lod<=1?8:5,trim,[px,pz]);
       }
       // Two staggered whorls of folded petals around the central finial.
       for(let layer=0;layer<2;layer++){
@@ -21187,11 +21202,13 @@ const TEMPLE_BIOME = (() => {
       for (const [s, y, d] of ants) for (const [px, pz] of pts)
         mb.spike(cx + px * s, y, cz + pz * s, 0.02 * s0 / T_HC, 0.42 * d, px * 0.025, pz * 0.025, m);
     }
-    const yt = y0 + H, r = s0;
+    const yt = y0 + H, r = s0, taper = lod === 4 && T === 2;   // far main towers: the upper tier runs straight to the tip
+    if (taper) return;
     if (lod <= 3) mb.lathe(cx, cz, lod <= 1
       ? [[0.2 * r, yt], [0.27 * r, yt + 0.05 * r], [0.24 * r, yt + 0.09 * r], [0.13 * r, yt + 0.18 * r], [0.2 * r, yt + 0.26 * r], [0.15 * r, yt + 0.33 * r], [0.06 * r, yt + 0.42 * r], [0.03 * r, yt + 0.52 * r], [0, yt + 0.66 * r]]
-      : [[0.2 * r, yt], [0.26 * r, yt + 0.07 * r], [0.13 * r, yt + 0.18 * r], [0.19 * r, yt + 0.28 * r], [0.06 * r, yt + 0.42 * r], [0, yt + 0.62 * r]], lod <= 1 ? 12 : lod === 2 ? 8 : 5, m);
-    else mb.ringStack(PLAN_SQ4, [[0.18 * r, yt], [0, yt + 0.4 * r]], m, cx, cz);
+      : lod === 2 ? [[0.2 * r, yt], [0.26 * r, yt + 0.07 * r], [0.13 * r, yt + 0.18 * r], [0.19 * r, yt + 0.28 * r], [0.06 * r, yt + 0.42 * r], [0, yt + 0.62 * r]]
+      : [[0.23 * r, yt], [0.13 * r, yt + 0.18 * r], [0.19 * r, yt + 0.28 * r], [0, yt + 0.62 * r]], lod <= 1 ? 10 : lod === 2 ? 7 : 5, m);
+    else mb.ringStack(PLAN_SQ4, [[s0 * prof(1), yt], [0, yt + 0.4 * r]], m, cx, cz);
   }
 
   function pediment(mb, x, VP, m, dir, lod) {
@@ -21215,17 +21232,18 @@ const TEMPLE_BIOME = (() => {
     const z = s * (HW + 0.003);
     if (lod <= 2) {
       mb.quad([xc - 0.05, y0, z], [xc + 0.05, y0, z], [xc + 0.05, y0 + 0.2, z], [xc - 0.05, y0 + 0.2, z], DK);
-      mb.box(xc - 0.064, y0 - 0.016, s * HW, xc + 0.064, y0, s * (HW + 0.024), S);
-      mb.box(xc - 0.068, y0 + 0.2, s * HW, xc + 0.068, y0 + 0.222, s * (HW + 0.026), LOT);
-      mb.box(xc - 0.064, y0, s * HW, xc - 0.05, y0 + 0.2, s * (HW + 0.02), S);
-      mb.box(xc + 0.05, y0, s * HW, xc + 0.064, y0 + 0.2, s * (HW + 0.02), S);
+      const wall = s > 0 ? 4 : 8;
+      mb.box(xc - 0.064, y0 - 0.016, s * HW, xc + 0.064, y0, s * (HW + 0.024), S, false, wall);
+      mb.box(xc - 0.068, y0 + 0.2, s * HW, xc + 0.068, y0 + 0.222, s * (HW + 0.026), LOT, false, wall);
+      mb.box(xc - 0.064, y0, s * HW, xc - 0.05, y0 + 0.2, s * (HW + 0.02), S, false, wall | 16);
+      mb.box(xc + 0.05, y0, s * HW, xc + 0.064, y0 + 0.2, s * (HW + 0.02), S, false, wall | 16);
       const nb = lod <= 1 ? 5 : 3, segs = lod <= 1 ? 8 : 5;
       const prof = lod <= 1
         ? [[0.008, 0], [0.011, 0.02], [0.007, 0.04], [0.012, 0.06], [0.006, 0.08], [0.012, 0.1], [0.006, 0.12], [0.012, 0.14], [0.007, 0.16], [0.011, 0.18], [0.008, 0.2]]
         : [[0.008, 0], [0.012, 0.05], [0.007, 0.1], [0.012, 0.15], [0.008, 0.2]];
       for (let b = 0; b < nb; b++) {
         const xb = xc - 0.035 + 0.07 * (b + 0.5) / nb;
-        mb.lathe(xb, s * (HW + 0.011), prof.map(([r, y]) => [r * (lod <= 1 ? 0.8 : 1), y0 + y]), segs, S);
+        mb.lathe(xb, s * (HW + 0.011), prof.map(([r, y]) => [r * (lod <= 1 ? 0.8 : 1), y0 + y]), segs, S, [0, s]);
       }
     } else mb.quad([xc - 0.055, y0 - 0.01, z], [xc + 0.055, y0 - 0.01, z], [xc + 0.055, y0 + 0.21, z], [xc - 0.055, y0 + 0.21, z], BL);
   }
@@ -21234,12 +21252,14 @@ const TEMPLE_BIOME = (() => {
   const aislePosts=from=>Math.max(1,Math.round((.5-from)/.125));
   const aisleAxis=T_HW+T_AIS-.03,postFoot=.021;
   // ---- one gallery arm, from the cell centre (x = 0) out to the cell edge (x = 0.5) ----
-  function armGeo(mb, lod, F, st, v, end, aisleFrom, rib) {
+  function armGeo(mb, lod, F, st, v, end, aisleFrom, rib, inner) {
     const S = mpk(MAT.SAND, PAT.ASHLAR, v), LOT = mpk(MAT.SAND, PAT.LOTUS, v), FR = mpk(MAT.SAND, PAT.FRIEZE, v),
           DK = mpk(MAT.DARK, PAT.PLAIN), RF = mpk(MAT.ROOF, rib, v), BL = mpk(MAT.SAND, PAT.BALUS, v);
     const x0 = 0, x1 = 0.5, HW = T_HW, WH = T_WH, WT = wallH(st);
-    if (lod <= 3) mb.box(x0, F, -HW - 0.022, x1, F + 0.045, HW + 0.022, LOT);
-    mb.box(x0, F, -HW, x1, F + WT, HW, S);
+    // Ends that run on into the centre building or the next arm are never seen, nor is the wall top under the vault.
+    const ends = (inner ? 1 : 0) | (end.cap ? 0 : 2);
+    if (lod <= 3) mb.box(x0, F, -HW - 0.022, x1, F + 0.045, HW + 0.022, LOT, false, ends);
+    mb.box(x0, F, -HW, x1, F + WT, HW, S, false, ends | 16);
     // Four small pattern tiles on the flat outer wall face.
     if (lod <= 2) {
       const z = HW + 0.003, y = F + 0.075, sz = 0.055;
@@ -21249,12 +21269,12 @@ const TEMPLE_BIOME = (() => {
         mb.quad([x, y, z], [x + sz, y, z], [x + sz, y + sz, z], [x, y + sz, z], tileFR);
       }
     }
-    if (lod <= 3) mb.box(x0, F + WT - 0.075, -HW - 0.01, x1, F + WT - 0.012, HW + 0.01, FR);
+    if (lod <= 3) mb.box(x0, F + WT - 0.075, -HW - 0.01, x1, F + WT - 0.012, HW + 0.01, FR, false, ends | 16);
     if (lod <= 3) {
       const xs = aisleFrom > 0 ? [0.44] : [0.13, 0.37];
       for (let k = 0; k < st; k++) {
         const y0 = k === 0 ? F + 0.1 : F + WH + (k - 1) * T_SH + 0.04;
-        if (k > 0) mb.box(x0, F + WH + (k - 1) * T_SH - 0.03, -HW - 0.018, x1, F + WH + (k - 1) * T_SH + 0.008, HW + 0.018, LOT);   // storey cornice
+        if (k > 0) mb.box(x0, F + WH + (k - 1) * T_SH - 0.03, -HW - 0.018, x1, F + WH + (k - 1) * T_SH + 0.008, HW + 0.018, LOT, false, ends);   // storey cornice
         for (const s of [-1, 1]) for (const xc of xs) windowGeo(mb, lod, xc, y0, s, HW, S, LOT, DK, BL);
       }
     }
@@ -21265,13 +21285,13 @@ const TEMPLE_BIOME = (() => {
         for (let k = 0; k < n; k++) {
           const xc = xa + (k + 0.5) * La / n;
           if (lod <= 1) mb.lathe(xc, s * zp, [[0.017, F], [0.017, F + 0.03], [0.014, F + 0.04], [0.014, F + ph - 0.04], [0.019, F + ph - 0.02], [0.019, F + ph]], 8, S);
-          else mb.box(xc - 0.015, F, s * zp - 0.015, xc + 0.015, F + ph, s * zp + 0.015, S);
+          else mb.box(xc - 0.015, F, s * zp - 0.015, xc + 0.015, F + ph, s * zp + 0.015, S, false, 16);
           if (lod <= 2) {
             mb.box(xc - postFoot, F, s * zp - postFoot, xc + postFoot, F + 0.03, s * zp + postFoot, LOT);
-            mb.box(xc - 0.021, F + ph - 0.02, s * zp - 0.021, xc + 0.021, F + ph, s * zp + 0.021, LOT);
+            mb.box(xc - 0.021, F + ph - 0.02, s * zp - 0.021, xc + 0.021, F + ph, s * zp + 0.021, LOT, false, 16);
           }
         }
-        mb.box(xa, F + ph, s * zp - 0.022, x1, F + ph + 0.03, s * zp + 0.022, S);
+        mb.box(xa, F + ph, s * zp - 0.022, x1, F + ph + 0.03, s * zp + 0.022, S, false, (inner ? 1 : 0) | (end.cap ? 0 : 2) | 16);
         const yb = F + ph + 0.03, yt = F + WH - 0.08;
         const hv = (lod <= 2 ? [[zp + 0.04, yb], [zp - 0.01, yb + 0.022], [HW + 0.06, yt - 0.012], [HW, yt]] : [[zp + 0.04, yb], [HW, yt]]).map(([z, y]) => [s * z, y]);
         mb.prismX(xa, x1, hv, RF, xa > 0 ? S : null, end.cap ? S : null, [s * HW, yb - 0.05]);
@@ -21288,9 +21308,9 @@ const TEMPLE_BIOME = (() => {
       const xd = x1 + 0.002;
       mb.quad([xd, F + 0.005, -0.07], [xd, F + 0.005, 0.07], [xd, F + 0.29, 0.07], [xd, F + 0.29, -0.07], DK);
       if (lod <= 2) {
-        mb.box(x1, F, -0.092, x1 + 0.02, F + 0.31, -0.07, S); mb.box(x1, F, 0.07, x1 + 0.02, F + 0.31, 0.092, S);
-        mb.box(x1, F + 0.29, -0.1, x1 + 0.026, F + 0.335, 0.1, LOT);
-        if (lod <= 1) for (const s of [-1, 1]) mb.box(x1, F + 0.04, s * 0.13 - 0.03, x1 + 0.012, F + 0.27, s * 0.13 + 0.03, mpk(MAT.SAND, PAT.DEVATA, v));   // door guardians
+        mb.box(x1, F, -0.092, x1 + 0.02, F + 0.31, -0.07, S, false, 17); mb.box(x1, F, 0.07, x1 + 0.02, F + 0.31, 0.092, S, false, 17);
+        mb.box(x1, F + 0.29, -0.1, x1 + 0.026, F + 0.335, 0.1, LOT, false, 1);
+        if (lod <= 1) for (const s of [-1, 1]) mb.box(x1, F + 0.04, s * 0.13 - 0.03, x1 + 0.012, F + 0.27, s * 0.13 + 0.03, mpk(MAT.SAND, PAT.DEVATA, v), false, 1);   // door guardians
       }
     }
     // Entry height changes are handled by adjoining WFC modules. Keep this
@@ -21301,11 +21321,11 @@ const TEMPLE_BIOME = (() => {
   function bodyGeo(mb, lod, plan, F, st, hb, v, cx = 0, cz = 0) {
     const S = mpk(MAT.SAND, PAT.ASHLAR, v), LOT = mpk(MAT.SAND, PAT.LOTUS, v), DV = mpk(MAT.SAND, PAT.DEVATA, v);
     const top = F + bodyH(st);
-    if (lod <= 3) mb.ringStack(plan, [[hb * 1.1, F], [hb * 1.1, F + 0.035], [hb * 1.04, F + 0.05], [hb * 1.04, F + 0.07]], LOT, cx, cz);
+    if (lod <= 3) mb.ringStack(plan, lod <= 1 ? [[hb * 1.1, F], [hb * 1.1, F + 0.035], [hb * 1.04, F + 0.05], [hb, F + 0.07]] : [[hb * 1.1, F], [hb * 1.1, F + 0.035], [hb, F + 0.07]], LOT, cx, cz);
     mb.ringStack(plan, [[hb, F], [hb, top]], lod <= 3 ? DV : S, cx, cz);
     if (lod <= 3) {
       for (let y = F + T_WH + 0.06; y < top - 0.1; y += T_SH)
-        mb.ringStack(plan, [[hb, y - 0.03], [hb * 1.05, y - 0.015], [hb * 1.05, y + 0.006], [hb, y + 0.012]], LOT, cx, cz);
+        mb.ringStack(plan, lod <= 1 ? [[hb, y - 0.03], [hb * 1.05, y - 0.015], [hb * 1.05, y + 0.006], [hb, y + 0.012]] : [[hb, y - 0.03], [hb * 1.05, y - 0.006], [hb, y + 0.012]], LOT, cx, cz);
       mb.ringStack(plan, [[hb, top - 0.035], [hb * 1.08, top - 0.015], [hb * 1.08, top + 0.012], [hb * 0.97, top + 0.022]], LOT, cx, cz);
     }
     return top + 0.022;
@@ -21335,7 +21355,7 @@ const TEMPLE_BIOME = (() => {
       for (let i = 0; i < steps; i++) {
         const s0 = hb - (hb - top) * i / steps, s1 = hb - (hb - top) * (i + 1) / steps, dh = Hp / steps;
         const m = i < steps - 2 ? LAT : S;
-        mb.ringStack(PLAN_SQ4, lod <= 2 ? [[s0, y], [s0, y + dh * 0.82], [s0 * 1.02, y + dh * 0.86], [s0 * 1.02, y + dh * 0.94], [s1 * 1.0, y + dh]] : [[s0, y], [s0, y + dh], [s1, y + dh]], m, 0, 0, i === steps - 1);
+        mb.ringStack(PLAN_SQ4, lod <= 2 ? [[s0, y], [s0, y + dh * 0.82], [s0 * 1.02, y + dh * 0.86], [s0 * 1.02, y + dh * 0.94], [s1 * 1.0, y + dh]] : lod === 4 && i === steps - 1 ? [[s0, y], [s1, y + dh]] : [[s0, y], [s0, y + dh], [s1, y + dh]], m, 0, 0, i === steps - 1);
         y += dh;
       }
       if (lod <= 3) for (let d = 0; d < 4; d++) {                // steep axial stairs
@@ -21344,7 +21364,7 @@ const TEMPLE_BIOME = (() => {
           const r0 = hb + 0.03 - (hb - top) * i / ns, r1 = r0 - (hb - top)*Math.min(1,ns-i)/ns, yt = F + Hp * Math.min(1,(i + 1) / ns);
           const pts = [[r0, -w], [r1, -w], [r1, w], [r0, w]].map(([a, b]) => [a * ca - b * sa, a * sa + b * ca]);
           const xs = pts.map(p => p[0]), zs = pts.map(p => p[1]);
-          mb.box(Math.min(...xs), F, Math.min(...zs), Math.max(...xs), yt, Math.max(...zs), S);
+          mb.box(Math.min(...xs), F, Math.min(...zs), Math.max(...xs), yt, Math.max(...zs), S, false, [1, 4, 2, 8][d]);
         }
       }
       const yb = bodyGeo(mb, lod, plan, F + Hp, 1, top * 0.8, v);
@@ -21353,10 +21373,10 @@ const TEMPLE_BIOME = (() => {
     }
     const yb = bodyGeo(mb, lod, plan, F, B.st, hb, v);
     if (B.design === 3 && k >= 2) {                             // quincunx: terraced platform crowned by five towers
-      const tiers = 3, ht = Math.min(H * 0.26,hb*.68);
+      const tiers = lod === 4 ? 1 : 3, shrink = lod === 4 ? 0.636 : 0.86, ht = Math.min(H * 0.26,hb*.68);
       let y = yb, s = hb;
       for (let i = 0; i < tiers; i++) {
-        const s1 = s * 0.86, dh = ht / tiers;
+        const s1 = s * shrink, dh = ht / tiers;
         mb.ringStack(plan, lod <= 2 ? [[s, y], [s * 0.97, y + dh * 0.15], [s * 0.97, y + dh * 0.8], [s1 * 1.06, y + dh * 0.85], [s1 * 1.06, y + dh], [s1, y + dh]] : [[s, y], [s1, y + dh]], i % 2 ? DV : S, 0, 0, i === tiers - 1);
         y += dh; s = s1;
       }
@@ -21372,7 +21392,7 @@ const TEMPLE_BIOME = (() => {
       const sf = hb * 0.64, hf = sf * 1.9;
       mb.ringStack(PLAN_SQ4, [[hb * 0.95, yb], [sf, yb + 0.03]], LOT, 0, 0);
       if (lod <= 2) {
-        const res = lod <= 1 ? [56, 68] : [34, 42];
+        const res = lod <= 1 ? [52, 62] : [31, 39];
         for (let d = 0; d < 4; d++) {
           mb.xf(mb.ox, mb.oy, mb.oz, mb.s, B.ang0 + d * Math.PI / 2);
           mb.faceGrid(sf, 0, yb + 0.03, sf * 2, hf, sf * 0.32, res[0], res[1], mpk(MAT.TOWER, PAT.FACE, v));
@@ -21388,7 +21408,7 @@ const TEMPLE_BIOME = (() => {
         mb.xf(mb.ox, mb.oy, mb.oz, mb.s, B.ang0);
       } else mb.ringStack(PLAN_SQ4, [[sf, yb + 0.03], [sf, yb + 0.03 + hf]], S);
       const y2 = yb + 0.03 + hf;
-      mb.ringStack(plan, [[sf * 1.05, y2], [sf * 1.08, y2 + 0.03], [sf * 0.95, y2 + 0.05]], LOT);
+      if (lod <= 3) mb.ringStack(plan, [[sf * 1.05, y2], [sf * 1.08, y2 + 0.03], [sf * 0.95, y2 + 0.05]], LOT);
       spire(mb, lod, plan, y2 + 0.05, Math.max(0.35, H - hf), sf * 0.95, lod === 4 ? 1 : 4, budTower, TW, true);
       return;
     }
@@ -21400,20 +21420,20 @@ const TEMPLE_BIOME = (() => {
     const S = mpk(MAT.SAND, PAT.ASHLAR, v), LOT = mpk(MAT.SAND, PAT.LOTUS, v), DV = mpk(MAT.SAND, PAT.DEVATA, v),
           FR = mpk(MAT.SAND, PAT.FRIEZE, v), DK = mpk(MAT.DARK, PAT.PLAIN), RF = mpk(MAT.ROOF, c.libRib, v);
     mb.box(-0.36, F, -0.24, 0.36, F + 0.1, 0.24, lod <= 3 ? LOT : S);
-    mb.box(-0.26, F + 0.1, -0.17, 0.26, F + 0.42, 0.17, lod <= 3 ? DV : S);
-    const VP = vaultProf(0.2, 0.24, lod).map(([z, y]) => [z, F + 0.42 + y]);
+    mb.box(-0.26, F + 0.1, -0.17, 0.26, F + 0.42, 0.17, lod <= 3 ? DV : S, false, 16);
+    const VP = vaultProf(0.2, 0.24, lod, lod <= 1 ? 8 : lod === 2 ? 5 : 0).map(([z, y]) => [z, F + 0.42 + y]);
     mb.prismX(-0.28, 0.28, VP, RF, lod <= 2 ? FR : S, lod <= 2 ? FR : S);
     if (lod <= 2) {
       pediment(mb, 0.28, VP, S, 1, lod); pediment(mb, -0.28, VP, S, -1, lod);
-      const VP2 = vaultProf(0.12, 0.15, lod).map(([z, y]) => [z, F + 0.58 + y]);
+      const VP2 = vaultProf(0.12, 0.15, lod, lod <= 1 ? 7 : 4).map(([z, y]) => [z, F + 0.58 + y]);
       mb.prismX(-0.17, 0.17, VP2, RF, FR, FR);
     }
-    mb.box(0.26, F + 0.1, -0.09, 0.36, F + 0.36, 0.09, S);
-    const VP3 = vaultProf(0.11, 0.12, lod).map(([z, y]) => [z, F + 0.36 + y]);
-    mb.prismX(0.2, 0.38, VP3, RF, null, S);
+    mb.box(0.26, F + 0.1, -0.09, 0.36, F + 0.36, 0.09, S, false, lod === 4 ? 1 : 17);
+    const VP3 = vaultProf(0.11, 0.12, Math.max(lod, 1) + 1).map(([z, y]) => [z, F + 0.36 + y]);
+    if (lod <= 3) mb.prismX(0.2, 0.38, VP3, RF, null, S);
     if (lod <= 3) {
       mb.quad([0.362, F + 0.1, -0.05], [0.362, F + 0.1, 0.05], [0.362, F + 0.3, 0.05], [0.362, F + 0.3, -0.05], DK);
-      for (let k = 0; k < 3; k++) mb.box(0.36 + k * 0.03, F, -0.07, 0.36 + (k + 1) * 0.03, F + 0.1 - k * 0.033, 0.07, S);
+      for (let k = 0; k < 3; k++) mb.box(0.36 + k * 0.03, F, -0.07, 0.36 + (k + 1) * 0.03, F + 0.1 - k * 0.033, 0.07, S, false, 1);
     }
   }
 
@@ -21428,10 +21448,10 @@ const TEMPLE_BIOME = (() => {
       place((d - 1) * Math.PI / 2);
       const h = F - nbF;
       mb.quad([0.5, nbF, -0.5], [0.5, F, -0.5], [0.5, F, 0.5], [0.5, nbF, 0.5], S);
-      if (lod <= 3) mb.box(0.5, F - 0.03, -0.525, 0.525, F, 0.525, lod <= 2 ? LOT : S);
+      if (lod <= 3) mb.box(0.5, F - 0.03, -0.525, 0.525, F, 0.525, lod <= 2 ? LOT : S, false, 1);
       if (lod <= 2 && h > 0.12) {
-        mb.box(0.5, nbF, -0.53, 0.53, nbF + Math.min(0.06, h * 0.3), 0.53, LOT);
-        mb.box(0.5, F - 0.1, -0.512, 0.512, F - 0.045, 0.512, FR);
+        mb.box(0.5, nbF, -0.53, 0.53, nbF + Math.min(0.06, h * 0.3), 0.53, LOT, false, 1);
+        mb.box(0.5, F - 0.1, -0.512, 0.512, F - 0.045, 0.512, FR, false, 1);
       }
     }
   }
@@ -21442,13 +21462,13 @@ const TEMPLE_BIOME = (() => {
     if (c.pool) {
       place(0);
       const W = mpk(MAT.WATER, PAT.PLAIN);
-      mb.box(-0.5, F - 0.2, -0.5, 0.5, F, -0.38, P); mb.box(-0.5, F - 0.2, 0.38, 0.5, F, 0.5, P);
-      mb.box(-0.5, F - 0.2, -0.38, -0.38, F, 0.38, P); mb.box(0.38, F - 0.2, -0.38, 0.5, F, 0.38, P);
+      mb.box(-0.5, F - 0.2, -0.5, 0.5, F, -0.38, P, false, 7); mb.box(-0.5, F - 0.2, 0.38, 0.5, F, 0.5, P, false, 11);
+      mb.box(-0.5, F - 0.2, -0.38, -0.38, F, 0.38, P, false, 13); mb.box(0.38, F - 0.2, -0.38, 0.5, F, 0.38, P, false, 14);
       const ns = lod === 4 ? 0 : lod <= 2 ? 3 : 2;
       for (let k = 0; k < ns; k++) {
         const a = 0.38 - 0.04 * k, b = a - 0.04, y = F - 0.04 * (k + 1);
-        mb.box(-a, F - 0.2, -a, a, y, -b, S); mb.box(-a, F - 0.2, b, a, y, a, S);
-        mb.box(-a, F - 0.2, -b, -b, y, b, S); mb.box(b, F - 0.2, -b, a, y, b, S);
+        mb.box(-a, F - 0.2, -a, a, y, -b, S, false, 7); mb.box(-a, F - 0.2, b, a, y, a, S, false, 11);
+        mb.box(-a, F - 0.2, -b, -b, y, b, S, false, 13); mb.box(b, F - 0.2, -b, a, y, b, S, false, 14);
       }
       mb.quad([-0.38, F - 0.075, -0.38], [0.38, F - 0.075, -0.38], [0.38, F - 0.075, 0.38], [-0.38, F - 0.075, 0.38], W);
       return;
@@ -21460,9 +21480,9 @@ const TEMPLE_BIOME = (() => {
       if (!nb || nb.court || !((nb.doors >> ((d + 2) % 4)) & 1)) continue;
       walks++;
       place((d - 1) * Math.PI / 2);
-      mb.box(0, F, -0.075, 0.5, F + 0.025, 0.075, P);
+      mb.box(0, F, -0.075, 0.5, F + 0.025, 0.075, P, false, 3);
       if (lod <= 2) for (const s of [-1, 1]) {
-        for (let x = 0.12; x < 0.5; x += lod <= 1 ? 0.05 : 0.1) mb.box(x - 0.008, F + 0.025, s * 0.075 - 0.008, x + 0.008, F + 0.065, s * 0.075 + 0.008, S);
+        for (let x = 0.12; x < 0.5; x += lod <= 1 ? 0.05 : 0.1) mb.box(x - 0.008, F + 0.025, s * 0.075 - 0.008, x + 0.008, F + 0.065, s * 0.075 + 0.008, S, false, 16);
         mb.box(0.1, F + 0.058, s * 0.075 - 0.007, 0.5, F + 0.07, s * 0.075 + 0.007, S);
       }
     }
@@ -21472,7 +21492,7 @@ const TEMPLE_BIOME = (() => {
       const y = F + (walks ? 0.03 : 0);
       mb.ringStack(PLAN_R1, [[0.07, y], [0.07, y + 0.035], [0.05, y + 0.05], [0.05, y + 0.1]], lod <= 2 ? DV : S);
       mb.ringStack(PLAN_R1, [[0.065, y + 0.1], [0.065, y + 0.115]], LOT, 0, 0, true);
-      mb.lathe(0, 0, [[0.025, y + 0.115], [0.025, y + 0.16], [0, y + 0.19]], lod <= 1 ? 12 : 8, S);
+      mb.lathe(0, 0, [[0.025, y + 0.115], [0.025, y + 0.16], [0, y + 0.19]], lod <= 1 ? 10 : 7, S);
     }
   }
 
@@ -21484,12 +21504,12 @@ const TEMPLE_BIOME = (() => {
     const v = br.var, S = mpk(MAT.SAND, PAT.ASHLAR, v), LOT = mpk(MAT.SAND, PAT.LOTUS, v), DV = mpk(MAT.SAND, PAT.DEVATA, v),
           FR = mpk(MAT.SAND, PAT.FRIEZE, v), P = mpk(MAT.PAVE, PAT.PAVE, v);
     const L = br.len, yt = br.deckTop, yb = br.deckBot, W = 0.13;
-    mb.box(0, yb, -W, L, yt, W, P);
-    if (lod <= 3) mb.box(0, yb - 0.004, -W - 0.012, L, yb + 0.03, W + 0.012, lod <= 2 ? FR : S);
+    mb.box(0, yb, -W, L, yt, W, P, false, 3);
+    if (lod <= 3) mb.box(0, yb - 0.004, -W - 0.012, L, yb + 0.03, W + 0.012, lod <= 2 ? FR : S, false, 3);
     for (const sp of br.spans) {                                   // corbelled arches with solid spandrels
       const a = sp.x0, b = sp.x1, dep = sp.depth;
-      if (dep <= 0 || lod === 4) { mb.box(a, yb - 0.04, -W * 0.85, b, yb, W * 0.85, S); continue; }
-      const n = lod <= 1 ? 28 : lod === 2 ? 16 : 6, pts = [];
+      if (dep <= 0 || lod === 4) { mb.box(a, yb - 0.04, -W * 0.85, b, yb, W * 0.85, S, false, 16); continue; }
+      const n = lod <= 1 ? 22 : lod === 2 ? 13 : 5, pts = [];
       for (let i = 0; i <= n; i++) { const u = -1 + 2 * i / n; pts.push([a + (b - a) * (i / n), yb - dep + dep * Math.sqrt(Math.max(0, 1 - u * u))]); }
       for (let i = 0; i < n; i++) {
         const [x0, y0] = pts[i], [x1, y1] = pts[i + 1];
@@ -21503,7 +21523,7 @@ const TEMPLE_BIOME = (() => {
     }
     for (const pr of br.piers) {                                   // pillars standing in the courts
       const x = pr.x, w = 0.065;
-      mb.box(x - w, pr.floor, -w * 1.25, x + w, yb, w * 1.25, lod <= 3 ? DV : S);
+      mb.box(x - w, pr.floor, -w * 1.25, x + w, yb, w * 1.25, lod <= 3 ? DV : S, false, 16);
       if (lod <= 3) {
         mb.box(x - w * 1.35, pr.floor, -w * 1.6, x + w * 1.35, pr.floor + 0.05, w * 1.6, LOT);
         mb.box(x - w * 1.3, yb - 0.05, -w * 1.55, x + w * 1.3, yb - 0.01, w * 1.55, LOT);
@@ -21514,7 +21534,7 @@ const TEMPLE_BIOME = (() => {
       for (const s of [-1, 1]) {
         const z = s * (W - 0.014);
         mb.box(0, yt + 0.045, z - 0.012, L, yt + 0.062, z + 0.012, S);
-        for (let x = step / 2; x < L; x += step) mb.box(x - 0.008, yt, z - 0.008, x + 0.008, yt + 0.047, z + 0.008, S);
+        for (let x = step / 2; x < L; x += step) mb.box(x - 0.008, yt, z - 0.008, x + 0.008, yt + 0.047, z + 0.008, S, false, 16);
         if (lod <= 2) for (const xe of [0.03, L - 0.03]) for (let j = -3; j <= 3; j++)
           mb.spike(xe, yt + 0.05, z + j * 0.006, 0.004, 0.05 - Math.abs(j) * 0.005, 0, s * 0.01, S);
       }
@@ -21535,7 +21555,7 @@ const TEMPLE_BIOME = (() => {
         if (!((c.doors >> d) & 1)) continue;
         if (B) { const ii = c.i + [0, 1, 0, -1][d], jj = c.j + [-1, 0, 1, 0][d]; if (ii >= B.i0 && ii < B.i0 + B.k && jj >= B.j0 && jj < B.j0 + B.k) continue; }
         place((d - 1) * Math.PI / 2);
-        armGeo(mb, lod, c.F, c.st, c.var, endInfo(c, d, list), hasCentre ? T_HC + 0.02 : 0, (d === 1 || d === 3) ? PAT.RIBX : PAT.RIBZ);
+        armGeo(mb, lod, c.F, c.st, c.var, endInfo(c, d, list), hasCentre ? T_HC + 0.02 : 0, (d === 1 || d === 3) ? PAT.RIBX : PAT.RIBZ, hasCentre || !!((c.doors >> ((d + 2) % 4)) & 1));
       }
       if (B) { if (B.anchor === c) { mb.xf(B.wx, TEMPLE.HF, B.wz, TEMPLE.csW, B.ang0); towerGeo(mb, lod, B); } }
       else if (hasCentre) { place(0); centreGeo(mb, lod, c); }
@@ -21587,7 +21607,7 @@ const TEMPLE_BIOME = (() => {
         if (lod === 4 || dep < 0.08 * cs) {
           mb.box(x0, -Math.max(0.08 * cs, dep * 0.45), -bw, x1, 0.02 * cs, bw, S, true);
         } else {
-          const segs = lod <= 2 ? 12 : 6, pts = [];
+          const segs = lod <= 2 ? 9 : 5, pts = [];
           for (let i = 0; i <= segs; i++) {
             const uu = -1 + 2 * i / segs;
             pts.push([x0 + (x1 - x0) * (i / segs), -dep + dep * 0.78 * Math.sqrt(Math.max(0, 1 - uu * uu))]);
@@ -21613,7 +21633,8 @@ const TEMPLE_BIOME = (() => {
       mb.xf(e.x * cs, 0, e.z * cs, 1, (e.d - 1) * Math.PI / 2);
       const ns = Math.max(4, Math.round(e.steps)), x0 = e.pad * cs, run = e.run * cs, top = e.top * cs;
       mb.box(0, skirtY, -w, x0, top, w, LATP, true);
-      for (let i = 0; i < ns; i++) mb.box(x0 + i * run / ns, skirtY, -w, x0 + Math.min(i + 1, ns) * run / ns, top * (1 - i / ns), w, S, true);
+      for (let i = 0; i < ns; i++) mb.box(x0 + i * run / ns, skirtY, -w, x0 + Math.min(i + 1, ns) * run / ns, top * (1 - i / ns), w, S, false, 1);
+      if (lod >= 3) mb.quad([x0, skirtY, -w], [x0 + run, skirtY, -w], [x0 + run, skirtY, w], [x0, skirtY, w], S);
       if (lod <= 2) mb.box(0, skirtY - 0.045 * cs, -w * 1.03, x0 + run, skirtY, w * 1.03, LOT, true);
       if (lod <= 3) for (const s of [-1, 1]) {
         const z0 = s * (w + u * 0.6), t = u * 0.6, y0 = top + u * 1.5, xe = x0 + run, ye = u * 1.75;
@@ -21653,20 +21674,20 @@ const TEMPLE_BIOME = (() => {
 
     // 1. Flared corbelled Khmer capital meeting the temple underside soffit (tucked +0.08 into plinth across all LODs)
     if (lod <= 2) {
-      mb.ringStack(plan, [[rc, 0.08], [rc, -0.07 * sc], [rc * 0.93, -0.10 * sc], [rc * 0.87, -0.17 * sc]], LOT);
+      mb.ringStack(plan, [[rc, 0.08], [rc, -0.07 * sc], [rc * 0.87, -0.17 * sc]], LOT);
       mb.ringStack(plan, [[rc * 0.87, -0.17 * sc], [rc * 0.80, -0.26 * sc]], FR);
       mb.ringStack(plan, [[rc * 0.80, -0.26 * sc], [rs * 1.18, -0.32 * sc], [rs * 1.12, -capH], [rs, -capH]], LOT);
       // Four projecting stepped stone corbel brackets under the soffit
       for (let d = 0; d < 4; d++) {
         mb.xf(p.wx, p.yTop, p.wz, cs, p.ang + d * Math.PI / 2);
         const bw = 0.115 * sc;
-        mb.box(rs * 0.82, -capH * 0.42, -bw, rc * 1.10, 0.08, bw, LOT, true);
-        mb.box(rs * 0.82, -capH * 0.82, -bw * 0.86, rc * 0.94, -capH * 0.42, bw * 0.86, S, true);
-        mb.box(rs * 0.82, -capH * 1.18, -bw * 0.70, rs * 1.30, -capH * 0.82, bw * 0.70, LOT, true);
+        mb.box(rs * 0.82, -capH * 0.42, -bw, rc * 1.10, 0.08, bw, LOT, true, 17);
+        mb.box(rs * 0.82, -capH * 0.82, -bw * 0.86, rc * 0.94, -capH * 0.42, bw * 0.86, S, true, 17);
+        mb.box(rs * 0.82, -capH * 1.18, -bw * 0.70, rs * 1.30, -capH * 0.82, bw * 0.70, LOT, true, 1);
       }
       mb.xf(p.wx, p.yTop, p.wz, cs, p.ang);
     } else if (lod === 3) {
-      mb.ringStack(plan, [[rc, 0.08], [rc * 0.86, -capH * 0.55], [rs * 1.12, -capH], [rs, -capH]], LOT);
+      mb.ringStack(plan, [[rc, 0.08], [rc * 0.86, -capH * 0.55], [rs * 1.05, -capH]], LOT);
     } else {
       mb.ringStack(PLAN_SQ4, [[rc, 0.08], [rs, -capH]], S);
     }
@@ -21682,7 +21703,7 @@ const TEMPLE_BIOME = (() => {
           const yHi = -capH - k * segH, yLo = yHi - segH;
           const rHi = rs * (1 + 0.08 * (k / nSeg)), rLo = rs * (1 + 0.08 * ((k + 1) / nSeg));
           if (lod <= 2) {
-            mb.ringStack(plan, [[rHi, yHi], [rHi * 1.07, yHi - 0.04 * segH], [rHi * 1.07, yHi - 0.09 * segH], [rHi * 0.97, yHi - 0.14 * segH]], LOT);
+            mb.ringStack(plan, [[rHi, yHi], [rHi * 1.075, yHi - 0.065 * segH], [rHi * 0.97, yHi - 0.14 * segH]], LOT);
             mb.ringStack(plan, [[rHi * 0.97, yHi - 0.14 * segH], [rLo * 0.99, yLo + 0.12 * segH]], (k & 1) === 0 ? DV : S);
             mb.ringStack(plan, [[rLo * 0.99, yLo + 0.12 * segH], [rLo * 1.09, yLo + 0.07 * segH], [rLo * 1.09, yLo + 0.02 * segH], [rLo, yLo]], FR);
             if (lod <= 1) {
@@ -21701,13 +21722,13 @@ const TEMPLE_BIOME = (() => {
     const rTop = rs * 1.08;
     const yMid = Math.max(yBot + 0.16 * sc, footTop - 0.28 * sc);
     if (lod <= 2) {
-      mb.ringStack(plan, [[rTop, footTop], [rTop * 1.18, footTop - 0.05 * sc], [rTop * 1.18, footTop - 0.14 * sc], [rf * 0.88, yMid + 0.04 * sc], [rf * 0.88, yMid]], LOT);
-      mb.ringStack(PLAN_SQ4, [[rf * 0.92, yMid], [rf, yMid - 0.12 * sc], [rf * 1.04, yBot]], LAT, 0, 0, true);
+      mb.ringStack(plan, [[rTop, footTop], [rTop * 1.18, footTop - 0.05 * sc], [rTop * 1.18, footTop - 0.14 * sc], [rf * 0.88, yMid]], LOT);
+      mb.ringStack(PLAN_SQ4, [[rf * 0.92, yMid], [rf, yMid - 0.12 * sc], [rf * 1.04, yBot]], LAT);
     } else if (lod === 3) {
       mb.ringStack(plan, [[rTop, footTop], [rf * 0.90, yMid]], S);
-      mb.ringStack(PLAN_SQ4, [[rf * 0.92, yMid], [rf * 1.02, yBot]], LAT, 0, 0, true);
+      mb.ringStack(PLAN_SQ4, [[rf * 0.92, yMid], [rf * 1.02, yBot]], LAT);
     } else {
-      mb.ringStack(PLAN_SQ4, [[rTop, footTop], [rf, yBot]], LAT, 0, 0, true);
+      mb.ringStack(PLAN_SQ4, [[rTop, footTop], [rf, yBot]], LAT);
     }
     mb.xf(0, 0, 0, 1, 0);
   }
