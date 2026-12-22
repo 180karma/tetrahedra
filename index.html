@@ -1256,6 +1256,7 @@ body.distress-active #cross,body.distress-active #bar,body.distress-active #info
       <div class="mapHeadLeft"><h2>World Map</h2><span id="mapSub"></span></div>
       <div class="mapHeadBtns">
         <button class="ghost sm" id="bMapTemple" type="button">Nearest Temple</button>
+        <button class="ghost sm" id="bMapTinyTemple" type="button">Nearest Tiny Temple</button>
         <button class="ghost sm" id="bMapCenter" type="button">Center on Player</button>
         <button class="ghost sm" id="bMapLegend" type="button">Legend</button>
         <button class="ghost sm" id="bMapClose" type="button">Close</button>
@@ -2139,19 +2140,21 @@ function templeCellInfo(a,b){
   const ck=a+','+b;
   if(TEMPLE_CELL_CACHE.has(ck))return TEMPLE_CELL_CACHE.get(ck);
   const roll=hash3(a,1841,b);
-  if(roll>0.48){TEMPLE_CELL_CACHE.set(ck,null);return null;}
+  if(roll>0.14){TEMPLE_CELL_CACHE.set(ck,null);return null;}
+  const tiny=roll>=.07;
   const nx=(a+0.25+hash3(a,1843,b)*0.5)*TEMPLE_GRID_S,nz=(b+0.25+hash3(a,1845,b)*0.5)*TEMPLE_GRID_S;
   const cx=nx-OFX,cz=nz-OFZ;
   if(Math.hypot(cx-SPAWN_OX,cz-SPAWN_OZ)<360){TEMPLE_CELL_CACHE.set(ck,null);return null;}
   const c0=deepC(fbm2(nx*0.0019,nz*0.0019,4),deepN(nx,nz));
   if(c0<0.015){TEMPLE_CELL_CACHE.set(ck,null);return null;}
-  let R=275+hash3(a,1847,b)*75;
-  let sides=[4,6,8][Math.floor(hash3(a,1851,b)*3)];
-  const grid=12;
-  const polyR=sides===4?118:sides===6?98:92;
+  let R=tiny?128:275+hash3(a,1847,b)*75;
+  let sides=tiny?4:[4,6,8][Math.floor(hash3(a,1851,b)*3)];
+  const grid=tiny?2+Math.min(2,Math.floor(hash3(a,1852,b)*3)):12;
+  const polyR=tiny?grid*9.85:sides===4?118:sides===6?98:92;
   // Sample local natural ground around the site so the temple bottom sits just above ground level
   const hC=templeNaturalH(nx,nz);
   const hAvg=(templeNaturalH(nx+88,nz)+templeNaturalH(nx-88,nz)+templeNaturalH(nx,nz+88)+templeNaturalH(nx,nz-88))*0.25;
+  if(tiny&&(hC<SEA+1.5||hC>SEA+39||Math.abs(hC-hAvg)<1.2)){TEMPLE_CELL_CACHE.set(ck,null);return null;}
   const gY=Math.min(hC,hAvg)*0.65+Math.min(hC,hAvg+2)*0.35;
   let baseY=clamp(gY+0.25,SEA+1.8,SEA+38);
   const seed=1+(((Math.imul(a,73856093)^Math.imul(b,19349663)^0x5a17c3)>>>0)%999983);
@@ -2164,7 +2167,7 @@ function templeCellInfo(a,b){
   let ar=hash3(a,1859,b),arch=0;while(arch<4&&(ar-=aw[arch])>0)arch++;
   // The Inca build on a summit: a mountain is raised under the site, high over the land round it
   if(arch===4){R=350;if(sides===4)sides=8;baseY=Math.min(Math.max(baseY+62,SEA+90)+hash3(a,1861,b)*10,SEA+101);}
-  const info={key:ck,gx:a,gz:b,nx,nz,cx,cz,R,polyR:arch===4?(sides===6?98:92):polyR,baseY,seed,sides,grid,clime,arch};
+  const info={tiny,key:ck,gx:a,gz:b,nx,nz,cx,cz,R,polyR:arch===4?(sides===6?98:92):polyR,baseY,seed,sides,grid,clime,arch};
   if(TEMPLE_CELL_CACHE.size>2048)TEMPLE_CELL_CACHE.clear();
   TEMPLE_CELL_CACHE.set(ck,info);
   return info;
@@ -2173,7 +2176,7 @@ function templeCellInfo(a,b){
 let tcA=1e9,tcB=1e9,tcG=-1,tcI=null;
 function templeSiteAt(x,z){const a=Math.floor((x+OFX)/TEMPLE_GRID_S),b=Math.floor((z+OFZ)/TEMPLE_GRID_S);if(a!==tcA||b!==tcB||tcG!==CLGEN){tcI=templeCellInfo(a,b);tcA=a;tcB=b;tcG=CLGEN;}return tcI;}
 // True under a temple's plinth or its four entry stairs, where no plant, tree or rock may grow
-function underTemple(x,z,pad=1.2,y=-1e9){const I=templeSiteAt(x,z);if(!I||y>I.baseY+4)return false;const dx=x-I.cx,dz=z-I.cz,d=Math.hypot(dx,dz);if(d>I.polyR+36+pad)return false;
+function underTemple(x,z,pad=1.2,y=-1e9){const I=templeSiteAt(x,z);if(I&&Math.hypot(x-I.cx-I.polyR-18,z-I.cz-26)<21)return true;if(!I||y>I.baseY+4)return false;const dx=x-I.cx,dz=z-I.cz,d=Math.hypot(dx,dz);if(d>I.polyR+36+pad)return false;
   const ap=I.polyR*Math.cos(Math.PI/I.sides)*1.045+pad;let inside=true;for(let k=0;k<I.sides;k++){const a=2*Math.PI*k/I.sides;if(dx*Math.cos(a)+dz*Math.sin(a)>ap){inside=false;break;}}
   return inside||Math.min(Math.abs(dx),Math.abs(dz))<12.5+pad&&d>I.polyR*.6;}
 // The biome whose plants, trees and weather a temple's land takes
@@ -3836,12 +3839,11 @@ ringSeg(put,x,top,z,R,x,top+th,z,R,n,ph,capM,0,true);}
 // a bamboo clump: its culms (base offset from the clump's centre, height, radius, top offset), fixed per clump, and
 // their mesh: 4-sided internodes about 1.5 m long, each flaring at its foot so the nodes stand out as rings
 function bambooCulms(T){if(T.cu)return T.cu;const n=4+(hash4(T.x,T.z,3,61)*5|0),out=[],r0=TS(T).tr;
-for(let i=0;i<n;i++){const a=i*2.39996+T.r*6.2832,d=Math.sqrt((i+0.5)/n)*T.R,h=T.th*(0.62+0.38*hash4(T.x,T.z,i,62)),sp=0.06*h*(0.4+d/T.R);
-out.push(Math.cos(a)*d,Math.sin(a)*d,h,r0*(0.75+0.5*hash4(T.x,T.z,i,63)),Math.cos(a)*sp+(hash4(T.x,T.z,i,64)-0.5)*0.4,Math.sin(a)*sp+(hash4(T.x,T.z,i,65)-0.5)*0.4);}
-return T.cu=out;}
-function bambooMesh(T,put,x,y,z,m,mask,F,sides){const C=bambooCulms(T);for(let i=0;i<C.length;i+=6){const bx=x+C[i],bz=z+C[i+1],h=C[i+2]+0.4,r=C[i+3],ox=C[i+4],oz=C[i+5],ns=Math.max(2,Math.round(h/2.4)),sd=sides||4;
-for(let s=0;s<ns;s++){const t0=s/ns,t1=(s+1)/ns;if(F&&!(mask>>pieceOf(F,y+h*(t0+t1)*0.5)&1))continue;
-ringSeg(put,bx+ox*t0,y+h*t0,bz+oz*t0,r*1.16*(1-0.3*t0),bx+ox*t1,y+h*t1,bz+oz*t1,r*0.94*(1-0.3*t1),sd,i,m,0,s===ns-1);}}}
+const rot=hash4(T.x,T.z,0,66)*6.2832,lean=.05*hash4(T.x,T.z,0,67),width=.8+.4*hash4(T.x,T.z,0,68);
+for(let i=0;i<n;i++){const rand=k=>hash4(T.x,T.z,i,k),a=i*2.39996+rot+(rand(64)-.5)*.48,q=Math.sqrt((i+.5)/n),d=q*T.R;
+const growth=i?rand(62):1,h=T.th*(.44+.56*growth),r=r0*width*(.54+.46*growth+.32*rand(63)),tilt=a+rand(65)-.5,sp=q*(.025+.085*rand(69));
+out.push(Math.cos(a)*d,Math.sin(a)*d,h,r,h*(Math.cos(tilt)*sp+Math.cos(rot)*lean),h*(Math.sin(tilt)*sp+Math.sin(rot)*lean));}return T.cu=out;}
+function bambooMesh(T,put,x,y,z,m,mask,F,sides){const C=bambooCulms(T);for(let i=0;i<C.length;i+=6){const bx=x+C[i],bz=z+C[i+1],h=C[i+2]+.4,r=C[i+3],ox=C[i+4],oz=C[i+5],ns=Math.max(2,Math.round(h/2.4)),sd=sides||4;for(let s=0;s<ns;s++){const t0=s/ns,t1=(s+1)/ns;if(F&&!(mask>>pieceOf(F,y+h*(t0+t1)*.5)&1))continue;const ra=r*(1-.35*t0),rb=r*(1-.35*t1);ringSeg(put,bx+ox*t0,y+h*t0,bz+oz*t0,ra,bx+ox*t1,y+h*t1,bz+oz*t1,rb,sd,T.r*6.2832+i,m,0,s===ns-1);}}}
 // ---------- great corals: one chance per 7 m cell on the deep floor, far likelier on the reef ridges; neighbours lean
 // toward one species (a coarse cell's favourite), the rest drawn by rarity ----------
 const C3G=7;
@@ -9137,9 +9139,9 @@ if(bio>=0&&!PROG.biomes.has(bio)){PROG.biomes.add(bio);const first=PROG.biomes.s
 
 // ================= player =================
 const P={x:0.5,y:60,z:0.5,vx:0,vy:0,vz:0,yaw:0.6,pitch:-0.25,ground:false,fly:false,water:false,ready:false,needY:true,groundN:[0,1,0],steepN:[0,1,0],cliffN:[0,0,-1]};
-const BEEN=new Set();
+const BEEN=new Set();const exploredKm=new Set();function rememberKm(x,z){exploredKm.add(Math.floor(x/1000)+","+Math.floor(z/1000));}
 function beenKey(x,z){return (Math.floor(x)>>4)+','+(Math.floor(z)>>4);}
-function noteBeen(x,z){const k=beenKey(x,z);if(BEEN.has(k))return;BEEN.add(k);if(BEEN.size>7000){const it=BEEN.values();for(let i=0;i<1000;i++){const n=it.next();if(n.done)break;BEEN.delete(n.value);}}saveDirty=true;}
+function noteBeen(x,z){rememberKm(x,z);const k=beenKey(x,z);if(BEEN.has(k))return;BEEN.add(k);if(BEEN.size>7000){const it=BEEN.values();for(let i=0;i<1000;i++){const n=it.next();if(n.done)break;BEEN.delete(n.value);}}saveDirty=true;}
 function playerBeen(x,z){return BEEN.has(beenKey(x,z));}
 const SPH=[0.32,0.86,1.40],PR=0.32,EYE=1.58;
 let camY=60,dayT=11/24,sel=0,playing=false,everPlayed=false,introSeen=false,headWater=false,brushI=1,flatMode=false,flatY=0;
@@ -11489,7 +11491,8 @@ function landingPose(){
   return {k,spin,hero,skid,run,tuck,brace,dip,
     pitch:tuck?-.57:hero?-1.23:brace?-.5:run?-.26:-.18};
 }
-function stepPlayer(dt){
+function portalDestination(site){const near=templeRegionsNear(site.cx,site.cz,60000).filter(t=>t.key!==site.key);return near.length?near[(site.gx*17+site.gz*31)>>>0%near.length]:null;}let portalLast=null;function stepPortal(){const site=templeSiteAt(P.x,P.z);if(!site||!P.ready||wildRide||DEATH.active)return false;const x=P.x-site.cx-site.polyR-18,z=P.z-site.cz-26;if(Math.abs(x)>2.1||Math.abs(z)>4)return false;const dest=portalDestination(site);if(!dest)return false;const tx=dest.cx+dest.polyR+18,tz=dest.cz+26+3;if(!teleportToXZ(tx,tz,true))return false;P.y=dest.baseY+.35;camY=P.y+EYE;toast("Portal · "+(dest.tiny?"Tiny Temple":"Temple"));return true;}
+function stepPlayer(dt){if(stepPortal())return;
 ledgeShapes=null;stepLanding(dt);
 if(stepMountHop(dt)){updateCamY(dt,17);return;}
 const startedGrounded=P.ground;
@@ -20209,7 +20212,7 @@ function updateWreckGround(){
   const site=DISTRESS.active;
   if(site&&Math.hypot(site.x-P.x,site.z-P.z)<105)stampWreckGround(site);
 }
-const openedCargo=new Set(),nearCargo=[];
+const openedCargo=new Set(),nearCargo=[];const droneCaches=new Set();
 const cargoOpening=new Map();
 function emitCargo(id,x,y,z,yaw,tilt=0){
   const open=openedCargo.has(id),M=CMAT;
@@ -24658,7 +24661,7 @@ const TEMPLE_BIOME = (() => {
   }
 
   function buildTempleInstance(reg) {
-    const n = reg.sides, gridN = reg.grid || 12, NL = 4, stories = 3, towerW = 4, relief = 0.55;
+    const n = reg.sides, gridN = reg.grid || 12, NL = reg.tiny?2:4, stories = reg.tiny?1+reg.seed%3:3, towerW = reg.tiny?1:4, relief = 0.55;
     const ap = FILL * Math.cos(Math.PI / n);
     let bx0 = 1e9, bx1 = -1e9, by0 = 1e9, by1 = -1e9;
     for (const [px, pz] of polyPlan(n)) {
@@ -24676,7 +24679,7 @@ const TEMPLE_BIOME = (() => {
       ox: reg.cx, oy: reg.baseY, oz: reg.cz,
       origin: new Float32Array([reg.cx, reg.baseY, reg.cz]),
       g, cs, gridO: [ox, oy],
-      csW: CELL_M, HF: 0.5 * CELL_M, R: g.Rw, Hmax: 1, minY: -CELL_M,
+      csW: CELL_M, HF: 0.5 * CELL_M, tiny:reg.tiny, portalX:reg.polyR+18, R:Math.hypot(reg.polyR+33,41), Hmax: 1, minY: -CELL_M,
       list: [], units: [], blocks: [], bridges: [], chunks: [], base: null,
       pillars: [], pillarChunk: null, pillarSpans: [], hasUnderGap: false,
       entries: [], gates: [], rooms: null, roomTex: null, queue: [], ready: false
@@ -30157,7 +30160,7 @@ function destroyScoutShip(e,cause='weakpoint'){
   e.mesh=bakeScoutMesh(e.design,'wreck');
   spawnExplosion(e.x,e.y,e.z,6.8,cause==='homing_missile'?[255,82,148]:[255,152,52],true);
   saveDirty=true;
-  const selfDefense=e.firedFirst===true&&cause!=='homing_missile'&&cause!=='companion';
+  const selfDefense=e.firedFirst===true&&cause!=='homing_missile';
   if(selfDefense)addKarma(2,'Self-defense against Scout Ship');
   else addKarma(-5,'Scout Ship shot down');
   checkSectorCleared(e);
@@ -35978,7 +35981,7 @@ function tameMeal(a,t){
   recordFauna(a);
   if(a.cache){a.cache.forEach((n,j)=>{if(n)addElem(t.gather[j],n);});a.cache=null;}
   Object.assign(a,{mode:'Follow',recoil:null,sleep:false,collapse:null,torpor:0,held:0,wakeAt:0,fightUntil:0,fleeUntil:0,meals:0,food:(a.food||0)+1});
-  a.hp=Math.min(a.maxHp,a.hp+25);
+  a.hp=Math.min(a.maxHp,a.hp+25);addKarma(3,'Animal tamed');
   companionPanel(a,t,true);
 }
 function petGoal(a){return 60+10*a.level;}
@@ -53195,15 +53198,14 @@ $('bOpenMenu').addEventListener('click',e=>{e.stopPropagation();pause();});
 $('minimapBox').addEventListener('keydown',e=>{if(e.code==='Enter'||e.code==='Space'){e.preventDefault();openMap();}});
 $('bOpenMapMenu').addEventListener('click',()=>openMap());
 $('bMapClose').addEventListener('click',()=>closeMap(true));
-$('bMapTemple').addEventListener('click',()=>{
-  let t=null;
-  for(const rng of [4000,12000,30000]){const list=templeRegionsNear(P.x,P.z,rng);if(list.length){t=list[0];break;}}
+function locateTemple(tiny=false){
+  let t=null;for(const rng of [4000,12000,30000,60000]){t=templeRegionsNear(P.x,P.z,rng).find(r=>r.tiny===tiny);if(t)break;}
   if(!t){toast('No Temple biome found nearby');return;}
   mapCX=t.cx;mapCZ=t.cz;mapHasCursor=false;
   if(mapScale>4)mapScale=4;
-  setWaypoint(t.cx+t.polyR+12,t.cz);
-  toast('Nearest Temple · '+fmtDist(t.dist));
-});
+  setWaypoint(t.cx+t.polyR+18,t.cz+26);
+  toast((tiny?'Nearest Tiny Temple':'Nearest Temple')+' · '+fmtDist(t.dist));}
+$('bMapTemple').addEventListener('click',()=>locateTemple(false));$('bMapTinyTemple').addEventListener('click',()=>locateTemple(true));
 $('bMapCenter').addEventListener('click',()=>{mapCX=P.x;mapCZ=P.z;mapHasCursor=false;});
 $('bMapRecenter').addEventListener('click',()=>{mapCX=P.x;mapCZ=P.z;mapHasCursor=false;});
 $('bMapLegend').addEventListener('click',()=>{mapLegendOpen=!mapLegendOpen;$('mapLegend').hidden=!mapLegendOpen;$('bMapLegend').classList.toggle('on',mapLegendOpen);});
