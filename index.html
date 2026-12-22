@@ -2155,11 +2155,26 @@ function templeCellInfo(a,b){
   const gY=Math.min(hC,hAvg)*0.65+Math.min(hC,hAvg+2)*0.35;
   const baseY=clamp(gY+0.25,SEA+1.8,SEA+38);
   const seed=1+(((Math.imul(a,73856093)^Math.imul(b,19349663)^0x5a17c3)>>>0)%999983);
-  const info={key:ck,gx:a,gz:b,nx,nz,cx,cz,R,polyR,baseY,seed,sides,grid};
+  // Each site has a climate of its own (0 the original meadow, 1 snow, 2 desert, 3 dense jungle), leaning toward the land's
+  const T0=fbm2(nx*0.0005+400,nz*0.0005-250,2),H0=fbm2(nx*0.00065-900,nz*0.00065+120,2),cold=T0<TQ[1],hot=T0>=TQ[2],dry=H0<HQ[1];
+  const cw=[.3,cold?.8:hot?.06:.2,cold?.04:hot&&dry?.85:.2,cold?.06:hot&&!dry?.75:.26];
+  let cr=hash3(a,1853,b)*(cw[0]+cw[1]+cw[2]+cw[3]),clime=0;while(clime<3&&(cr-=cw[clime])>0)clime++;
+  const info={key:ck,gx:a,gz:b,nx,nz,cx,cz,R,polyR,baseY,seed,sides,grid,clime};
   if(TEMPLE_CELL_CACHE.size>2048)TEMPLE_CELL_CACHE.clear();
   TEMPLE_CELL_CACHE.set(ck,info);
   return info;
 }
+// The site whose grid cell holds a world position. A temple and its land never leave their own cell.
+let tcA=1e9,tcB=1e9,tcG=-1,tcI=null;
+function templeSiteAt(x,z){const a=Math.floor((x+OFX)/TEMPLE_GRID_S),b=Math.floor((z+OFZ)/TEMPLE_GRID_S);if(a!==tcA||b!==tcB||tcG!==CLGEN){tcI=templeCellInfo(a,b);tcA=a;tcB=b;tcG=CLGEN;}return tcI;}
+// True under a temple's plinth or its four entry stairs, where no plant, tree or rock may grow
+function underTemple(x,z,pad=1.2){const I=templeSiteAt(x,z);if(!I)return false;const dx=x-I.cx,dz=z-I.cz,d=Math.hypot(dx,dz);if(d>I.polyR+36+pad)return false;
+  const ap=I.polyR*Math.cos(Math.PI/I.sides)*1.045+pad;let inside=true;for(let k=0;k<I.sides;k++){const a=2*Math.PI*k/I.sides;if(dx*Math.cos(a)+dz*Math.sin(a)>ap){inside=false;break;}}
+  return inside||Math.min(Math.abs(dx),Math.abs(dz))<12.5+pad&&d>I.polyR*.6;}
+// The biome whose plants, trees and weather a temple's land takes
+const TEMPLE_FLORA=[BIO_TEMPLE,BIO_SNOW,BIO_DESERT,BIO_RAINFOREST];
+function floraBio(bio,x,z){if(bio!==BIO_TEMPLE)return bio;const I=templeSiteAt(x,z);return I?TEMPLE_FLORA[I.clime]:bio;}
+const bioV=(x,z,h)=>floraBio(biomeAt(x,z,h),x,z);
 function templeReg(x,z,c,mush,dp){
   TPo.active=false;TPo.k=0;TPo.d0=1e9;
   if(c<-0.06||mush>0.25||dp>0.25)return false;
@@ -2709,7 +2724,11 @@ case BIO_NUT:case BIO_CAUSEWAY:case BIO_PENITENTES:case BIO_DOLINES:case BIO_FUM
   top=pn>.24?bed[2]:bed[1];sub=bed[1];subD=6;break;
 }
 case BIO_CHALICE_PLATEAU:top=slope>0.75?-1:pn>0.3?M_TERRA_W:M_SANDSTONE;sub=M_TERRA_O;subD=3;C.bands=1;break;
-case BIO_TEMPLE:top=pn>0.36?M_MOSS:pn<-0.28?M_SAND:M_LUSHGRASS;sub=M_SANDSTONE;subD=4.5;break;}
+case BIO_TEMPLE:{const cl=templeSiteAt(wx,wz)?.clime|0;
+  if(cl===1){top=pn<-0.52?M_GRAVEL:pn>0.5?M_ICE:M_SNOW;sub=M_SNOW;subD=3;}
+  else if(cl===2){top=pn>0.46?M_SANDSTONE:pn<-0.5?M_REDSAND:M_SAND;sub=M_SANDSTONE;subD=5;}
+  else if(cl===3){top=pn>0.08?M_MOSS:pn<-0.42?M_MUD:M_LUSHGRASS;sub=M_DIRT;subD=4.5;}
+  else{top=pn>0.36?M_MOSS:pn<-0.28?M_SAND:M_LUSHGRASS;sub=M_SANDSTONE;subD=4.5;}break;}}
 if(K.nst){top=K.nst;sub=K.nst;subD=Math.max(subD,4);}
 if(slope>1.05&&(K.pl>2||K.cyn>0.15)&&(bio===BIO_DESERT||bio===BIO_SAVANNA||bio===BIO_RED_DUNES||bio===BIO_STONE_ARCHES)){top=-1;sub=-1;subD=0;C.bands=2;}   // layered rock in dry canyon walls and escarpments
 else if(!K.nst&&slope>1.3&&bio!==BIO_DESERT&&bio!==BIO_RED_DUNES&&bio!==BIO_BEACH&&!isOceanB(bio)&&bio!==BIO_RIVER&&bio!==BIO_BADLANDS&&bio!==BIO_STONE_ARCHES&&bio!==BIO_CHALICE_PLATEAU&&bio!==BIO_GLACIER&&bio!==BIO_BASALT_COAST&&bio!==BIO_VOLCANIC&&bio!==BIO_OBSIDIAN_WASTES&&!(bio===BIO_ICESPIKES&&K.spk>0.4)){top=(bio===BIO_PEAKS&&h>SEA+46)?M_SNOW:M_STONE;sub=M_STONE;}
@@ -2794,9 +2813,9 @@ c.top[(z<<4)+x]=t;c.surf[(z<<4)+x]=s;if(t>maxY)maxY=t;}c.maxY=Math.min(CH-1,maxY
 function treesIn(x0,z0,x1,z1){const CELL=7,out=[];
 for(let gz=Math.floor(z0/CELL);gz<=Math.floor((z1-1)/CELL);gz++)for(let gx=Math.floor(x0/CELL);gx<=Math.floor((x1-1)/CELL);gx++){
 const tx=gx*CELL+Math.floor(hash3(gx,7,gz)*(CELL-1)),tz=gz*CELL+Math.floor(hash3(gx,13,gz)*(CELL-1));
-if(tx<x0||tx>=x1||tz<z0||tz>=z1)continue;
+if(tx<x0||tx>=x1||tz<z0||tz>=z1||underTemple(tx,tz,3))continue;
 const h=terrainAt(tx+0.5,tz+0.5),wl0=CL.wl,mm0=lastMM;if(h<SEA-0.5)continue;if(mm0>0.25&&inGiant(tx+0.5,h+0.5,tz+0.5))continue;
-const bio=biomeAt(tx+0.5,tz+0.5,h);if(h<wl0+0.7&&bio!==BIO_SWAMP)continue;if(creekAt(tx+0.5,tz+0.5)&&CKI.d<CKI.hw+1.4)continue;if(fallCut(tx+0.5,tz+0.5,h)<h-0.3)continue;
+const bio=bioV(tx+0.5,tz+0.5,h);if(h<wl0+0.7&&bio!==BIO_SWAMP)continue;if(creekAt(tx+0.5,tz+0.5)&&CKI.d<CKI.hw+1.4)continue;if(fallCut(tx+0.5,tz+0.5,h)<h-0.3)continue;
 const grove=noise2((tx+OFX)*0.011+3.3,(tz+OFZ)*0.011-7.7),autumn=noise2((tx+OFX)*0.0065-41,(tz+OFZ)*0.0065+19);
 let dens=BIODENS[bio];if(dens<0)dens=grove>0.32?0.6:0.15;
 if(hash3(gx,29,gz)>dens)continue;
@@ -2807,7 +2826,7 @@ return out;}
 // ---------- rocks: their own meshes standing on the terrain (not merged into it), from pebbles to boulders ----------
 // A jittered grid; rocks are thickest round mountains and on steep ground. Large ones grow out of the slope, flattened
 // along the ground's normal and stretched along it, so they read as outcrops of the mountain. They keep clear of trees.
-const ROCKBIO=[0,0.18,0.08,0.06,0.3,0.22,0.5,0.06,0.04,0.05,0.2,0.42,0.18,0.06,0.08,0.05,0.25,0,0,0,0,0.05,0.16,0.04,0,0.06,0.14,0.05,0.24,0.32,0.03,0.42,0.46,0.26,0.18,0.28,0.1,0.38,0.3,0.22,0.44,0.32,0.28,0.38,0.12,0.34,.43,.28,.07,.12,.34,.02,.15,.03,.08,.32,.04];
+const ROCKBIO=[0,0.18,0.08,0.06,0.3,0.22,0.5,0.06,0.04,0.05,0.2,0.42,0.18,0.06,0.08,0.05,0.25,0,0,0,0,0.05,0.16,0.04,0,0.06,0.14,0.05,0.24,0.32,0.03,0.42,0.46,0.26,0.18,0.28,0.1,0.38,0.3,0.22,0.44,0.32,0.28,0.38,0.12,0.34,.43,.28,.07,.12,.34,.02,.15,.03,.08,.32,.04,.1];
 // keep a rock clear of the trees' spots (the tree grid's spot in this and the neighbouring cells): a big rock shrinks to
 // fit, a small one is dropped; returns the radius to use, or -1
 function rockClear(x,z,R){for(let j=-1;j<=1;j++)for(let i=-1;i<=1;i++){const tgx=Math.floor(x/7)+i,tgz=Math.floor(z/7)+j,tx=tgx*7+Math.floor(hash3(tgx,7,tgz)*6)+0.5,tz=tgz*7+Math.floor(hash3(tgx,13,tgz)*6)+0.5,d=Math.hypot(tx-x,tz-z);
@@ -2821,8 +2840,8 @@ function inTunnel(x,z,R){if(climAt(x,z).mm<0.17)return false;   // tunnels are o
 for(let k=0;k<9;k++){const a=k*0.7854,d=k?R*1.2+1:0,K=climAt(x+Math.cos(a)*d,z+Math.sin(a)*d);if(K.tq>0.02||K.rt>0)return true;}return false;}
 function rocksIn(x0,z0,x1,z1){const CELL=5,out=[];
 for(let gz=Math.floor(z0/CELL);gz<=Math.floor((z1-1)/CELL);gz++)for(let gx=Math.floor(x0/CELL);gx<=Math.floor((x1-1)/CELL);gx++){
-const x=gx*CELL+0.5+hash3(gx,501,gz)*(CELL-1),z=gz*CELL+0.5+hash3(gx,503,gz)*(CELL-1);if(x<x0||x>=x1||z<z0||z>=z1)continue;
-const h=terrainAt(x,z),mt=lastMM,wl=CL.wl;if(h<wl+0.2||CL.tq>0.02||CL.rt>0||(creekAt(x,z)&&CKI.d<CKI.hw+1.6)||inFallGroove(x,z,h))continue;const bio=biomeAt(x,z,h);
+const x=gx*CELL+0.5+hash3(gx,501,gz)*(CELL-1),z=gz*CELL+0.5+hash3(gx,503,gz)*(CELL-1);if(x<x0||x>=x1||z<z0||z>=z1||underTemple(x,z))continue;
+const h=terrainAt(x,z),mt=lastMM,wl=CL.wl;if(h<wl+0.2||CL.tq>0.02||CL.rt>0||(creekAt(x,z)&&CKI.d<CKI.hw+1.6)||inFallGroove(x,z,h))continue;const bio=bioV(x,z,h);
 const hx=terrainAt(x+1,z)-terrainAt(x-1,z),hz=terrainAt(x,z+1)-terrainAt(x,z-1),sl=Math.hypot(hx,hz)*0.5;
 const field=noise2((x+OFX)*0.02+17,(z+OFZ)*0.02-31),p=ROCKBIO[bio]+mt*0.55+Math.min(sl,1.5)*0.22+Math.max(0,field)*0.25;if(hash3(gx,505,gz)>p)continue;
 // on mountain sides a good share are large (up to about 6 m); elsewhere mostly small
@@ -2834,16 +2853,16 @@ out.push({id:'r'+gx+','+gz,x,z,h:creekCarve(x,z,h),R,n,mt,bio,seed:hash3(gx,511,
 const C2=14;for(let gz=Math.floor((z0-7)/C2);gz<=Math.floor((z1+7)/C2);gz++)for(let gx=Math.floor((x0-7)/C2);gx<=Math.floor((x1+7)/C2);gx++){
 const cx=gx*C2+3+hash3(gx,801,gz)*(C2-6),cz=gz*C2+3+hash3(gx,803,gz)*(C2-6);if(cx<x0-7||cx>=x1+7||cz<z0-7||cz>=z1+7)continue;
 const h=terrainAt(cx,cz),mt=lastMM,dpk=CL.dp>0.6&&h<SEA-10;if((h<CL.wl+0.5&&!dpk)||mt<0.22)continue;const sl=Math.hypot(terrainAt(cx+2,cz)-terrainAt(cx-2,cz),terrainAt(cx,cz+2)-terrainAt(cx,cz-2))*0.25;
-if(hash3(gx,805,gz)>clamp((mt-0.22)*1.3+sl*0.5,0,0.75))continue;const bio=biomeAt(cx,cz,h),nk=4+(hash3(gx,807,gz)*6|0);
+if(hash3(gx,805,gz)>clamp((mt-0.22)*1.3+sl*0.5,0,0.75))continue;const bio=bioV(cx,cz,h),nk=4+(hash3(gx,807,gz)*6|0);
 // each boulder either overlaps its neighbours (one mass) or leaves a gap you can walk through (1.2 m); never a slot too narrow to
 // enter. Decided over the whole cluster, in order, so every query window agrees on which boulders exist.
 const kept=[];for(let i=0;i<nk;i++){const a=hash4(gx,gz,i,11)*6.2832,d=Math.sqrt(hash4(gx,gz,i,12))*6.5,x=cx+Math.cos(a)*d,z=cz+Math.sin(a)*d;
 let R=rockClear(x,z,0.4+Math.pow(hash4(gx,gz,i,13),1.5)*2.8);if(R<0)continue;let ok=true;for(const q of kept){const dd=Math.hypot(q.x-x,q.z-z),sr=(q.R+R)*1.3;if(dd>sr*0.5&&dd<sr+1.2){ok=false;break;}}if(ok)kept.push({i,x,z,R});}
-for(const {i,x,z,R} of kept){if(x<x0||x>=x1||z<z0||z>=z1)continue;const r=rockAt('k'+gx+','+gz+','+i,x,z,R,mt,bio,hash4(gx,gz,i,14));if((dpk?r.h+R*1.5>SEA-4:r.h<CL.wl+0.3)||(creekAt(x,z)&&CKI.d<CKI.hw+1.6)||inFallGroove(x,z,r.h)||inTunnel(x,z,R)||inGiant(x,r.h,z)||(R>1.2&&overhang(x,z,r.h,R)>R*1.1))continue;r.h=creekCarve(x,z,r.h);out.push(r);}}
+for(const {i,x,z,R} of kept){if(x<x0||x>=x1||z<z0||z>=z1||underTemple(x,z,R))continue;const r=rockAt('k'+gx+','+gz+','+i,x,z,R,mt,bio,hash4(gx,gz,i,14));if((dpk?r.h+R*1.5>SEA-4:r.h<CL.wl+0.3)||(creekAt(x,z)&&CKI.d<CKI.hw+1.6)||inFallGroove(x,z,r.h)||inTunnel(x,z,R)||inGiant(x,r.h,z)||(R>1.2&&overhang(x,z,r.h,R)>R*1.1))continue;r.h=creekCarve(x,z,r.h);out.push(r);}}
 // the creeks' own rocks: standing in the stream (a little raised, so they break the surface) and along the banks
 {const seen=new Set();for(let gz=Math.floor(z0/16);gz<=Math.floor((z1-1)/16);gz++)for(let gx=Math.floor(x0/16);gx<=Math.floor((x1-1)/16);gx++){const a=CKIDX.get(gx*100003+gz);if(!a)continue;
-for(const [cr] of a){if(seen.has(cr))continue;seen.add(cr);for(const q of creekRocks(cr)){if(q.x<x0||q.x>=x1||q.z<z0||q.z>=z1)continue;if(!q.inW&&rockClear(q.x,q.z,q.R)<0)continue;
- if(!q.inW&&inFallGroove(q.x,q.z,terrainAt(q.x,q.z)))continue;const h0=terrainAt(q.x,q.z),mt=lastMM,bio=biomeAt(q.x,q.z,h0),r=rockAt(q.id,q.x,q.z,q.R,mt,bio,q.seed);r.h=creekCarve(q.x,q.z,r.h)+(q.inW?0.15:0);r.ck=true;r.inW=q.inW;r.fx=q.fx;r.fz=q.fz;r.lev=q.lev;out.push(r);}}}}
+for(const [cr] of a){if(seen.has(cr))continue;seen.add(cr);for(const q of creekRocks(cr)){if(q.x<x0||q.x>=x1||q.z<z0||q.z>=z1||underTemple(q.x,q.z,1))continue;if(!q.inW&&rockClear(q.x,q.z,q.R)<0)continue;
+ if(!q.inW&&inFallGroove(q.x,q.z,terrainAt(q.x,q.z)))continue;const h0=terrainAt(q.x,q.z),mt=lastMM,bio=bioV(q.x,q.z,h0),r=rockAt(q.id,q.x,q.z,q.R,mt,bio,q.seed);r.h=creekCarve(q.x,q.z,r.h)+(q.inW?0.15:0);r.ck=true;r.inW=q.inW;r.fx=q.fx;r.fz=q.fz;r.lev=q.lev;out.push(r);}}}}
 return out;}
 // ---------- giant rocks: crags up to half the size of the mountain they sit on, each ringed by fallen boulders ----------
 // One candidate per 44 m cell, only on mountain sides (the climate's mountain mask, and a real slope). Its size follows the
@@ -2852,15 +2871,15 @@ return out;}
 const GIANTC=new Map();
 function giantCell(gx,gz){const key=gx*100003+gz;let L=GIANTC.get(key);if(L)return L;L=[];
 const G=44,x=gx*G+6+hash3(gx,701,gz)*(G-12),z=gz*G+6+hash3(gx,703,gz)*(G-12),h=terrainAt(x,z),mt=lastMM,wl=CL.wl,dpk=CL.dp>0.6&&h<SEA-24;
-if((h>wl+2||dpk)&&mt>0.28&&!inTunnel(x,z,4)){const s3=3,hx=terrainAt(x+s3,z)-terrainAt(x-s3,z),hz=terrainAt(x,z+s3)-terrainAt(x,z-s3),sl=Math.hypot(hx,hz)/(2*s3);
+if((h>wl+2||dpk)&&mt>0.28&&!underTemple(x,z,14)&&!inTunnel(x,z,4)){const s3=3,hx=terrainAt(x+s3,z)-terrainAt(x-s3,z),hz=terrainAt(x,z+s3)-terrainAt(x,z-s3),sl=Math.hypot(hx,hz)/(2*s3);
 const p=clamp((mt-0.28)*1.7+sl*0.45,0,0.9);if(sl>0.18&&hash3(gx,705,gz)<p){let lo=h,hi=h;for(let k=0;k<8;k++){const a=k*0.785;for(const d of [30,60]){const t=terrainAt(x+Math.cos(a)*d,z+Math.sin(a)*d);lo=Math.min(lo,t);hi=Math.max(hi,t);}}
 // the mountain's size: from the low ground round it up to the higher of here and the slope above
-const relief=Math.max(h,hi*0.6+h*0.4)-lo,R=clamp(relief*0.21*(0.75+0.55*hash3(gx,707,gz)),4,28);if(relief>8&&(!dpk||h+R*1.5<SEA-4)&&!inTunnel(x,z,R*1.3)){const bio=biomeAt(x,z,h),n=[-hx/(2*s3),1,-hz/(2*s3)],nl=Math.hypot(...n);
+const relief=Math.max(h,hi*0.6+h*0.4)-lo,R=clamp(relief*0.21*(0.75+0.55*hash3(gx,707,gz)),4,28);if(relief>8&&(!dpk||h+R*1.5<SEA-4)&&!inTunnel(x,z,R*1.3)){const bio=bioV(x,z,h),n=[-hx/(2*s3),1,-hz/(2*s3)],nl=Math.hypot(...n);
 L.push({id:'g'+gx+','+gz,x,z,h,R,n:n.map(v=>v/nl),mt,bio,seed:hash3(gx,709,gz),sl,giant:true,drop:Math.max(0,overhang(x,z,h,R)-R*0.5)*0.5});
 // boulders fallen from it, mostly downhill
 const ns=3+(hash3(gx,711,gz)*5|0),dh=Math.atan2(-hz,-hx);for(let i=0;i<ns;i++){const a=dh+(hash4(gx,gz,i,1)-0.5)*3.2,d=R*(1.05+hash4(gx,gz,i,2)*0.9),sx=x+Math.cos(a)*d,sz=z+Math.sin(a)*d,sh=terrainAt(sx,sz);
-const Rs=R*(0.1+hash4(gx,gz,i,3)*0.24);if((dpk?sh+Rs*1.5>SEA-4:sh<CL.wl+0.5)||overhang(sx,sz,sh,Rs)>Rs*1.1||inTunnel(sx,sz,Rs))continue;const qx=terrainAt(sx+1,sz)-terrainAt(sx-1,sz),qz=terrainAt(sx,sz+1)-terrainAt(sx,sz-1),qn=[-qx*0.5,1,-qz*0.5],ql=Math.hypot(...qn);
-L.push({id:'g'+gx+','+gz+'.'+i,x:sx,z:sz,h:sh,R:Rs,n:qn.map(v=>v/ql),mt,bio:biomeAt(sx,sz,sh),seed:hash4(gx,gz,i,4),sl:Math.hypot(qx,qz)*0.5});}}}}
+const Rs=R*(0.1+hash4(gx,gz,i,3)*0.24);if((dpk?sh+Rs*1.5>SEA-4:sh<CL.wl+0.5)||overhang(sx,sz,sh,Rs)>Rs*1.1||inTunnel(sx,sz,Rs)||underTemple(sx,sz,Rs))continue;const qx=terrainAt(sx+1,sz)-terrainAt(sx-1,sz),qz=terrainAt(sx,sz+1)-terrainAt(sx,sz-1),qn=[-qx*0.5,1,-qz*0.5],ql=Math.hypot(...qn);
+L.push({id:'g'+gx+','+gz+'.'+i,x:sx,z:sz,h:sh,R:Rs,n:qn.map(v=>v/ql),mt,bio:bioV(sx,sz,sh),seed:hash4(gx,gz,i,4),sl:Math.hypot(qx,qz)*0.5});}}}}
 if(GIANTC.size>4000)GIANTC.clear();GIANTC.set(key,L);return L;}
 function giantsIn(x0,z0,x1,z1){const out=[];for(let gz=Math.floor((z0-60)/44);gz<=Math.floor((z1+60)/44);gz++)for(let gx=Math.floor((x0-60)/44);gx<=Math.floor((x1+60)/44);gx++)
 for(const r of giantCell(gx,gz)){const e=r.R*2.1;if(r.x+e<x0||r.x-e>x1||r.z+e<z0||r.z-e>z1)continue;out.push(r);}return out;}
@@ -3142,9 +3161,9 @@ const BUSHBIO=[0,0.05,0.16,0.42,0.06,0.1,0.06,0.1,0.38,0.5,0.34,0.08,0.3,0.3,0.2
 let BUSHSP=[],VINESP=[];
 function bushesIn(x0,z0,x1,z1){const CELL=3.5,out=[];if(!BUSHSP.length)return out;
 for(let gz=Math.floor(z0/CELL);gz<=Math.floor((z1-0.001)/CELL);gz++)for(let gx=Math.floor(x0/CELL);gx<=Math.floor((x1-0.001)/CELL);gx++){
-const x=(gx+0.12+hash3(gx,601,gz)*0.76)*CELL,z=(gz+0.12+hash3(gx,603,gz)*0.76)*CELL;if(x<x0||x>=x1||z<z0||z>=z1)continue;
+const x=(gx+0.12+hash3(gx,601,gz)*0.76)*CELL,z=(gz+0.12+hash3(gx,603,gz)*0.76)*CELL;if(x<x0||x>=x1||z<z0||z>=z1||underTemple(x,z))continue;
 const th=noise2((x+OFX)*0.035-9,(z+OFZ)*0.035+21);const sparse=hash3(gx,605,gz)>0.25+th*0.6;   // thickets and open ground
-const h=terrainAt(x,z),wl=CL.wl,mm0=lastMM;if(h<wl+0.4||(mm0>0.25&&inGiant(x,h+0.3,z)))continue;const bio=biomeAt(x,z,h),d=BUSHBIO[bio]*(1+th*0.8);if(bio!==BIO_RAINFOREST&&(sparse||hash3(gx,607,gz)>d*1.6))continue;
+const h=terrainAt(x,z),wl=CL.wl,mm0=lastMM;if(h<wl+0.4||(mm0>0.25&&inGiant(x,h+0.3,z)))continue;const bio=bioV(x,z,h),d=BUSHBIO[bio]*(1+th*0.8);if(bio!==BIO_RAINFOREST&&(sparse||hash3(gx,607,gz)>d*1.6))continue;
 const sl=Math.max(Math.abs(terrainAt(x+0.8,z)-h),Math.abs(terrainAt(x,z+0.8)-h));if(sl>0.8||fallCut(x,z,h)<h-0.3)continue;
 // clear of the trees' spots and of rocks
 let ok=true;for(let j=-1;j<=1&&ok;j++)for(let i=-1;i<=1;i++){const tgx=Math.floor(x/7)+i,tgz=Math.floor(z/7)+j,tx=tgx*7+Math.floor(hash3(tgx,7,tgz)*6)+0.5,tz=tgz*7+Math.floor(hash3(tgx,13,tgz)*6)+0.5;if(Math.hypot(tx-x,tz-z)<1.8){ok=false;break;}}
@@ -3153,7 +3172,7 @@ let best=L[0],bv=-1e9;for(const S_ of L){const o=S_.nOff,v=noise2((x+OFX)*0.03+o
 out.push({x,z,h,sp:best.id,s:0.8+hash3(gx,609,gz)*0.4,f:hash3(gx,611,gz)<0.5,key:(((gx%4096)+4096)%4096)*4096+(((gz%4096)+4096)%4096)});}
 return out;}
 // vines: which species hangs on a cliff here (the habitat's own, in patches)
-function vineAt(x,y,z){const hab=habAt(x,y,z,M_STONE),L=VINESP.filter(S_=>S_.hab===hab);if(!L.length)return -1;let best=L[0],bv=-1e9;
+function vineAt(x,y,z){if(underTemple(x,z,0))return -1;const hab=habAt(x,y,z,M_STONE),L=VINESP.filter(S_=>S_.hab===hab);if(!L.length)return -1;let best=L[0],bv=-1e9;
 for(const S_ of L){const o=S_.nOff,v=noise2((x+OFX)*0.05+o[0],(z+OFZ)*0.05+o[1]);if(v>bv){bv=v;best=S_;}}return best.id;}
 const VINEBIO=[0,0.15,0.35,0.6,0.08,0.18,0.25,0.4,0.8,1,0.25,0.12,0.4,0.6,0.4,0.1,0.05,0,0,0,0,0.45,0.8,0.7,0,1,0.75,0.85,0.15,0.92,0,0.12,0,0.08,0.04,0.04,0.48,0.14,0.16,0.65,0.06,0.1,0.25,0.08,0.8,0.22,.01,0,.82,.04,.02,.35,0,0,.92,0,0,0.25];
 function crystalsIn(x0,z0,x1,z1){const C2=23,out=[];
@@ -3310,7 +3329,7 @@ const px=ax+(bx-ax)*u+(qx-ax)*v,py=ay+(by-ay)*u+(qy-ay)*v,pz=az+(bz-az)*u+(qz-az
 // vines: rare, in patches, on steep sunlit rock faces above the water
 else if(ny<0.42&&ny>-0.3&&sky>150&&cy>wlc+0.6&&VINESP.length&&(mm===M_STONE||mm===M_SANDSTONE||mm===M_BEDROCK||mm===M_MOSS||mm===M_GRAVEL||mm===M_DIRT)&&hash3(Math.floor(cx*3)+701,Math.floor(cy*3),Math.floor(cz*3))<0.06){
 const pv=noise2((cx+OFX)*0.045+5,(cz+OFZ)*0.045-3);if(pv>0.22){const vk=Math.floor(cx/1.7)+','+Math.floor(cy/1.7)+','+Math.floor(cz/1.7);if(!vseen.has(vk)){vseen.add(vk);
-if(hash3(Math.floor(cx),Math.floor(cy)+5,Math.floor(cz))<VINEBIO[biomeAt(cx,cz,cy)]){const sp=vineAt(cx,cy,cz);if(sp>=0)vines.push(cx,cy,cz,nx,ny,nz,sp);}}}}}}
+if(hash3(Math.floor(cx),Math.floor(cy)+5,Math.floor(cz))<VINEBIO[bioV(cx,cz,cy)]){const sp=vineAt(cx,cy,cz);if(sp>=0)vines.push(cx,cy,cz,nx,ny,nz,sp);}}}}}}
 // props: standing tree trunks into their own mesh (so they hand off to billboard trunks past LOD 0); everything else into the terrain mesh
 dbo=0;let trY0=1e9,trY1=-1e9;
 const putTr=(ax,ay,az,bx,by,bz,qx,qy,qz,rx,ry,rz,r,g,b,ao,fl,m=0)=>{dbPut(ax,ay,az,bx,by,bz,qx,qy,qz,rx,ry,rz,r,g,b,ao,fl,m);
@@ -4802,7 +4821,7 @@ for(const N of nodesNear(x,z,22)){if(N.e<0)continue;const dh=Math.hypot(N.x-x,N.
 for(let e=0;e<11;e++)v[e]=clamp(v[e],0,1);return v;}
 // which habitat and community a spot belongs to; communities are big jittered cells, members grow in smaller clumps inside
 const GCELL=18,GUC=new Map();let PLANT_PK='';
-function habAt(x,y,z,mm){const b=biomeAt(x,z,y);
+function habAt(x,y,z,mm){const b=bioV(x,z,y);
 if(mm===M_MYCEL||b===BIO_MUSHROOM)return HAB_FUNGAL;
 const pl=CL.pl;
 if(mm===M_SNOW)return (b===BIO_PEAKS||y-pl>SEA+36)?HAB_ALPINE:b===BIO_TAIGA||b===BIO_OLDGROWTH?HAB_TAIGA:HAB_TUNDRA;
@@ -4825,7 +4844,7 @@ for(let i=0;i<Y.ids.length;i++){const id=Y.ids[i];if(ok&&!ok(id))continue;const 
 // how much of a bloom field covers a spot (0 outside): low-frequency patches, generous in meadows, rare in woods and cold lands
 const FPATCH=[0.16,0.52,0.48,0.42,0.5,0.24,1,0.36,0.44,0.28,0.56,1,1,0.34,0.6,0.5,1];
 function flowerField(x,z,hab){const n=noise2((x+OFX)*0.0085+71,(z+OFZ)*0.0085-13)*0.72+noise2((x+OFX)*0.03-5,(z+OFZ)*0.03+9)*0.28,t=FPATCH[hab];return n<=t?0:Math.min(1,(n-t)/0.12);}
-function plantAt(x,y,z,mm,r1,r2){const hab=habAt(x,y,z,mm),[gx,gz]=patchOf(x,z,GCELL),G=guildAt(hab,gx,gz);PLANT_PK=hab+':'+gx+':'+gz;if(!G)return -1;
+function plantAt(x,y,z,mm,r1,r2){if(underTemple(x,z))return -1;const hab=habAt(x,y,z,mm),[gx,gz]=patchOf(x,z,GCELL),G=guildAt(hab,gx,gz);PLANT_PK=hab+':'+gx+':'+gz;if(!G)return -1;
 // forbs grow in their own clumps (about 4-6 m across); between the clumps, grass swathes (10-15 m). Flowering forbs
 // are held to the flower mask: broad bloom fields (tens of metres) in the meadows, alpine pastures and savanna, a few
 // smaller ones elsewhere, and outside them only the odd single flower; grass fills the rest
@@ -12688,7 +12707,7 @@ function weatherTarget(){
   const wVal=stretch(wxNoise3(px/2100+17.3,wt/1150+11.7,pz/2100-9.2));
   const dVal=wxNoise3(px/2600-5.4,wt/1800+2.3,pz/2600+13.8);
   const th=P.ready?terrainAt(px,pz):SEA;
-  const bio=P.ready?biomeAt(px,pz,th):BIO_PLAINS;
+  const bio=P.ready?bioV(px,pz,th):BIO_PLAINS;
   const cold=bio===BIO_SNOW||bio===BIO_ICESPIKES||bio===BIO_TAIGA||bio===BIO_FROZEN_OCEAN||bio===BIO_GLACIER||(bio===BIO_PEAKS&&th>SEA+38);
   const dry=bio===BIO_DESERT||bio===BIO_BADLANDS||bio===BIO_SAVANNA||bio===BIO_SALT_FLATS||bio===BIO_RED_DUNES||bio===BIO_STONE_ARCHES||bio===BIO_TITAN_BONES||bio===BIO_STEPPE||bio===BIO_GLASS_CRATERS||bio===BIO_CHALICE_PLATEAU;
   const wetB=bio===BIO_JUNGLE||bio===BIO_RAINFOREST||bio===BIO_MANGROVE||bio===BIO_REDWOOD||bio===BIO_KARST||bio===BIO_BIOLUME_FEN||bio===BIO_SWAMP||bio===BIO_OCEAN||bio===BIO_WARM_OCEAN||bio===BIO_LUKE_OCEAN||bio===BIO_COLD_OCEAN||bio===BIO_DEEP_OCEAN;
@@ -13132,7 +13151,7 @@ function treesFastW(tx,tz,size,sp,A,NC,tier){const CELL=7,st=sp>=(isTouch?16:32)
 for(let gz=Math.floor(tz/CELL);gz<=Math.floor((tz+size-1)/CELL);gz++)for(let gx=Math.floor(tx/CELL);gx<=Math.floor((tx+size-1)/CELL);gx++){if(st>1&&((gx|gz)&1))continue;
 const x=gx*CELL+Math.floor(hash3(gx,7,gz)*(CELL-1)),z=gz*CELL+Math.floor(hash3(gx,13,gz)*(CELL-1));if(x<tx||x>=tx+size||z<tz||z>=tz+size)continue;
 const fi=(x+0.5-tx)/sp+1,fj=(z+0.5-tz)/sp+1,i0=Math.min(A-2,fi|0),j0=Math.min(A-2,fj|0),u=fi-i0,v=fj-j0,q=j0*A+i0,h=(MH[q]*(1-u)+MH[q+1]*u)*(1-v)+(MH[q+A]*(1-u)+MH[q+A+1]*u)*v;if(h<SEA-0.5)continue;
-const ci=Math.min(NC-1,Math.round(fi-1)),cj=Math.min(NC-1,Math.round(fj-1));let bio=MBIO[cj*NC+ci];if(bio===255)bio=biomeAt(x+0.5,z+0.5,h);if(h<Math.max(MWL[q],MWL[q+1],MWL[q+A],MWL[q+A+1])+0.7&&bio!==BIO_SWAMP)continue;
+const ci=Math.min(NC-1,Math.round(fi-1)),cj=Math.min(NC-1,Math.round(fj-1));let bio=MBIO[cj*NC+ci];if(bio===255)bio=biomeAt(x+0.5,z+0.5,h);if(bio===BIO_TEMPLE)bio=floraBio(bio,x,z);if(underTemple(x,z,3))continue;if(h<Math.max(MWL[q],MWL[q+1],MWL[q+A],MWL[q+A+1])+0.7&&bio!==BIO_SWAMP)continue;
 let dens=BIODENS[bio];if(!dens)continue;
 if(dens<0)dens=noise2((x+OFX)*0.011+3.3,(z+OFZ)*0.011-7.7)>0.32?0.6:0.15;if(hash3(gx,29,gz)>dens)continue;
 if(Math.max(Math.abs(MH[q+1]-MH[q]),Math.abs(MH[q+A]-MH[q]))/sp>(bio===BIO_BEACH?1.5:1.2))continue;
@@ -13160,7 +13179,7 @@ for(let j=0;j<N;j+=st)for(let i=0;i<N;i+=st){const q=(j+1)*A+i+1,h=MH[q],ddx=MH[
  // the face runs from the high sample down to the low one; it looks toward the low side, tilted up by the slope
  const hx_=ax?(d>0?-1:1):0,hz_=ax?0:(d>0?-1:1),hx=ax&&d>0?wx+cs:wx,hz=!ax&&d>0?wz+cs:wz,H=n=>hash4(wx,53,wz,n);
  if(noise2((hx+hx_*cs*0.5+OFX)*0.045+5,(hz+hz_*cs*0.5+OFZ)*0.045-3)<=0.22)continue;
- const ci=Math.min(NC-1,i),cj=Math.min(NC-1,j);let bio=MBIO[cj*NC+ci];if(bio===255)bio=biomeAt(wx,wz,h);const E=cs*drop*0.12*VINEBIO[bio];if(!(E>0))continue;
+ const ci=Math.min(NC-1,i),cj=Math.min(NC-1,j);let bio=MBIO[cj*NC+ci];if(bio===255)bio=biomeAt(wx,wz,h);bio=floraBio(bio,wx,wz);const E=cs*drop*0.12*VINEBIO[bio];if(!(E>0))continue;
  const nl=Math.hypot(drop,cs),nx=hx_*drop/nl,ny=cs/nl,nz=hz_*drop/nl,vl=Math.hypot(nx*ny,1-ny*ny,nz*ny),vx=-nx*ny/vl,vy=(1-ny*ny)/vl,vz=-nz*ny/vl;
  const nv=tier===1?Math.min(4,Math.floor(E+H(1))):(H(1)<E?1:0),big=tier>1;
  for(let k=0;k<nv;k++){const u=(H(k*5+2)-0.5)*cs*0.9,yt=hi-0.3-H(k*5+3)*Math.min(drop*0.5,6),spc=vineAt(hx+hx_*cs*0.5,yt,hz+hz_*cs*0.5);if(spc<0||!floraKeep((hx|0)*3+(hz|0)*17+k))continue;const Sp=SPECIES[spc];
@@ -20995,8 +21014,8 @@ const TEMPLE_BIOME = (() => {
   const TEMPLE_SCALE=1.2*1.3;
   // Pattern length in module units. Keep CPU relief and shader UVs aligned.
   const STONE_REPEAT=0.60;
-  const MAT = { SAND: 0, LAT: 1, ROOF: 2, DARK: 3, WATER: 4, PAVE: 5, EARTH: 6, TOWER: 7 };
-  const PAT = { ASHLAR: 0, FRIEZE: 1, LOTUS: 2, RIBX: 3, RIBZ: 4, PAVE: 5, BALUS: 6, DEVATA: 7, PITS: 8, PLAIN: 9, FACE: 10 };
+  const MAT = { SAND: 0, LAT: 1, ROOF: 2, DARK: 3, WATER: 4, PAVE: 5, EARTH: 6, TOWER: 7, BARK: 9, LEAF: 10, ROCK: 11, GOLD: 12, GLOW: 13, CLOTH: 14, WOOD: 15 };   // 8 is the flat frieze tile
+  const PAT = { ASHLAR: 0, FRIEZE: 1, LOTUS: 2, RIBX: 3, RIBZ: 4, PAVE: 5, BALUS: 6, DEVATA: 7, PITS: 8, PLAIN: 9, FACE: 10, BARK: 11, ROCK: 12 };
   const DISP = new Set([PAT.FRIEZE, PAT.LOTUS, PAT.DEVATA]);
   const LOD_NAMES = ["0 · adaptive detail", "1 · high", "2 · full", "3 · medium", "4 · massing"];
   const mpk = (m, p, v = 0) => m * 256 + p * 16 + (v & 15);
@@ -21262,31 +21281,11 @@ const TEMPLE_BIOME = (() => {
     }
   }
 
-  function windowGeo(mb, lod, xc, y0, s, HW, S, LOT, DK, BL) {
-    const z = s * (HW + 0.003);
-    if (lod <= 2) {
-      mb.quad([xc - 0.05, y0, z], [xc + 0.05, y0, z], [xc + 0.05, y0 + 0.2, z], [xc - 0.05, y0 + 0.2, z], DK);
-      const wall = s > 0 ? 4 : 8;
-      mb.box(xc - 0.064, y0 - 0.016, s * HW, xc + 0.064, y0, s * (HW + 0.024), S, false, wall);
-      mb.box(xc - 0.068, y0 + 0.2, s * HW, xc + 0.068, y0 + 0.222, s * (HW + 0.026), LOT, false, wall);
-      mb.box(xc - 0.064, y0, s * HW, xc - 0.05, y0 + 0.2, s * (HW + 0.02), S, false, wall | 16);
-      mb.box(xc + 0.05, y0, s * HW, xc + 0.064, y0 + 0.2, s * (HW + 0.02), S, false, wall | 16);
-      const nb = lod <= 1 ? 5 : 3, segs = lod <= 1 ? 8 : 5;
-      const prof = lod <= 1
-        ? [[0.008, 0], [0.011, 0.02], [0.007, 0.04], [0.012, 0.06], [0.006, 0.08], [0.012, 0.1], [0.006, 0.12], [0.012, 0.14], [0.007, 0.16], [0.011, 0.18], [0.008, 0.2]]
-        : [[0.008, 0], [0.012, 0.05], [0.007, 0.1], [0.012, 0.15], [0.008, 0.2]];
-      for (let b = 0; b < nb; b++) {
-        const xb = xc - 0.035 + 0.07 * (b + 0.5) / nb;
-        mb.lathe(xb, s * (HW + 0.011), prof.map(([r, y]) => [r * (lod <= 1 ? 0.8 : 1), y0 + y]), segs, S, [0, s]);
-      }
-    } else mb.quad([xc - 0.055, y0 - 0.01, z], [xc + 0.055, y0 - 0.01, z], [xc + 0.055, y0 + 0.21, z], [xc - 0.055, y0 + 0.21, z], BL);
-  }
-
   // Keep openings fixed as the camera changes LOD. Only the shaft detail changes.
   const aislePosts=from=>Math.max(1,Math.round((.5-from)/.125));
   const aisleAxis=T_HW+T_AIS-.03,postFoot=.021;
   // ---- one gallery arm, from the cell centre (x = 0) out to the cell edge (x = 0.5) ----
-  function armGeo(mb, lod, F, st, v, end, aisleFrom, rib, inner) {
+  function armGeo(mb, lod, F, st, v, end, aisleFrom, rib, inner, look) {
     const S = mpk(MAT.SAND, PAT.ASHLAR, v), LOT = mpk(MAT.SAND, PAT.LOTUS, v), FR = mpk(MAT.SAND, PAT.FRIEZE, v),
           DK = mpk(MAT.DARK, PAT.PLAIN), RF = mpk(MAT.ROOF, rib, v), BL = mpk(MAT.SAND, PAT.BALUS, v);
     const x0 = 0, x1 = 0.5, HW = T_HW, WH = T_WH, WT = wallH(st);
@@ -21294,25 +21293,20 @@ const TEMPLE_BIOME = (() => {
     const ends = (inner ? 1 : 0) | (end.cap ? 0 : 2);
     if (lod <= 3) mb.box(x0, F, -HW - 0.022, x1, F + 0.045, HW + 0.022, LOT, false, ends);
     mb.box(x0, F, -HW, x1, F + WT, HW, S, false, ends | 16);
-    // Four small pattern tiles on the flat outer wall face.
-    if (lod <= 2) {
-      const z = HW + 0.003, y = F + 0.075, sz = 0.055;
-      const tileFR = FR + 2048; // flat FRIEZE plane, shader relief only
-      for (let q = 0; q < 4; q++) {
-        const x = 0.075 + q * 0.105;
-        mb.quad([x, y, z], [x + sz, y, z], [x + sz, y + sz, z], [x, y + sz, z], tileFR);
-      }
-    }
     if (lod <= 3) mb.box(x0, F + WT - 0.075, -HW - 0.01, x1, F + WT - 0.012, HW + 0.01, FR, false, ends | 16);
-    if (lod <= 3) {
-      const xs = aisleFrom > 0 ? [0.44] : [0.13, 0.37];
+    if (lod <= 3 && !isTall(look)) {
+      // Short arms carry a window or a carving, long ones both. Windows and wall design are the cell's own roll.
+      const short = aisleFrom > 0, art = short ? (look.gre & 1024 ? [0.44] : []) : [0.25], xs = short ? (look.gre & 1024 ? [] : [0.44]) : [0.13, 0.37];
       for (let k = 0; k < st; k++) {
         const y0 = k === 0 ? F + 0.1 : F + WH + (k - 1) * T_SH + 0.04;
         if (k > 0) mb.box(x0, F + WH + (k - 1) * T_SH - 0.03, -HW - 0.018, x1, F + WH + (k - 1) * T_SH + 0.008, HW + 0.018, LOT, false, ends);   // storey cornice
-        for (const s of [-1, 1]) for (const xc of xs) windowGeo(mb, lod, xc, y0, s, HW, S, LOT, DK, BL);
+        for (const s of [-1, 1]) for (const xc of xs) windowGeo(mb, lod, xc, y0, s, HW, S, LOT, DK, BL, k ? (look.win + k) % 8 : look.win);
+        for (const s of [-1, 1]) if (art.length) wallArt(mb, lod, s, HW, art, k ? y0 - 0.05 : F, k ? y0 : F + 0.095, k ? y0 + 0.23 : F + WT - 0.08 - (st - 1) * T_SH, look.wall, v);
       }
     }
-    if (lod <= 3) {
+    if (lod === 4 && !isTall(look)) for (const s of [-1, 1]) mb.quad([0.17, F + 0.1, s * (HW + 0.02)], [0.33, F + 0.1, s * (HW + 0.02)], [0.33, F + 0.28, s * (HW + 0.02)], [0.17, F + 0.28, s * (HW + 0.02)], DK);
+    if (!isTall(look)) greebleArm(mb, lod, F, st, v, look.gre, aisleFrom, end, TEMPLE.clime);
+    if (lod <= 3 && !isTall(look)) {
       const zp = aisleAxis, ph = WH * 0.62, xa = aisleFrom, La = x1 - xa;
       const n = aislePosts(xa);
       for (const s of [-1, 1]) {
@@ -21406,6 +21400,11 @@ const TEMPLE_BIOME = (() => {
       return;
     }
     const yb = bodyGeo(mb, lod, plan, F, B.st, hb, v);
+    if (k >= 2) for (let d = 0; d < 4; d++) for (let l = B.st; l <= B.st; l++) {
+      mb.xf(B.wx, TEMPLE.HF, B.wz, TEMPLE.csW, B.ang0 + (d - 2) * Math.PI / 2); const y = F + 0.11 + l * T_SH; if (y + 0.2 > F + bodyH(B.st)) continue;
+      for (const x of k > 2 ? [-0.3, 0, 0.3] : [-0.2, 0.2]) windowGeo(mb, lod, x * hb, y, 1, hb, S, LOT, DK, mpk(MAT.SAND, PAT.BALUS, v), B.anchor.win, 0.19);
+    }
+    mb.xf(B.wx, TEMPLE.HF, B.wz, TEMPLE.csW, B.ang0);
     if (B.design === 3 && k >= 2) {                             // quincunx: terraced platform crowned by five towers
       const tiers = lod === 4 ? 1 : 3, shrink = lod === 4 ? 0.636 : 0.86, ht = Math.min(H * 0.26,hb*.68);
       let y = yb, s = hb;
@@ -21462,6 +21461,7 @@ const TEMPLE_BIOME = (() => {
       const VP2 = vaultProf(0.12, 0.15, lod, lod <= 1 ? 7 : 4).map(([z, y]) => [z, F + 0.58 + y]);
       mb.prismX(-0.17, 0.17, VP2, RF, FR, FR);
     }
+    if (lod <= 3) for (const s of [-1, 1]) for (const x of [-0.14, 0.12]) windowGeo(mb, lod, x, F + 0.17, s, 0.17, S, LOT, DK, mpk(MAT.SAND, PAT.BALUS, v), c.win, 0.17);
     mb.box(0.26, F + 0.1, -0.09, 0.36, F + 0.36, 0.09, S, false, lod === 4 ? 1 : 17);
     const VP3 = vaultProf(0.11, 0.12, Math.max(lod, 1) + 1).map(([z, y]) => [z, F + 0.36 + y]);
     if (lod <= 3) mb.prismX(0.2, 0.38, VP3, RF, null, S);
@@ -21577,11 +21577,571 @@ const TEMPLE_BIOME = (() => {
       mb.box(x - 0.04 + k * 0.012 * Math.sign(L / 2 - x), yb - 0.03 * (k + 1), -W * 0.7, x + 0.04 - k * 0.012 * Math.sign(L / 2 - x), yb - 0.03 * k, W * 0.7, S);
   }
 
+  // =====================================================================================================
+  //  Component library: walls, windows, greebles, courtyards and overgrowth. Everything is in cell units
+  //  (1 = one 13.9 m module). A cell rolls its parts once in the layout, so every LOD draws the same choices.
+  // =====================================================================================================
+  // Parts tagged KEEP stand in the open air inside a court's walkable volume, which the doorway cut-out would erase.
+  const KEEP = 8192;
+  const WIN_Y = 0.085, WIN_H = 0.17;                       // real openings; the shader cuts the same rectangle
+  const CLIMES = ['current', 'snow', 'desert', 'jungle'];
+  const WALLS = ['tiles', 'pilasters', 'niches', 'courses', 'lattice', 'buttresses', 'medallions', 'relief'];
+  const WINDOWS = ['balusters', 'ogee', 'oculus', 'slits', 'jali', 'balcony', 'corbelled', 'shutters'];
+  const YARD_CENTRE = ['shrine', 'fountain', 'tree', 'obelisk', 'head', 'gazebo', 'well', 'idol', 'altar', 'lotus', 'arch', 'rocks', 'circle', 'none'];
+  const YARD_CORNER = ['lantern', 'urn', 'planter', 'statue', 'lion', 'bench', 'column', 'rubble', 'boulder', 'bamboo', 'banner', 'brazier', 'stele', 'none'];
+  const YARD_FLOOR = ['pave', 'lawn', 'ring', 'gravel', 'checker'];
+  const YARD_EDGE = ['none', 'wall', 'balustrade', 'hedge', 'pergola'];
+  const NOMESH = new Proxy({}, { get: () => () => {}, set: () => true });
+
+  // ---- extra primitives on the mesh builder ----
+  // a tapering pipe through [x, y, z, radius] points, smooth-shaded
+  MB.prototype.tube = function (path, n, m) {
+    let prev = null, u = null;
+    for (let i = 0; i < path.length; i++) {
+      const p = path[i], a = path[Math.max(0, i - 1)], b = path[Math.min(path.length - 1, i + 1)];
+      let tx = b[0] - a[0], ty = b[1] - a[1], tz = b[2] - a[2]; const l = Math.hypot(tx, ty, tz) || 1; tx /= l; ty /= l; tz /= l;
+      if (!u) u = Math.abs(ty) > 0.9 ? [1, 0, 0] : [0, 1, 0];
+      const k = u[0] * tx + u[1] * ty + u[2] * tz; let ux = u[0] - tx * k, uy = u[1] - ty * k, uz = u[2] - tz * k;
+      const ul = Math.hypot(ux, uy, uz) || 1; ux /= ul; uy /= ul; uz /= ul; u = [ux, uy, uz];
+      const vx = ty * uz - tz * uy, vy = tz * ux - tx * uz, vz = tx * uy - ty * ux, ring = [];
+      for (let j = 0; j < n; j++) {
+        const c = Math.cos(j * 2 * Math.PI / n), s = Math.sin(j * 2 * Math.PI / n), nx = ux * c + vx * s, ny = uy * c + vy * s, nz = uz * c + vz * s;
+        ring.push([[p[0] + nx * p[3], p[1] + ny * p[3], p[2] + nz * p[3]], [nx, ny, nz]]);
+      }
+      if (prev) for (let j = 0; j < n; j++) {
+        const q = (j + 1) % n, A = prev[j], B = prev[q], C = ring[q], D = ring[j];
+        this.triN(A[0], B[0], C[0], A[1], B[1], C[1], m);
+        if (p[3] > 1e-5) this.triN(A[0], C[0], D[0], A[1], C[1], D[1], m);
+      }
+      prev = ring;
+    }
+  };
+  // a lumpy boulder
+  MB.prototype.blob = function (x, y, z, rx, ry, rz, n, rows, m, seed) {
+    const r = mulberry32((seed * 1e6) | 0), P = [];
+    for (let j = 0; j <= rows; j++) {
+      const row = [], a = Math.PI * j / rows;
+      for (let i = 0; i < n; i++) { const b = i * 2 * Math.PI / n, k = 0.82 + 0.3 * r(); row.push([x + rx * k * Math.sin(a) * Math.cos(b), y + ry * k * Math.cos(a), z + rz * k * Math.sin(a) * Math.sin(b)]); }
+      if (j === 0 || j === rows) row.fill(row[0]);
+      P.push(row);
+    }
+    for (let j = 0; j < rows; j++) for (let i = 0; i < n; i++) {
+      const q = (i + 1) % n;
+      if (j) this.tri(P[j][i], P[j][q], P[j + 1][q], m);
+      if (j < rows - 1 || !j) this.tri(P[j][i], P[j + 1][q], P[j + 1][i], m);
+    }
+  };
+  // a leaf card: base centre, half-width vector, full height vector, atlas tile. The top sways, the base does not.
+  MB.prototype.card = function (p, w, h, tile, m, sway = 0.5, n = null, hang = false) {
+    this.ensure(6);
+    const u0 = (tile % 4 + 0.012) / 4, u1 = (tile % 4 + 0.988) / 4, v0 = ((tile >> 2) + 0.988) / 3, v1 = ((tile >> 2) + 0.012) / 3;
+    n = n || [0, 1, 0];
+    const at = (s, t) => { this.v(p[0] + w[0] * s + h[0] * t, p[1] + w[1] * s + h[1] * t, p[2] + w[2] * s + h[2] * t, n[0], n[1], n[2], m, s < 0 ? u0 : u1, t ? v1 : v0); this.f[(this.n - 1) * VSTRIDE + 7] = (hang ? 1 - t : t) * sway; };
+    at(-1, 0); at(1, 0); at(1, 1); at(-1, 0); at(1, 1); at(-1, 1);
+  };
+  const TILE = { CLUMP: 0, FERN: 1, VINE: 2, IVY: 3, GRASS: 4, BIGLEAF: 5, BOUGH: 6, PALM: 7, BLOOM: 8, DRAPE: 9, TWIG: 10, CROWN: 11 };
+  const leafM = (v, keep = 0) => mpk(MAT.LEAF, 0, v) + keep;
+
+  // put a small free-standing piece at (x, y, z) in the cell, turned and scaled
+  function put(mb, c, x, y, z, ang = 0, s = 1) {
+    mb.xf(c.wx + x * TEMPLE.csW, TEMPLE.HF + y * TEMPLE.csW, c.wz + z * TEMPLE.csW, TEMPLE.csW * s, ang);
+    mb.floor = -0.04; mb.noAO = false;
+  }
+
+  // ---- windows: one frame, eight ways to fill it. The wall is the plane z = s * HW, the opening xc +- .05 ----
+  function windowGeo(mb, lod, xc, y0, s, HW, S, LOT, DK, BL, style = 0, h = 0.2) {
+    const z = s * (HW + 0.003), W = 0.05;
+    if (lod > 2) { mb.quad([xc - W, y0, z], [xc + W, y0, z], [xc + W, y0 + h, z], [xc - W, y0 + h, z], style === 0 && lod === 3 ? BL : DK); return; }
+    const wall = s > 0 ? 4 : 8, zo = s * HW, top = y0 + h, K = S + KEEP, LK = LOT + KEEP, zb = s * (HW + 0.011), fine = lod <= 1;
+    mb.quad([xc - W, y0, z], [xc + W, y0, z], [xc + W, top, z], [xc - W, top, z], DK);
+    mb.box(xc - 0.064, y0 - 0.016, zo, xc + 0.064, y0, s * (HW + 0.024), S, false, wall);
+    if (style !== 6) mb.box(xc - 0.068, top, zo, xc + 0.068, top + 0.022, s * (HW + 0.026), LOT, false, wall);
+    for (const q of [-1, 1]) mb.box(xc + q * 0.064, y0, zo, xc + q * W, top, s * (HW + 0.02), S, false, wall | 16);
+    const flat = (pts, m) => { for (let i = 1; i < pts.length - 1; i++) mb.tri([xc + pts[0][0], pts[0][1], zb], [xc + pts[i][0], pts[i][1], zb], [xc + pts[i + 1][0], pts[i + 1][1], zb], m); };
+    const bar = (x0, a, x1, b, d = 0.006, m = K) => mb.box(xc + x0, a, s * (HW + 0.004), xc + x1, b, s * (HW + 0.004 + d * 2), m);
+    if (style === 0 || style === 5) {
+      const n = style === 5 ? 1 : fine ? 5 : 3, prof = [[0.008, 0], [0.011, 0.1], [0.006, 0.3], [0.012, 0.5], [0.006, 0.7], [0.011, 0.9], [0.008, 1]];
+      for (let b = 0; b < n; b++) mb.lathe(xc - 0.035 + 0.07 * (b + 0.5) / n, zb, (fine ? prof : [prof[0], prof[3], prof[6]]).map(([r, t]) => [r * 0.85, y0 + t * h]), fine ? 7 : 5, K, [0, s]);
+    }
+    if (style === 1) {                                       // ogee arch over a mullion
+      const y1 = top - h * 0.42, arc = [[W, y1], [0.046, y1 + h * 0.16], [0.032, y1 + h * 0.27], [0.012, y1 + h * 0.34], [0, top]];
+      for (const q of [-1, 1]) flat([[q * W, top], ...arc.map(([x, y]) => [q * x, y])], K);
+      bar(-0.005, y0, 0.005, top - 0.02);
+      for (const q of [-1, 1]) mb.tri([xc, top + 0.075, s * (HW + 0.012)], [xc + q * 0.068, top + 0.02, s * (HW + 0.022)], [xc, top + 0.02, s * (HW + 0.026)], LOT);
+    } else if (style === 2) {                                // round light with four spokes
+      const n = fine ? 16 : 8, cy = y0 + h / 2, r = 0.044;
+      for (let i = 0; i < n; i++) {
+        const a = i * 2 * Math.PI / n, b = (i + 1) * 2 * Math.PI / n, P = t => [r * Math.cos(t), cy + r * Math.sin(t)], Q = t => { const c = Math.cos(t), v = Math.sin(t), k = Math.min(W / Math.max(1e-6, Math.abs(c)), h / 2 / Math.max(1e-6, Math.abs(v))); return [c * k, cy + v * k]; };
+        flat([P(a), Q(a), Q(b), P(b)], K);
+      }
+      for (let i = 0; i < 4; i++) { const a = i * Math.PI / 4 + 0.39, c = Math.cos(a) * r, v = Math.sin(a) * r, px = -Math.sin(a) * 0.004, py = Math.cos(a) * 0.004; flat([[-c - px, cy - v - py], [c - px, cy + v - py], [c + px, cy + v + py], [-c + px, cy - v + py]], LK); }
+    } else if (style === 3) {                                // three slits
+      for (const x of [-0.018, 0.018]) bar(x - 0.007, y0, x + 0.007, top, 0.008);
+      bar(-W, y0 + h * 0.62, W, y0 + h * 0.68, 0.005, LK);
+    } else if (style === 4) {                                // pierced stone lattice
+      for (const x of [-0.025, 0, 0.025]) bar(x - 0.0035, y0, x + 0.0035, top, 0.005);
+      for (let i = 1; i < (fine ? 6 : 4); i++) { const y = y0 + h * i / (fine ? 6 : 4); bar(-W, y - 0.0035, W, y + 0.0035, 0.004); }
+      if (fine) for (let i = 0; i < 6; i++) for (const x of [-0.0375, -0.0125, 0.0125, 0.0375]) { const y = y0 + h * (i + 0.5) / 6; flat([[x - 0.006, y], [x, y - 0.006], [x + 0.006, y], [x, y + 0.006]], LK); }
+    } else if (style === 5) {                                // little balcony on brackets, under its own hood
+      mb.box(xc - 0.085, y0 - 0.03, zo, xc + 0.085, y0 - 0.014, s * (HW + 0.075), LOT, true, wall);
+      for (const q of [-1, 1]) mb.box(xc + q * 0.05, y0 - 0.07, zo, xc + q * 0.066, y0 - 0.03, s * (HW + 0.05), S, true, wall);
+      mb.box(xc - 0.082, y0 + 0.032, s * (HW + 0.062), xc + 0.082, y0 + 0.041, s * (HW + 0.073), S);
+      for (let i = 0; i < (fine ? 6 : 4); i++) { const x = xc - 0.076 + 0.152 * i / (fine ? 5 : 3); mb.box(x - 0.005, y0 - 0.014, s * (HW + 0.063), x + 0.005, y0 + 0.033, s * (HW + 0.072), S, false, 16); }
+      const a = [xc - 0.085, top + 0.02, s * (HW + 0.07)], b = [xc + 0.085, top + 0.02, s * (HW + 0.07)], e = [xc - 0.06, top + 0.07, zo], g = [xc + 0.06, top + 0.07, zo];
+      mb.quad(a, b, g, e, mpk(MAT.ROOF, PAT.LOTUS, S & 15)); mb.quad([a[0], a[1] - 0.012, a[2]], [b[0], b[1] - 0.012, b[2]], b, a, LOT);
+      for (const [p, q] of [[a, e], [b, g]]) mb.tri(p, q, [q[0], p[1], zo], S);
+    } else if (style === 6) {                                // corbelled T-window
+      for (let i = 0; i < 3; i++) for (const q of [-1, 1]) bar(q * W, top - h * (0.42 - 0.14 * i), q * (0.036 - 0.011 * i), top - h * (0.28 - 0.14 * i) + 1e-4, 0.007);
+      mb.box(xc - 0.05, top, zo, xc + 0.05, top + 0.018, s * (HW + 0.024), LOT, false, wall); mb.box(xc - 0.03, top + 0.018, zo, xc + 0.03, top + 0.036, s * (HW + 0.02), S, false, wall);
+    } else if (style === 7) {                                // timber shutters standing open
+      const WD = mpk(MAT.WOOD, PAT.BARK, S & 15);
+      for (const q of [-1, 1]) { const p = [xc + q * 0.052, 0, s * (HW + 0.021)], e = [xc + q * 0.088, 0, s * (HW + 0.05)]; mb.quad([p[0], y0, p[2]], [e[0], y0, e[2]], [e[0], top, e[2]], [p[0], top, p[2]], WD); }
+      bar(-W, y0 + h * 0.5 - 0.004, W, y0 + h * 0.5 + 0.004, 0.004); bar(-0.004, y0, 0.004, top, 0.004);
+    }
+  }
+
+  // ---- wall dressing between the windows of one arm: xs are the clear centres, y0..y1 the plain wall ----
+  function wallArt(mb, lod, s, HW, xs, F, y0, y1, design, v) {
+    if (lod > 3) return;
+    const S = mpk(MAT.SAND, PAT.ASHLAR, v), LOT = mpk(MAT.SAND, PAT.LOTUS, v), FR = mpk(MAT.SAND, PAT.FRIEZE, v), DV = mpk(MAT.SAND, PAT.DEVATA, v), DK = mpk(MAT.DARK, PAT.PLAIN);
+    const zo = s * HW, wall = s > 0 ? 4 : 8, fine = lod <= 1, Z = d => s * (HW + d);
+    const face = (x0, a, x1, b, d, m) => mb.quad([x0, a, Z(d)], [x1, a, Z(d)], [x1, b, Z(d)], [x0, b, Z(d)], m);
+    if (lod === 3) {
+      if (design === 1 || design === 5) for (const x of xs) mb.box(x - 0.018, F, zo, x + 0.018, y1, Z(0.03), S, false, wall | 16);
+      return;
+    }
+    if (design === 0) for (const x of xs) for (const q of [-0.03, 0.03]) face(x + q - 0.0275, y0, x + q + 0.0275, y0 + 0.055, 0.003, FR + 2048);
+    for (const x of xs) {
+      if (design === 1) {
+        mb.box(x - 0.016, F, zo, x + 0.016, y1, Z(0.022), FR, false, wall | 16);
+        mb.box(x - 0.022, F, zo, x + 0.022, F + 0.07, Z(0.03), LOT, false, wall); mb.box(x - 0.024, y1 - 0.03, zo, x + 0.024, y1, Z(0.034), LOT, false, wall);
+      } else if (design === 2) {                             // arched niche with a figure standing in it
+        const a = y0 + 0.02, b = y0 + 0.17;
+        face(x - 0.034, a, x + 0.034, b, 0.0025, DK);
+        for (const q of [-1, 1]) { mb.box(x + q * 0.044, a - 0.01, zo, x + q * 0.034, b, Z(0.02), S, false, wall | 16); mb.quad([x + q * 0.048, b, Z(0.022)], [x, b + 0.045, Z(0.022)], [x, b + 0.02, Z(0.022)], [x + q * 0.032, b - 0.01, Z(0.022)], LOT); }
+        mb.box(x - 0.05, a - 0.022, zo, x + 0.05, a - 0.008, Z(0.03), LOT, false, wall);
+        const k = fine ? 8 : 5; mb.lathe(x, Z(0.013), [[0.02, a - 0.008], [0.017, a + 0.05], [0.02, a + 0.085], [0.008, a + 0.1], [0.013, a + 0.12], [0, a + 0.145]], k, DV, [0, s]);
+      } else if (design === 4) {                             // blind lattice panel
+        const a = y0 - 0.01, b = y0 + 0.17, w = 0.045, n = fine ? 5 : 3; face(x - w, a, x + w, b, 0.0025, DK);
+        const step = (b - a) / n, H = b - a, slope = 1.2;
+        for (const q of [-1, 1]) for (let i = -n; i < n; i++) {        // diamond bars, each clipped to the panel
+          const c0 = i * step + step / 2, u0 = Math.max(0, -c0 / slope), u1 = Math.min(2 * w, (H - c0) / slope); if (u1 - u0 < 0.006) continue;
+          const P = (u, e) => [x + q * (u - w), a + Math.min(H, Math.max(0, c0 + slope * u + e)), Z(0.008)], e = 0.0045;
+          mb.quad(P(u0, -e), P(u1, -e), P(u1, e), P(u0, e), S);
+        }
+        for (const q of [-1, 1]) mb.box(x + q * w, a, zo, x + q * (w + 0.01), b, Z(0.016), S, false, wall); mb.box(x - w - 0.012, b, zo, x + w + 0.012, b + 0.014, Z(0.02), LOT, false, wall);
+      } else if (design === 5) {                             // battered buttress
+        const w = 0.022, d0 = 0.07, d1 = 0.012, t = y1 - 0.01;
+        mb.quad([x - w, F, Z(d0)], [x + w, F, Z(d0)], [x + w, t, Z(d1)], [x - w, t, Z(d1)], S);
+        for (const q of [-1, 1]) mb.quad([x + q * w, F, zo], [x + q * w, F, Z(d0)], [x + q * w, t, Z(d1)], [x + q * w, t, zo], S);
+        mb.box(x - w - 0.006, F, zo, x + w + 0.006, F + 0.045, Z(d0 + 0.01), LOT, false, wall); mb.quad([x - w, t, zo], [x + w, t, zo], [x + w, t, Z(d1)], [x - w, t, Z(d1)], LOT);
+      } else if (design === 6) {                             // carved rosette
+        const cy = y0 + 0.09, n = fine ? 12 : 8, P = (k, r, d) => { const a = k * Math.PI / n; return [x + Math.cos(a) * r, cy + Math.sin(a) * r, Z(d)]; };
+        for (let k = 0; k < 2 * n; k += 2) {
+          mb.tri(P(k, 0.05, 0.004), P(k + 1, 0.056, 0.012), P(k + 1, 0.026, 0.02), LOT); mb.tri(P(k + 1, 0.056, 0.012), P(k + 2, 0.05, 0.004), P(k + 1, 0.026, 0.02), LOT);
+          mb.tri(P(k, 0.05, 0.004), P(k + 1, 0.026, 0.02), [x, cy, Z(0.012)], S); mb.tri(P(k + 1, 0.026, 0.02), P(k + 2, 0.05, 0.004), [x, cy, Z(0.012)], S);
+        }
+        mb.box(x - 0.012, cy - 0.012, zo, x + 0.012, cy + 0.012, Z(0.024), mpk(MAT.GOLD, PAT.PLAIN, v), false, wall);
+      } else if (design === 7) {                             // framed figure panel
+        const a = y0 - 0.03, b = y0 + 0.19, w = 0.043; face(x - w, a, x + w, b, 0.004, DV);
+        for (const q of [-1, 1]) mb.box(x + q * w, a, zo, x + q * (w + 0.009), b, Z(0.014), LOT, false, wall);
+        mb.box(x - w - 0.012, b, zo, x + w + 0.012, b + 0.016, Z(0.02), LOT, false, wall); mb.box(x - w - 0.012, a - 0.014, zo, x + w + 0.012, a, Z(0.02), LOT, false, wall);
+      }
+    }
+    if (design === 3) {                                      // projecting courses with a dentil row
+      const x0 = Math.min(...xs) - 0.04, x1 = Math.min(0.5, Math.max(...xs) + 0.04);
+      for (const x of xs) { for (const [a, d, m] of [[y0 - 0.01, 0.012, S], [y0 + 0.055, 0.016, FR], [y0 + 0.12, 0.012, S]]) mb.box(x - 0.047, a, zo, x + 0.047, a + 0.03, Z(d), m, false, wall); }
+      const n = fine ? 9 : 5; for (let i = 0; i < n; i++) { const x = x0 + (x1 - x0) * (i + 0.5) / n; mb.box(x - 0.009, y1 - 0.024, zo, x + 0.009, y1, Z(0.026), S, true, wall | 16); }
+    }
+  }
+
+  // ---- greebles along one arm. The bits of g choose which ones this cell carries ----
+  function greebleArm(mb, lod, F, st, v, g, aisleFrom, end, clime) {
+    if (lod > 2) return;
+    const S = mpk(MAT.SAND, PAT.ASHLAR, v), LOT = mpk(MAT.SAND, PAT.LOTUS, v), DK = mpk(MAT.DARK, PAT.PLAIN), RF = mpk(MAT.ROOF, PAT.LOTUS, v), BR = mpk(MAT.GOLD, PAT.PLAIN, v);
+    const HW = T_HW, WT = wallH(st), fine = lod <= 1, ph = T_WH * 0.62, xa = Math.max(0.03, aisleFrom), eave = F + WT;
+    for (const s of [-1, 1]) {
+      const wall = s > 0 ? 4 : 8;
+      if (g & 1) {                                           // naga water spouts under the cornice
+        const x = 0.44, y = eave - 0.03; mb.box(x - 0.012, y - 0.012, s * HW, x + 0.012, y + 0.012, s * (HW + 0.06), S, true, wall);
+        mb.box(x - 0.017, y - 0.018, s * (HW + 0.055), x + 0.017, y + 0.02, s * (HW + 0.085), LOT, true);
+        if (fine) for (let j = -2; j <= 2; j++) mb.spike(x + j * 0.007, y + 0.015, s * (HW + 0.07), 0.004, 0.032 - Math.abs(j) * 0.006, 0, -s * 0.006, S);
+      }
+      if (g & 2) for (let x = xa + 0.03, n = fine ? 0.055 : 0.11; x < 0.49; x += n) mb.spike(x, F + ph + 0.028, s * (aisleAxis + 0.035), 0.008, 0.03, 0, s * 0.006, LOT);   // antefixes on the aisle eave
+      if (g & 4 && !(g & 1)) mb.box(xa, eave + 0.004, s * (HW + 0.03), 0.5, eave + 0.018, s * (HW + 0.05), S, true, 3);   // stone gutter
+      if (g & 8) {                                           // lamps hanging in the aisle
+        const x = (xa + 0.5) / 2, y = F + ph - 0.075, z = s * (HW + 0.075);
+        mb.box(x - 0.0015, y + 0.03, z - 0.0015, x + 0.0015, F + ph + 0.05, z + 0.0015, BR); mb.ringStack(PLAN_SQ4, [[0.012, y], [0.016, y + 0.012], [0.013, y + 0.03], [0.002, y + 0.044]], BR, x, z);
+        mb.ringStack(PLAN_SQ4, [[0.0165, y + 0.008], [0.0165, y + 0.022]], mpk(MAT.GLOW, PAT.PLAIN, v), x, z);
+      }
+      if (g & 16) {                                          // temple cloth
+        const x = 0.485, w = 0.032, z = s * (HW + 0.03), y1 = eave - 0.09, y0 = y1 - 0.17, m = mpk(MAT.CLOTH, PAT.PLAIN, v);
+        mb.box(x - w - 0.008, y1, z - 0.004, x + w, y1 + 0.007, z + 0.004, BR); mb.quad([x - w, y1, z], [x + w - 0.018, y1, z], [x + w - 0.018, y0 + 0.02, z + s * 0.008], [x - w, y0 + 0.02, z + s * 0.008], m);
+        mb.tri([x - w, y0 + 0.02, z + s * 0.008], [x + w - 0.018, y0 + 0.02, z + s * 0.008], [x - 0.009, y0 - 0.015, z + s * 0.01], m);
+      }
+      if (g & 32) {                                          // missing stones, and where they fell
+        const x = 0.03 + 0.2 * ((g >> 9) & 1), y = F + 0.17; for (let i = 0; i < 3; i++) mb.quad([x + i * 0.022, y + i % 2 * 0.022, s * (HW + 0.0035)], [x + 0.028 + i * 0.022, y + i % 2 * 0.022, s * (HW + 0.0035)], [x + 0.028 + i * 0.022, y + 0.02 + i % 2 * 0.022, s * (HW + 0.0035)], [x + i * 0.022, y + 0.02 + i % 2 * 0.022, s * (HW + 0.0035)], DK);
+      }
+    }
+    if (g & 64) {                                            // roof lantern: a small gabled light on the ridge
+      const x = 0.25, y = eave + T_VH - 0.03; mb.box(x - 0.05, y, -0.045, x + 0.05, y + 0.06, 0.045, S, false, 16);
+      for (const s of [-1, 1]) { mb.quad([x - 0.02, y + 0.015, s * 0.046], [x + 0.02, y + 0.015, s * 0.046], [x + 0.02, y + 0.05, s * 0.046], [x - 0.02, y + 0.05, s * 0.046], DK); mb.quad([x - 0.06, y + 0.055, s * 0.06], [x + 0.06, y + 0.055, s * 0.06], [x + 0.045, y + 0.1, 0], [x - 0.045, y + 0.1, 0], RF); }
+      for (const s of [-1, 1]) mb.tri([x + s * 0.052, y + 0.055, -0.052], [x + s * 0.052, y + 0.055, 0.052], [x + s * 0.045, y + 0.1, 0], S);
+      mb.spike(x, y + 0.095, 0, 0.009, 0.045, 0, 0, BR);
+    } else if (g & 128) for (const x of [0.12, 0.38]) mb.lathe(x, 0, [[0.018, eave + T_VH - 0.01], [0.011, eave + T_VH + 0.012], [0.024, eave + T_VH + 0.035], [0.016, eave + T_VH + 0.06], [0.004, eave + T_VH + 0.075], [0, eave + T_VH + 0.1]], fine ? 8 : 5, LOT);   // ridge urns
+  }
+
+  // ---- one closed side of a building: a real window through to the room, or a carved panel ----
+  function sideGeo(mb, lod, c, d, l, window) {
+    const v = c.var, S = mpk(MAT.SAND, PAT.ASHLAR, v), LOT = mpk(MAT.SAND, PAT.LOTUS, v), DK = mpk(MAT.DARK, PAT.PLAIN), BL = mpk(MAT.SAND, PAT.BALUS, v);
+    mb.xf(c.wx, TEMPLE.HF, c.wz, TEMPLE.csW, (d - 2) * Math.PI / 2);   // local +z looks out of side d
+    const y = c.F + 0.006 + l * T_SH, X = sideDepth(c), shell = c.kind === 'gallery' ? T_HW : T_HC;
+    if (!window) { if (isTall(c)) return; if (lod <= 2) wallArt(mb, lod, 1, shell, [0], c.F, y + 0.07, y + 0.29, c.wall === 0 || c.wall === 3 ? 2 : c.wall, v); return; }
+    if (!isTall(c) && X > shell + 0.01 && lod <= 3) {                      // tall rooms are wider than their shell, so the window stands in a bay
+      mb.box(-0.085, y + WIN_Y - 0.035, shell - 0.02, 0.085, y + WIN_Y + WIN_H + 0.03, X, S, true, 4);
+      mb.quad([-0.095, y + WIN_Y + WIN_H + 0.03, X + 0.012], [0.095, y + WIN_Y + WIN_H + 0.03, X + 0.012], [0.07, y + WIN_Y + WIN_H + 0.085, shell], [-0.07, y + WIN_Y + WIN_H + 0.085, shell], mpk(MAT.ROOF, PAT.LOTUS, v));
+      if (lod <= 2) for (const q of [-1, 1]) mb.box(q * 0.055, y + WIN_Y - 0.08, shell - 0.02, q * 0.075, y + WIN_Y - 0.035, X - 0.02, LOT, true, 4);
+    }
+    windowGeo(mb, lod, 0, y + WIN_Y, 1, X, S, LOT, DK, BL, c.win, WIN_H);
+  }
+  // Rooms two storeys and up are wider than the old gallery shell, so these cells wear a wall of their own, dressed on
+  // every side: windows and carvings by turns, a cornice for each floor and a parapet.
+  const TALL = 0.431;
+  const isTall = c => c.st > 1 && !c.court && c.kind !== 'library' && !(c.block && c.block.design === 2);
+  function facadeGeo(mb, lod, c, list) {
+    const v = c.var, B = c.block, S = mpk(MAT.SAND, PAT.ASHLAR, v), LOT = mpk(MAT.SAND, PAT.LOTUS, v), FR = mpk(MAT.SAND, PAT.FRIEZE, v), DK = mpk(MAT.DARK, PAT.PLAIN), BL = mpk(MAT.SAND, PAT.BALUS, v);
+    const F = c.F, top = F + 0.32 + (c.st - 1) * T_SH, W = TALL, fine = lod <= 1;
+    mb.xf(c.wx, TEMPLE.HF, c.wz, TEMPLE.csW, 0); mb.quad([-W, top, -W], [W, top, -W], [W, top, W], [-W, top, W], mpk(MAT.PAVE, PAT.PAVE, v));
+    for (let d = 0; d < 4; d++) {
+      const nb = list[c.nb[d]]; if (B && nb && nb.block === B) continue;
+      mb.xf(c.wx, TEMPLE.HF, c.wz, TEMPLE.csW, (d - 2) * Math.PI / 2);
+      mb.quad([-W, F, W], [W, F, W], [W, top, W], [-W, top, W], S);
+      if (B) for (const q of [-1, 1]) mb.quad([q * W, F, 0.3], [q * W, F, W], [q * W, top, W], [q * W, top, 0.3], S);
+      if (lod === 4) { for (let l = 0; l < c.st; l++) for (const x of [-0.24, 0.24]) mb.quad([x - 0.05, F + 0.1 + l * T_SH, W + 0.004], [x + 0.05, F + 0.1 + l * T_SH, W + 0.004], [x + 0.05, F + 0.28 + l * T_SH, W + 0.004], [x - 0.05, F + 0.28 + l * T_SH, W + 0.004], DK); continue; }
+      const door = l => c.exits[l][d];
+      for (const [a, b] of door(0) ? [[-W, -0.15], [0.15, W]] : [[-W, W]]) mb.box(a, F, W, b, F + 0.05, W + 0.018, LOT, false, 4);
+      for (let l = 0; l < c.st; l++) {
+        const y = F + 0.006 + l * T_SH, last = l === c.st - 1, flip = (c.gre >> (d * 3 + l)) & 1;
+        mb.box(-W - 0.014, y + 0.3, W, W + 0.014, y + 0.322, W + (last ? 0.034 : 0.02), last ? FR : LOT, true, 4);
+        const wx = flip ? [-0.205, 0.205] : [-0.33, 0.33], ax = flip ? [-0.34, 0.34] : [-0.2, 0.2];
+        for (const x of wx) windowGeo(mb, lod, x, y + WIN_Y, 1, W, S, LOT, DK, BL, c.win === 5 && x * x < 0.05 ? 1 : (c.win + l) % 8, WIN_H);
+        if (lod <= 2) wallArt(mb, lod, 1, W, ax, y, y + 0.09, y + 0.292, (c.wall + (l && c.gre & 512 ? 3 : 0)) % 8, v);
+        else if (c.wall === 1 || c.wall === 5) wallArt(mb, lod, 1, W, ax, y, y + 0.09, y + 0.292, c.wall, v);
+      }
+      if (lod > 2) continue;
+      const n = fine ? 13 : 7; for (let i = 0; i < n; i++) mb.spike(-W + 2 * W * (i + 0.5) / n, top, W + 0.012, 0.011, 0.045, 0, 0.004, LOT);
+      if (c.gre & 1) for (const q of [-1, 1]) { mb.box(q * 0.41 - 0.012, top - 0.05, W, q * 0.41 + 0.012, top - 0.026, W + 0.07, S, true, 4); mb.box(q * 0.41 - 0.017, top - 0.056, W + 0.062, q * 0.41 + 0.017, top - 0.016, W + 0.095, LOT, true); }
+      if (c.gre & 16) for (const q of [-1, 1]) { const x = q * 0.268, z = W + 0.02, m = mpk(MAT.CLOTH, PAT.PLAIN, v); mb.box(x - 0.024, top - 0.062, W, x + 0.024, top - 0.055, z + 0.004, mpk(MAT.GOLD, PAT.PLAIN, v)); mb.quad([x - 0.02, top - 0.06, z], [x + 0.02, top - 0.06, z], [x + 0.02, top - 0.3, z + 0.006], [x - 0.02, top - 0.3, z + 0.006], m); mb.tri([x - 0.02, top - 0.3, z + 0.006], [x + 0.02, top - 0.3, z + 0.006], [x, top - 0.335, z + 0.007], m); }
+    }
+  }
+  // where the outer face of a window stands, measured from the cell centre
+  const sideDepth = c => c.st > 1 ? 0.431 : c.kind === 'gallery' ? T_HW : T_HC;
+
+  // ---- vegetation -------------------------------------------------------------------------------------
+  // A forest giant. mb takes the wood, vb the leaves; one of them is a dud, so the rolls have to match on every call.
+  function giantTree(mb, vb, lod, x, y, z, H, r0, kind, seed, keep, tint) {
+    const R = mulberry32(seed), bark = mpk(MAT.BARK, PAT.BARK, tint) + keep, lf = leafM(tint, keep), sides = [9, 9, 7, 5, 3][lod];
+    const lx = (R() - 0.5) * 0.3 * H, lz = (R() - 0.5) * 0.3 * H, ph = R() * 6.28, wob = kind === 1 ? 0.05 : 0.025;
+    const at = t => [x + lx * t * t + wob * H * (Math.sin(t * 4 + ph) - Math.sin(ph)) * t, y + H * t, z + lz * t * t + wob * H * (Math.cos(t * 3.4 + ph) - Math.cos(ph)) * t];
+    const rad = t => r0 * (1 - (kind === 2 ? 0.93 : kind === 1 ? 0.35 : 0.68) * t) * (1 + (kind === 1 ? 0.5 : 1.1) * Math.exp(-t * 16));
+    const tTop = kind === 0 ? 0.74 : 1, n = [9, 9, 7, 4, 2][lod], path = [];
+    for (let i = 0; i <= n; i++) { const t = tTop * Math.pow(i / n, 1.35); path.push([...at(t), rad(t)]); }
+    path[0][1] -= 0.03; mb.tube(path, sides, bark);
+    const leaf = (p, size, tile, lift, nrm, sw = 0.7) => { const a = R() * 3.1416, w = [Math.cos(a) * size, (R() - 0.5) * 0.5 * size, Math.sin(a) * size], k = (R() - 0.5) * 1.3; vb.card([p[0] - Math.sin(a) * k * size * 0.8, p[1] - size * lift, p[2] + Math.cos(a) * k * size * 0.8], w, [Math.sin(a) * k * size * 1.6, size * 1.7, -Math.cos(a) * k * size * 1.6], tile, lf, sw, nrm); };
+    if (kind === 0 || kind === 3) {
+      if (r0 > 0.03) for (let i = 0; i < 6; i++) {           // buttress roots
+        const a = i * 1.047 + R() * 0.7, L = r0 * (2.1 + 1.4 * R()), h = r0 * (3.2 + 2.6 * R()), c = Math.cos(a), s = Math.sin(a), w = r0 * 0.16; if (lod === 4) continue;
+        const P = (r, yy, q) => [x + c * r - s * q * w, y + yy, z + s * r + c * q * w];
+        for (const q of [-1, 1]) { mb.quad(P(r0 * 0.6, 0, q), P(L * 0.55, 0, q), P(L * 0.5, h * 0.28, q * 0.6), P(r0 * 0.7, h, q * 0.3), bark); mb.tri(P(L * 0.55, 0, q), P(L, -0.01, q * 0.4), P(L * 0.5, h * 0.28, q * 0.6), bark); }
+        mb.quad(P(L * 0.5, h * 0.28, -0.6), P(L * 0.5, h * 0.28, 0.6), P(r0 * 0.7, h, 0.3), P(r0 * 0.7, h, -0.3), bark); mb.tri(P(L, -0.01, 0), P(L * 0.5, h * 0.28, -0.6), P(L * 0.5, h * 0.28, 0.6), bark);
+      }
+      const nb = 10, top = at(0.95), crown = [top[0], y + H * 0.72, top[2]];
+      for (let i = 0; i < nb; i++) {
+        const t = 0.42 + 0.32 * (i + R() * 0.6) / nb, a = i * 2.4 + R() * 0.7, L = H * (0.24 + 0.2 * R()) * (1.12 - 0.35 * (i / nb)), up = H * (0.1 + 0.16 * R()) + (0.74 - t) * H * 0.25, p = at(t), c = Math.cos(a), s = Math.sin(a), rb = rad(t) * 0.55;
+        const B = u => [p[0] + c * L * u, p[1] + up * (1 - (1 - u) * (1 - u)) + 0.02 * H * Math.sin(u * 5 + ph), p[2] + s * L * u];
+        if (lod < 4 || i % 3 === 0) mb.tube((lod <= 2 ? [0, 0.35, 0.7, 1] : [0, 0.5, 1]).map(u => [...B(u), rb * (1 - 0.82 * u)]), Math.max(3, sides - 3), bark);
+        for (let k = 0; k < 3; k++) {
+          const q = B(0.5 + 0.25 * k), N = [q[0] - crown[0], 0.35 * H + (q[1] - crown[1]) * 0.6, q[2] - crown[2]], l = Math.hypot(...N), nrm = N.map(e => e / l), size = H * (0.1 + 0.045 * R());
+          if (kind === 3) { if (k === 2 && lod <= 3) leaf(q, size * 0.7, TILE.TWIG, 0.3, nrm); else { R(); R(); R(); } continue; }
+          const cards = lod <= 2 ? 4 : lod === 3 ? 2 : 1, big = lod <= 2 ? 1.12 : lod === 3 ? 1.55 : 2.0;
+          const keepR = [R(), R(), R()], RR = mulberry32((keepR[0] * 1e9) | 0);
+          if (lod === 4 && k === 1) continue;
+          for (let j = 0; j < cards; j++) {
+            const b = RR() * 6.28, e = RR() * size * 0.7, a2 = RR() * 3.14, k2 = (RR() - 0.5) * 1.5, z2 = size * big * (0.85 + 0.3 * RR()), o = [q[0] + Math.cos(b) * e, q[1] + (RR() - 0.35) * size * 0.8, q[2] + Math.sin(b) * e];
+            vb.card([o[0] - Math.sin(a2) * k2 * z2 * 0.7, o[1] - z2 * 0.7, o[2] + Math.cos(a2) * k2 * z2 * 0.7], [Math.cos(a2) * z2, 0, Math.sin(a2) * z2], [Math.sin(a2) * k2 * z2 * 1.4, z2 * 1.5, -Math.cos(a2) * k2 * z2 * 1.4], lod >= 3 ? TILE.CROWN : TILE.CLUMP, lf, 0.6, nrm);
+          }
+        }
+        const vl = H * (0.12 + 0.3 * R()), vu = 0.45 + 0.5 * R(), vt = R();
+        if (kind === 0 && lod <= 3 && (lod < 3 || i % 2)) { const q = B(vu), w = lod === 3 ? 0.06 : 0.035; vb.card([q[0], q[1] - vl, q[2]], [Math.cos(ph + i) * w, 0, Math.sin(ph + i) * w], [0, vl, 0], vt < 0.7 ? TILE.VINE : TILE.DRAPE, lf, 0.5, [0, 0.8, 0.6], true); }
+      }
+    } else if (kind === 1) {
+      const p = at(1), nf = lod <= 2 ? 13 : lod === 3 ? 9 : 6;
+      for (let i = 0; i < nf; i++) {
+        const a = i * 6.283 / nf + ph, L = H * 0.3, c = Math.cos(a), s = Math.sin(a), up = [1.15, 0.55, 0.1, -0.3][i % 4], w = L * 0.24 * (lod > 2 ? 1.4 : 1), m = [p[0] + c * L * 0.55, p[1] + L * (0.25 + up * 0.6), p[2] + s * L * 0.55];
+        vb.card(p, [-s * w, 0, c * w], [m[0] - p[0] + c * L * 0.42, m[1] - p[1] - L * 0.3, m[2] - p[2] + s * L * 0.42], TILE.PALM, lf, 0.8, [c * 0.3, 0.95, s * 0.3]);
+        if (lod <= 2) vb.card([p[0], p[1] - 0.01, p[2]], [-s * w * 0.8, 0, c * w * 0.8], [c * L * 0.75, L * (0.1 - up * 0.5), s * L * 0.75], TILE.PALM, lf, 0.8, [c * 0.5, 0.8, s * 0.5]);
+      }
+    } else if (kind === 2) {
+      const tiers = lod <= 2 ? 11 : lod === 3 ? 7 : 4, per = lod <= 2 ? 6 : lod === 3 ? 4 : 3;
+      for (let j = 0; j < tiers; j++) {
+        const t = 0.2 + 0.79 * j / tiers, p = at(t), L = H * 0.27 * Math.pow(1.02 - t, 0.8);
+        for (let i = 0; i < per; i++) { const a = i * 6.283 / per + j * 1.3 + ph, c = Math.cos(a), s = Math.sin(a), w = L * (lod === 4 ? 1.1 : lod === 3 ? 0.8 : 0.58); vb.card(p, [-s * w, 0, c * w], [c * L, -L * 0.28, s * L], TILE.BOUGH, lf, 0.4, [c * 0.45, 0.9, s * 0.45]); }
+      }
+      const e = at(0.94); for (const a of [0, 1.57]) vb.card([e[0], e[1], e[2]], [Math.cos(a) * H * 0.03, 0, Math.sin(a) * H * 0.03], [0, H * 0.12, 0], TILE.BOUGH, lf, 0.3, [0, 1, 0]);
+    }
+  }
+  const TREE_BY = [[0, 0, 0, 1], [2, 2, 2, 3], [1, 1, 1, 3], [0, 0, 0, 0, 0, 1]];
+  const SHRUB_BY = [[1, 4, 5, 8, 4], [4, 10, 6, 10], [10, 4, 10, 7], [1, 5, 1, 8, 5, 0]];
+  // a tuft of ground plants: crossed cards
+  function tuft(vb, lod, x, y, z, size, tile, tint, keep, a) {
+    if (lod > 3) return;
+    const n = lod <= 2 ? 3 : 2, w = size * (tile === TILE.GRASS ? 0.55 : 0.75);
+    for (let i = 0; i < n; i++) { const b = a + i * 3.1416 / n; vb.card([x, y - size * 0.05, z], [Math.cos(b) * w, 0, Math.sin(b) * w], [0, size, 0], tile, leafM(tint, keep), 0.5, [0, 1, 0]); }
+  }
+
+  // ---- free-standing pieces for courts and terraces ----
+  function prop(mb, vb, lod, c, type, x, z, seed, s, keep) {
+    if (type === 'none') return;
+    const R = mulberry32(seed), v = c.var, y = c.F + 0.006, k = keep, S = mpk(MAT.SAND, PAT.ASHLAR, v) + k, LOT = mpk(MAT.SAND, PAT.LOTUS, v) + k, FR = mpk(MAT.SAND, PAT.FRIEZE, v) + k, DV = mpk(MAT.SAND, PAT.DEVATA, v) + k, RK = mpk(MAT.ROCK, PAT.ROCK, v) + k,
+          BR = mpk(MAT.GOLD, PAT.PLAIN, v) + k, GL = mpk(MAT.GLOW, PAT.PLAIN, v) + k, clime = TEMPLE.clime, seg = [10, 10, 7, 5, 4][lod], ang = R() * 6.28, far = lod >= 3, sq = Math.round(R() * 4) * Math.PI / 2;
+    if (lod === 4 && !/column|stele|bamboo/.test(type)) return;
+    const lat = (rings, m = S) => mb.lathe(0, 0, far ? [rings[0], rings[rings.length >> 1], rings[rings.length - 1]] : rings, seg, m);
+    put(mb, c, x, y, z, sq, s);
+    if (type === 'lantern') {
+      lat([[0.045, 0], [0.04, 0.015], [0.016, 0.022], [0.014, 0.07], [0.032, 0.08], [0.032, 0.088]]);
+      mb.ringStack(PLAN_SQ4, [[0.018, 0.088], [0.018, 0.118]], GL); for (const [a, b] of PLAN_SQ4) mb.box(a * 0.026, 0.088, b * 0.026, a * 0.018, 0.118, b * 0.018, S);
+      mb.ringStack(PLAN_SQ4, [[0.046, 0.116], [0.044, 0.124], [0.014, 0.144], [0.012, 0.15], [0, 0.17]], LOT);
+    } else if (type === 'urn') lat([[0.03, 0], [0.032, 0.012], [0.016, 0.022], [0.042, 0.06], [0.046, 0.082], [0.026, 0.104], [0.034, 0.116], [0.024, 0.113]], R() < 0.3 ? BR : LOT);
+    else if (type === 'planter') {
+      mb.box(-0.055, 0, -0.055, 0.055, 0.045, 0.055, FR); mb.box(-0.062, 0.04, -0.062, 0.062, 0.052, 0.062, LOT); mb.quad([-0.05, 0.0525, -0.05], [0.05, 0.0525, -0.05], [0.05, 0.0525, 0.05], [-0.05, 0.0525, 0.05], mpk(MAT.EARTH, PAT.PLAIN, v) + k);
+      put(vb, c, x, y, z, 0, s); const L = SHRUB_BY[clime]; for (let i = 0; i < 3; i++) tuft(vb, lod, (R() - 0.5) * 0.05, 0.05, (R() - 0.5) * 0.05, 0.09 + 0.07 * R(), L[(R() * L.length) | 0], (R() * 16) | 0, k, R() * 3);
+    } else if (type === 'statue' || type === 'idol') {
+      const q = type === 'idol' ? 1.9 : 1; put(mb, c, x, y, z, sq, s * q);
+      mb.ringStack(PLAN_R1, [[0.05, 0], [0.05, 0.012], [0.04, 0.02], [0.04, 0.045], [0.05, 0.052], [0.05, 0.06]], LOT, 0, 0, true);
+      mb.lathe(0, 0, [[0.046, 0.06], [0.044, 0.074], [0.022, 0.08], [0.026, 0.11], [0.028, 0.122], [0.009, 0.13], [0.016, 0.142], [0.015, 0.156], [0.008, 0.166], [0, 0.18]], seg, S);
+      if (!far) { for (const q of [-1, 1]) mb.tube([[q * 0.024, 0.12, 0, 0.007], [q * 0.034, 0.095, 0.008, 0.006], [q * 0.012, 0.079, 0.028, 0.005]], 5, S); if (R() < 0.6) for (let i = -3; i <= 3; i++) mb.spike(Math.sin(i * 0.4) * 0.022, 0.14 + Math.cos(i * 0.4) * 0.012, -0.014, 0.005, 0.034, Math.sin(i * 0.4) * 0.016, -0.004, BR); }
+    } else if (type === 'lion') {
+      mb.box(-0.035, 0, -0.055, 0.035, 0.03, 0.055, FR); mb.blob(0, 0.062, -0.012, 0.026, 0.036, 0.034, seg, 4, S, 0.31); mb.blob(0, 0.104, 0.018, 0.028, 0.028, 0.026, seg, 4, LOT, 0.62);
+      if (!far) { mb.box(-0.011, 0.088, 0.036, 0.011, 0.104, 0.052, S, true); for (const q of [-1, 1]) { mb.box(q * 0.008, 0.03, 0.02, q * 0.022, 0.08, 0.036, S); mb.spike(q * 0.018, 0.124, 0.012, 0.006, 0.018, 0, 0, S); } }
+    } else if (type === 'bench') { mb.box(-0.075, 0.028, -0.02, 0.075, 0.04, 0.02, LOT, true); for (const q of [-1, 1]) mb.box(q * 0.06, 0, -0.016, q * 0.04, 0.028, 0.016, S); }
+    else if (type === 'column') {
+      const h = 0.1 + 0.2 * R(), r = 0.026; mb.box(-0.036, 0, -0.036, 0.036, 0.022, 0.036, LOT); mb.lathe(0, 0, [[r, 0.022], [r * 0.95, h * 0.6], [r * 0.9, h], [r * 0.45, h + 0.016]], seg, S);
+      if (h > 0.24) mb.ringStack(PLAN_SQ4, [[r, h], [0.036, h + 0.012], [0.036, h + 0.028]], LOT, 0, 0, true);
+      else if (!far) { const a = R() * 6.28; mb.tube([[Math.cos(a) * 0.05, 0.02, Math.sin(a) * 0.05, 0.0245], [Math.cos(a + 0.6) * 0.115, 0.022, Math.sin(a + 0.6) * 0.115, 0.024]], seg, S); }
+    } else if (type === 'rubble') {
+      for (let i = 0; i < (far ? 2 : 6); i++) { const a = R() * 6.28, r = R() * 0.07, b = 0.014 + 0.02 * R(), t = R(); put(mb, c, x + Math.cos(a) * r * s, y + (i > 3 ? 0.02 : 0), z + Math.sin(a) * r * s, R() * 6.28, s); mb.box(-b * 1.6, -0.004, -b, b * 1.6, b * 1.3, b, t < 0.3 ? FR : S); }
+    } else if (type === 'boulder' || type === 'rocks') {
+      const n = type === 'rocks' ? 5 : 2; for (let i = 0; i < n; i++) { const a = i * 2.2 + ang, r = i ? 0.05 + 0.05 * R() : 0, q = (i ? 0.03 : type === 'rocks' ? 0.075 : 0.05) * (0.8 + 0.5 * R()); mb.blob(Math.cos(a) * r, q * 0.45, Math.sin(a) * r, q, q * (0.7 + 0.5 * R()), q * (0.8 + 0.4 * R()), far ? 5 : 8, far ? 3 : 5, RK, R()); }
+      put(vb, c, x, y, z, 0, s); const L = SHRUB_BY[clime]; for (let i = 0; i < 4; i++) { const a = R() * 6.28, r = 0.05 + 0.05 * R(); tuft(vb, lod, Math.cos(a) * r, 0, Math.sin(a) * r, 0.05 + 0.05 * R(), L[(R() * L.length) | 0], (R() * 16) | 0, k, R() * 3); }
+    } else if (type === 'bamboo') {
+      const n = far ? 3 : 7, dry = clime === 1 || clime === 2; put(vb, c, x, y, z, sq, s);
+      if (dry) { giantTree(mb, vb, lod, 0, 0, 0, 0.42 + 0.2 * R(), 0.014, clime === 1 ? 2 : 1, seed ^ 77, k, v); return; }
+      for (let i = 0; i < 7; i++) { const a = R() * 6.28, r = R() * 0.045, h = 0.4 + 0.35 * R(), lx = (R() - 0.5) * 0.16, lz = (R() - 0.5) * 0.16, X = Math.cos(a) * r, Z = Math.sin(a) * r; if (i >= n) continue;
+        mb.tube([[X, 0, Z, 0.0065], [X + lx * 0.3, h * 0.55, Z + lz * 0.3, 0.0055], [X + lx, h, Z + lz, 0.002]], 5, mpk(MAT.WOOD, PAT.PLAIN, 14) + k);
+        for (let j = 0; j < 3; j++) { const t = 0.5 + 0.22 * j, b = a + j * 2; vb.card([X + lx * t * t, h * t, Z + lz * t * t], [Math.cos(b) * 0.06, 0, Math.sin(b) * 0.06], [Math.sin(b) * 0.05, 0.11, -Math.cos(b) * 0.05], TILE.CLUMP, leafM(v, k), 0.8, [0, 1, 0]); } }
+    } else if (type === 'banner') {
+      mb.lathe(0, 0, [[0.024, 0], [0.02, 0.016], [0.0045, 0.022], [0.004, 0.32], [0.009, 0.33], [0, 0.35]], 5, BR); const m = mpk(MAT.CLOTH, PAT.PLAIN, (R() * 16) | 0) + k;
+      mb.box(0, 0.3, -0.002, 0.062, 0.305, 0.002, BR); mb.quad([0.006, 0.3, 0], [0.06, 0.3, 0], [0.056, 0.13, 0.012], [0.006, 0.13, -0.006], m); for (const [a, b] of [[0.006, 0.03], [0.032, 0.056]]) mb.tri([a, 0.13, 0], [b, 0.13, 0.006], [(a + b) / 2, 0.1, 0.004], m);
+    } else if (type === 'brazier') { lat([[0.03, 0], [0.028, 0.01], [0.01, 0.022], [0.012, 0.06], [0.042, 0.084], [0.046, 0.096], [0.038, 0.092]], BR); mb.blob(0, 0.09, 0, 0.034, 0.02, 0.034, 6, 3, GL, 0.4); }
+    else if (type === 'stele') { const h = 0.17 + 0.09 * R(); mb.box(-0.045, 0, -0.03, 0.045, 0.022, 0.03, LOT); mb.box(-0.034, 0.022, -0.012, 0.034, h, 0.012, lod <= 2 ? FR : S); mb.ringStack([[1, 0.36], [-1, 0.36], [-1, -0.36], [1, -0.36]], [[0.038, h], [0.04, h + 0.012], [0, h + 0.045]], LOT); }
+    else if (type === 'fountain' || type === 'lotus') {
+      const O = circlePlan(lod <= 2 ? 8 : 6), W = mpk(MAT.WATER, PAT.PLAIN) + k;
+      mb.ringStack(type === 'lotus' ? PLAN_SQ4 : O, [[0.15, 0], [0.155, 0.01], [0.145, 0.02], [0.145, 0.045], [0.155, 0.055], [0.13, 0.055], [0.13, 0.01]], LOT); mb.ringStack(type === 'lotus' ? PLAN_SQ4 : O, [[0.13, 0.041]], W, 0, 0, true);
+      if (type === 'fountain') { mb.lathe(0, 0, [[0.03, 0.02], [0.016, 0.06], [0.02, 0.09], [0.066, 0.115], [0.068, 0.124], [0.02, 0.118], [0.012, 0.16], [0.036, 0.175], [0.036, 0.182], [0.008, 0.18], [0.014, 0.2], [0, 0.23]], seg + 2, S); if (!far) for (let i = 0; i < 6; i++) { const a = i * 1.047; mb.tube([[Math.cos(a) * 0.066, 0.122, Math.sin(a) * 0.066, 0.004], [Math.cos(a) * 0.088, 0.1, Math.sin(a) * 0.088, 0.0035], [Math.cos(a) * 0.096, 0.041, Math.sin(a) * 0.096, 0.003]], 4, W); } }
+      else { put(vb, c, x, y, z, 0, s); for (let i = 0; i < 9; i++) { const a = R() * 6.28, r = R() * 0.1, q = 0.018 + 0.012 * R(), X = Math.cos(a) * r, Z = Math.sin(a) * r; if (!far) { mb.lathe(X, Z, [[q, 0.0425], [0, 0.0432]], 7, mpk(MAT.EARTH, PAT.PLAIN, v) + k); if (i % 3 === 0) tuft(vb, lod, X, 0.042, Z, 0.035, TILE.BLOOM, 3, k, a); } } }
+    } else if (type === 'obelisk') { mb.ringStack(PLAN_SQ4, [[0.085, 0], [0.085, 0.02], [0.07, 0.024], [0.07, 0.045], [0.055, 0.05], [0.055, 0.07]], LOT); mb.ringStack(PLAN_SQ4, [[0.042, 0.07], [0.028, 0.46]], lod <= 2 ? DV : S); mb.ringStack(PLAN_SQ4, [[0.028, 0.46], [0, 0.5]], BR); }
+    else if (type === 'head') {                              // a great stone face, sunk to the chin
+      put(mb, c, x, y - 0.02, z, sq, s); const w = 0.1, h = 0.27; mb.ringStack(PLAN_SQ4, [[w, 0], [w, h], [w * 0.8, h + 0.02], [w * 0.45, h + 0.07], [0, h + 0.1]], S);
+      if (lod <= 3) mb.faceGrid(w, 0, 0, w * 2, h, w * 0.36, lod <= 1 ? 30 : lod === 2 ? 20 : 8, lod <= 1 ? 36 : lod === 2 ? 24 : 9, mpk(MAT.TOWER, PAT.FACE, v) + k);
+    } else if (type === 'gazebo') {
+      for (const [a, b] of PLAN_SQ4) { mb.lathe(a * 0.105, b * 0.105, [[0.018, 0], [0.012, 0.02], [0.011, 0.19], [0.019, 0.205]], seg, S); }
+      mb.box(-0.13, 0.205, -0.13, 0.13, 0.225, 0.13, FR, true); mb.ringStack(PLAN_SQ4, [[0.15, 0.222], [0.145, 0.235], [0.07, 0.285], [0.075, 0.295], [0.02, 0.345], [0, 0.4]], mpk(MAT.ROOF, PAT.LOTUS, v) + k); mb.lathe(0, 0, [[0.04, 0], [0.034, 0.03], [0.03, 0.055], [0, 0.056]], seg, LOT); mb.blob(0, 0.07, 0, 0.018, 0.018, 0.018, 6, 4, GL, 0.2);
+    } else if (type === 'well') { mb.lathe(0, 0, [[0.08, 0], [0.084, 0.05], [0.062, 0.052], [0.062, 0.012]], seg + 2, S); mb.ringStack(circlePlan(seg), [[0.062, 0.016]], mpk(MAT.WATER, PAT.PLAIN) + k, 0, 0, true); for (const q of [-1, 1]) mb.box(q * 0.08, 0.04, -0.008, q * 0.068, 0.17, 0.008, mpk(MAT.WOOD, PAT.BARK, v) + k); mb.tube([[-0.09, 0.165, 0, 0.007], [0.09, 0.165, 0, 0.007]], 5, mpk(MAT.WOOD, PAT.BARK, v) + k); mb.lathe(0.0, 0, [[0.014, 0.075], [0.017, 0.1], [0.002, 0.13], [0.0015, 0.165]], 6, BR); }
+    else if (type === 'altar') { mb.ringStack(PLAN_SQ4, [[0.13, 0], [0.13, 0.022], [0.1, 0.022], [0.1, 0.044], [0.07, 0.044], [0.07, 0.07], [0.08, 0.078], [0.08, 0.09]], LOT, 0, 0, true); mb.lathe(0, 0, [[0.05, 0.09], [0.06, 0.112], [0.052, 0.108], [0.046, 0.1]], seg, BR); mb.blob(0, 0.112, 0, 0.042, 0.036, 0.042, 7, 4, GL, 0.7); }
+    else if (type === 'arch') { for (const q of [-1, 1]) { mb.box(q * 0.12, 0, -0.03, q * 0.075, q > 0 ? 0.2 : 0.26, 0.03, DV); mb.box(q * 0.128, 0, -0.038, q * 0.068, 0.03, 0.038, LOT); } mb.box(-0.13, 0.26, -0.034, 0.02, 0.295, 0.034, FR, true); if (!far) { put(mb, c, x + 0.08 * s, y, z + 0.1 * s, ang, s); mb.box(-0.05, 0, -0.03, 0.05, 0.035, 0.03, FR); mb.box(0.02, 0.03, -0.02, 0.055, 0.055, 0.02, S); } }
+    else if (type === 'circle') for (let i = 0; i < 7; i++) { const a = i * 0.8976, h = 0.08 + 0.1 * R(); put(mb, c, x + Math.cos(a) * 0.12 * s, y, z + Math.sin(a) * 0.12 * s, a, s); mb.box(-0.012, -0.004, -0.022, 0.012, h, 0.022, RK); }
+    else if (type === 'shrine') { mb.ringStack(PLAN_R1, [[0.07, 0], [0.07, 0.035], [0.05, 0.05], [0.05, 0.1]], lod <= 2 ? DV : S); mb.ringStack(PLAN_R1, [[0.065, 0.1], [0.065, 0.115]], LOT, 0, 0, true); lat([[0.025, 0.115], [0.025, 0.16], [0, 0.19]]); }
+  }
+
+  // ---- a courtyard: floor, edges, centrepiece and four corners, each rolled on its own ----
+  function yardGeo(mb, vb, lod, c) {
+    const Y = c.yard, v = c.var, F = c.F + 0.006, k = KEEP, R = mulberry32(Y.seed), S = mpk(MAT.SAND, PAT.ASHLAR, v) + k, LOT = mpk(MAT.SAND, PAT.LOTUS, v) + k, P = mpk(MAT.PAVE, PAT.PAVE, v) + k, FR = mpk(MAT.SAND, PAT.FRIEZE, v) + k;
+    const over = c.over, clime = TEMPLE.clime, SH = SHRUB_BY[clime], seg = lod <= 2 ? 16 : 8;
+    put(mb, c, 0, 0, 0);
+    if (lod <= 3) {
+      const lanes = Y.floor !== 'pave' ? c.exits[0].map((e, d) => e ? d : -1).filter(d => d >= 0) : [];
+      for (const d of lanes) { mb.xf(c.wx, TEMPLE.HF, c.wz, TEMPLE.csW, (d - 1) * Math.PI / 2); mb.box(0.1, F - 0.01, -0.085, 0.388, F + 0.005, 0.085, P, false, 2); if (lod <= 2) for (const q of [-1, 1]) mb.box(0.1, F - 0.01, q * 0.085, 0.388, F + 0.012, q * 0.096, LOT); }
+      put(mb, c, 0, 0, 0);
+      if (Y.floor === 'ring' || Y.floor === 'lawn') mb.ringStack(circlePlan(seg), [[0.215, F], [0.215, F + 0.007], [0.2, F + 0.009], [0.13, F + 0.009]], P, 0, 0, true, F + 0.009, Y.floor === 'ring' ? FR : P);
+      if (Y.floor === 'checker') for (let i = -3; i <= 3; i++) for (let j = -3; j <= 3; j++) if ((i + j) & 1) mb.quad([i * 0.108 - 0.049, F + 0.004, j * 0.108 - 0.049], [i * 0.108 + 0.049, F + 0.004, j * 0.108 - 0.049], [i * 0.108 + 0.049, F + 0.004, j * 0.108 + 0.049], [i * 0.108 - 0.049, F + 0.004, j * 0.108 + 0.049], P);
+    }
+    if (!c.pier) {
+      const tree = Y.centre === 'tree';
+      if (tree) { const H = 1.5 + 1.1 * R(), kind = TREE_BY[clime][(R() * TREE_BY[clime].length) | 0]; put(mb, c, 0, 0, 0); put(vb, c, 0, 0, 0); if (!c.under) giantTree(mb, vb, lod, 0, F, 0, kind === 1 ? H * 0.75 : H, kind === 1 ? 0.028 : 0.062 + 0.03 * R(), kind, Y.seed ^ 0x51, k, v); }
+      else if (lod < 4 || /obelisk|head|gazebo|arch/.test(Y.centre)) prop(mb, vb, lod, c, Y.centre, 0, 0, Y.seed ^ 0x99, 1, k);
+    }
+    for (let q = 0; q < 4; q++) { const [a, b] = PLAN_SQ4[q]; prop(mb, vb, lod, c, Y.corners[q], a * 0.255, b * 0.255, Y.seed + q * 71, 0.9 + 0.25 * R(), k); }
+    if (lod <= 3 && Y.edge !== 'none') for (let d = 0; d < 4; d++) {
+      const turn = m => { m.xf(c.wx, TEMPLE.HF, c.wz, TEMPLE.csW, (d - 1) * Math.PI / 2); m.floor = c.F - 0.04; }; turn(mb); turn(vb);
+      for (const [z0, z1] of c.exits[0][d] ? [[-0.43, -0.15], [0.15, 0.43]] : [[-0.43, 0.43]]) {
+        const L = z1 - z0, x = 0.425;
+        if (Y.edge === 'wall') { mb.box(x - 0.014, F - 0.006, z0, x + 0.014, F + 0.075, z1, lod <= 2 ? FR : S); if (lod <= 2) mb.box(x - 0.02, F + 0.072, z0 - 0.004, x + 0.02, F + 0.088, z1 + 0.004, LOT, true); }
+        else if (Y.edge === 'balustrade') { mb.box(x - 0.009, F + 0.055, z0, x + 0.009, F + 0.068, z1, S, true); const n = Math.max(2, Math.round(L / (lod <= 2 ? 0.045 : 0.14))); for (let i = 0; i <= n; i++) { const z = z0 + L * i / n; if (lod <= 1) mb.lathe(x, z, [[0.009, F - 0.006], [0.006, F + 0.02], [0.01, F + 0.035], [0.006, F + 0.056]], 6, S); else mb.box(x - 0.006, F - 0.006, z - 0.006, x + 0.006, F + 0.056, z + 0.006, S, false, 16); } }
+        else if (Y.edge === 'hedge') { mb.box(x - 0.022, F - 0.006, z0, x + 0.022, F + 0.02, z1, LOT); const n = Math.round(L / 0.09), t = clime === 2 ? TILE.TWIG : clime === 1 ? TILE.BOUGH : over ? TILE.BIGLEAF : TILE.CLUMP; for (let i = 0; i < n; i++) tuft(vb, Math.max(2, lod), x, F + 0.012, z0 + L * (i + 0.5) / n, 0.09 + 0.035 * R(), t, v, k, R() * 3); }
+        else if (Y.edge === 'pergola') { const n = Math.max(1, Math.round(L / 0.2)); for (let i = 0; i <= n; i++) { const z = z0 + L * i / n; for (const u of [x - 0.045, x + 0.035]) mb.box(u - 0.008, F - 0.006, z - 0.008, u + 0.008, F + 0.2, z + 0.008, S, false, 16); mb.box(x - 0.075, F + 0.21, z - 0.006, x + 0.065, F + 0.222, z + 0.006, mpk(MAT.WOOD, PAT.BARK, v) + k, true); } for (const u of [x - 0.045, x + 0.035]) mb.box(u - 0.008, F + 0.2, z0 - 0.01, u + 0.008, F + 0.211, z1 + 0.01, mpk(MAT.WOOD, PAT.BARK, v) + k, true); if (clime === 0 || clime === 3 || over) for (let i = 0; i < n * 2; i++) { const z = z0 + L * (i + R()) / (n * 2), h = 0.06 + 0.09 * R(); vb.card([x - 0.05, F + 0.215 - h, z], [0, 0, 0.035], [0, h, 0], TILE.VINE, leafM(v, k), 0.4, [-0.6, 0.8, 0], true); } }
+      }
+    }
+    if (over) {                                              // the forest coming up through the paving
+      put(mb, c, 0, 0, 0); put(vb, c, 0, 0, 0);
+      const n = lod <= 2 ? 26 : lod === 3 ? 9 : 0;
+      for (let i = 0; i < 26; i++) { const a = R() * 6.28, r = 0.15 + 0.3 * Math.sqrt(R()), x = Math.cos(a) * r, z = Math.sin(a) * r, q = R(), h = 0.05 + 0.1 * q * q, t = SH[(R() * SH.length) | 0], w = (R() * 16) | 0, b = R() * 3; if (i >= n || (Math.min(Math.abs(x), Math.abs(z)) < 0.1 && r > 0.2)) continue; tuft(vb, lod, x, F, z, h, t, w, k, b); }
+      if (lod <= 3) for (let i = 0; i < 4; i++) { const a = R() * 6.28, r = 0.33 + 0.08 * R(), q = 0.02 + 0.03 * R(), x = Math.cos(a) * r, z = Math.sin(a) * r, e = R(); if (Math.min(Math.abs(x), Math.abs(z)) < 0.17) continue; mb.blob(x, F + q * 0.3, z, q * 1.2, q, q, lod <= 2 ? 7 : 5, lod <= 2 ? 4 : 3, mpk(MAT.ROCK, PAT.ROCK, v) + k, e); }
+    }
+  }
+
+  // ---- overgrowth on buildings: giants on the roof with roots down the walls, ivy, hanging vines, fallen stone ----
+  function overGeo(mb, vb, lod, c) {
+    const F = c.F, v = c.var, st = c.st, clime = TEMPLE.clime, B = c.block, R = mulberry32(c.overSeed), bark = mpk(MAT.BARK, PAT.BARK, v), SH = SHRUB_BY[clime], WT = wallH(st), ph = T_WH * 0.62;
+    put(mb, c, 0, 0, 0); put(vb, c, 0, 0, 0);
+    if (B && B.anchor !== c) return;
+    if (c.kind === 'gallery') {
+      const alongX = c.doors === 10, hw = T_HW + 0.035, P = (a, q, y, r) => alongX ? [a, y, q, r] : [q, y, a, r];
+      const tall = st > 1, boxTop = F + 0.32 + (st - 1) * T_SH, roof = q => tall && q >= hw && q < 0.46 ? boxTop : q < hw ? F + WT + T_VH * (1 - q * q / (hw * hw)) : q < 0.45 ? F + T_WH - 0.08 - (q - hw) * 0.35 : F;
+      const x0 = (R() - 0.5) * 0.3, r0 = 0.055 + 0.03 * R(), kind = clime === 1 ? 3 : clime === 2 ? 3 : 0, H = (1.25 + 0.9 * R()) * (kind === 3 ? 0.55 : 1), o = P(x0, 0, F + WT + T_VH - 0.02, 0);
+      if (!c.under) {
+        giantTree(mb, vb, lod, o[0], o[1], o[2], H, r0, kind, c.overSeed ^ 0x33, 0, v);
+        const nr = lod <= 2 ? 11 : lod === 3 ? 6 : 3;
+        for (let i = 0; i < 11; i++) {
+          const s = i & 1 ? 1 : -1, xe = clamp(x0 + (i - 5) * 0.085 + (R() - 0.5) * 0.09, -0.47, 0.47), rr = r0 * (0.3 + 0.3 * R()), ph1 = R() * 6.28, d = alongX ? (s > 0 ? 2 : 0) : (s > 0 ? 1 : 3); if (i >= nr) continue;
+          const xe2 = c.exits[0][d] && Math.abs(xe) < 0.18 ? 0.19 * Math.sign(xe || 1) : xe;
+          const qs = lod <= 2 ? [0, 0.08, 0.17, 0.25, 0.3, 0.315, 0.36, 0.43, 0.465, 0.47, 0.485] : [0, 0.17, 0.3, 0.45, 0.48];
+          const path = qs.map((q, j) => { const u = j / (qs.length - 1), wob = 0.018 * Math.sin(u * 9 + ph1); let y = q < 0.46 ? roof(q) : F; if (tall) { if (qs.length > 6) { if (j === 7) y = boxTop; if (j === 8) y = F + (boxTop - F) * 0.66; if (j === 9) y = F + (boxTop - F) * 0.3; } else if (j === 3) y = boxTop; } else if (qs.length > 6) { if (j === 5) y = F + WT - 0.09; if (j === 8) y = F + ph + 0.02; if (j === 9) y = F + ph * 0.45; } else if (j === 3) y = F + ph; return P(x0 + (xe2 - x0) * Math.min(1, u * 1.5) + wob, s * q, y + rr * 0.55 * (1 - u * 0.4), rr * (1 - 0.55 * u)); });
+          mb.tube(path, lod <= 1 ? 7 : lod === 2 ? 5 : 3, bark);
+        }
+      }
+    } else {
+      const k = B ? B.k : 1, e = B ? k / 2 - 0.075 : 0.425, ox = B ? (B.wx - c.wx) / TEMPLE.csW : 0, oz = B ? (B.wz - c.wz) / TEMPLE.csW : 0;
+      const kind = TREE_BY[clime][(R() * TREE_BY[clime].length) | 0], n = B && k > 1 ? 2 : 1, q0 = (R() * 4) | 0;
+      for (let i = 0; i < n; i++) {
+        const [a, b] = PLAN_SQ4[(q0 + i * 2) % 4], H = (1.1 + 0.8 * R()) * (1 + 0.3 * (k - 1)), r0 = kind === 1 ? 0.024 : 0.042 + 0.02 * R(), x = ox + a * e, z = oz + b * e; if (c.under) continue;
+        giantTree(mb, vb, lod, x, F, z, H, r0, kind, c.overSeed + i * 131, 0, v);
+        if (lod <= 3) for (let j = 0; j < 5; j++) { const t = (j + 1) / 5, h = (0.2 + 0.4 * R()) * (1 + 0.5 * (k - 1)), w = 0.012 + 0.01 * R(), u = j & 1, L = 0.14 + 0.2 * t; const X = u ? x - a * L : x - a * 0.07, Z = u ? z - b * 0.07 : z - b * L; mb.tube([[x, F + 0.03, z, w * 1.5], [(x + X) / 2, F + h * 0.4, (z + Z) / 2, w * 1.2], [X, F + h, Z, w * 0.4]], lod <= 2 ? 5 : 3, bark); }
+      }
+    }
+    if (lod > 3) return;
+    // ivy sheets and hanging vines on the arms' walls and eaves; only shrubs where it is too cold or dry for them
+    const lush = clime === 0 || clime === 3, lf = leafM(v), m = lod === 3 ? 0.5 : 1;
+    if (isTall(c)) for (let d = 0; d < 4; d++) {
+      const nb = TEMPLE.list[c.nb[d]]; if (B && nb && nb.block === B) continue;
+      vb.xf(c.wx, TEMPLE.HF, c.wz, TEMPLE.csW, (d - 2) * Math.PI / 2); const top = F + 0.32 + (st - 1) * T_SH;
+      for (let i = 0; i < 7; i++) {
+        const x = (R() < 0.5 ? -1 : 1) * (0.2 + 0.22 * R()), w = 0.07 + 0.07 * R(), h = 0.15 + 0.22 * R(), y = F + (top - F - h) * R(), h2 = 0.12 + 0.3 * R(), t = R(), x2 = (R() - 0.5) * 0.8; if (!lush && t > 0.3 || i >= 7 * m) continue;
+        vb.card([x, y, TALL + 0.013], [w * 1.3, 0, 0], [0, h, 0.006], TILE.IVY, lf, 0.05, [0, 0.35, 0.93]);
+        vb.card([x2, top + 0.02 - h2, TALL + 0.04], [0.045, 0, 0], [0, h2, 0], t < 0.6 ? TILE.VINE : TILE.DRAPE, lf, 0.3, [0, 0.6, 0.8], true);
+      }
+    }
+    if (!B && !isTall(c)) for (let d = 0; d < 4; d++) {
+      if (!((c.doors >> d) & 1)) continue;
+      vb.xf(c.wx, TEMPLE.HF, c.wz, TEMPLE.csW, (d - 1) * Math.PI / 2);
+      for (const s of [-1, 1]) for (let i = 0; i < 3; i++) {
+        const x = 0.1 + 0.36 * R(), w = 0.05 + 0.05 * R(), h = 0.12 + 0.2 * R(), t = R(), y = F + 0.02 + (WT - 0.1 - h) * R(), h2 = 0.06 + 0.14 * R(), x2 = 0.05 + 0.42 * R(); if (!lush && t > 0.35 || i >= 3 * m) continue;
+        vb.card([x, y, s * (T_HW + 0.014)], [w * 1.4, 0, 0], [0, h, s * 0.006], TILE.IVY, lf, 0.05, [0, 0.35, s * 0.93]);
+        vb.card([x2, F + ph + 0.03 - h2, s * (aisleAxis + 0.044)], [0.04, 0, 0], [0, h2, 0], t < 0.5 ? TILE.VINE : TILE.DRAPE, lf, 0.35, [0, 0.6, s * 0.8], true);
+        vb.card([x2, F + WT + 0.02 - h2 * 1.3, s * (T_HW + 0.05)], [0.045, 0, 0], [0, h2 * 1.3, 0], TILE.VINE, lf, 0.3, [0, 0.6, s * 0.8], true);
+      }
+      // plants rooted in the roof
+      for (let i = 0; i < 3; i++) { const x = 0.05 + 0.42 * R(), q = (R() - 0.5) * 0.4, h = 0.05 + 0.08 * R(), t = SH[(R() * SH.length) | 0], a = R() * 3; tuft(vb, lod, x, F + WT + T_VH * (1 - q * q / 0.093) - 0.008, q, h, t, v, 0, a); }
+    }
+    put(vb, c, 0, 0, 0); put(mb, c, 0, 0, 0);
+    for (let i = 0; i < 14; i++) {
+      const side = (R() * 4) | 0, t = (R() - 0.5) * 0.94, r = 0.465 + 0.03 * R(), [dx, dz] = offsets[side], x = dx * r + (dx ? 0 : t), z = dz * r + (dz ? 0 : t), h = 0.05 + 0.1 * R(), tl = SH[(R() * SH.length) | 0], a = R() * 3, q = R();
+      if (Math.abs(t) < 0.16 && c.exits[0][side] || i >= 14 * m) continue;
+      if (q < 0.22) mb.blob(x, F + 0.012, z, 0.02 + 0.02 * R(), 0.018, 0.022, 6, 3, mpk(MAT.ROCK, PAT.ROCK, v), R()); else { R(); R(); tuft(vb, lod, x, F, z, h, tl, (q * 16) | 0, 0, a); }
+    }
+  }
+  // the odd fern and grass tuft in the joints of cells the forest has not taken yet
+  function lightGrowth(vb, lod, c) {
+    if (lod > 2 || c.over) return;
+    const clime = TEMPLE.clime, n = [6, 2, 2, 11][clime], R = mulberry32(c.overSeed ^ 0x77), SH = SHRUB_BY[clime]; put(vb, c, 0, 0, 0);
+    for (let i = 0; i < n; i++) { const side = (R() * 4) | 0, t = (R() - 0.5) * 0.94, r = 0.47 + 0.025 * R(), [dx, dz] = offsets[side], h = 0.03 + 0.05 * R(), tl = R() < 0.55 ? TILE.GRASS : SH[(R() * SH.length) | 0], a = R() * 3; if (Math.abs(t) < 0.16) continue; tuft(vb, lod, dx * r + (dx ? 0 : t), c.F, dz * r + (dz ? 0 : t), h, tl, i, 0, a); }
+    if ((clime === 0 || clime === 3) && !c.court && !c.block && !isTall(c) && R() < (clime === 3 ? 0.8 : 0.35)) for (let d = 0; d < 4; d++) if ((c.doors >> d) & 1) { vb.xf(c.wx, TEMPLE.HF, c.wz, TEMPLE.csW, (d - 1) * Math.PI / 2); for (const s of [-1, 1]) { const x = 0.1 + 0.36 * R(), h = 0.05 + 0.1 * R(); vb.card([x, c.F + T_WH * 0.62 + 0.03 - h, s * (aisleAxis + 0.044)], [0.035, 0, 0], [0, h, 0], TILE.VINE, leafM(c.var), 0.35, [0, 0.6, s * 0.8], true); } }
+  }
+  function vegGeo(vb, lod, c) {
+    vb.noAO = true;
+    if (c.yard) yardGeo(NOMESH, vb, lod, c); else if (c.over && !c.court) overGeo(NOMESH, vb, lod, c);
+    lightGrowth(vb, lod, c);
+  }
+
+  // ---- layout rolls. They use their own random stream, so the plan of existing temples does not move ----
+  function rollParts(inst, list) {
+    const R = mulberry32((inst.seed ^ 0x6c8e9cf5) >>> 0), pick = a => a[(R() * a.length) | 0], some = (a, n) => { const b = a.map((_, i) => i), o = []; while (o.length < n) o.push(b.splice((R() * b.length) | 0, 1)[0]); return o; };
+    const cl = inst.clime, walls = some(WALLS, 3), wins = some(WINDOWS, 3), rate = [0.34, 0.27, 0.25, 0.66][cl];
+    inst.moss = [0.36, 0.18, 0.05, 0.68][cl]; inst.style = { walls: walls.map(i => WALLS[i]), windows: wins.map(i => WINDOWS[i]) };
+    for (const c of list) {
+      c.wall = pick(walls); c.win = pick(wins); c.gre = (R() * 65536) | 0; c.overSeed = 1 + ((R() * 2147483000) | 0);
+      if (R() < 0.35) c.gre &= ~(1 | 16);
+      const patch = templeTerrainNoise(c.qx / FILL, c.qy / FILL, inst.seed + 409) * 0.75 + R() * 0.25;   // the forest moves in from one side
+      c.over = patch > 0.82 - rate * 0.62 && c.kind !== 'library';
+      if (c.court && !c.pool) {
+        const wild = c.over ? ['tree', 'tree', 'tree', 'tree', 'rocks', 'rocks', 'head', 'arch', 'idol', 'fountain'] : YARD_CENTRE;
+        const cor = c.over ? ['boulder', 'boulder', 'rubble', 'column', 'bamboo', 'statue', 'none', 'stele'] : YARD_CORNER, two = [pick(cor), pick(cor)], sym = R() < 0.55;
+        c.yard = { seed: 1 + ((R() * 2147483000) | 0), floor: c.over ? pick(['lawn', 'lawn', 'checker', 'pave']) : cl === 2 ? pick(['pave', 'gravel', 'ring', 'gravel', 'checker']) : pick(YARD_FLOOR), edge: pick(YARD_EDGE), centre: pick(wild), corners: [0, 1, 2, 3].map(i => sym ? two[i & 1] : pick(cor)) };
+      }
+    }
+    for (const B of inst.blocks) for (const c of B.cells) { c.wall = B.anchor.wall; c.win = B.anchor.win; c.over = B.anchor.over; }
+  }
+  // Real windows: closed sides that look out over a court, a lower roof or the open country.
+  function rollWindows(inst, list) {
+    const R = mulberry32((inst.seed ^ 0x1f83d9ab) >>> 0);
+    for (const c of list) {
+      c.wins = Array.from({ length: c.st }, () => [0, 0, 0, 0]);
+      const solid = c.block && (c.block.k > 1 || c.block.design === 2);
+      for (let l = 0; l < c.st; l++) for (let d = 0; d < 4; d++) {
+        const roll = R(); if (c.court || c.kind === 'library' || solid || (c.doors >> d) & 1 || c.exits[l][d] || d === c.hall) continue;
+        const nb = list[c.nb[d]], clear = !nb || nb.court || topOf(nb) < c.F + l * T_SH + 0.05;
+        c.wins[l][d] = clear && roll < (nb ? 0.8 : 0.96) ? 1 : 2;   // 2: closed, carved
+      }
+    }
+  }
+
+  // ---- leaf atlas, painted once: 4 x 3 tiles ----
+  let leafTex = null;
+  function paintLeaves() {
+    const N = 256, cv = document.createElement('canvas'); cv.width = N * 4; cv.height = N * 3;
+    const g = cv.getContext('2d', { willReadFrequently: true }), R = mulberry32(90210), hsl = (h, s, l) => `hsl(${h},${s}%,${l}%)`;
+    const leaf = (x, y, L, W, a, col, rib) => { g.save(); g.translate(x, y); g.rotate(a); g.fillStyle = col; g.beginPath(); g.moveTo(0, 0); g.quadraticCurveTo(L * 0.35, -W, L, 0); g.quadraticCurveTo(L * 0.35, W, 0, 0); g.fill(); if (rib) { g.strokeStyle = rib; g.lineWidth = Math.max(0.8, W * 0.09); g.beginPath(); g.moveTo(0, 0); g.lineTo(L * 0.94, 0); g.stroke(); } g.restore(); };
+    const tile = (i, f) => { g.save(); g.beginPath(); g.rect((i % 4) * N, (i >> 2) * N, N, N); g.clip(); g.translate((i % 4) * N, (i >> 2) * N); f(); g.restore(); };
+    const green = (k, d = 0) => hsl(88 + 34 * R() + d, 42 + 22 * R(), 13 + 25 * k + 6 * R());
+    const clump = (n, r, L, sq) => { for (let i = 0; i < n; i++) { const k = i / n, a = R() * 6.28, q = r * Math.sqrt(R()) * (1 - 0.12 * k), len = L * (0.7 + 0.6 * R()); leaf(128 + Math.cos(a) * q, 128 + Math.sin(a) * q * sq, len, len * 0.3, a + (R() - 0.5) * 2.2, green(k), hsl(80, 40, 40)); } };
+    tile(0, () => clump(150, 92, 34, 0.95));
+    tile(1, () => { for (let f = 0; f < 9; f++) { const a = -1.57 + (f - 4) * 0.27 + (R() - 0.5) * 0.1, L = 215 - Math.abs(f - 4) * 14; for (let i = 0; i < 22; i++) { const t = (i + 2) / 24, bend = (f - 4) * 0.12 * t * t, x = 128 + Math.cos(a + bend) * L * t, y = 250 + Math.sin(a + bend) * L * t * (1 - 0.12 * Math.abs(f - 4) * t), w = 34 * Math.sin(Math.PI * Math.min(1, t * 0.85 + 0.15)) + 4; for (const s of [-1, 1]) leaf(x, y, w, 4.4, a + bend + s * 1.15, green(0.25 + 0.7 * t), null); } } });
+    tile(2, () => { g.lineWidth = 4; g.strokeStyle = hsl(60, 30, 20); g.beginPath(); for (let y = 0; y <= 246; y += 6) g.lineTo(128 + Math.sin(y * 0.045) * 16, y); g.stroke(); for (let i = 0; i < 46; i++) { const y = 4 + i * 5.2, x = 128 + Math.sin(y * 0.045) * 16, s = i & 1 ? 1 : -1, L = (34 + 26 * R()) * (1.1 - y / 420); leaf(x, y, L, L * 0.36, (s > 0 ? 0.6 : 2.54) + (R() - 0.5) * 0.9, green(0.3 + 0.6 * R()), hsl(80, 40, 42)); } });
+    tile(3, () => { for (let i = 0; i < 260; i++) { const k = i / 260, a = R() * 6.28, q = 118 * Math.sqrt(R()), e = 1 - 0.28 * Math.sin(a * 5 + 1) * Math.sin(a * 3), x = 128 + Math.cos(a) * q * e, y = 128 + Math.sin(a) * q * e; for (const b of [-0.75, 0, 0.75]) leaf(x, y, 17, 6.5, 1.57 + b + (R() - 0.5) * 0.8, green(k * 0.9), null); } });
+    tile(4, () => { for (let i = 0; i < 80; i++) { const x = 128 + (R() - 0.5) * 80, a = -1.57 + (x - 128) * 0.011 + (R() - 0.5) * 0.5, L = 120 + 120 * R(); g.strokeStyle = green(0.2 + 0.8 * i / 80, -14); g.lineWidth = 5; g.beginPath(); g.moveTo(x, 254); g.quadraticCurveTo(x + Math.cos(a) * L * 0.4, 254 + Math.sin(a) * L * 0.75, x + Math.cos(a) * L * 1.1, 254 + Math.sin(a) * L); g.stroke(); } });
+    tile(5, () => { for (let i = 0; i < 9; i++) { const a = -1.57 + (i - 4) * 0.33 + (R() - 0.5) * 0.12, L = 150 + 60 * R(), k = 0.3 + 0.6 * R(); g.strokeStyle = green(k); g.lineWidth = 4; g.beginPath(); g.moveTo(128, 254); g.lineTo(128 + Math.cos(a) * L * 0.4, 254 + Math.sin(a) * L * 0.4); g.stroke(); leaf(128 + Math.cos(a) * L * 0.3, 254 + Math.sin(a) * L * 0.3, L * 0.86, 38, a, green(k), hsl(75, 45, 45)); g.globalCompositeOperation = 'destination-out'; for (let j = 1; j < 6; j++) for (const s of [-1, 1]) { const t = 0.3 + 0.8 * j / 7, x = 128 + Math.cos(a) * L * t, y = 254 + Math.sin(a) * L * t; leaf(x + Math.cos(a + s * 1.57) * 24, y + Math.sin(a + s * 1.57) * 24, 22, 2.4, a + s * 1.3, '#000', null); } g.globalCompositeOperation = 'source-over'; } });
+    tile(6, () => { const br = (x, y, a, L, w) => { for (let i = 0; i < L / 2.2; i++) { const t = i / (L / 2.2), X = x + Math.cos(a) * L * t, Y = y + Math.sin(a) * L * t; for (const s of [-1, 1]) { g.strokeStyle = hsl(128 + 24 * R(), 26 + 14 * R(), 14 + 17 * R()); g.lineWidth = 2.4; g.beginPath(); g.moveTo(X, Y); g.lineTo(X + Math.cos(a + s * 0.75) * w, Y + Math.sin(a + s * 0.75) * w); g.stroke(); } } }; br(128, 252, -1.57, 236, 18); for (let i = 0; i < 9; i++) for (const s of [-1, 1]) br(128, 236 - i * 23, -1.57 + s * 0.95, 112 * (1 - i / 11), 15); });
+    tile(7, () => { for (let i = 0; i < 58; i++) { const t = i / 58, y = 250 - 240 * t, w = 118 * Math.pow(Math.sin(Math.PI * Math.min(1, 0.12 + t * 0.86)), 0.7); for (const s of [-1, 1]) leaf(128, y, w, 5.4, -1.57 + s * (1.15 - 0.55 * t), green(0.3 + 0.6 * R(), -8), null); } g.strokeStyle = hsl(62, 45, 42); g.lineWidth = 5; g.beginPath(); g.moveTo(128, 254); g.lineTo(128, 12); g.stroke(); });
+    tile(8, () => { clump(130, 90, 32, 0.95); const h = [330, 8, 46, 280, 0]; for (let i = 0; i < 26; i++) { const a = R() * 6.28, q = 88 * Math.sqrt(R()), x = 128 + Math.cos(a) * q, y = 118 + Math.sin(a) * q, c = h[(R() * 5) | 0]; for (let j = 0; j < 5; j++) leaf(x, y, 13, 5.5, j * 1.257 + a, hsl(c, c ? 72 : 10, 58 + 22 * R()), null); g.fillStyle = hsl(48, 90, 60); g.beginPath(); g.arc(x, y, 2.6, 0, 7); g.fill(); } });
+    tile(9, () => { for (let i = 0; i < 110; i++) { const x = 12 + 232 * R(), L = (70 + 170 * R()) * (0.6 + 0.4 * Math.sin(x * 0.04)); g.strokeStyle = hsl(74 + 26 * R(), 30 + 14 * R(), 18 + 20 * R()); g.lineWidth = 3.2; g.beginPath(); g.moveTo(x, 0); g.bezierCurveTo(x + 9 * (R() - 0.5), L * 0.4, x + 16 * (R() - 0.5), L * 0.7, x + 12 * (R() - 0.5), L); g.stroke(); } });
+    tile(10, () => { const br = (x, y, a, L, w) => { const X = x + Math.cos(a) * L, Y = y + Math.sin(a) * L; g.strokeStyle = hsl(28 + 12 * R(), 24, 20 + 16 * R()); g.lineWidth = w; g.beginPath(); g.moveTo(x, y); g.lineTo(X, Y); g.stroke(); if (w > 1.4) for (let i = 0; i < 3; i++) br(X, Y, a + (R() - 0.5) * 1.5, L * (0.62 + 0.25 * R()), w * 0.66); else for (let i = 0; i < 3; i++) leaf(X, Y, 11, 3, a + (R() - 0.5) * 2, hsl(58 + 20 * R(), 28, 34), null); }; for (let i = 0; i < 5; i++) br(128 + (i - 2) * 9, 254, -1.57 + (i - 2) * 0.3, 58, 6); });
+    tile(11, () => clump(330, 104, 23, 0.92));
+    const im = g.getImageData(0, 0, cv.width, cv.height), D = im.data;
+    // spread each tile's mean colour under its transparent texels, or the mip chain rims every leaf in black
+    for (let t = 0; t < 12; t++) { let r = 0, gg = 0, b = 0, n = 0; const X = (t % 4) * N, Y = (t >> 2) * N; for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) { const o = ((Y + y) * cv.width + X + x) * 4; if (D[o + 3] > 200) { r += D[o]; gg += D[o + 1]; b += D[o + 2]; n++; } } n = n || 1; for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) { const o = ((Y + y) * cv.width + X + x) * 4; if (D[o + 3] < 8) { D[o] = r / n; D[o + 1] = gg / n; D[o + 2] = b / n; } } }
+    const at = gl.getParameter(gl.ACTIVE_TEXTURE); gl.activeTexture(gl.TEXTURE13);
+    const keep = gl.getParameter(gl.TEXTURE_BINDING_2D);
+    leafTex = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, leafTex); gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, cv.width, cv.height, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(D.buffer));
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAX_LEVEL, 5); gl.generateMipmap(gl.TEXTURE_2D);
+    gl.bindTexture(gl.TEXTURE_2D, keep); gl.activeTexture(at);
+  }
+
   function cellGeo(mb, lod, c, list) {
     const place = ang => mb.xf(c.wx, TEMPLE.HF, c.wz, TEMPLE.csW, ang);
     mb.floor = c.F; mb.noAO = false;
     terraceGeo(mb, lod, c, list, place);
-    if (c.court) courtGeo(mb, lod, c, list, place);
+    if (c.yard) yardGeo(mb, NOMESH, lod, c);
+    else if (c.court) courtGeo(mb, lod, c, list, place);
     else if (c.kind === "library") { place((c.libDir - 1) * Math.PI / 2); libraryGeo(mb, lod, c); }
     else {
       const B = c.block, hasCentre = c.kind !== "gallery";
@@ -21589,11 +22149,14 @@ const TEMPLE_BIOME = (() => {
         if (!((c.doors >> d) & 1)) continue;
         if (B) { const ii = c.i + [0, 1, 0, -1][d], jj = c.j + [-1, 0, 1, 0][d]; if (ii >= B.i0 && ii < B.i0 + B.k && jj >= B.j0 && jj < B.j0 + B.k) continue; }
         place((d - 1) * Math.PI / 2);
-        armGeo(mb, lod, c.F, c.st, c.var, endInfo(c, d, list), hasCentre ? T_HC + 0.02 : 0, (d === 1 || d === 3) ? PAT.RIBX : PAT.RIBZ, hasCentre || !!((c.doors >> ((d + 2) % 4)) & 1));
+        armGeo(mb, lod, c.F, c.st, c.var, endInfo(c, d, list), hasCentre ? T_HC + 0.02 : 0, (d === 1 || d === 3) ? PAT.RIBX : PAT.RIBZ, hasCentre || !!((c.doors >> ((d + 2) % 4)) & 1), c);
       }
       if (B) { if (B.anchor === c) { mb.xf(B.wx, TEMPLE.HF, B.wz, TEMPLE.csW, B.ang0); towerGeo(mb, lod, B); } }
       else if (hasCentre) { place(0); centreGeo(mb, lod, c); }
     }
+    if (c.wins && !(c.block && (c.block.k > 1 || c.block.design === 2))) c.wins.forEach((row, l) => row.forEach((w, d) => { if (w === 1 || w === 2 && lod <= 2 && c.kind !== 'gallery') sideGeo(mb, lod, c, d, l, w === 1); }));
+    if (isTall(c)) facadeGeo(mb, lod, c, list);
+    if (c.over && !c.court) overGeo(mb, NOMESH, lod, c);
     for (const br of c.bridges || []) bridgeGeo(mb, lod, br);
   }
   function endInfo(c, d, list) {
@@ -21791,7 +22354,12 @@ const TEMPLE_BIOME = (() => {
     vec4 rises=texelFetch(roomData,cell+ivec2(1,33+32*d),0);
     vec4 starts=texelFetch(roomData,cell+ivec2(1,161+32*d),0);
     for(int i=0;i<4;i++){
-      if(rises[i]>4.)continue;
+      if(rises[i]>4.){
+        // a window through an outer wall
+        float w=h-float(i)*.34;
+        if(rises[i]<8. && min(abs(r.x),abs(r.y))<.05 && w>.085 && w<.255)return true;
+        continue;
+      }
       float f=clamp((max(abs(r.x),abs(r.y))-starts[i])/(.5-starts[i]),0.,1.);
       float height=h-f*rises[i]-float(i)*.34;
       if(height>-.035 && height<.29)return true;
@@ -21817,11 +22385,13 @@ const TEMPLE_BIOME = (() => {
   precision highp float; precision highp sampler2DShadow;
   ${passages}
   in vec3 vW; in vec3 vN; flat in float vMP; in float vAO; in vec4 vLS; in vec2 vUV;
-  uniform vec3 uCamPos, uSun, uSunCol, uSkyCol, uGndCol, uFogCol;
-  uniform vec2 uFogR, uRain;
+  uniform vec3 uCamPos, uSun, uSunCol, uSkyCol, uGndCol, uFogCol, uCam, uSunDir, uOrg;
+  uniform vec2 uFog, uRain;
+  uniform vec4 uClime;                                // moss, snow, blown sand, seed
+  uniform float uUnder, uFar, uCut, uMaxD;
+  ${FOGFN}
   uniform float uCell, uRelief, uTexel, uTime, uBaseTop;
   uniform int uLOD, uFlags, uShadowOn;
-  uniform vec2 uCoverage;
   uniform sampler2DShadow uShadow;
   out vec4 fragColor;
   const float TAU = 6.28318530718;
@@ -21952,6 +22522,8 @@ const TEMPLE_BIOME = (() => {
     float edge = smoothstep(1.0, 0.9, abs(x)) * smoothstep(-0.95, -0.82, y) * smoothstep(1.25, 1.12, y);
     return max(0.0, h) * edge;
   }
+  float barkH(vec2 uv) { float w = vnoise(vec2(uv.x * 9.0, uv.y * 3.0)) * 1.7, f = abs(fract(uv.x * 26.0 + w * 3.0 + vnoise(uv * vec2(40.0, 9.0)) * 0.9) - 0.5) * 2.0; return smoothstep(0.08, 0.75, f) * (0.75 + 0.25 * vnoise(uv * vec2(90.0, 24.0))); }
+  float rockH(vec2 uv) { float a = vnoise(uv * 11.0), b = abs(vnoise(uv * 19.0 + 3.0) - 0.5) * 2.0; return 0.35 + 0.4 * a + 0.25 * smoothstep(0.0, 0.18, b); }
   float carve(int p, vec2 uv, float var) {
     if (p == 0) return ashlar(uv, 0.055, 0.12);
     if (p == 1) return frieze(uv, var);
@@ -21961,13 +22533,16 @@ const TEMPLE_BIOME = (() => {
     if (p == 6) return baluster(uv);
     if (p == 7) return devata(uv, var);
     if (p == 8) return laterite(uv);
+    if (p == 11) return barkH(uv);
+    if (p == 12) return rockH(uv);
     return 1.0;
   }
-  float depthOf(int p) { return p == 1 ? 0.010 : p == 7 ? 0.012 : p == 6 ? 0.010 : p == 2 ? 0.008 : (p == 3 || p == 4) ? 0.006 : 0.004; }
+  float depthOf(int p) { return p == 11 ? 0.011 : p == 12 ? 0.02 : p == 1 ? 0.010 : p == 7 ? 0.012 : p == 6 ? 0.010 : p == 2 ? 0.008 : (p == 3 || p == 4) ? 0.006 : 0.004; }
   void main() {
-    bool insideRoom = vMP >= 4096.0;
+    bool insideRoom = vMP >= 4096.0 && vMP < 8192.0;   // 8192 up: open-air pieces that the cut-outs leave alone
 #ifndef NO_DISCARD
-    if (!insideRoom && passage(vW)) discard;
+    if (uMaxD > 0.0 && distance(vW, uCamPos) > uMaxD) discard;
+    if (uCut > 0.5 && vMP < 4096.0 && passage(vW)) discard;
 #endif
     float code = mod(vMP, 4096.0);
     float mat = floor(code / 256.0 + 0.001);
@@ -22062,7 +22637,9 @@ const TEMPLE_BIOME = (() => {
         N = normalize(N * abs(det) / (abs(det) + 1e-9) - sign(det) * grad);
       }
       if (ip == 10) h0 = 0.55 + 1.5 * faceV;
-      h0 = mix(1.0, h0, uLOD == 4 ? fade * pixelDetail : fade * 0.85 + 0.15);
+      // Where the carving is too fine to resolve, use the shade it averages to, so distant stone matches the same stone up close
+      float meanH = ip == 1 ? 0.62 : ip == 2 ? 0.66 : ip == 7 ? 0.72 : (ip == 3 || ip == 4) ? 0.68 : ip == 8 ? 0.7 : masonry ? 0.9 : 1.0;
+      h0 = mix(meanH, h0, uLOD == 4 ? fade * pixelDetail : fade);
       // Close-up sandstone & floor roughness (richly rough up close, smoother only at distance)
       float distSmooth = smoothstep(14.0, 56.0, camDist);
       float nearRough = 1.0 - distSmooth;
@@ -22108,16 +22685,22 @@ const TEMPLE_BIOME = (() => {
       }
       vec3 alb = im == 0 ? vec3(0.55, 0.47, 0.36) : im == 1 ? vec3(0.46, 0.26, 0.17) : im == 2 ? vec3(0.42, 0.38, 0.32)
                : im == 3 ? vec3(0.03, 0.026, 0.024) : im == 5 ? vec3(0.50, 0.45, 0.37) : im == 6 ? vec3(0.20, 0.22, 0.13)
+               : im == 9 ? vec3(0.235, 0.19, 0.145) : im == 11 ? vec3(0.27, 0.27, 0.255) : im == 12 ? vec3(0.60, 0.41, 0.15) : im == 15 ? (ip == 9 ? vec3(0.33, 0.36, 0.13) : vec3(0.25, 0.155, 0.085))
+               : im == 14 ? (mod(var, 5.0) < 1.0 ? vec3(0.48, 0.05, 0.035) : mod(var, 5.0) < 2.0 ? vec3(0.62, 0.30, 0.04) : mod(var, 5.0) < 3.0 ? vec3(0.05, 0.20, 0.26) : mod(var, 5.0) < 4.0 ? vec3(0.30, 0.06, 0.20) : vec3(0.58, 0.52, 0.40))
                : vec3(0.53, 0.49, 0.42);
-      if (im == 6) alb *= 0.75 + 0.5 * fbm(vW.xz * 0.25);
-      else if (im != 3) {
+      float fineK = 1.0 - smoothstep(0.02, 0.10, fw);         // surface noise averages out as it shrinks below a pixel
+      if (im == 6) { alb = mix(vec3(0.115, 0.17, 0.055), vec3(0.22, 0.23, 0.10), fbm(vW.xz * 0.55)); alb *= mix(1.0, 0.62 + 0.75 * vnoise(vW.xz * 21.0), fineK); if (uClime.z > 0.5) alb = vec3(0.56, 0.42, 0.25) * (0.85 + 0.3 * fbm2(vW.xz * 0.7)); }
+      else if (im >= 9) {
+        alb *= mix(1.0, 0.7 + 0.6 * fbm2(uv * 6.0 + var), fineK) * mix(0.70, 1.0, clamp(h0, 0.0, 1.0));
+        if (im == 14) alb *= 0.9 + 0.12 * sin(uv.x * 190.0);
+      } else if (im != 3) {
         vec2 bid = blockId(uv, ip == 5 ? 0.09 : 0.055, ip == 5 ? 0.16 : 0.12);
-        alb *= 0.86 + 0.22 * h12(bid + var * 3.7);
-        alb *= 0.8 + 0.32 * fbm2(uv * 7.0 + vec2(var));
+        alb *= mix(0.97, 0.86 + 0.22 * h12(bid + var * 3.7), 1.0 - smoothstep(0.03, 0.09, fw));
+        alb *= mix(0.96, 0.8 + 0.32 * fbm2(uv * 7.0 + vec2(var)), fineK);
         alb *= mix(1.0, 0.83 + 0.34 * microGrain, nearRough * ((ip == 5 || ip == 0 || ip == 8) ? 0.88 : 0.58));
         float vert = 1.0 - abs(Ng.y);
         float streak = fbm2(vec2(uv.x * 28.0, uv.y * 1.6));
-        alb *= mix(1.0, 0.6 + 0.4 * smoothstep(0.3, 0.75, streak), vert * 0.65);
+        alb *= mix(1.0, mix(0.8, 0.6 + 0.4 * smoothstep(0.3, 0.75, streak), 1.0 - smoothstep(0.008, 0.03, fw)), vert * 0.65);
         if (!insideRoom) {
           float lich = smoothstep(0.55, 0.82, fbm2(uv * 5.0 + 3.3)) * (0.45 + 0.55 * max(Ng.y, 0.0));
           alb = mix(alb, vec3(0.19, 0.22, 0.14), lich * 0.5);
@@ -22128,6 +22711,28 @@ const TEMPLE_BIOME = (() => {
           alb = mix(alb, vec3(0.025), smoothstep(r - 0.04, r, abs(p)) * 0.92);
         }
         if (wetEff > 0.01) alb *= mix(1.0, 0.58, wetEff);
+      }
+      // Overgrowth: moss creeps up from the floor, sits on ledges, runs down walls in streaks and favours some stones over
+      // others. Snow and blown sand settle by the same rules in their own climates.
+      if (im != 3 && im != 13 && im != 14) {
+        float up = clamp(Ng.y, 0.0, 1.0), low = 1.0 - smoothstep(0.5, 0.98, vAO);
+        float n1 = vnoise(vW.xz * 0.07 + uClime.w), n2 = fbm2(uv * 2.3 + 11.0), run = vnoise(vec2(uv.x * 13.0, uv.y * 1.3 + 5.0));
+        float m = 0.50 * n1 + 0.50 * n2 + 0.20 * up + 0.24 * low + (1.0 - up) * (run - 0.5) * 0.30 + (h12(vec2(var, 7.3)) - 0.5) * 0.26 + (uClime.x - 0.5) * 0.62;
+        m = smoothstep(0.56, 0.80, m) * (insideRoom ? 0.35 : 1.0) * (im == 12 ? 0.3 : 1.0);
+        if (m > 0.01) {
+          float g0 = vnoise(uv * 120.0), gx = vnoise(uv * 120.0 + vec2(0.4, 0.0)), gy = vnoise(uv * 120.0 + vec2(0.0, 0.4)), g2 = vnoise(uv * 27.0 + 4.0);
+          vec3 mossC = mix(vec3(0.070, 0.105, 0.028), vec3(0.215, 0.265, 0.070), mix(0.5, g0, fineK) * 0.55 + g2 * 0.5);
+          alb = mix(alb, mossC, m * 0.93); h0 = mix(h0, 0.95, m * 0.6);
+          N = normalize(N - (Tt * (gx - g0) + Bt * (gy - g0)) * 1.5 * m * nearRough * fineK);
+        }
+        if (!insideRoom && uClime.y > 0.0) {
+          float s = uClime.y * smoothstep(0.30, 0.62, up + (fbm2(uv * 4.0) - 0.5) * 0.45 + low * 0.10) + uClime.y * 0.5 * smoothstep(0.62, 0.85, n2 + low * 0.35) * (1.0 - up);
+          s = clamp(s, 0.0, 1.0); alb = mix(alb, vec3(0.56, 0.61, 0.68) * (0.86 + 0.2 * vnoise(uv * 9.0) + 0.08 * (vnoise(uv * 70.0) - 0.5) * fineK), s); h0 = mix(h0, 1.0, s); N = normalize(mix(N, normalize(vN) * sign(dot(vN, Ng)), s * 0.7));
+        }
+        if (!insideRoom && uClime.z > 0.0) {
+          float s = smoothstep(0.42, 0.78, low * 0.62 + up * 0.42 + vnoise(vW.xz * 0.23) * 0.42 - 0.12 + (n2 - 0.5) * 0.3) * uClime.z;
+          alb = mix(alb, vec3(0.63, 0.46, 0.27) * (0.92 + 0.12 * sin((vW.x + vW.z * 0.4) * 7.0 + n2 * 9.0)), s * 0.9); h0 = mix(h0, 1.0, s * 0.8);
+        }
       }
       if (insideRoom) {
         vec2 tile = fract(vW.xz / uCell - gridWalk.xy) - 0.5;
@@ -22154,6 +22759,8 @@ const TEMPLE_BIOME = (() => {
       float drySpec = mix(0.018, 0.085, distSmooth);
       float specPow = mix(mix(14.0, 32.0, distSmooth), 88.0, wetEff);
       float specAmp = mix(drySpec, 0.34, wetEff);
+      if (im == 12) col += uSunCol * alb * pow(max(dot(N, Hh), 0.0), 30.0) * 2.2 * sh;
+      if (im == 13) col = vec3(3.1, 1.55, 0.42) * (0.85 + 0.15 * sin(uTime * 7.0 + vW.x * 3.0 + vW.z * 5.0));
       col += uSunCol * pow(max(dot(N, Hh), 0.0), specPow) * specAmp * (wetEff > 0.01 ? mix(0.35, 1.0, sh) : sh) * max(ndl, wetEff * 0.25);
       if (wetEff > 0.01) {
         float fr = 0.04 + 0.96 * pow(1.0 - max(dot(N, V), 0.0), 4.0);
@@ -22162,28 +22769,82 @@ const TEMPLE_BIOME = (() => {
         col += skyRef * fr * wetEff * 0.44 * aoLift;
       }
     }
-    float fogT = smoothstep(uFogR.x, uFogR.y, camDist);
-    col = mix(col, uFogCol, fogT);
-    // Tag temple pixels in alpha (0.82) so post-process z-buffer distant blur targets temple modules cleanly
-    fragColor = vec4(col, 0.82);
+    col = fogApply(col, vW + uOrg);
+    // Alpha .82 marks nearby temple pixels for the temple's own soft-focus pass. Far ones blur with the land around them.
+    fragColor = vec4(col, uFar > 0.5 ? 1.0 : 0.82);
   }`;
 
   const tFS = `#version 300 es\n${tFSBody}`;
   const tFSRoom = `#version 300 es\n#define NO_DISCARD 1\n${tFSBody}`;
 
+  // Leaves: alpha-tested cards that sway, lit through from behind
+  const sway = `
+  uniform float uTime;
+  vec3 swayed(vec3 p, float k) { float a = uTime * 1.3 + p.x * 0.35 + p.z * 0.27; return p + vec3(sin(a) + 0.4 * sin(a * 2.7 + p.y), 0.0, cos(a * 0.9) + 0.4 * sin(a * 2.3 + p.x)) * 0.11 * k; }`;
+  const vVS = `#version 300 es
+  precision highp float;
+  layout(location = 0) in vec3 aPos; layout(location = 1) in vec3 aNrm; layout(location = 2) in vec2 aMat; layout(location = 3) in vec2 aUV;
+  uniform mat4 uVP, uLightVP;
+  ${sway}
+  out vec3 vW; out vec3 vN; flat out float vMP; out vec4 vLS; out vec2 vUV;
+  void main() { vW = swayed(aPos, aMat.y); vN = aNrm; vMP = aMat.x; vUV = aUV; vLS = uLightVP * vec4(vW, 1.0); gl_Position = uVP * vec4(vW, 1.0); }`;
+  const vFS = `#version 300 es
+  precision highp float; precision highp sampler2DShadow;
+  ${passages}
+  in vec3 vW; in vec3 vN; flat in float vMP; in vec4 vLS; in vec2 vUV;
+  uniform sampler2D uLeaf; uniform sampler2DShadow uShadow;
+  uniform vec3 uCamPos, uSun, uSunCol, uSkyCol, uGndCol, uFogCol, uCam, uSunDir, uOrg;
+  uniform vec2 uFog, uRain; uniform vec4 uClime; uniform float uUnder, uFar, uCut, uTexel; uniform int uShadowOn;
+  ${FOGFN}
+  out vec4 fragColor;
+  float h1(float x) { return fract(sin(x * 91.7) * 4375.5); }
+  void main() {
+    vec4 t = texture(uLeaf, vUV);
+    // keep the leaves' coverage as the mips average it away
+    vec2 px = vUV * vec2(1024.0, 768.0); float lod = 0.5 * log2(max(dot(dFdx(px), dFdx(px)), dot(dFdy(px), dFdy(px))) + 1e-6);
+    if (t.a * (1.0 + max(lod, 0.0) * 0.28) < 0.45) discard;
+    if (uCut > 0.5 && vMP < 4096.0 && passage(vW)) discard;
+    float var = mod(vMP, 16.0);
+    vec3 alb = pow(t.rgb, vec3(1.75)); alb = mix(vec3(dot(alb, vec3(0.30, 0.60, 0.10))), alb, 0.62) * vec3(1.08, 0.86, 0.80);
+    float dead = step(alb.g, alb.r * 0.96);
+    alb *= mix(mix(vec3(0.72, 0.95, 0.62), vec3(1.25, 1.12, 0.70), h1(var + 1.0)), vec3(1.0), dead) * (0.85 + 0.3 * h1(var + 9.0));
+    if (uClime.z > 0.5) alb = mix(alb, vec3(dot(alb, vec3(0.4, 0.5, 0.1))) * vec3(1.25, 1.12, 0.68), 0.45);
+    vec3 N = normalize(vN), L = normalize(uSun), V = normalize(uCamPos - vW);
+    if (uClime.y > 0.5) alb = mix(alb, vec3(0.55, 0.60, 0.67), smoothstep(0.35, 0.85, fract(vUV.y * 3.0) * -0.8 + 0.75 + 0.35 * h1(floor(vUV.x * 160.0) + floor(vUV.y * 120.0) * 7.0)) * 0.75);
+    float sh = 1.0;
+    if (uShadowOn == 1) { vec3 sc = vLS.xyz / vLS.w * 0.5 + 0.5; if (sc.x > 0.0 && sc.x < 1.0 && sc.y > 0.0 && sc.y < 1.0 && sc.z < 1.0) sh = 0.5 * (texture(uShadow, vec3(sc.xy + vec2(-0.6) * uTexel, sc.z - 0.0022)) + texture(uShadow, vec3(sc.xy + vec2(0.6) * uTexel, sc.z - 0.0022))); }
+    float nl = dot(N, L), wrap = clamp((nl + 0.55) / 1.55, 0.0, 1.0), thru = pow(max(dot(-V, L), 0.0), 3.0);
+    vec3 amb = mix(uGndCol * 1.2 + vec3(0.10, 0.11, 0.07), uSkyCol * 1.35 + vec3(0.14, 0.15, 0.12), N.y * 0.5 + 0.5);
+    vec3 col = alb * (uSunCol * (1.15 * wrap * mix(0.25, 1.0, sh)) + amb) + alb * vec3(1.15, 1.25, 0.45) * uSunCol * thru * 1.1 * mix(0.2, 1.0, sh);
+    col = fogApply(col * (1.0 - 0.3 * uRain.x), vW + uOrg);
+    fragColor = vec4(col, uFar > 0.5 ? 1.0 : 0.82);
+  }`;
+  const svVS = `#version 300 es
+  layout(location = 0) in vec3 aPos; layout(location = 2) in vec2 aMat; layout(location = 3) in vec2 aUV;
+  uniform mat4 uLightVP;
+  ${sway}
+  out vec3 world; out vec2 vUV; flat out float vMP;
+  void main() { world = swayed(aPos, aMat.y); vUV = aUV; vMP = aMat.x; gl_Position = uLightVP * vec4(world, 1.0); }`;
+  const svFS = `#version 300 es
+  precision highp float;
+  ${passages}
+  uniform sampler2D uLeaf; in vec3 world; in vec2 vUV; flat in float vMP; out vec4 o;
+  void main() { if (texture(uLeaf, vUV).a < 0.4 || vMP < 4096.0 && passage(world)) discard; o = vec4(1.0); }`;
+
   const shVS = `#version 300 es
   layout(location = 0) in vec3 aPos;
+  layout(location = 2) in vec2 aMat;
   uniform mat4 uLightVP;
-  out vec3 world;
-  void main() { world = aPos; gl_Position = uLightVP * vec4(aPos, 1.0); }`;
+  out vec3 world; flat out float vMP;
+  void main() { world = aPos; vMP = aMat.x; gl_Position = uLightVP * vec4(aPos, 1.0); }`;
 
   const shFS = `#version 300 es
   precision highp float;
   ${passages}
-  in vec3 world; out vec4 o;
-  void main() { if (passage(world)) discard; o = vec4(1.0); }`;
+  in vec3 world; flat in float vMP; out vec4 o;
+  void main() { if (vMP < 4096.0 && passage(world)) discard; o = vec4(1.0); }`;
 
-  let tProg = null, tRoomProg = null, shProg = null, TU = null, TRU = null, SHU = null;
+  let tProg = null, tRoomProg = null, shProg = null, vProg = null, shVeg = null, TU = null, TRU = null, SHU = null, VU = null, SVU = null;
   function makeProg(vs, fs) {
     const p = gl.createProgram();
     const s1 = sh(gl.VERTEX_SHADER, vs), s2 = sh(gl.FRAGMENT_SHADER, fs);
@@ -22193,7 +22854,7 @@ const TEMPLE_BIOME = (() => {
     return p;
   }
   function getU(p, names) { const o = {}; for (const n of names) o[n] = gl.getUniformLocation(p, n); return o; }
-  const TU_NAMES = ['uVP', 'uLightVP', 'uCamPos', 'uSun', 'uSunCol', 'uSkyCol', 'uGndCol', 'uFogCol', 'uFogR', 'uRain', 'uTime', 'uBaseTop', 'uCell', 'uRelief', 'uTexel', 'uLOD', 'uFlags', 'uShadowOn', 'uCoverage', 'uShadow', 'gridWalk', 'roomData'];
+  const TU_NAMES = ['uVP', 'uLightVP', 'uCamPos', 'uSun', 'uSunCol', 'uSkyCol', 'uGndCol', 'uFogCol', 'uFog', 'uFogK', 'uFogG', 'uFogS', 'uFogP', 'uUnder', 'uCam', 'uSunDir', 'uOrg', 'uClime', 'uFar', 'uCut', 'uMaxD', 'uLeaf', 'uRain', 'uTime', 'uBaseTop', 'uCell', 'uRelief', 'uTexel', 'uLOD', 'uFlags', 'uShadowOn', 'uShadow', 'gridWalk', 'roomData'];
   function ensureShaders() {
     if (tProg) return;
     tProg = makeProg(tVS, tFS);
@@ -22202,6 +22863,8 @@ const TEMPLE_BIOME = (() => {
     TU = getU(tProg, TU_NAMES);
     TRU = getU(tRoomProg, TU_NAMES);
     SHU = getU(shProg, ['uLightVP', 'gridWalk', 'roomData']);
+    vProg = makeProg(vVS, vFS); shVeg = makeProg(svVS, svFS);
+    VU = getU(vProg, TU_NAMES); SVU = getU(shVeg, ['uLightVP', 'gridWalk', 'roomData', 'uLeaf', 'uTime']);
   }
 
   function uploadArray(f, n) {
@@ -22220,7 +22883,7 @@ const TEMPLE_BIOME = (() => {
   function freeMesh(m) { if (m) { gl.deleteBuffer(m.buf); gl.deleteVertexArray(m.vao); } }
   function freeTemple(T) {
     if (!T) return;
-    for (const ch of T.chunks) ch.lod.forEach(freeMesh);
+    for (const ch of T.chunks) { ch.lod.forEach(freeMesh); ch.veg.forEach(freeMesh); }
     for (const u of T.units) { freeMesh(u.room); freeMesh(u.l1); }
     if (T.pillarChunk) T.pillarChunk.lod.forEach(freeMesh);
     if (T.pillars) for (const p of T.pillars) freeMesh(p.l1);
@@ -22378,7 +23041,7 @@ const TEMPLE_BIOME = (() => {
       br.wx = (TEMPLE.gridO[0] + (gi + 0.5) * TEMPLE.cs) * TEMPLE.g.worldScale;
       br.wz = (TEMPLE.gridO[1] + (gj + 0.5) * TEMPLE.cs) * TEMPLE.g.worldScale;
       br.ang = axis ? Math.PI / 2 : 0;
-      for (const t of tops) { used.add(list.indexOf(t.c)); if (t.c.court) t.c.pier = true; }
+      for (const t of tops) { t.c.under = true; used.add(list.indexOf(t.c)); if (t.c.court) t.c.pier = true; }
       (br.owner.bridges || (br.owner.bridges = [])).push(br);
       out.push(br);
     }
@@ -22592,8 +23255,8 @@ const TEMPLE_BIOME = (() => {
   function roomMesh(c){
     const mb=new MB(),cs=TEMPLE.csW,w=c.width,F=c.F+.006;
     // Tag the lining so only the original solid shells are cut away.
-    const mat=(m,p)=>4096+mpk(m,p,c.var),wall=mat(0,0),trim=mat(1,1),lotus=mat(0,2),
-      floor=mat(5,5),dark=mat(1,9),idol=mat(7,7);
+    const mat=(m,p)=>(c.court?KEEP:4096)+mpk(m,p,c.var),wall=mat(0,0),trim=mat(1,1),lotus=mat(0,2),
+      floor=c.yard&&/lawn|gravel|checker/.test(c.yard.floor)?mat(c.yard.floor==='gravel'?0:6,9):mat(5,5),dark=mat(1,9),idol=mat(7,7);
     let facing=1;
     const place=d=>{facing=d;mb.xf(c.wx,TEMPLE.HF,c.wz,cs,(d-1)*Math.PI/2);};
     // Cache local bounds once alongside the room mesh, independent of exterior LOD.
@@ -22683,10 +23346,20 @@ const TEMPLE_BIOME = (() => {
       for(let d=0;d<4;d++){
         place(d);
         if(d===c.hall)continue;
-        const open=c.exits[level][d];
+        const open=c.exits[level][d],win=!open && c.wins?.[level]?.[d]===1;
         if(!c.court){
+          if(win){
+            // sill, lintel, and a lined opening through to the outer face
+            const a=y+WIN_Y,b=a+WIN_H,X=sideDepth(c);
+            box(w-.009,y,-.05,w+.005,a,.05,wall);box(w-.009,b,-.05,w+.005,top,.05,wall);
+            box(w-.022,a-.014,-.064,w+.002,a,.064,lotus);
+            if(X>w+.012){
+              for(const s of [-1,1])box(w,a,s*.05,X,b,s*.057,wall);
+              box(w,a-.008,-.057,X,a,.057,wall);box(w,b,-.057,X,b+.008,.057,wall);
+            }
+          }
           for(const s of [-1,1]){
-            const a=open ? .13 : 0;
+            const a=open ? .13 : win ? .05 : 0;
             box(w-.009,y,s*w,w+.005,top,s*a,wall);
             box(w-.015,y+.018,s*w,w,y+.036,s*a,lotus);
             box(w-.018,top-.042,s*w,w,top-.019,s*a,trim);
@@ -22698,7 +23371,8 @@ const TEMPLE_BIOME = (() => {
             if(c.kind==="gopura")for(const s of [-1,1])
               box(w-.034,y+.04,s*.135,w-.006,y+.242,s*.203,idol);
           }
-          else if(lib){
+          else if(win){
+          }else if(lib){
             for(let k=0;k<3;k++){
               const h=y+.05+k*.066;
               box(w-.047,h,-.157,w,h+.012,.157,dark);
@@ -22709,7 +23383,7 @@ const TEMPLE_BIOME = (() => {
             if(tower||c.kind==="gopura")column(w-.044,0,[[.045,y+.008],[.044,y+.049],[.021,y+.117],[.036,y+.16],[.018,y+.177],[.026,y+.206],[.006,y+.241]],8,lotus);
           }
         }
-        if(c.st===1 || (c.hall<0 && d!==1 && d!==2)){
+        if((c.st===1 || (c.hall<0 && d!==1 && d!==2)) && !(c.yard && c.yard.seed>>d&1)){
           const x=w-.055,z=w-.055;
           const h=c.court ? .09+.04*((c.var+d)%5) : .298;
           column(x,z,[[.038,y],[.038,y+.025],[.026,y+.044],[.021,y+h-.023],[.034,y+h]],tower?10:6,trim);
@@ -22939,6 +23613,58 @@ const TEMPLE_BIOME = (() => {
     return m;
   }
 
+  // ---- building in stages. A distant temple is its plan plus the lightest mesh; the rest follows over several
+  // frames as the player comes near, so neither the far view nor the approach stalls a frame.
+  function chunkLod(T, ch, l) {
+    const mb = new MB(), vb = new MB(), list = T.list;
+    for (const u of ch.units) {
+      const first = mb.n, vf = vb.n;
+      cellGeo(mb, l, u.c, list); vegGeo(vb, l, u.c);
+      u.ranges[l] = { first, count: mb.n - first }; u.veg[l] = { first: vf, count: vb.n - vf };
+      if (l !== 2) continue;
+      const roomLo = T.HF + (u.c.F - 0.08) * T.csW, roomHi = T.HF + (u.c.F + u.c.st * T_SH + 0.45) * T.csW, half = 0.54 * T.csW;
+      const B = [u.c.wx - half, roomLo, u.c.wz - half, u.c.wx + half, roomHi, u.c.wz + half];
+      const grow = (f, a, b) => { for (let j = a * VSTRIDE; j < b * VSTRIDE; j += VSTRIDE) for (let k = 0; k < 3; k++) { if (f[j + k] < B[k]) B[k] = f[j + k]; if (f[j + k] > B[k + 3]) B[k + 3] = f[j + k]; } };
+      grow(mb.f, first, mb.n); u.low = B[1]; u.high = B[4];
+      const pad = T.csW * 0.14; u.bounds = [B[0] - pad, B[1] - pad, B[2] - pad, B[3] + pad, B[4] + pad, B[5] + pad];
+      grow(vb.f, vf, vb.n); u.view = [B[0] - 1, B[1] - 1, B[2] - 1, B[3] + 1, B[4] + 1, B[5] + 1];   // leaves are seen, not touched
+      u.extTri = extractTris(mb.f, first, mb.n, 1); u.keepTri = extractTris(mb.f, first, mb.n, 2);
+    }
+    ch.lod[l] = uploadMesh(mb); ch.veg[l] = vb.n ? uploadMesh(vb) : null;
+    for (const u of ch.units) { u.ranges[l].vao = ch.lod[l].vao; if (ch.veg[l]) u.veg[l].vao = ch.veg[l].vao; }
+  }
+  function pillarLod(T, l) {
+    if (!T.pillars.length) return;
+    const mb = new MB(), cs = T.csW;
+    for (const p of T.pillars) {
+      const first = mb.n; pillarGeo(mb, l, p); (p.ranges || (p.ranges = []))[l] = { first, count: mb.n - first };
+      if (l !== 2) continue;
+      const B = [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity];
+      for (let j = first * VSTRIDE; j < mb.n * VSTRIDE; j += VSTRIDE) for (let k = 0; k < 3; k++) { B[k] = Math.min(B[k], mb.f[j + k]); B[k + 3] = Math.max(B[k + 3], mb.f[j + k]); }
+      const pad = cs * 0.08; p.bounds = B.map((v, k) => v + (k < 3 ? -pad : pad)); p.extTri = extractTris(mb.f, first, mb.n);
+    }
+    (T.pillarChunk || (T.pillarChunk = { lod: [] })).lod[l] = uploadMesh(mb);
+    for (const p of T.pillars) p.ranges[l].vao = T.pillarChunk.lod[l].vao;
+  }
+  function baseLod(T, l) {
+    const mb = new MB(); baseGeo(mb, l, T.g);
+    if (l === 2) { T.baseTri = extractTris(mb.f, 0, mb.n); T.baseGrid = buildTriGrid(T.baseTri, null, 5.0); }
+    T.base.lod[l] = uploadMesh(mb);
+  }
+  function* finishTemple(T) {
+    baseLod(T, 3); pillarLod(T, 3); yield;
+    for (const ch of T.chunks) { chunkLod(T, ch, 3); yield; }
+    baseLod(T, 2); yield; pillarLod(T, 2); yield;
+    for (const ch of T.chunks) { chunkLod(T, ch, 2); yield; }
+    // O(1) per-cell spatial index of units (single modules, multi-cell towers and bridges)
+    const bins = new Map(), gox = T.gridO[0] / T.cs, goz = T.gridO[1] / T.cs, inv = 1 / T.csW;
+    for (const u of T.units) {
+      const b = u.bounds, i0 = Math.floor((b[0] - 2) * inv - gox), i1 = Math.floor((b[3] + 2) * inv - gox), j0 = Math.floor((b[2] - 2) * inv - goz), j1 = Math.floor((b[5] + 2) * inv - goz);
+      for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) { const k = j * 64 + i; if (!bins.has(k)) bins.set(k, []); bins.get(k).push(u); }
+    }
+    T.unitBins = bins; T.ready = true;
+  }
+
   function buildTempleInstance(reg) {
     const n = reg.sides, gridN = reg.grid || 12, NL = 4, stories = 3, towerW = 4, relief = 0.55;
     const ap = FILL * Math.cos(Math.PI / n);
@@ -22954,7 +23680,7 @@ const TEMPLE_BIOME = (() => {
     const ox = (bx0 + bx1) / 2 - NXc * cs / 2, oy = (by0 + by1) / 2 - NYc * cs / 2;
 
     const inst = {
-      key: reg.key, seed: reg.seed, sides: n,
+      key: reg.key, seed: reg.seed, sides: n, clime: reg.clime | 0,
       ox: reg.cx, oy: reg.baseY, oz: reg.cz,
       origin: new Float32Array([reg.cx, reg.baseY, reg.cz]),
       g, cs, gridO: [ox, oy],
@@ -23100,6 +23826,7 @@ const TEMPLE_BIOME = (() => {
       }
     }
     inst.list = list;
+    rollParts(inst, list);
     inst.cellMap = new Map();
     for (const c of list) {
       c.wx = c.qx * g.worldScale; c.wz = c.qy * g.worldScale; c.bridges = null; c.pier = false;
@@ -23118,7 +23845,7 @@ const TEMPLE_BIOME = (() => {
       const cy = inst.HF + inst.csW * (c.F + hTop) / 2;
       rad = Math.max(rad, inst.csW * (hTop - c.F) * 0.55);
       c.unitIndex = index;
-      return { index, c, cx, cy, cz, rad, l1: null, room: null, ranges: null, bounds: null, low: 0, high: 0 };
+      return { index, c, cx, cy, cz, rad, l1: null, room: null, ranges: [], veg: [], bounds: null, view: null, low: 0, high: 0 };
     });
     inst.units = units;
     inst.gates = Array.from({ length: 4 }, (_, i) => {
@@ -23126,6 +23853,7 @@ const TEMPLE_BIOME = (() => {
       return [Math.cos(a), Math.sin(a)];
     }).flat();
     connectRooms(list);
+    rollWindows(inst, list);
 
     const roomData = new Float32Array(32 * 288 * 4);
     roomData.fill(9, 4096);
@@ -23136,7 +23864,7 @@ const TEMPLE_BIOME = (() => {
         if (door) {
           roomData[index + 4096 * (1 + d) + l] = door.rise;
           roomData[index + 4096 * (5 + d) + l] = door.start;
-        }
+        } else if (c.wins[l][d] === 1) roomData[index + 4096 * (1 + d) + l] = 7;
       }));
     }
     inst.roomTex = gl.createTexture();
@@ -23150,55 +23878,9 @@ const TEMPLE_BIOME = (() => {
     units.forEach(u => { const key = (u.c.i / CHUNK | 0) + ',' + (u.c.j / CHUNK | 0); if (!chunkMap.has(key)) chunkMap.set(key, []); chunkMap.get(key).push(u); });
     inst.chunks = [...chunkMap.values()].map(us => {
       let cx = 0, cz = 0; for (const u of us) { cx += u.c.wx / us.length; cz += u.c.wz / us.length; }
-      const lod = [null, null];
-      for (const l of [2, 3, 4]) {
-        const mb = new MB();
-        for (const u of us) {
-          const first = mb.n;
-          cellGeo(mb, l, u.c, list);
-          if (!u.ranges) u.ranges = [];
-          u.ranges[l] = { first, count: mb.n - first };
-          if (l === 2) {
-            const roomLo = inst.HF + (u.c.F - 0.08) * inst.csW;
-            const roomHi = inst.HF + (u.c.F + u.c.st * T_SH + 0.45) * inst.csW;
-            const roomHalf = 0.54 * inst.csW;
-            u.low = Math.min(roomLo, inst.HF + u.c.F * inst.csW);
-            u.high = Math.max(roomHi, inst.HF + u.c.F * inst.csW);
-            let x0 = u.c.wx - roomHalf, x1 = u.c.wx + roomHalf;
-            let z0 = u.c.wz - roomHalf, z1 = u.c.wz + roomHalf;
-            for (let j = first * VSTRIDE + 1; j < mb.n * VSTRIDE; j += VSTRIDE) {
-              u.low = Math.min(u.low, mb.f[j]); u.high = Math.max(u.high, mb.f[j]);
-              const x = mb.f[j - 1], z = mb.f[j + 1];
-              x0 = Math.min(x0, x); x1 = Math.max(x1, x);
-              z0 = Math.min(z0, z); z1 = Math.max(z1, z);
-            }
-            const pad = inst.csW * 0.14;
-            u.bounds = [x0 - pad, u.low - pad, z0 - pad, x1 + pad, u.high + pad, z1 + pad];
-            u.extTri = extractTris(mb.f, first, mb.n);
-          }
-        }
-        lod[l] = uploadMesh(mb);
-        for (const u of us) u.ranges[l].vao = lod[l].vao;
-      }
-      let rad = inst.csW * CHUNK * 0.75; for (const u of us) rad = Math.max(rad, Math.hypot(u.cx - cx, u.cz - cz) + u.rad);
-      return { cx, cy: inst.HF + inst.csW * 1.0, cz, rad, lod, units: us };
+      let rad = inst.csW * CHUNK * 0.75; for (const u of us) rad = Math.max(rad, Math.hypot(u.cx - cx, u.cz - cz) + u.rad, Math.hypot(u.c.wx - cx, u.c.wz - cz) + inst.csW * (u.c.over || u.c.yard ? 1.35 : 0.8));
+      return { cx, cy: inst.HF + inst.csW * 1.0, cz, rad, lod: [], veg: [], units: us };
     });
-
-    // O(1) per-cell spatial index of units (handles single modules, multi-cell towers, and bridges)
-    const unitBins = new Map();
-    const gox = inst.gridO[0] / inst.cs, goz = inst.gridO[1] / inst.cs, invCs = 1 / inst.csW;
-    for (const u of units) {
-      const b = u.bounds; if (!b) continue;
-      const i0 = Math.floor((b[0] - 2) * invCs - gox), i1 = Math.floor((b[3] + 2) * invCs - gox);
-      const j0 = Math.floor((b[2] - 2) * invCs - goz), j1 = Math.floor((b[5] + 2) * invCs - goz);
-      for (let cj = j0; cj <= j1; cj++) for (let ci = i0; ci <= i1; ci++) {
-        const k = cj * 64 + ci;
-        let arr = unitBins.get(k);
-        if (!arr) { arr = []; unitBins.set(k, arr); }
-        arr.push(u);
-      }
-    }
-    inst.unitBins = unitBins;
 
     // Plan giant decorative underside support pillar modules whenever terrain drops below the temple base skirt
     if (typeof terrainAt === 'function') {
@@ -23290,45 +23972,11 @@ const TEMPLE_BIOME = (() => {
           inst.pillarSpans.push({ ax: a.wx, az: a.wz, bx: b.wx, bz: b.wz, len: d, ang: Math.atan2(b.wz - a.wz, b.wx - a.wx), maxDrop: clear * 0.48 });
         }
       }
-      // Build chunked LOD 2/3/4 meshes + per-pillar ranges/bounds/triangles (module technique)
-      if (pillars.length) {
-        const lod = [null, null];
-        for (const l of [2, 3, 4]) {
-          const mb = new MB();
-          for (const p of pillars) {
-            const first = mb.n;
-            pillarGeo(mb, l, p);
-            if (!p.ranges) p.ranges = [];
-            p.ranges[l] = { first, count: mb.n - first };
-            if (l === 2) {
-              let x0 = Infinity, y0 = Infinity, z0 = Infinity, x1 = -Infinity, y1 = -Infinity, z1 = -Infinity;
-              for (let j = first * VSTRIDE; j < mb.n * VSTRIDE; j += VSTRIDE) {
-                const x = mb.f[j], y = mb.f[j + 1], z = mb.f[j + 2];
-                if (x < x0) x0 = x; if (x > x1) x1 = x;
-                if (y < y0) y0 = y; if (y > y1) y1 = y;
-                if (z < z0) z0 = z; if (z > z1) z1 = z;
-              }
-              const pad = csW * 0.08;
-              p.bounds = [x0 - pad, y0 - pad, z0 - pad, x1 + pad, y1 + pad, z1 + pad];
-              p.extTri = extractTris(mb.f, first, mb.n);
-            }
-          }
-          lod[l] = uploadMesh(mb);
-          for (const p of pillars) p.ranges[l].vao = lod[l].vao;
-        }
-        inst.pillarChunk = { lod };
-      }
     }
 
-    inst.base = { lod: [null, null].concat([2, 3, 4].map(l => {
-      const mb = new MB(); baseGeo(mb, l, g);
-      if (l === 2) {
-        inst.baseTri = extractTris(mb.f, 0, mb.n);
-        inst.baseGrid = buildTriGrid(inst.baseTri, null, 5.0);
-      }
-      return uploadMesh(mb);
-    })) };
-    inst.ready = true;
+    inst.base = { lod: [] };
+    baseLod(inst, 4); pillarLod(inst, 4);
+    for (const ch of inst.chunks) chunkLod(inst, ch, 4);
     return inst;
   }
 
@@ -23337,12 +23985,14 @@ const TEMPLE_BIOME = (() => {
   const ROOM_BIT = 0x40000000;
   const IDX_MASK = 0x3fffffff;
 
-  function extractTris(f, firstVert, endVert) {
+  // which: 0 all triangles, 1 those the doorways cut, 2 the open-air pieces they leave alone
+  function extractTris(f, firstVert, endVert, which = 0) {
     const triN = ((endVert - firstVert) / 3) | 0;
     const out = new Float32Array(triN * 9);
     let o = 0;
     for (let v = firstVert; v + 2 < endVert; v += 3) {
       const i0 = v * VSTRIDE, i1 = (v + 1) * VSTRIDE, i2 = (v + 2) * VSTRIDE;
+      if (which && (f[i0 + 6] >= KEEP) !== (which === 2)) continue;
       const ax = f[i0], ay = f[i0 + 1], az = f[i0 + 2];
       const bx = f[i1], by = f[i1 + 1], bz = f[i1 + 2];
       const cx = f[i2], cy = f[i2 + 1], cz = f[i2 + 2];
@@ -23413,7 +24063,8 @@ const TEMPLE_BIOME = (() => {
   function ensureUnitGrid(u) {
     if (!u.room) u.room = roomMesh(u.c);
     if (!u.triGrid) {
-      u.triGrid = buildTriGrid(u.extTri, u.c.roomTri, 1.5);
+      const a = u.c.roomTri, b = u.keepTri, solid = new Float32Array(a.length + b.length); solid.set(a); solid.set(b, a.length);
+      u.triGrid = buildTriGrid(u.extTri, solid, 1.5);
       const gb = u.triGrid.bounds, ub = u.bounds;
       if (ub && gb && isFinite(gb[0])) {
         if (gb[0] < ub[0]) ub[0] = gb[0];
@@ -23450,7 +24101,7 @@ const TEMPLE_BIOME = (() => {
     const d = arx > arz ? (rx > 0 ? 1 : 3) : (rz > 0 ? 2 : 0);
     for (let i = 0; i < c.st; i++) {
       const door = c.exits[i][d];
-      if (!door) continue;
+      if (!door) { const w = h - i * 0.34; if (c.wins[i][d] === 1 && minR < 0.05 && w > WIN_Y && w < WIN_Y + WIN_H) return true; continue; }
       const f = clamp((maxR - door.start) / (0.5 - door.start), 0, 1);
       const height = h - f * door.rise - i * 0.34;
       if (height > -0.035 && height < 0.29) return true;
@@ -23500,33 +24151,40 @@ const TEMPLE_BIOME = (() => {
   let worldSig = '';
   function reset() {
     for (const T of loaded.values()) freeTemple(T);
-    loaded.clear();
+    loaded.clear(); near = [];
     TEMPLE = null;
   }
+  let near = [], nearX = 1e9, nearZ = 1e9, nearAt = 0, tick = 0;
   function update(px, pz) {
     if (typeof templeRegionsNear !== 'function') return;
     // A new world seed moves every site, so temples built for the old one are freed.
     const sig = OFX + ',' + OFZ + ',' + SEEDN;
-    if (sig !== worldSig) { reset(); worldSig = sig; }
-    const near = templeRegionsNear(px, pz, 520);
-    const keep = new Set();
-    let builtThisFrame = false;
+    if (sig !== worldSig) { reset(); worldSig = sig; nearX = 1e9; }
+    tick++;
+    // Temples stand in the distance for as far as the land does (up to 4 km; past that they are a pixel or two).
+    const far = Math.max(520, Math.min(4000, S.lod > 0 ? S.lod * 0.98 : S.rd * 16));
+    if (Math.hypot(px - nearX, pz - nearZ) > 40 || tick - nearAt > 240) {
+      near = templeRegionsNear(px, pz, far); nearX = px; nearZ = pz; nearAt = tick;
+      for (const [k, T] of loaded) if (Math.hypot(px - T.ox, pz - T.oz) > far + 700) { freeTemple(T); loaded.delete(k); }
+    }
+    let planned = tick % 6 !== 0;
     for (const reg of near) {
-      if (reg.dist > 640) continue;
-      keep.add(reg.key);
-      if (!loaded.has(reg.key) && reg.dist < 480 && !builtThisFrame) {
-        const inst = buildTempleInstance(reg);
-        if (inst) loaded.set(reg.key, inst);
-        builtThisFrame = true;
+      const dist = Math.hypot(px - reg.cx, pz - reg.cz);
+      let T = loaded.get(reg.key);
+      if (!T) {
+        if (planned && dist > 480 || dist > far + reg.R) continue;
+        planned = true; T = buildTempleInstance(reg); if (!T) continue;
+        loaded.set(reg.key, T);
+      }
+      if (!T.ready && dist < 480) {
+        // Standing on it already (a teleport or a loaded save): finish now, since there is no floor until it is done.
+        const t0 = performance.now(), budget = dist < T.R + 45 ? 1e9 : dist < 260 ? 14 : 5;
+        T.job = T.job || finishTemple(T);
+        do { TEMPLE = T; if (T.job.next().done) { T.job = null; break; } } while (performance.now() - t0 < budget);
+        break;
       }
     }
-    for (const [k, T] of loaded) {
-      if (!keep.has(k) && Math.hypot(px - T.ox, pz - T.oz) > 680) {
-        freeTemple(T);
-        loaded.delete(k);
-      }
-    }
-    // Pump at most 1 close LOD1/LOD0 module per frame within 2.5ms
+    // Pump at most 1 close LOD1/LOD0 module per frame
     for (const T of loaded.values()) {
       if (!T.queue.length) continue;
       TEMPLE = T;
@@ -23541,29 +24199,34 @@ const TEMPLE_BIOME = (() => {
     gl.activeTexture(gl.TEXTURE11); gl.bindTexture(gl.TEXTURE_2D, T.roomTex);
     gl.uniform1i(u.roomData, 11);
   }
+  function bindLeaves(u) {
+    if (!leafTex) paintLeaves();
+    gl.activeTexture(gl.TEXTURE13); gl.bindTexture(gl.TEXTURE_2D, leafTex); gl.uniform1i(u.uLeaf, 13);
+  }
+  const unbindLeaves = () => { gl.activeTexture(gl.TEXTURE13); gl.bindTexture(gl.TEXTURE_2D, atlasNTex); };
 
   function drawShadow(LVP) {
     if (!loaded.size) return;
-    ensureShaders();
     let used = false;
     for (const T of loaded.values()) {
       if (!T.ready) continue;
       if (Math.hypot(T.ox - P.x, T.oz - P.z) > SHR + T.R + 40) continue;
-      if (!used) { gl.useProgram(shProg); used = true; }
+      if (!used) { ensureShaders(); used = true; }
+      gl.useProgram(shProg);
       bindPaths(SHU, T);
-      gl.uniformMatrix4fv(SHU.uLightVP, false, M4.at(RLVP, LVP, T.origin));
-      for (const ch of T.chunks) {
-        const m = ch.lod[3] || ch.lod[2];
-        if (m && m.count) { gl.bindVertexArray(m.vao); gl.drawArrays(gl.TRIANGLES, 0, m.count); }
-      }
-      const bm = T.base.lod[3] || T.base.lod[2];
-      if (bm && bm.count) { gl.bindVertexArray(bm.vao); gl.drawArrays(gl.TRIANGLES, 0, bm.count); }
-      if (T.pillarChunk) {
-        const pm = T.pillarChunk.lod[3] || T.pillarChunk.lod[2];
-        if (pm && pm.count) { gl.bindVertexArray(pm.vao); gl.drawArrays(gl.TRIANGLES, 0, pm.count); }
-      }
+      const lvp = M4.at(RLVP, LVP, T.origin);
+      gl.uniformMatrix4fv(SHU.uLightVP, false, lvp);
+      const inMap = ch => Math.hypot(T.ox + ch.cx - P.x, T.oz + ch.cz - P.z) < SHR * 1.5 + ch.rad;
+      const go = m => { if (m && m.count) { gl.bindVertexArray(m.vao); gl.drawArrays(gl.TRIANGLES, 0, m.count); } };
+      for (const ch of T.chunks) if (inMap(ch)) go(ch.lod[3]);
+      go(T.base.lod[3]);
+      if (T.pillarChunk) go(T.pillarChunk.lod[3]);
+      gl.useProgram(shVeg); bindPaths(SVU, T); bindLeaves(SVU);
+      gl.uniformMatrix4fv(SVU.uLightVP, false, lvp); gl.uniform1f(SVU.uTime, floraTime);
+      for (const ch of T.chunks) if (inMap(ch)) go(ch.veg[3]);
     }
     if (used) {
+      unbindLeaves();
       gl.activeTexture(gl.TEXTURE0);
       gl.bindVertexArray(null);
       gl.useProgram(PS.p);
@@ -23573,51 +24236,91 @@ const TEMPLE_BIOME = (() => {
 
   let drawnThisFrame = false;
   let onStair = false;
-  const _roomDraw = [], _extDraw = [], _farChunks = [];
+  const _roomDraw = [], _extDraw = [], _farDraw = [], _vegDraw = [], FVP = new Float32Array(16);
 
-  function bindTempleFrame(prog, U, shadowOn, fogNear, fogFar, tNow) {
+  // The same air as the terrain: fog range, haze thickness, low mist, sunset glow and the sun's aureole.
+  function bindTempleFrame(prog, U, shadowOn, fogNear, fogFar, tNow, isFar) {
     gl.useProgram(prog);
     gl.activeTexture(gl.TEXTURE12); gl.bindTexture(gl.TEXTURE_2D, shadowTex); gl.uniform1i(U.uShadow, 12);
     gl.uniform3fv(U.uSun, L.light);
+    gl.uniform3fv(U.uSunDir, L.light);
     gl.uniform3fv(U.uSunCol, L.sunCol);
     gl.uniform3fv(U.uSkyCol, L.sky);
     gl.uniform3fv(U.uGndCol, L.gnd);
     gl.uniform3fv(U.uFogCol, L.fog);
-    gl.uniform2f(U.uFogR, fogNear, fogFar);
+    gl.uniform2f(U.uFog, fogNear, fogFar);
+    gl.uniform1f(U.uFogK, fogKv); gl.uniform3fv(U.uFogG, fogG); gl.uniform3fv(U.uFogS, L.sun); gl.uniform4fv(U.uFogP, fogP);
+    gl.uniform1f(U.uUnder, headWater ? 1 : 0); gl.uniform3fv(U.uCam, camPos);
     gl.uniform2f(U.uRain, WEATHER.wetS || 0, WEATHER.rainNow || 0);
     gl.uniform1f(U.uTime, typeof tNow === 'number' ? tNow : 0);
     gl.uniform1f(U.uTexel, 1 / SM);
     gl.uniform1i(U.uShadowOn, shadowOn ? 1 : 0);
     gl.uniform1i(U.uFlags, 1 | 2 | (S.pom ? 4 : 0));
     gl.uniform1f(U.uRelief, 1.0);
-    gl.uniform2f(U.uCoverage, 0, 1);
+    gl.uniform1f(U.uFar, isFar ? 1 : 0); gl.uniform1f(U.uCut, 0); gl.uniform1f(U.uMaxD, 0);
   }
+  const CLIME_U = [[1, 0, 0], [1, 1, 0], [1, 0, 1], [1, 0, 0]];
   function bindTempleInst(U, T, vpM, lvpM, ex, ey, ez) {
     bindPaths(U, T);
     gl.uniformMatrix4fv(U.uVP, false, vpM);
     gl.uniformMatrix4fv(U.uLightVP, false, lvpM);
-    gl.uniform3f(U.uCamPos, ex, ey, ez);
+    gl.uniform3f(U.uCamPos, ex, ey, ez); gl.uniform3fv(U.uOrg, T.origin);
     gl.uniform1f(U.uCell, T.csW);
     gl.uniform1f(U.uBaseTop, T.HF);
+    const k = CLIME_U[T.clime]; gl.uniform4f(U.uClime, T.moss, k[1], k[2], T.seed % 97);
   }
 
-  function drawOpaque(VP, shadowOn, fogNear, fogFar, tNow) {
+  // Two passes, as the terrain has. Everything past the detailed land is drawn with the far rings, in their depth range, so
+  // hills hide it and it reaches the horizon; what stands on the detailed land is drawn again with that, in full.
+  function drawFar(VPL, cut, fogNear, fogFar, tNow) {
+    if (!loaded.size) return;
+    let used = false;
+    for (const T of loaded.values()) {
+      const distC = Math.hypot(T.ox - camPos[0], T.oz - camPos[2]);
+      if (distC + T.R * 1.2 < cut || distC > fogFar + T.R) continue;
+      if (!boxVis(T.ox - T.R * 1.45, T.oy + T.minY, T.oz - T.R * 1.45, T.ox + T.R * 1.45, T.oy + T.Hmax, T.oz + T.R * 1.45)) continue;
+      if (!used) { ensureShaders(); gl.disable(gl.CULL_FACE); used = true; }
+      TEMPLE = T;
+      const ex = camPos[0] - T.ox, ey = camPos[1] - T.oy, ez = camPos[2] - T.oz, vpM = M4.at(FVP, VPL, T.origin), lvpM = RLVP;
+      _farDraw.length = 0; _vegDraw.length = 0;
+      for (const ch of T.chunks) {
+        const d = Math.hypot(ch.cx - ex, ch.cz - ez);
+        if (d + ch.rad < cut) continue;
+        if (!boxVis(T.ox + ch.cx - ch.rad, T.oy + T.minY, T.oz + ch.cz - ch.rad, T.ox + ch.cx + ch.rad, T.oy + T.Hmax, T.oz + ch.cz + ch.rad)) continue;
+        const l = ch.lod[3] && ch.veg[3] !== undefined && d < 430 ? 3 : 4;
+        if (l === 4 || d - ch.rad > cut) { _farDraw.push({ m: ch.lod[l], l }); if (ch.veg[l]) _vegDraw.push(ch.veg[l]); continue; }
+        for (const u of ch.units) {
+          if (Math.hypot(u.cx - ex, u.cz - ez) + T.csW * 0.8 < cut) continue;
+          _farDraw.push({ m: u.ranges[3], l }); if (u.veg[3].count) _vegDraw.push(u.veg[3]);
+        }
+      }
+      const bl = distC < 430 && T.base.lod[3] ? 3 : 4;
+      _farDraw.push({ m: T.base.lod[bl], l: bl });
+      if (T.pillarChunk) { const pl = distC < 430 && T.pillarChunk.lod[3] ? 3 : 4; _farDraw.push({ m: T.pillarChunk.lod[pl], l: pl }); }
+      bindTempleFrame(tRoomProg, TRU, false, fogNear, fogFar, tNow, true);
+      bindTempleInst(TRU, T, vpM, lvpM, ex, ey, ez);
+      for (const { m, l } of _farDraw) { gl.uniform1i(TRU.uLOD, l); gl.bindVertexArray(m.vao); gl.drawArrays(gl.TRIANGLES, m.first || 0, m.count); }
+      if (_vegDraw.length) {
+        bindTempleFrame(vProg, VU, false, fogNear, fogFar, tNow, true); bindTempleInst(VU, T, vpM, lvpM, ex, ey, ez); bindLeaves(VU);
+        for (const m of _vegDraw) { gl.bindVertexArray(m.vao); gl.drawArrays(gl.TRIANGLES, m.first || 0, m.count); }
+        unbindLeaves();
+      }
+    }
+    if (used) { gl.activeTexture(gl.TEXTURE0); gl.bindVertexArray(null); }
+  }
+
+  function drawOpaque(VP, shadowOn, fogNear, fogFar, tNow, cut = Infinity) {
     drawnThisFrame = false;
     if (!loaded.size) return;
-    ensureShaders();
     let used = false;
-    const camInRoom = isCovered(camPos[0], camPos[1], camPos[2]);
     for (const T of loaded.values()) {
-      if (!T.ready) continue;
       const distC = Math.hypot(T.ox - camPos[0], T.oz - camPos[2]);
-      if (distC > fogFar + T.R * 1.6) continue;
+      if (!T.ready || distC > Math.min(cut, fogFar) + T.R * 1.6) continue;
       if (!boxVis(T.ox - T.R * 1.55, T.oy + T.minY, T.oz - T.R * 1.55, T.ox + T.R * 1.55, T.oy + T.Hmax + 10, T.oz + T.R * 1.55)) continue;
       drawnThisFrame = true;
       TEMPLE = T;
-      if (!used) {
-        gl.disable(gl.CULL_FACE);
-        used = true;
-      }
+      if (!used) { ensureShaders(); gl.disable(gl.CULL_FACE); used = true; }
+      const camInRoom = isCovered(camPos[0], camPos[1], camPos[2]);
       const ex = camPos[0] - T.ox, ey = camPos[1] - T.oy, ez = camPos[2] - T.oz;
       const vpM = relVP(T.origin);
       const lvpM = M4.at(RLVP, LVP, T.origin);
@@ -23625,36 +24328,34 @@ const TEMPLE_BIOME = (() => {
       T.queue.length = 0;
       _roomDraw.length = 0;
       _extDraw.length = 0;
-      _farChunks.length = 0;
+      _vegDraw.length = 0;
       const cs = T.csW;
       let roomsBuilt = 0;
 
-      // Frustum-cull chunks and units, collecting interior rooms (Early-Z pass) & exterior shells (cutout pass)
       for (const ch of T.chunks) {
+        if (Math.hypot(ch.cx - ex, ch.cz - ez) - ch.rad > cut) continue;
         if (!boxVis(T.ox + ch.cx - ch.rad, T.oy + T.minY, T.oz + ch.cz - ch.rad, T.ox + ch.cx + ch.rad, T.oy + T.Hmax + 8, T.oz + ch.cz + ch.rad)) continue;
-        const chD = Math.hypot(ch.cx - ex, ch.cz - ez);
-        if (chD > T.R * 2.2 + ch.rad) {
-          const cl = chD > T.R * 3.8 + ch.rad ? 4 : 3;
-          _farChunks.push({ m: ch.lod[cl], l: cl });
-          continue;
-        }
         for (const u of ch.units) {
-          const ub = u.bounds;
+          const ub = u.view;
+          if (Math.hypot(u.cx - ex, u.cz - ez) - cs * 0.8 > cut) continue;
           if (ub && !boxVis(T.ox + ub[0], T.oy + ub[1], T.oz + ub[2], T.ox + ub[3], T.oy + ub[4], T.oz + ub[5])) continue;
           const blk = u.c.block, extra = blk && blk.anchor === u.c ? (blk.k - 1) * 0.5 : 0;
           const dMod = Math.max(0, Math.abs(ex - u.cx) / cs - extra, Math.abs(ez - u.cz) / cs - extra, (ey - u.high) / cs, (u.low - ey) / cs);
+          // The doorway cut-outs are only needed where the rooms behind them are drawn. Further off the shells stay whole.
+          let open = 0;
           if (dMod < 2.6) {
             if (!u.room && (dMod < 0.75 || roomsBuilt < 2)) { u.room = roomMesh(u.c); roomsBuilt++; }
-            if (u.room) _roomDraw.push({ m: u.room, d: dMod });
+            if (u.room) { _roomDraw.push({ m: u.room, d: dMod }); open = 1; }
           }
-          let l = dMod < 1.3 ? 1 : dMod < 4.5 ? 2 : dMod < 9.0 ? 3 : 4;
+          let l = dMod < 1.3 ? 1 : dMod < 4.5 ? 2 : 3;
           if (camInRoom && l < 2) l = 2;
           if (l <= 1 && !u.l1) { T.queue.push(u); l = 2; }
-          _extDraw.push({ m: l === 1 ? u.l1 : u.ranges[l], l });
+          _extDraw.push({ m: l === 1 ? u.l1 : u.ranges[l], l, open });
+          const vm = u.veg[Math.max(2, l)]; if (vm.count) _vegDraw.push({ m: vm, open, d: dMod });
         }
       }
 
-      // Pass 1: NO_DISCARD shader (hardware Early-Z enabled) — draw closest rooms first, then base & pillars
+      // Pass 1: no discard (hardware early-Z): closest rooms first, then base and pillars, then every shell without cut-outs
       bindTempleFrame(tRoomProg, TRU, shadowOn, fogNear, fogFar, tNow);
       bindTempleInst(TRU, T, vpM, lvpM, ex, ey, ez);
       let lastL = -1, lastVao = null;
@@ -23667,36 +24368,33 @@ const TEMPLE_BIOME = (() => {
 
       if (_roomDraw.length > 1) _roomDraw.sort((a, b) => a.d - b.d);
       for (let i = 0; i < _roomDraw.length; i++) drawMesh(TRU, _roomDraw[i].m, 2);
+      for (const e of _extDraw) if (!e.open) drawMesh(TRU, e.m, e.l);
 
-      // Base + causeways + underside cover (never uses passage discard)
-      const baseL = distC < T.R * 2.2 ? 2 : distC < T.R * 3.8 ? 3 : 4;
-      drawMesh(TRU, T.base.lod[baseL], baseL);
-
-      // Giant decorative support pillar modules (frustum-culled, never uses passage discard)
-      if (T.pillarChunk && T.pillars.length) {
-        if (distC > T.R * 2.6) {
-          const pl = distC > T.R * 4.0 ? 4 : 3;
-          drawMesh(TRU, T.pillarChunk.lod[pl], pl);
-        } else {
-          for (const p of T.pillars) {
-            const pb = p.bounds;
-            if (pb && !boxVis(T.ox + pb[0], T.oy + pb[1], T.oz + pb[2], T.ox + pb[3], T.oy + pb[4], T.oz + pb[5])) continue;
-            const dMod = Math.max(0, Math.abs(ex - p.cx) / cs - 0.5, Math.abs(ez - p.cz) / cs - 0.5, (ey - p.high) / cs, (p.low - ey) / cs);
-            let l = dMod < 1.3 ? 1 : dMod < 4.5 ? 2 : dMod < 9.0 ? 3 : 4;
-            if (camInRoom && l < 2) l = 2;
-            if (l <= 1 && !p.l1) { T.queue.push(p); l = 2; }
-            drawMesh(TRU, l === 1 ? p.l1 : p.ranges[l], l);
-          }
-        }
+      const whole = distC + T.R * 1.25 < cut, baseL = distC < T.R * 2.2 ? 2 : 3;
+      if (whole) drawMesh(TRU, T.base.lod[baseL], baseL);
+      if (T.pillars.length) for (const p of T.pillars) {
+        if (Math.hypot(p.cx - ex, p.cz - ez) - cs > cut) continue;
+        const pb = p.bounds;
+        if (pb && !boxVis(T.ox + pb[0], T.oy + pb[1], T.oz + pb[2], T.ox + pb[3], T.oy + pb[4], T.oz + pb[5])) continue;
+        const dMod = Math.max(0, Math.abs(ex - p.cx) / cs - 0.5, Math.abs(ez - p.cz) / cs - 0.5, (ey - p.high) / cs, (p.low - ey) / cs);
+        let l = dMod < 1.3 ? 1 : dMod < 4.5 ? 2 : 3;
+        if (camInRoom && l < 2) l = 2;
+        if (l <= 1 && !p.l1) { T.queue.push(p); l = 2; }
+        drawMesh(TRU, l === 1 ? p.l1 : p.ranges[l], l);
       }
 
-      // Pass 2: Passage-cutout shader for exterior modules (Early-Z rejects pixels behind rooms drawn in Pass 1)
-      if (_farChunks.length || _extDraw.length) {
-        bindTempleFrame(tProg, TU, shadowOn, fogNear, fogFar, tNow);
-        bindTempleInst(TU, T, vpM, lvpM, ex, ey, ez);
-        lastL = -1; lastVao = null;
-        for (let i = 0; i < _farChunks.length; i++) drawMesh(TU, _farChunks[i].m, _farChunks[i].l);
-        for (let i = 0; i < _extDraw.length; i++) drawMesh(TU, _extDraw[i].m, _extDraw[i].l);
+      // Pass 2: shells with cut-outs, and the plinth where it runs on past the detailed land
+      bindTempleFrame(tProg, TU, shadowOn, fogNear, fogFar, tNow);
+      bindTempleInst(TU, T, vpM, lvpM, ex, ey, ez);
+      lastL = -1; lastVao = null;
+      if (!whole) { gl.uniform1f(TU.uMaxD, cut + 6); drawMesh(TU, T.base.lod[baseL], baseL); gl.uniform1f(TU.uMaxD, 0); }
+      gl.uniform1f(TU.uCut, 1);
+      for (const e of _extDraw) if (e.open) drawMesh(TU, e.m, e.l);
+      if (_vegDraw.length) {
+        bindTempleFrame(vProg, VU, shadowOn, fogNear, fogFar, tNow); bindTempleInst(VU, T, vpM, lvpM, ex, ey, ez); bindLeaves(VU);
+        _vegDraw.sort((a, b) => a.d - b.d); let op = -1;
+        for (const { m, open } of _vegDraw) { if (open !== op) gl.uniform1f(VU.uCut, op = open); gl.bindVertexArray(m.vao); gl.drawArrays(gl.TRIANGLES, m.first || 0, m.count); }
+        unbindLeaves();
       }
     }
     if (used) {
@@ -24305,6 +25003,7 @@ const TEMPLE_BIOME = (() => {
     reset,
     update,
     drawShadow,
+    drawFar,
     drawOpaque,
     collide,
     isCovered,
@@ -39498,6 +40197,8 @@ gl.enable(gl.DEPTH_TEST);gl.depthFunc(gl.LEQUAL);gl.depthMask(true);gl.enable(gl
 for(let Lv=1;Lv<=NL;Lv++){const ts=G[Lv].o;if(!ts.length)continue;setFadeU(PTS.u,fadeFor(Lv),Lv);for(const t of ts){gl.bindVertexArray(t.gO.vao);gl.drawArrays(gl.TRIANGLES,0,t.gO.n);stats.lod++;}}
 gl.disable(gl.CULL_FACE);for(let Lv=1;Lv<=NL;Lv++){const ts=G[Lv].s;if(!ts.length)continue;setImpU(VPL,fadeFor(Lv),fogNear,fogFar,Lv);for(const t of ts){gl.bindVertexArray(t.gS.vao);gl.drawArraysInstanced(gl.TRIANGLE_STRIP,0,6,t.gS.n);stats.splats+=t.gS.n;}}
 if(S.grass&&!DBG.noPS)for(let Lv=1;Lv<=NL;Lv++){const ts=G[Lv].p;if(!ts.length)continue;setCardU(VPL,fadeFor(Lv),fogNear,fogFar);for(const t of ts){gl.bindVertexArray(t.gP.vao);gl.drawArraysInstanced(gl.TRIANGLE_STRIP,0,4,t.gP.n);stats.splats+=t.gP.n;}}
+// temples past the detailed land, in the far rings' depth range
+if(!(STUDIO.open&&(STUDIO.hideWorld||STW.hideAll)))TEMPLE_BIOME.drawFar(VPL,S.rd*16,fogNear,fogFar,time);
 // far reef corals as soft gaussians, drawn before the water so that it covers and tints them
 if(S.grass&&!DBG.noCoral){let set=false;for(let Lv=NL;Lv>=1;Lv--){const ts=G[Lv].c;if(!ts.length)continue;
 if(!set){gl.enable(gl.BLEND);gl.blendFuncSeparate(gl.ONE,gl.ONE_MINUS_SRC_ALPHA,gl.ONE,gl.ONE_MINUS_SRC_ALPHA);gl.depthMask(false);gl.disable(gl.CULL_FACE);set=true;}
@@ -39578,7 +40279,7 @@ if(structMesh.n||STRUCT_PARTS.some(p=>p.m&&p.m.n)||wildMesh.n||enemyMesh.n||wrec
   gl.enable(gl.CULL_FACE);
 }
 // 3rd-person PBR explorer character & transforming multi-tool (opaque when camera is clear; deferred to smooth depth-prepass blend when camera pulls close)
-if(typeof TEMPLE_BIOME!=='undefined'&&!(STUDIO.open&&(STUDIO.hideWorld||STW.hideAll)))TEMPLE_BIOME.drawOpaque(VP,shadowOn,fogNear,fogFar,time);
+if(typeof TEMPLE_BIOME!=='undefined'&&!(STUDIO.open&&(STUDIO.hideWorld||STW.hideAll)))TEMPLE_BIOME.drawOpaque(VP,shadowOn,fogNear,fogFar,time,lodOn&&!headWater&&!(STW.on&&STW.noLod)?S.rd*16:Infinity);
 if(charMesh.n&&CHAR.alpha>=0.99){gl.disable(gl.CULL_FACE);setCharU(VP,shadowOn,fogNear,fogFar,time,1.0,charMesh.org);bindPlayerSkin(PCHAR);gl.bindVertexArray(charMesh.vao);gl.drawArrays(gl.TRIANGLES,0,charMesh.n);gl.enable(gl.CULL_FACE);}
 gl.useProgram(PTS.p);setTerrainU(PTS.u,VP,false,shadowOn,fogNear,fogFar,time,true);
 if(!impForce&&!tlodForce){let trSet=false;if(PTS.u.uTreeMask)gl.uniform1i(PTS.u.uTreeMask,1);for(const c of visC){if(!c.gTr||!c.gTr.n||c.allOccl)continue;const dc=trunkDist(c);if(dc+14>=trOut[0]&&dc-14<=trOut[1]){if(!trSet){setFadeU(PTS.u,{i:OFFI,o:trOut,m:0});trSet=true;}gl.bindVertexArray(c.gTr.vao);gl.drawArrays(gl.TRIANGLES,0,c.gTr.n);}}
