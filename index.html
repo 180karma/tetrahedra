@@ -7335,6 +7335,31 @@ vec3 sceneLamps(vec3 W,vec3 n,vec3 V){
 }
 float rH2(vec2 p){return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453);}
 float rN2(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*(3.0-2.0*f);return mix(mix(rH2(i),rH2(i+vec2(1,0)),f.x),mix(rH2(i+vec2(0,1)),rH2(i+vec2(1,1)),f.x),f.y);}
+// Fifteen coat markings in rest-space hide coordinates: u runs nose to tail (.25 to .75 is the trunk), v belly to back
+// (.5 is the spine height). Edges widen with the pixel footprint, so markings melt into the coat at a distance.
+float animalMarking(float s,vec2 uv,float seed){
+  vec2 q=uv*vec2(4.,2.);float o=seed*1.7,px=length(fwidth(q));
+  vec2 wob=vec2(rN2(q*2.3+o),rN2(q*2.3+o+9.))-.5;
+  float back=smoothstep(.62,1.05,q.y+wob.x*.2),m=0.,e=.06;
+  if(s<1.5){float x=q.x*7.+wob.x*3.2+q.y*1.1;m=abs(fract(x)-.5)*2.;m=smoothstep(.52,.72,m+(q.y-.9)*.35);e=.12;}                       // tiger
+  else if(s<2.5){float x=q.x*11.+wob.x*2.2+sin(q.y*4.)*.5;m=smoothstep(.42,.58,abs(fract(x)-.5)*2.);e=.09;}                            // zebra
+  else if(s<5.5){                                                                                                            // cell based
+    float k=s<3.5?6.5:s<4.5?8.5:4.6;vec2 p=q*k+wob*.7,c=floor(p);float d1=9.,d2=9.;
+    for(int j=-1;j<=1;j++)for(int i=-1;i<=1;i++){vec2 g=c+vec2(i,j),h=g+.5+.72*(vec2(rH2(g+o),rH2(g+o+7.))-.5)-p;float d=length(h);if(d<d1){d2=d1;d1=d;}else d2=min(d2,d);}
+    m=s<3.5?smoothstep(.17,.25,d1)*(1.-smoothstep(.36,.46,d1+wob.y*.16)):s<4.5?1.-smoothstep(.24,.33,d1):smoothstep(.07,.15,d2-d1);e=1./k;  // rosette, spots, giraffe
+  }
+  else if(s<6.5)m=smoothstep(1.02,1.12,q.y+wob.x*.22);                                                                                    // dorsal saddle
+  else if(s<7.5)m=1.-smoothstep(.62,.86,q.y+wob.x*.25);                                                                                     // two-tone underside
+  else if(s<8.5)m=smoothstep(.5,.56,rN2(q*2.6+o)*.75+rN2(q*6.1+o)*.25);                                                                     // cow patches
+  else if(s<9.5){float x=q.x*3.6+o;m=smoothstep(.55,.63,abs(fract(x)-.5)*2.);}                                                             // broad bands
+  else if(s<10.5){vec2 p=q*vec2(13.,11.);p.x+=.5*mod(floor(p.y),2.);vec2 f=fract(p)-.5;m=(1.-smoothstep(.16,.36,abs(f.x)+abs(f.y)))*(.35+.65*back);e=.07;}  // diamonds
+  else if(s<11.5){float n=rN2(q*7.+o+wob*3.),r=sin((q.x+wob.x*1.3)*26.+n*7.)+sin((q.y+wob.y*1.3)*24.+n*6.);m=smoothstep(-.15,.35,r);e=.1;}   // labyrinth
+  else if(s<12.5){m=smoothstep(.66,.76,rN2(q*21.+o))*(.4+.6*back);e=.05;}                                                                  // speckle
+  else if(s<13.5){float y=q.y+wob.x*.05;m=max(smoothstep(.05,.03,abs(y-.86)),smoothstep(.034,.018,abs(y-.7)));e=.05;}                         // flank stripes
+  else if(s<14.5){float x=q.x*5.+abs(q.y-.8)*3.2;m=smoothstep(.5,.62,abs(fract(x)-.5)*2.);e=.12;}                                           // chevrons
+  else m=max(1.-smoothstep(.5,.72,q.x+wob.x*.2),smoothstep(3.05,3.3,q.x+wob.y*.2));                                                         // mask and dipped tail
+  return m*(1.-smoothstep(e*.6,e*2.2,px));
+}
 // Multi-scale procedural bump heightfield for ancient ruins (ashlar mortar grooves, chiseled bevels, weathered pitting & carved glyphs)
 float ruinBumpH(vec2 sp,float isGlyph){
   // The same relief drives the normal, parallax and colour passes.
@@ -7683,7 +7708,16 @@ void main(){
       float mark=band<.5?sin(p.x*3.7+sin(p.y*3.)):
         band<1.5?1.-spot*3.:band<2.5?1.-abs(spot-.29)*10.:rN2(p*.8)*2.-1.;
       float mask=(1.-smoothstep(.88,.945,vAO))*smoothstep(.23,.53,mark)*(1.-smoothstep(.16,.7,fwidth(p.x)+fwidth(p.y)));
-      baseCol*=mix(vec3(1.),mod(coat,8.)<4.?vec3(.46,.43,.48):vec3(1.42,1.33,1.18),mask);
+      // Genome markings: style in the low five bits of vMat.x, second colour in the low four of the sky byte.
+      float style=mod(floor(vMat.x*255.+.5),32.);
+      if(style>.5){
+        mask=(1.-smoothstep(.88,.945,vAO))*animalMarking(style,vUV,coat);
+        float hueId=floor(vSky*255.+.5)-240.,lumB=max(.16,dot(baseCol,vec3(.3,.55,.15)));
+        vec3 ink=hueId>14.5?vec3(.93,.89,.78):hueId>13.5?vec3(.055,.05,.065):hueId>12.5?baseCol*.3:
+          (.52+.48*cos(6.2832*(hueId/13.+vec3(0.,.67,.33))))*clamp(.62+lumB*.55,.5,1.05);
+        ink=mix(vec3(dot(ink,vec3(.3,.59,.11))),ink,.72);
+        baseCol=mix(baseCol,ink,mask*.86);
+      }else baseCol*=mix(vec3(1.),mod(coat,8.)<4.?vec3(.46,.43,.48):vec3(1.42,1.33,1.18),mask);
       float relief=mask*.18+.12*rN2(p*vec2(12.,31.));
       vec3 a=dFdx(vW),b=dFdy(vW),x=cross(b,N),y=cross(N,a);
       float det=dot(a,x);
@@ -7895,7 +7929,7 @@ void main(){
   }
   // Wildlife packs hit strength per instance in the unused roughness
   // bias. Match the humanoid face flash without changing the entire batch.
-  if(rc>126.5&&!customMat&&vEmi<.002)col=mix(col,vec3(1.,.86,.86),vMat.x*.55);
+  if(rc>126.5&&!customMat&&vEmi<.002)col=mix(col,vec3(1.,.86,.86),floor((vMat.x*255.+.5)/32.)/7.*.55);
   o=vec4(fogApply(col,vW),uAlpha);
 }`;
 const BVS=`#version 300 es
@@ -29513,7 +29547,7 @@ function wildReset(data){
   wildDrops.length=0;
   wild=Object.assign(wildFresh(),data||{});armGrab=null;wildRide=null;wildFocus=null;wildTypes.clear();wildTick=0;
   wildGlider=wild.animals.find(a=>a.perched&&!a.stored&&a.mode!=='Dead')||null;
-  wild.animals=wild.animals.filter(a=>a.mode!=='Wild'||a.sleep||a.held>wild.time||isMarine(a.type)||wildPatch(a.type%wildVariantBase)===a.type);
+  wild.animals=wild.animals.filter(a=>a.mode!=='Wild'||a.sleep||a.held>wild.time||isMarine(a.type)||genoId(a.type));
   // Preserve the stamina percentage of flyers from before the capacity increase.
   for(const a of wild.animals){
     const t=wildIndividual(a);
@@ -29575,7 +29609,7 @@ const wildLimbs={
   'Glow worm':['','','','Peristaltic']
 };
 function wildAdapt(t){
-  const [limb,stance,grip,gait]=wildLimbs[t.form],b=t.body;
+  const [limb,stance,grip,gait]=t.limbs||wildLimbs[t.form],b=t.body;
   const run=limb==='Cursorial',jump=limb==='Saltatorial',dig=limb==='Fossorial',
     pillar=limb==='Graviportal',swing=limb==='Brachiating',climb=swing||limb==='Scansorial',
     seize=limb==='Raptorial'||t.form==='Kite',web=grip==='Palmate'||grip==='Totipalmate',
@@ -29610,7 +29644,7 @@ function wildAdapt(t){
   if(worm||snake){t.mane=false;t.tail='Taper';t.horns='None';t.snout='Muzzle';}
   if(t.medium==='land'&&!t.anatomy.roo&&b.tail>0){
     // Preserve the species' tail-to-trunk ratio with modest individual variation.
-    const frame=wildFrames[t.form];
+    const frame=t.frame||wildFrames[t.form];
     const target=b.len*frame[7]/frame[0];
     b.tail=.76*target+.24*b.tail;
     if(t.parts&&b.pairs===1)b.tail=Math.max(b.tail,1.85*b.len);
@@ -29620,7 +29654,7 @@ function wildAdapt(t){
 function wildTraits(t){
   const m=t.anatomy;
   return [traitSummary(t),m.habitat,m.limb,m.seize&&m.limb!=='Raptorial'?'Raptorial':null,
-    m.web&&m.limb!=='Natatorial'?'Natatorial':null,m.stance,m.grip,m.gait,...(t.parts||t.marine||[]),
+    m.web&&m.limb!=='Natatorial'?'Natatorial':null,m.stance,m.grip,m.gait,...new Set([...(t.kit||[]),...(t.parts||t.marine||[])]),
     m.swing?'Brachiation':m.climb?'Trunk climbing':null].filter(Boolean).join(' · ');
 }
 function wildAbility(t){
@@ -29731,7 +29765,12 @@ function crossType(id,parents,flowerGene=wild.flowerGenes[id]){
   const gather=[first.gather[0],second.gather.find(e=>e!==first.gather[0])??first.gather[1]];
   if(flowerGene&&!gather.includes(flowerGene.element))gather[1]=flowerGene.element;
   const powers=canPerch(first)?[...new Set([...shoulderPowers(first),...shoulderPowers(second)])].slice(0,2):[];
-  return {...first,id,body,gather,parents,powers,flowerGene,name:speciesName(id,BIO_NAMES[first.bio],first.form+' × '+second.form),
+  const donated=(second.kit||[]).filter(p=>rng()<.5&&(first.medium===second.medium||kitSlim.has(p)));
+  const kit=[...new Set([...(first.kit||[]).filter(()=>rng()<.75),...donated])];
+  const fg=first.genes,sg=second.genes;
+  const genes=fg||sg?{...(fg||{hide:'fur',family:2,beak:undefined,snout:1,ear:1,eye:1,big:1}),kit,pattern:(sg||fg).pattern,patternHue:(sg||fg).patternHue,
+    paint:(fg||sg).paint.map((p,i)=>p.map((c,j)=>blend(c,(sg||fg).paint[i][j])))}:null;
+  return {...first,id,body,gather,parents,powers,flowerGene,kit,genes,parts:first.parts&&[...new Set([...first.parts,...kit])],label:'Hybrid',name:speciesName(id,BIO_NAMES[first.bio],(first.label||first.form)+' × '+(second.label||second.form)),
     col:blend(first.col,second.col),accent:second.accent,mane:second.mane,horns:second.horns,
     hp:Math.round(first.hp*.72+second.hp*.38),speed:first.speed*(.97+rng()*.12),waste:second.waste};
 }
@@ -29767,8 +29806,8 @@ const reefs=[
   ['Ribbon skate','Ray',.92,.85,.85,'streamers quills'],
   ['Porcupine puffer','Sawfin',.53,1.75,1.8,'quills plates']
 ];
-const marineBase=2048,giantBase=4096,isMarine=id=>id>=marineBase&&id<8192,
-  giantId=id=>id>=giantBase&&id<8192,coreCenters=new WeakMap();
+const marineBase=2048,giantBase=4096,isMarine=id=>id>=marineBase&&id<8192||id>=GENO_BASE&&id%16>=8,
+  giantId=id=>id>=giantBase&&id<8192,isCross=id=>id>=crossBase&&id<GENO_BASE,coreCenters=new WeakMap();
 function speciesSize(t){
   return t.marine&&!t.leviathan?['Small','Medium','Large'][t.size]:wildSizes[t.size];
 }
@@ -29782,11 +29821,16 @@ function speciesName(id,region,form){
   return [region,root+middle+end,form].filter(Boolean).join(' ');
 }
 function marineType(id){
-  const giant=giantId(id),i=id-marineBase,r=mulberry32(xmur3(seedStr+'|sea|'+id)());
+  const geno=genoId(id),giant=giantId(id),r=speciesStream('sea',id),i=geno?Math.floor(r()*reefs.length*3):id-marineBase;
   const pick=list=>list[Math.floor(r()*list.length)];
   const [label,form,length,width,depth,set]=giant?pick(reefs):reefs[i%reefs.length];
   const parts=new Set(set.split(' '));
   if(giant)for(const pool of ['horns telescopes lure blade','quills plates crest sails','fans leaves ears','arms streamers fangs','lights pouch shell'])parts.add(pick(pool.split(' ')));
+  // Local shoals swap accessories between families, so no two regions share a reef.
+  if(geno){
+    if(r()<.45)parts.delete([...parts][Math.floor(r()*parts.size)]);
+    for(let n=r()<.35?0:r()<.7?1:2;n--;)parts.add(pick(['arms','ears','fans','quills','telescopes','lights','leaves','crest','lure','fangs','streamers','shell','blade','horns','sails','plates','pouch']));
+  }
   const size=giant?3:Math.floor(i/reefs.length)%3,temper=giant||/angler|shark|gulper/.test(label)?'Aggressive':i%2?'Afraid':'Neutral';
   const name=giant?pick(['Rift','Trench','Hadal','Eclipse'])+' '+label+' Leviathan':['Small ','Medium ','Large '][size]+label;
   const elements=[E_H2O,E_CA,E_O2,E_N,E_P],first=pick(elements),second=pick(elements.filter(e=>e!==first));
@@ -29794,8 +29838,12 @@ function marineType(id){
     s:giant?5.6+r()*2:[.43,.82,1.43][size],speed:giant?5.4:2+r()*2,hp:giant?840:35+size*31,
     col:pick([[28,86,122],[151,56,75],[32,139,129],[88,63,157],[181,92,48],[54,91,106]]).map(x=>Math.round(x*(giant?.58:.81+.38*r()))),
     accent:pick([[77,255,228],[246,171,60],[249,121,157],[128,197,255],[221,243,121]]),
-    long:length*(.89+r()*.24),wide:width*(.88+r()*.24),ride:size===2,mane:false,horns:'None',tail:'Taper',
+    long:length*(.89+r()*.24),wide:width*(.88+r()*.24),ride:size===2,mane:false,horns:'None',
+    tail:'Taper',genes:geno?{kit:[],hide:pick(['skin','scale','scale','plate']),beak:false,snout:.7+r()*.8,ear:1,eye:pick([.75,1,1.2,1.6]),big:.8+.6*r(),pattern:r()<.1?0:1+Math.floor(r()*15),patternHue:Math.floor(r()*16),paint:genePaint(r,'sea')}:null,
+    kit:geno?[pick(['Glow stripe','Side fins','Spine row','Dorsal fin','Head fin','Barbels','Back tendrils','Extra eyes','Crystal ridge']),pick(['Fan tail','Spade tail','Twin tail','Lantern tail','Flag tail','Stinger'])].filter(()=>r()<.6):[],
     snout:parts.has('fangs')?'Fangs':'Muzzle',diet:temper==='Aggressive'?'Meat':'Elements',rays:4+Math.floor(r()*6)};
+  if(geno){t.genes.family=geneClasses[t.genes.hide];t.genes.kit=t.kit;t.col=t.genes.paint[0][0];t.accent=t.genes.paint[0][1];t.temper=pick(['Neutral','Afraid','Aggressive','Neutral','Afraid']);t.s*=.8+.5*r();t.long*=.8+.45*r();t.wide*=.8+.45*r();}
+  t.frame=t.limbs=null;
   t.body=wildBody(t,r);
   const b=t.body;b.depth*=depth;b.height=b.depth+.12;
   if(form==='Ray')b.span*=parts.has('ears')?.38:1.15;
@@ -29818,7 +29866,8 @@ function marineType(id){
 function wildType(id){
   if(wildTypes.has(id))return wildTypes.get(id);
   if(isMarine(id))return marineType(id);
-  if(id>=crossBase){
+  if(genoId(id))return genomeType(id);
+  if(isCross(id)){
     const t=crossType(id,wild.crosses[id-crossBase]);wildTypes.set(id,t);return t;
   }
   const index=id>=wildVariantBase?id-wildVariantBase:id;
@@ -29858,6 +29907,149 @@ function wildType(id){
     t.snout='Muzzle';t.horns='None';t.mane=true;t.tail='Taper';
     if(form==='Ironback mole'){t.col=[65,61,73];t.accent=[246,159,75];t.body.chest*=1.22;}
   }
+  wildTypes.set(id,t);return t;
+}
+// ---- Creature genomes ----------------------------------------------------------------------------
+// Species are not listed anywhere. An id packs biome, slot and the region's coordinate numbers, and the
+// genome grown from world seed + biome + coordinates decides skeleton, proportions, parts, hide and paint.
+// Walk GENO_CELL metres and the local species change; the same place in the same world always returns the same ones.
+const GENO_BASE=2**35,GENO_CELL=640,GENO_SPAN=4096;
+const genoId=id=>id>=GENO_BASE;
+function genoType(x,z,bio,slot){
+  const cx=clamp(Math.floor(x/GENO_CELL),-GENO_SPAN,GENO_SPAN-1)+GENO_SPAN,cz=clamp(Math.floor(z/GENO_CELL),-GENO_SPAN,GENO_SPAN-1)+GENO_SPAN;
+  return GENO_BASE+slot+16*(bio+64*(cx+2*GENO_SPAN*cz));
+}
+function genoKey(id){
+  let n=id-GENO_BASE;const slot=n%16;n=(n-slot)/16;const bio=n%64;n=(n-bio)/64;const c=n%(2*GENO_SPAN);
+  return {slot,bio,cx:c-GENO_SPAN,cz:(n-c)/(2*GENO_SPAN)-GENO_SPAN};
+}
+function genoStream(id,tag){const k=genoKey(id);return mulberry32(xmur3([seedStr,tag,k.bio,k.cx,k.cz,k.slot].join('|'))());}
+const speciesStream=(tag,id)=>genoId(id)?genoStream(id,tag):mulberry32(xmur3(seedStr+'|'+tag+'|'+id)());
+// Unused genomes drop out of the cache as the player travels.
+function pruneGenomes(){
+  if(wildTypes.size<96)return;
+  const live=new Set(wild.animals.map(a=>a.type));
+  for(const id of wildTypes.keys())if(genoId(id)&&!live.has(id)&&!wild.samples[id]&&wildTypes.size>64)wildTypes.delete(id);
+}
+function geneHSL(h,s,l){
+  h=((h%1)+1)%1;s=clamp(s*.82,0,1);l=clamp(l,.03,.96);
+  const f=n=>{const k=(n+h*12)%12;return Math.round(255*(l-s*Math.min(l,1-l)*Math.max(-1,Math.min(k-3,9-k,1))));};
+  return [f(0),f(8),f(4)];
+}
+// Five pigments (coat, accent, shade, light, underside) from a colour scheme, then four morphs of the same species.
+function genePaint(R,clime){
+  const pick=a=>a[Math.floor(R()*a.length)];
+  const local={ice:[.52,.58,.64,.08],hot:[.04,.08,.12,.98],forest:[.26,.34,.74,.09],sea:[.5,.56,.62,.9],plain:[.08,.11,.3,.6]}[clime];
+  const hue=R()<.65?pick(local)+(R()-.5)*.07:R();
+  const scheme=pick([.03,-.05,.09,.33,-.33,.42,.5,.5,.58,.17]);
+  const tone=pick(['earth','earth','vivid','vivid','pastel','dusk','pale','ink']);
+  const [s,l]={earth:[.3+.2*R(),.32+.16*R()],vivid:[.6+.3*R(),.4+.15*R()],pastel:[.35+.2*R(),.62+.1*R()],
+    dusk:[.35+.3*R(),.2+.08*R()],pale:[.08+.12*R(),.7+.12*R()],ink:[.1+.2*R(),.12+.06*R()]}[tone];
+  const aH=hue+scheme,aS=clamp(s+.15+.25*R(),.25,.95),aL=clamp(l<.35?.5+.2*R():.38+.3*R(),.2,.8);
+  const under=pick(['cream','accent','light','same']);
+  const morph=(dh,ds,dl,swap)=>{
+    const c=geneHSL(swap?aH:hue+dh,(swap?aS*.8:s)*ds,(swap?aL*.8:l)+dl),b=geneHSL(swap?hue:aH+dh,(swap?s+.2:aS)*ds,(swap?l+.15:aL)+dl*.5);
+    const h=swap?aH:hue+dh;
+    return [c,b,geneHSL(h+.02,s*ds*.9,Math.max(.05,(l+dl)*.42)),geneHSL(h-.02,s*ds*.8,Math.min(.88,(l+dl)*1.25+.06)),
+      under==='cream'?geneHSL(.11,.28,.74):under==='accent'?geneHSL(aH+dh,aS*.55,.66):under==='light'?geneHSL(h,s*.35,Math.min(.88,l+.3)):geneHSL(h,s*.7,l*.86)];
+  };
+  return [morph(0,1,0),morph(.035,.9,.05),morph(-.04,1.1,-.05),morph(0,1,0,true),R()<.5?morph(0,.12,.4):morph(0,.35,-.22)];
+}
+const geneClasses={fur:2,scale:1,skin:0,plate:4,feather:3};
+// Skeletons by climate. A second skeleton with the same leg count lends up to half of its proportions.
+const genePools={
+  forest:['Climber','Tree fox','Mantid','Vine ape','Knuckle ape','Canopy gecko','Prowler','Buck','Coil snake','Marsh hopper','Velociraptor','Corythosaurus','Therizinosaurus','Parasaurolophus','Springtail'],
+  hot:['Runner','Dune crab','Hornback','Dune worm','Coil snake','Armadillo','Strider','Spinosaurus','Styracosaurus','Ankylosaurus','Carnotaurus','Springtail','Gallimimus','Ironback mole'],
+  ice:['Tusk ox','Snow hare','Mammoth','Prowler','Buck','Paddle seal','Pachyrhinosaurus','Brachiosaurus','Strider','Tree fox','Spade mole','Oviraptor'],
+  plain:['Buck','Prowler','Armadillo','Strider','Springtail','Hornback','Tusk ox','Runner','Triceratops','Diplodocus','Stegosaurus','Tyrannosaurus','Deinonychus','Pachycephalosaurus','Mantid','Protoceratops','Kentrosaurus','Dilophosaurus'],
+  shore:['Tide skater','Dune crab','Marsh hopper','Paddle seal','Spade mole','Runner','Coil snake','Strider'],
+  sea:['Ray','Sawfin','Reef eel','Reef turtle','River diver','Paddle seal','Sawfin','Ray'],
+  air:['Kite','Moth','Drake','Kite','Drake']};
+const kitHead=['Ram horns','Bull horns','Unicorn horn','Triple horns','Tall antlers','Swept horns','Fan crest','Head fin','Eye stalks','Antennae','Barbels','Crystal crown',
+  'Extra eyes','Shield frill','Nose horn','Brow horns','Skull dome','Helmet crest','Trumpet crest','Twin crests','Cheek prongs','Crown studs','Frill spikes','Brow rails','Chin wattles','Glow lure'];
+const kitBack=['Crystal ridge','Spine row','Dorsal fin','Twin humps','Dome shell','Fungus caps','Leaf fronds','Glow pods','Back tendrils','Side fins','Stub wings','Rock armour',
+  'Sail','Diamond plates','Scutes','Shoulder spikes','Neck comb','Glow stripe'];
+const kitTail=['Club tail','Spade tail','Fan tail','Stinger','Twin tail','Lantern tail','Flag tail','Tail mace','Tail spears','Whip lash'];
+const kitSlim=new Set(['Spine row','Glow pods','Glow stripe','Crystal ridge','Antennae','Eye stalks','Extra eyes','Head fin','Barbels','Unicorn horn','Dorsal fin','Fan crest','Glow lure','Crown studs','Swept horns']);
+const kitWater=new Set([...kitSlim,'Side fins','Back tendrils','Lantern tail','Fan tail','Spade tail','Flag tail','Twin tail','Stinger','Ram horns','Crystal crown','Dome shell']);
+const kitAir=new Set(['Ram horns','Unicorn horn','Swept horns','Fan crest','Head fin','Antennae','Barbels','Crystal crown','Extra eyes','Glow pods','Glow stripe','Spine row','Crystal ridge','Spade tail','Fan tail','Stinger','Lantern tail','Twin tail','Flag tail','Twin crests','Glow lure']);
+const partWords=[[/shell|armour|Scutes|plates/i,['Plated','Armoured','Shielded']],[/crystal/i,['Prismatic','Gemback','Shardback']],[/glow|lantern/i,['Luminous','Lantern','Starlit']],
+  [/fungus/i,['Sporecap','Mycelial']],[/leaf/i,['Verdant','Frondback']],[/humps/i,['Humpbacked']],[/horn|antler/i,['Horned','Crowned','Tined']],[/sail|fin|frill|crest/i,['Crested','Sailback','Frilled']],
+  [/spine|spike|prong/i,['Spined','Thornback','Bristled']],[/tendril|barbel/i,['Tendrilled','Whiskered']],[/eyes|stalks/i,['Many-eyed','Watchful']],[/sting|spear|mace|club/i,['Barbed','Maceback']]];
+const formLabels={bip:['Strider','Raptor','Stalker','Tallwalker','Bonebird','Loper'],quad:['Grazer','Beast','Roamer','Hound','Trundler','Saurian'],hex:['Sixleg','Hexapod','Scrambler'],
+  Mantid:['Mantid'],'Dune crab':['Crab','Scuttler'],'Coil snake':['Serpent','Coiler'],worm:['Worm','Burrower'],Kite:['Kite','Skybird','Talon'],Moth:['Moth','Flutterer'],Drake:['Drake','Wyvern'],
+  ape:['Ape','Brachiator'],jump:['Hopper','Bounder'],Ray:['Ray','Glider'],Sawfin:['Fin','Sawfin'],'Reef eel':['Eel','Ribbonfish'],swim:['Paddler','Diver']};
+function geneMedium(bio,slot,region,R){
+  const river=bio===7,sea=isOceanB(bio);
+  if(slot<3)return sea||river?'ocean':'land';
+  if(sea)return bio===24&&R()<.5?'ocean':'air';
+  return R()<(/Peaks|Spires|Aether/.test(region)?.8:.38)?'air':'land';
+}
+function genomeType(id){
+  const k=genoKey(id),{bio,slot}=k,region=BIO_NAMES[bio]||'Wild',R=genoStream(id,'genome');
+  const pick=a=>a[Math.floor(R()*a.length)],span=(a,b)=>a+(b-a)*R(),bell=(a,b)=>a+(b-a)*(R()+R())*.5;
+  const clime=isOceanB(bio)?'sea':/Cold|Frozen|Tundra|Glacial|Ice|Taiga|Peaks|Alpine/.test(region)?'ice':
+    /Desert|Savanna|Volcanic|Sulfur|Dunes|Badlands|Salt|Basalt|Caldera|Vents|Hoodoo/.test(region)?'hot':/Forest|Jungle|Grove|Bamboo|Swamp|Marsh|Fen|Temple|Garden/.test(region)?'forest':'plain';
+  const medium=geneMedium(bio,slot,region,R);
+  let pool=medium==='ocean'?genePools.sea:medium==='air'?genePools.air:bio===1?genePools.shore:R()<.2?genePools[pick(['forest','hot','ice','plain'])]:genePools[clime==='sea'?'shore':clime];
+  if(medium==='land')pool=pool.filter(f=>wildLimbs[f][0]!=='Natatorial'||f==='Tide skater');
+  const form=pick(pool),dino=dinosaurForms.get(form),limbs=wildLimbs[form].slice();
+  const size=form==='Mammoth'?3:dino?Math.max(1,Math.min(3,dino.size+pick([-1,0,0,1]))):pick([0,1,1,2,2,2,3]);
+  const s=[.42,.62,1.18,1.65][size]*span(.88,1.2)*(medium==='air'&&size===2?1.2:1);
+  // Proportions: base skeleton, blended with a relative, then every bone scaled on its own.
+  const base=wildFrames[form],kin=Object.keys(wildFrames).filter(f=>f!==form&&wildFrames[f][6]===base[6]&&(wildFrames[f][8]>0)===(base[8]>0)&&!/snake|worm|eel|crab|ape/.test(f+form));
+  const donor=kin.length?wildFrames[pick(kin)]:base,mix=kin.length?R()*.5:0;
+  const frame=base.map((v,i)=>i===6?v:v+(donor[i]-v)*mix);
+  const slim=/snake|worm|eel/.test(form),legs=frame[6],plan=pick(['plain','plain','giraffe','squat','bigheaded','spindly','bulky','long']);
+  const G=slim?[span(.85,1.3),span(.8,1.45),span(.85,1.35),1,span(.7,2),span(.85,1.35),1,span(.6,1.5),span(.8,1.3)]:
+    [bell(.78,1.3),bell(.76,1.36),bell(.8,1.32),bell(.78,1.3),bell(.35,1.9),bell(.78,1.4),1,bell(.55,1.6),bell(.82,1.25)];
+  if(!slim&&medium==='land'){
+    if(plan==='giraffe'){G[3]*=1.18;G[4]=1;frame[4]+=span(.45,1.05);G[5]*=.86;}
+    if(plan==='squat'){G[3]*=.74;G[1]*=1.18;}
+    if(plan==='bigheaded'){G[5]*=1.35;G[4]*=.6;}
+    if(plan==='spindly'){G[1]*=.76;G[2]*=.84;G[3]*=1.2;}
+    if(plan==='bulky'){G[1]*=1.24;G[2]*=1.22;G[5]*=.92;}
+    if(plan==='long'){G[0]*=1.3;G[7]*=1.2;}
+  }
+  for(let i=0;i<9;i++)if(i!==6)frame[i]*=G[i];
+  frame[4]=clamp(frame[4],-.06,1.9);frame[5]=clamp(frame[5],.16,.52);frame[1]=clamp(frame[1],.12,.72);
+  const quad=legs===2&&medium==='land',plainQuad=quad&&!['Saltatorial','Scansorial','Brachiating','Natatorial'].includes(limbs[0]);
+  if(plainQuad&&form!=='Mammoth'&&R()<.2){frame[6]=3;limbs[3]='Six-legged';}
+  const hex=frame[6]===3&&form!=='Mantid';
+  if(plainQuad&&!hex&&R()<.4)limbs[1]=pick(['Unguligrade','Plantigrade','Digitigrade']);
+  // Hide, face and accessories.
+  const hide=/snake|worm/.test(form)?pick(['scale','skin','plate']):medium==='ocean'?pick(['skin','scale','scale','plate']):form==='Kite'?'feather':form==='Moth'?pick(['fur','feather']):
+    form==='Drake'?pick(['scale','feather','scale','skin']):/crab|Mantid/.test(form)?'plate':dino?pick(['scale','scale','feather','skin','plate']):pick(['fur','fur','fur','scale','skin','feather','plate']);
+  const temper=pick(['Neutral','Neutral','Neutral','Aggressive','Aggressive','Afraid','Afraid']);
+  const allow=slim?kitSlim:medium==='ocean'?kitWater:medium==='air'?kitAir:null,ape=/ ape$/.test(form);
+  const from=list=>{const l=list.filter(p=>!allow||allow.has(p));return l.length?pick(l):null;};
+  const kit=[];
+  if(R()<.78)kit.push(from(kitHead));
+  if(R()<.28)kit.push(from(kitHead));
+  if(R()<.68)kit.push(from(kitBack));
+  if(R()<.22)kit.push(from(kitBack));
+  if(!slim&&frame[7]>.3&&R()<.55)kit.push(from(kitTail));
+  if(dino)for(const p of dino.parts)if(R()<.45)kit.push(p);
+  const parts=[...new Set(kit.filter(Boolean))].filter(p=>!(size>=2&&medium==='land'&&/humps|Dome shell/.test(p))&&!(ape&&/frill|Trumpet|Dome/.test(p)));
+  const beakless=/crab|Mantid|worm|snake| ape|Moth|eel|Ray|Sawfin/.test(form);
+  const genes={kit:parts,hide,family:geneClasses[hide],beak:form==='Kite'||!beakless&&R()<(dino?.4:.24),snout:bell(.68,1.5),ear:pick([.55,.8,1,1,1.4,1.9]),
+    eye:pick([.72,.9,1,1,1.2,1.45]),big:span(.75,1.45),shell:quad&&!hex&&hide==='plate'&&R()<.6,arms:legs===1&&(dino?true:R()<.45),
+    pattern:R()<.14?0:1+Math.floor(R()*15),patternHue:Math.floor(R()*16),paint:genePaint(R,clime),plan};
+  const colours=genes.paint[0];
+  const EP=clime==='ice'?[E_H2O,E_CA,E_FE]:clime==='hot'?[E_S,E_FE,E_CU]:clime==='sea'||bio===7?[E_H2O,E_CA,E_O2]:clime==='forest'?[E_C,E_N,E_K]:[E_C,E_FE,E_P];
+  const first=pick(EP),second=pick(EP.filter(e=>e!==first));
+  const cls=/worm/.test(form)?'worm':ape?'ape':hex?'hex':formLabels[form]?form:limbs[0]==='Saltatorial'?'jump':medium==='ocean'?'swim':legs===1?'bip':'quad';
+  const words=partWords.filter(([re])=>parts.some(p=>re.test(p))).flatMap(e=>e[1]);
+  const label=[words.length?pick(words):pick({fur:['Shaggy','Tufted','Downy'],scale:['Scaled','Slick'],skin:['Smooth','Bald'],feather:['Plumed','Feathered'],plate:['Ironhide','Plated']}[hide]),pick(formLabels[cls])].join(' ');
+  const t={id,bio,zone:slot<3?0:1,name:speciesName(id,region,label),label,form,size,s,medium,temper,col:colours[0],accent:colours[1],frame,limbs,genes,
+    kit:parts,diet:temper==='Aggressive'&&R()<.7?'Meat':pick(['Local plant','Elements']),needs:[[first,2],[second,1]],waste:pick([E_CO2,E_N,E_P,E_K,E_CA]),gather:[first,second],
+    hp:Math.round((40+size*26)*span(.85,1.25)),ride:size>=2,speed:2.5+R()*1.9,horns:pick(['None','None','Antlers','Crest','Spines','Horns','Ears']),
+    mane:hide!=='scale'&&hide!=='skin'&&R()<.4,snout:form==='Mammoth'?'Trunk':medium==='air'?'Beak':temper==='Aggressive'?'Fangs':pick(['Tusks','Muzzle','Muzzle','Trunk']),
+    tail:pick(['Club','Plume','Barbs','Taper','Grasping tail']),long:1,wide:1};
+  if(dino){t.parts=parts.slice();t.tail='Taper';t.mane=false;if(t.horns!=='None'&&R()<.6)t.horns='None';}
+  t.body=wildBody(t,R);wildAdapt(t);
+  if(form==='Mammoth'){t.speed=6.9;t.body.stride=.36;t.hp=212;}
+  if(form.endsWith(' mole')){t.burrow=true;t.speed=1.62;t.hp=144+size*42;t.gather=[E_FE,E_CU];}
   wildTypes.set(id,t);return t;
 }
 function wildPatch(patch){
@@ -29907,6 +30099,8 @@ function animalPaint(t,roll){
   let cache=animalPaints.get(t.body);
   if(!cache)animalPaints.set(t.body,cache=[]);
   if(cache[roll])return cache[roll];
+  // Genome species carry their own scheme and four morphs; the rare fifth is an albino or melanistic one.
+  if(t.genes?.paint){const n=t.genes.paint;return cache[roll]=n[roll===0?0:roll>=animalPalettes.length?4:roll%4];}
   const pair=animalPalettes[roll-1];
   function tint(original,index){
     const rgb=original.map((v,i)=>pair?.[index] ? .84*pair[index][i]+.16*v : v);
@@ -29938,15 +30132,249 @@ function wildIndividual(a){
   if(a.sleep&&!a.wakeAt)a.wakeAt=a.held||wild.time+35;
   return t;
 }
-function wildStyle(t){
+// ---- Attack choreography ----------------------------------------------------------------------------
+// Each move is a set of tracks: [time, value, time, value ...] over 0..1, eased between keys. `hit` is the moment of
+// contact, when the damage lands. Lengths are in body units (one trunk half-length is about .6), angles in radians.
+//   rz ry rx  shift of the trunk (-z is forward)     pitch about the hips (pv 1) or shoulders (pv -1), nose up is positive
+//   yaw roll  whole-body turn                        neck nk(aise) ny(aw) nr(each) no(d roll)   jaw 0..1
+//   fl fr     forelimb swing, forward is positive    fi inward clasp       hl hr   hind limb swing, forward is positive
+//   tp ty     tail curl up / sideways                bend  serpentine rear-up      sq  crouch      plant 0 lets the feet leave the ground
+//   wind strike  drive the wing, raptorial and pincer rigs
+const ATTACKS={
+  Bite:{dur:.8,hit:.45,t:{sq:[0,0,.27,.5,.42,0,1,0],rz:[0,0,.27,.15,.45,-.46,.6,-.38,1,0],pitch:[0,0,.27,.1,.45,-.09,.65,-.03,1,0],nk:[0,0,.27,.52,.45,-.3,.6,-.12,1,0],nr:[0,0,.27,-.1,.45,.24,.62,.12,1,0],
+    ny:[0,0,.27,.16,.45,-.08,1,0],jaw:[0,0,.18,.3,.38,1,.46,.02,.56,.12,.64,0,1,0],ty:[0,0,.27,-.4,.5,.5,1,0]}},
+  'Shake bite':{dur:1.2,hit:.3,t:{sq:[0,0,.18,.5,.3,.1,.8,.25,1,0],rz:[0,0,.18,.14,.3,-.5,.8,-.3,1,0],nk:[0,0,.18,.4,.3,-.34,.42,.1,.55,-.2,.68,.05,.85,.2,1,0],nr:[0,0,.18,-.08,.3,.26,.8,.14,1,0],
+    ny:[0,0,.32,0,.41,.62,.51,-.66,.61,.56,.71,-.4,.82,.12,1,0],no:[0,0,.32,0,.41,.5,.51,-.55,.61,.45,.71,-.3,1,0],roll:[0,0,.32,0,.41,.1,.51,-.12,.61,.09,.74,0,1,0],
+    jaw:[0,0,.12,.3,.25,1,.31,.1,.8,.08,.88,.55,1,0],ty:[0,0,.32,0,.41,-.6,.51,.6,.61,-.5,.75,.2,1,0]}},
+  Peck:{dur:.86,hit:.28,t:{sq:[0,0,.16,.35,.28,0,1,0],rz:[0,0,.16,.1,.28,-.26,.4,-.06,.54,-.34,.7,-.12,1,0],pitch:[0,0,.16,.1,.28,-.16,.4,.05,.54,-.2,.75,0,1,0],nk:[0,0,.16,.7,.28,-.62,.41,.5,.54,-.72,.72,.1,1,0],
+    nr:[0,0,.16,-.12,.28,.24,.41,-.06,.54,.28,.75,0,1,0],ny:[0,0,.28,.1,.41,-.16,.54,-.1,1,0],jaw:[0,0,.2,.5,.29,0,.44,.5,.55,0,1,0],wind:[0,0,.16,1,.28,0,1,0],strike:[0,0,.2,0,.32,.6,.55,.7,1,0]}},
+  Gore:{dur:1.1,hit:.47,t:{sq:[0,0,.3,.7,.45,.2,.6,0,1,0],rz:[0,0,.3,.3,.47,-.72,.62,-.56,1,0],pitch:[0,0,.3,-.13,.47,-.1,.6,.24,.75,.1,1,0],nk:[0,0,.3,-.62,.45,-.66,.58,.72,.74,.3,1,0],nr:[0,0,.3,-.06,.47,.14,1,0],
+    ny:[0,0,.3,.1,.47,0,.6,-.32,.78,-.1,1,0],no:[0,0,.45,0,.6,.42,.8,.1,1,0],jaw:[0,0,.55,.35,.8,.1,1,0],fl:[0,0,.12,.55,.22,-.25,.3,0,1,0],ty:[0,0,.3,.4,.6,-.5,1,0]}},
+  Headbutt:{dur:.92,hit:.46,t:{sq:[0,0,.3,.9,.44,0,1,0],rz:[0,0,.3,.34,.46,-.62,.53,-.38,.62,-.44,1,0],pitch:[0,0,.3,.2,.46,-.2,.6,.04,1,0],nk:[0,0,.3,.4,.46,-.78,.56,-.4,1,0],nr:[0,0,.3,-.14,.46,.1,1,0],ty:[0,0,.3,.35,.5,-.3,1,0]}},
+  Swipe:{dur:.82,hit:.45,t:{sq:[0,0,.26,.4,.45,.1,1,0],rz:[0,0,.26,.08,.45,-.34,.62,-.24,1,0],pitch:[0,0,.26,.18,.45,.06,1,0],yaw:[0,0,.26,.34,.47,-.3,.64,-.18,1,0],roll:[0,0,.26,-.1,.46,.12,1,0],
+    nk:[0,0,.26,.24,.5,.06,1,0],ny:[0,0,.26,-.28,.47,.22,1,0],fr:[0,0,.27,2.05,.36,1.95,.46,1.2,.6,.5,.82,0,1,0],fo:[0,0,.27,.36,.46,-.12,.62,-.45,1,0],jaw:[0,0,.3,.7,.6,.4,1,0],ty:[0,0,.26,-.5,.47,.6,1,0]}},
+  'Rake combo':{dur:1.24,hit:.29,t:{sq:[0,0,.17,.4,.3,.1,1,0],rz:[0,0,.17,.08,.29,-.28,.42,-.24,.58,-.52,.74,-.36,1,0],pitch:[0,0,.17,.2,.29,.08,.44,.22,.58,.05,1,0],
+    yaw:[0,0,.17,.34,.3,-.3,.42,-.36,.58,.34,.74,.16,1,0],roll:[0,0,.17,-.1,.3,.12,.42,.12,.58,-.14,.75,0,1,0],fr:[0,0,.17,2,.24,1.9,.3,1.2,.4,.4,.52,0,1,0],fl:[0,0,.3,.1,.44,2.05,.52,1.9,.59,1.2,.72,.4,.87,0,1,0],
+    fo:[0,0,.17,.34,.3,-.12,.38,-.4,.46,.3,.59,-.12,.7,-.4,1,0],ny:[0,0,.17,-.25,.3,.2,.44,.25,.58,-.2,1,0],jaw:[0,0,.25,.6,.6,.85,.85,.2,1,0],ty:[0,0,.17,-.5,.3,.5,.44,.55,.58,-.55,1,0]}},
+  Pounce:{dur:1.15,hit:.5,t:{plant:[0,1,.3,1,.36,0,.62,0,.7,1,1,1],sq:[0,0,.29,1.25,.36,0,.6,0,.68,.9,.85,.2,1,0],rz:[0,0,.29,.3,.52,-1.15,.64,-.95,1,0],ry:[0,0,.3,0,.42,.62,.54,.3,.64,0,1,0],
+    pitch:[0,0,.29,-.12,.4,.52,.52,.02,.64,-.16,.8,0,1,0],nk:[0,0,.29,.3,.42,-.1,.52,-.35,1,0],fl:[0,0,.29,-.12,.42,1.55,.54,.9,.66,.1,1,0],fr:[0,0,.29,-.12,.42,1.6,.54,.95,.66,.1,1,0],fi:[0,0,.42,0,.53,.4,.7,0,1,0],
+    hl:[0,0,.3,.1,.42,-.85,.56,.3,.66,0,1,0],hr:[0,0,.3,.1,.42,-.8,.56,.35,.66,0,1,0],jaw:[0,0,.3,.2,.44,1,.54,.05,1,0],tp:[0,0,.29,.4,.42,-.4,.6,.5,1,0]}},
+  Stomp:{dur:1.35,hit:.56,slam:1.4,t:{sq:[0,0,.16,.55,.3,0,.56,0,.6,.75,.76,.1,1,0],rz:[0,0,.18,.12,.4,.05,.56,-.3,.75,-.2,1,0],pitch:[0,0,.16,-.07,.4,.74,.47,.72,.56,-.07,.62,.04,1,0],nk:[0,0,.18,-.25,.42,.12,.56,-.42,.68,.1,1,0],
+    fl:[0,0,.18,0,.4,1.15,.48,1.3,.56,.05,1,0],fr:[0,0,.18,0,.4,.8,.48,1.05,.56,.05,1,0],jaw:[0,0,.3,.7,.5,.5,.6,0,1,0],tp:[0,0,.4,-.35,.6,.25,1,0]}},
+  'Mule kick':{dur:1.25,hit:.55,t:{yaw:[0,0,.34,3.14,.68,3.14,1,6.283],sq:[0,0,.36,.55,.48,0,1,0],pv:[0,-1,1,-1],pitch:[0,0,.36,.1,.55,-.5,.66,-.3,.78,0,1,0],rz:[0,0,.36,-.12,.55,.42,.72,.1,1,0],
+    hl:[0,0,.42,.42,.55,-1.4,.66,-.8,.78,0,1,0],hr:[0,0,.42,.5,.56,-1.3,.67,-.7,.78,0,1,0],nk:[0,0,.36,.2,.55,-.5,.75,0,1,0],ny:[0,0,.2,-.6,.4,.5,.6,.55,.85,-.2,1,0],tp:[0,0,.4,.6,.55,.9,1,0],jaw:[0,0,.5,.6,.7,0,1,0]}},
+  'Drop kick':{dur:1.05,hit:.48,t:{plant:[0,1,.2,1,.3,0,.68,0,.76,1,1,1],sq:[0,0,.24,.9,.34,0,.7,.5,.85,0,1,0],pitch:[0,0,.24,-.1,.48,.62,.62,.4,.78,0,1,0],rz:[0,0,.24,.18,.48,-.62,.64,-.44,1,0],ry:[0,0,.26,0,.44,.4,.6,.2,.74,0,1,0],
+    hl:[0,0,.3,.35,.48,1.5,.6,1.1,.76,0,1,0],hr:[0,0,.3,.3,.48,1.42,.6,1,.76,0,1,0],nk:[0,0,.48,-.35,1,0],fl:[0,0,.3,.6,.6,.8,1,0],fr:[0,0,.3,.5,.6,.7,1,0],tp:[0,0,.3,-.25,.5,-.35,1,0]}},
+  'Talon kick':{dur:.95,hit:.46,t:{sq:[0,0,.22,.5,.4,0,1,0],pitch:[0,0,.22,.12,.46,.42,.62,.2,1,0],rz:[0,0,.22,.1,.46,-.36,.7,-.2,1,0],hr:[0,0,.22,-.3,.36,1.1,.46,1.62,.6,.7,.76,0,1,0],roll:[0,0,.3,-.14,.6,-.1,1,0],yaw:[0,0,.24,.2,.46,-.16,1,0],
+    nk:[0,0,.3,.2,.5,-.45,1,0],fl:[0,0,.3,.7,.6,.7,1,0],fr:[0,0,.3,.7,.6,.7,1,0],jaw:[0,0,.3,.9,.6,.3,1,0],tp:[0,0,.46,-.2,1,0]}},
+  Cleave:{dur:1,hit:.46,t:{sq:[0,0,.28,.4,.46,.2,1,0],pitch:[0,0,.28,.34,.46,-.2,.62,-.12,1,0],rz:[0,0,.28,.1,.46,-.44,.64,-.3,1,0],fl:[0,0,.28,2.3,.46,.75,.6,.1,1,0],fr:[0,0,.28,2.3,.48,.7,.62,.1,1,0],fi:[0,0,.28,-.45,.48,.12,.7,.1,1,0],
+    nk:[0,0,.28,.2,.5,-.1,1,0],jaw:[0,0,.26,.9,.5,.5,1,0],tp:[0,0,.28,-.2,.5,.25,1,0],strike:[0,0,.3,0,.46,.6,1,0]}},
+  'Scythe grab':{dur:.88,hit:.36,t:{sq:[0,0,.22,.4,1,0],pitch:[0,0,.24,.22,.36,-.12,.7,.02,1,0],rz:[0,0,.24,.14,.36,-.46,.7,-.2,1,0],wind:[0,0,.24,1,.33,0,1,0],strike:[0,0,.25,-.75,.36,1.5,.58,1.15,.8,.3,1,0],nk:[0,0,.24,.3,.4,-.2,.55,-.4,1,0],
+    jaw:[0,0,.4,.3,.52,.9,.6,.1,.7,.8,.8,0,1,0],nr:[0,0,.36,.08,.56,.18,1,0]}},
+  'Pincer clamp':{dur:.95,hit:.44,t:{sq:[0,0,.26,.35,1,0],rz:[0,0,.26,.16,.44,-.44,.7,-.26,1,0],pitch:[0,0,.26,.26,.44,-.05,1,0],rx:[0,0,.26,.12,.44,-.05,1,0],pinch:[0,0,.28,-.7,.44,.8,.56,.45,.62,.8,.8,.15,1,0],roll:[0,0,.26,.08,.5,-.05,1,0]}},
+  'Overhead smash':{dur:1.15,hit:.52,slam:1,t:{sq:[0,0,.14,.4,.34,0,.52,.2,.58,.6,.8,0,1,0],pitch:[0,0,.36,.66,.44,.68,.52,-.08,.64,0,1,0],rz:[0,0,.36,.05,.52,-.42,.7,-.26,1,0],fl:[0,0,.2,.6,.38,2.9,.45,3,.52,1,.64,.4,1,0],fr:[0,0,.2,.6,.38,2.8,.45,2.95,.52,1,.64,.4,1,0],
+    fi:[0,0,.38,.35,.6,.25,1,0],nk:[0,0,.36,.2,.54,-.35,1,0],jaw:[0,0,.25,1,.5,.7,.62,0,1,0]}},
+  Haymaker:{dur:.95,hit:.46,t:{sq:[0,0,.28,.5,1,0],pitch:[0,0,.28,.3,.46,.16,1,0],yaw:[0,0,.28,.62,.47,-.55,.66,-.3,1,0],rz:[0,0,.28,.1,.46,-.42,.68,-.24,1,0],fr:[0,0,.28,-.9,.36,.5,.46,1.75,.6,1.3,.82,0,1,0],fo:[0,0,.28,.5,.46,-.05,.64,-.4,1,0],
+    fl:[0,0,.3,.25,.6,-.1,1,0],ny:[0,0,.28,-.5,.47,.4,1,0],jaw:[0,0,.3,.8,.6,.3,1,0]}},
+  'Tail sweep':{dur:1.1,hit:.53,t:{yaw:[0,0,.26,-.55,.53,2.5,.66,3.3,1,6.283],sq:[0,0,.26,.5,.55,.3,1,0],ty:[0,0,.26,.7,.42,.5,.55,-1.25,.72,-.5,1,0],tp:[0,0,.3,.25,.53,.15,1,0],roll:[0,0,.3,.06,.5,-.12,.75,0,1,0],nk:[0,0,.3,.2,.6,.1,1,0],ny:[0,0,.24,.55,.5,-.5,.8,-.3,1,0]}},
+  'Tail slam':{dur:1.25,hit:.58,slam:.8,t:{yaw:[0,0,.32,3.14,.72,3.14,1,6.283],sq:[0,0,.36,.5,.58,.45,.8,0,1,0],tp:[0,0,.3,.6,.47,2.1,.58,-.12,.66,.12,.8,0,1,0],pv:[0,-1,1,-1],pitch:[0,0,.44,-.12,.58,.08,1,0],rz:[0,0,.36,.05,.58,.24,1,0],ny:[0,0,.24,-.5,.45,.55,.65,.5,1,0]}},
+  Sting:{dur:.95,hit:.46,t:{sq:[0,0,.28,.9,.46,.6,.7,.3,1,0],tp:[0,0,.28,2.5,.46,3.6,.56,3.2,.7,1.9,1,0],pitch:[0,0,.28,.06,.46,-.22,.62,-.08,1,0],rz:[0,0,.28,.16,.46,-.4,.66,-.2,1,0],nk:[0,0,.28,-.2,.46,-.45,1,0],jaw:[0,0,.3,.5,.6,.2,1,0]}},
+  'Coil strike':{dur:1,hit:.46,t:{bend:[0,0,.3,1.75,.36,1.8,.46,.22,.6,.4,1,0],nk:[0,0,.3,-1.65,.46,-.12,.6,-.3,1,0],rz:[0,0,.3,.36,.46,-.95,.58,-.7,1,0],ny:[0,0,.14,.2,.24,-.2,.34,.1,.46,0,1,0],jaw:[0,0,.26,.35,.4,1.15,.47,.05,1,0],ty:[0,0,.3,.8,.5,-.3,1,0]}},
+  'Rearing slam':{dur:1.25,hit:.58,slam:.9,t:{bend:[0,0,.36,1.55,.46,1.65,.58,-.05,.66,.12,1,0],nk:[0,0,.36,-.7,.46,-.3,.58,0,1,0],rz:[0,0,.36,.25,.58,-.5,1,0],jaw:[0,0,.3,.8,.54,1,.62,.1,1,0]}},
+  'Maw lunge':{dur:.95,hit:.46,t:{bend:[0,0,.28,.55,.46,.06,1,0],nk:[0,0,.28,-.5,.46,0,1,0],rz:[0,0,.28,.5,.46,-.85,.62,-.6,1,0],jaw:[0,0,.24,1,.42,1.2,.48,0,1,0],roll:[0,0,.4,.3,.6,-.25,1,0]}},
+  'Talon dive':{dur:1,hit:.5,t:{plant:[0,0,1,0],ry:[0,0,.28,.5,.5,-.3,.64,-.1,1,0],rz:[0,0,.28,.45,.5,-.82,.66,-.5,1,0],pitch:[0,0,.28,-.3,.44,.62,.56,.7,.75,.2,1,0],fl:[0,0,.28,-.3,.5,1.5,.62,1.2,1,0],fr:[0,0,.28,-.3,.5,1.4,.62,1.1,1,0],wind:[0,0,.28,1,.46,0,1,0],strike:[0,0,.3,0,.5,1,.7,.5,1,0],
+    nk:[0,0,.28,-.2,.5,-.45,1,0],jaw:[0,0,.3,.6,.5,1,.62,0,1,0],tp:[0,0,.5,-.6,1,0]}},
+  'Wing buffet':{dur:1.15,hit:.4,gust:1,t:{plant:[0,0,1,0],pitch:[0,0,.22,.6,.4,.42,.56,.66,.72,.4,1,0],ry:[0,0,.22,.32,.4,.1,.56,.34,.72,.1,1,0],rz:[0,0,.22,.2,.4,-.2,.56,.05,.72,-.24,1,0],wind:[0,0,.22,1.6,.36,0,.54,1.6,.68,0,1,0],strike:[0,0,.22,-.5,.4,1.3,.54,-.5,.72,1.3,1,0],
+    nk:[0,0,.22,-.4,.72,-.4,1,0],jaw:[0,0,.3,1,.75,.8,1,0],fl:[0,0,.4,.6,.72,.6,1,0],fr:[0,0,.4,.6,.72,.6,1,0]}},
+  Dart:{dur:.85,hit:.46,t:{rz:[0,0,.26,.4,.46,-.95,.62,-.6,1,0],pitch:[0,0,.26,-.1,.46,.08,1,0],roll:[0,0,.3,.25,.5,-.2,1,0],jaw:[0,0,.22,.5,.4,1.1,.48,0,1,0],nk:[0,0,.26,.18,.46,-.1,1,0],ty:[0,0,.14,.7,.26,-.8,.36,.9,.48,-.7,.7,.3,1,0]}},
+  'Fluke slap':{dur:.98,hit:.52,t:{yaw:[0,0,.28,-.6,.52,2.1,.68,2.9,1,6.283],ty:[0,0,.28,1,.42,.6,.54,-1.4,.74,-.4,1,0],roll:[0,0,.3,-.5,.54,.45,.8,.1,1,0],rz:[0,0,.52,-.2,1,0]}},
+  'Death roll':{dur:1.35,hit:.3,t:{rz:[0,0,.17,.3,.3,-.8,.8,-.5,1,0],roll:[0,0,.32,0,.82,12.566,1,12.566],jaw:[0,0,.14,.6,.26,1.15,.31,.12,.84,.1,.9,.5,1,0],ny:[0,0,.35,.3,.6,-.3,.8,0,1,0],ty:[0,0,.2,.8,.32,-.5,.5,.6,.7,-.6,1,0]}},
+};
+// The moves a species knows follow from the parts it grew.
+const attackSets=new WeakMap();
+function attackMoves(t){
+  let set=attackSets.get(t);if(set)return set;
+  const m=t.anatomy,b=t.body,f=t.form,kit=[...(t.kit||[]),...(t.parts||[])],has=re=>kit.some(p=>re.test(p));
+  const fangs=t.snout==='Fangs'||/Tyranno|Allo|Carno|raptor|Spino|Prowler/.test(f),beak=t.genes?.beak||t.snout==='Beak';
+  const horned=/Antlers|Horns/.test(t.horns)||has(/horn|antler|frill|boss|prong/i)||f==='Tusk ox'||t.snout==='Tusks';
+  const tail=b.tail>.55,spear=has(/sting|spear/i),mace=has(/club|mace|spear/i)||t.tail==='Club';
+  set=[];
+  if(t.medium==='ocean'){
+    set=['Dart','Fluke slap'];
+    if(fangs||f==='Reef eel')set.push('Death roll');
+    if(spear||f==='Ray')set.push('Sting');
+  }else if(m.snake)set=spear?['Coil strike','Coil strike','Sting']:['Coil strike','Maw lunge'];
+  else if(m.worm)set=['Rearing slam','Maw lunge'];
+  else if(f==='Dune crab')set=spear?['Pincer clamp','Sting']:['Pincer clamp','Rearing slam'].slice(0,1);
+  else if(f==='Mantid')set=['Scythe grab','Scythe grab','Bite'];
+  else if(t.medium==='air')set=f==='Moth'?['Talon dive','Wing buffet']:['Talon dive','Wing buffet',beak?'Peck':'Bite'];
+  else{
+    if(m.ape)set.push('Overhead smash','Haymaker');
+    else if(m.jump)set.push(m.roo?'Drop kick':'Pounce');
+    if(b.pairs===1){
+      set.push('Talon kick');
+      if(has(/Scythe/))set.push('Cleave','Cleave');else if(t.genes?.arms&&fangs)set.push('Cleave');
+    }else if(!m.ape){
+      if(m.pillar)set.push('Stomp');
+      if(m.stance==='Unguligrade'&&!m.pillar)set.push('Mule kick');
+      if((m.climb||m.dig||m.stance==='Digitigrade')&&!m.jump)set.push('Swipe','Rake combo');
+      if(fangs&&m.run&&!m.pillar)set.push('Pounce');
+    }
+    if(horned)set.push('Gore');
+    if(has(/dome|crest|crown|cap|Rock/i)||m.pillar&&!horned)set.push('Headbutt');
+    if(beak)set.push('Peck');else if(fangs)set.push('Bite','Shake bite');
+    if(tail&&spear)set.push('Sting');else if(tail&&mace)set.push('Tail slam');
+    if(tail&&(b.tail>1.1||mace))set.push('Tail sweep');
+    if(set.length<2)set.push('Bite');
+  }
+  set=[...new Set(set)];attackSets.set(t,set);return set;
+}
+const atkTrack=(k,u)=>{
+  if(!k)return 0;
+  for(let i=2;i<k.length;i+=2)if(u<=k[i]){
+    const f=clamp((u-k[i-2])/Math.max(1e-6,k[i]-k[i-2]),0,1);return k[i-1]+(k[i+1]-k[i-1])*f*f*(3-2*f);
+  }
+  return k[k.length-1];
+};
+const attackSpan=(a,t)=>ATTACKS[a.attackMove].dur*(.84+.13*Math.min(3,t.size)+(t.leviathan?.5:0));
+// Start a move. Never the same one twice in a row when the species knows others; the side alternates.
+function startAttack(a,t,target=null,dmg=0,opts={}){
+  const moves=attackMoves(t);let name=opts.move;
+  if(!name){
+    // A flyer standing on the ground has no height to dive from.
+    const able=t.medium==='air'&&a.landed&&!a.flying?moves.filter(m=>m!=='Talon dive'):moves,list=able.length>1?able.filter(m=>m!==a.attackMove):able;
+    name=list[Math.floor(Math.random()*list.length)]||'Bite';
+  }
+  a.attackMove=name;a.attackSide=(a.attackSide||1)*-1;a.attackAt=wild.time;
+  if(target)Object.defineProperty(a,'blow',{value:{target,dmg,at:wild.time+attackSpan(a,t)*ATTACKS[name].hit,reach:opts.reach||0,mount:!!opts.mount},writable:true,configurable:true,enumerable:false});
+  return name;
+}
+const attacking=(a,t)=>a.attackAt!=null&&ATTACKS[a.attackMove]&&wild.time>=a.attackAt&&wild.time<a.attackAt+attackSpan(a,t);
+// Damage lands on the contact frame, and only if the target is still in front and in reach.
+function stepBlow(a,t){
+  const h=a.blow;if(!h)return;
+  if(a.sleep||a.mode==='Dead'||a.held>wild.time||a.stored){a.blow=null;return;}
+  if(wild.time<h.at)return;
+  a.blow=null;
+  const e=h.target,def=ATTACKS[a.attackMove]||{},pet=a.mode!=='Wild',s=t.s;
+  const fx=-Math.sin(a.yaw),fz=-Math.cos(a.yaw),hx=a.x+fx*s*t.body.len*1.5,hz=a.z+fz*s*t.body.len*1.5;
+  const gy=t.medium==='land'?surfaceY(hx,hz):a.y;
+  if(def.slam&&wildDistance(a,P)<40&&t.medium!=='ocean')burst(hx,gy+.12,hz,groundDustCol(softMatAt(hx,gy,hz).mat),Math.round(8+10*def.slam*s),false);
+  if(def.gust)burst(hx,a.y+.2,hz,[210,216,220],8,false);
+  if(e.dead||e.mode==='Dead'||e.stored||e.hp<=0&&e!==P)return;
+  const gap=wildDistance(a,e),reach=Math.max(h.reach,1.15+s*(.6+t.body.len*.75)+.75+(t.leviathan?s*t.body.len:0));
+  const facing=gap<.7?1:((e.x-a.x)*fx+(e.z-a.z)*fz)/gap;
+  const dy=Math.abs((t.medium==='ocean'&&(e===P||e.type!=null)?swimCenter(a)-swimCenter(e):a.y-e.y));
+  if(gap>reach||facing<.12||dy>(h.mount?reach:2.7+s*.5)){return;}
   const m=t.anatomy;
-  if(m.seize||t.form==='Dune crab')return 'Grab';
-  if(t.medium==='air')return 'Dive';
-  if(m.jump)return 'Kick';
-  if(m.undulate)return 'Strike';
-  if(m.pillar||m.stance==='Unguligrade')return 'Ram';
-  if(m.climb||m.dig)return 'Swipe';
-  return t.medium==='ocean'?'Tail slap':'Bite';
+  if(e===P){
+    if(m.seize){wild.gripUntil=wild.time+.72;toast(t.name+' caught you');}
+    damagePlayer(h.dmg,t.name+' · '+a.attackMove,a);
+  }else if(pet){
+    if(m.seize)e.stunT=Math.max(e.stunT||0,.9);
+    wildStrike(a,e);if(h.mount)sfx('hurt',0);
+  }else{
+    wildDamage(e,h.dmg);
+    if(e.mode==='Dead'){a.eating=e.id;a.eatAt=wild.time+1.45;}
+  }
+}
+const atkPose={};
+// Sample the move at the current time. Returns null when idle.
+function attackPose(a,t,time){
+  const def=ATTACKS[a.attackMove];if(!def||a.attackAt==null)return null;
+  const u=(time-a.attackAt)/attackSpan(a,t);if(u<0||u>=1)return null;
+  const p=atkPose,k=def.t,side=a.attackSide||1,ride=a===wildRide?.42:1;
+  for(const n of ['rz','ry','rx','pitch','yaw','roll','nk','ny','nr','no','jaw','fl','fr','fi','fo','hl','hr','tp','ty','bend','sq','wind','strike','pinch'])p[n]=atkTrack(k[n],u);
+  p.plant=k.plant?atkTrack(k.plant,u):1;p.pv=k.pv?k.pv[1]:1;
+  // A mounted animal keeps its back steady under the rider, and a full turn would throw them off.
+  p.rz*=ride;p.ry*=ride;p.pitch*=ride;p.roll*=a===wildRide?.2:1;
+  if(a===wildRide&&k.yaw&&k.yaw.includes(6.283))p.yaw=0;else p.yaw*=ride;
+  if(side<0){[p.fl,p.fr]=[p.fr,p.fl];[p.hl,p.hr]=[p.hr,p.hl];p.yaw*=-1;p.roll*=-1;p.ny*=-1;p.no*=-1;p.ty*=-1;p.rx*=-1;}
+  p.side=side;p.u=u;
+  // Heavy animals move their whole mass less, light ones throw themselves into it.
+  const mass=[1.15,1.05,.95,.82][t.size]??1,L=t.body.len;
+  p.rz*=mass*(.55+.75*L);p.ry*=mass*(.6+.5*t.body.height);
+  p.c=Math.cos(p.pitch);p.s=Math.sin(p.pitch);p.yc=Math.cos(p.yaw);p.ys=Math.sin(p.yaw);p.rc=Math.cos(p.roll);p.rs=Math.sin(p.roll);
+  p.nc=Math.cos(p.nk);p.ns=Math.sin(p.nk);
+  const pairs=t.body.pairs;
+  p.hipZ=(pairs===1?.24:.61)*L;p.handZ=-.55*L;p.pz=p.pv>0?p.hipZ:p.handZ;p.py=t.body.height*.62;
+  p.neckZ=-(t.medium==='land'&&!t.anatomy.undulate?.86:.72)*L;p.headZ=-(L+.32+t.body.rise*.41);
+  return p;
+}
+const atkOut=new Float64Array(6);
+// Deform one skinned vertex in the animal's own frame (feet on y 0, facing -z).
+function attackVertex(v,p,b,m,x,y,z,nx,ny,nz){
+  const w=v.weight,ch=Math.abs(v.joint),side=Math.sign(v.joint)||Math.sign(v.x),slot=v.legSlot;
+  const arm=(ch===4||ch===6)&&(slot<0||slot<2),leg=ch===1||ch===4||slot>=0;
+  const L=b.len,H=b.height;
+  let q;
+  // Limbs swing from the shoulder or hip socket.
+  if(ch&&ch!==3&&ch!==2&&w>0){
+    const hind=!arm&&(ch===1&&slot<0);
+    const a=arm?(side<0?p.fl:p.fr):hind?(side<0?p.hl:p.hr):0;
+    if(a){
+      const f=a*smooth(.02,.38,w),c=Math.cos(f),s=Math.sin(f),Y=H*(hind?.8:.84),Z=hind?p.hipZ:ch===6?-.6*L:p.handZ;
+      // Fold the elbow or knee while the limb passes under the body.
+      const fold=Math.sin(Math.min(1.57,Math.abs(a)))*Math.sin(Math.PI*clamp(w,0,1))*.12*H;
+      const dy=y-Y,dz=z-Z;y=Y+dy*c-dz*s;z=Z+dy*s+dz*c;
+      y+=fold*(hind?.5:1);
+      q=ny;ny=q*c-nz*s;nz=q*s+nz*c;
+      if(arm&&p.fo&&(p.side>0?side>0:side<0)||arm&&p.fo&&p.fl>.3&&p.fr<.3&&side<0||arm&&p.fo&&p.fr>.3&&p.fl<.3&&side>0)x+=side*p.fo*w*(b.width+.25);
+    }
+    if(arm&&p.fi)x*=1-p.fi*w;
+  }
+  if(p.pinch&&!ch&&v.z<-.5*L&&Math.abs(v.x)>b.width*.55){
+    const f=smooth(b.width*.55,b.width*1.35,Math.abs(v.x));x*=1-p.pinch*f*.75;y+=Math.max(0,-p.pinch)*f*.28;z-=Math.max(0,p.pinch)*f*.16;
+  }
+  // Serpentine rear-up: the front of the body follows an arc, the head levels off with the neck track.
+  if(p.bend&&v.z<.15*L){
+    const sLen=.15*L-z,k=p.bend/(L*1.05+.3),s1=clamp(sLen,0,L*1.05+.3),a=k*s1,c=Math.cos(a),s=Math.sin(a),dy=y-H,rest=sLen-s1;
+    const cy=(1-c)/k,cz=s/k;
+    y=H+cy+dy*c+rest*s;z=.15*L-cz+dy*s-rest*c;
+    q=ny;ny=q*c+nz*-s;nz=q*s+nz*c;
+  }
+  // Neck and skull.
+  const neck=ch?0:smooth(-p.neckZ,-p.headZ,-v.z)*(v.weight&&slot>=0?1-w:1);
+  if(neck&&(p.nk||p.ny||p.nr||p.no)){
+    let Y=H+b.depth*.25,Z=p.neckZ;
+    if(p.bend){const k=p.bend/(L*1.05+.3),s1=Math.min(L*1.05+.3,.15*L-p.neckZ),a=k*s1;Y=H+(1-Math.cos(a))/k;Z=.15*L-Math.sin(a)/k;}
+    const f=neck*p.nk,c=Math.cos(f),s=Math.sin(f),dy=y-Y,dz=z-Z;
+    y=Y+dy*c-dz*s;z=Z+dy*s+dz*c;q=ny;ny=q*c-nz*s;nz=q*s+nz*c;
+    if(p.ny){const g=neck*p.ny,C=Math.cos(g),S=Math.sin(g),X=x,D=z-Z;x=X*C+D*S;z=Z+D*C-X*S;q=nx;nx=q*C+nz*S;nz=nz*C-q*S;}
+    if(p.no){const g=neck*p.no,C=Math.cos(g),S=Math.sin(g),yy=H+b.rise,X=x,D=y-yy;x=X*C-D*S;y=yy+X*S+D*C;q=nx;nx=q*C-ny*S;ny=q*S+ny*C;}
+    z-=neck*p.nr*(.5+b.rise*.5);
+  }
+  // Tail: progressive curl along its length, over the back for a sting.
+  if(ch===3&&!m.undulate||ch===3&&p.ty){
+    const T=Math.max(.2,b.tail),sT=Math.max(0,v.z-L);
+    if(p.tp){
+      const k=p.tp/T*(b.tail>1.1?.85:1),s1=Math.min(sT,T),a=k*s1,c=Math.cos(a),s=Math.sin(a),dy=y-H,over=sT-s1;
+      const cy=(1-c)/k,cz=s/k;
+      y=H+dy*c+cy+over*s;z=L+cz-dy*s+over*c+(z-v.z)*c;q=ny;ny=q*c+nz*s;nz=nz*c-q*s;
+    }
+    if(p.ty){const g=p.ty*clamp(sT/T,0,1.2),C=Math.cos(g),S=Math.sin(g),X=x,D=z-L;x=X*C+D*S;z=L+D*C-X*S;q=nx;nx=q*C+nz*S;nz=nz*C-q*S;}
+  }
+  // Trunk pitch. The limbs on the pivot side stay planted, a dropping forequarter folds its forelegs.
+  const pin=leg&&w>0?w:0;
+  if(p.pitch){
+    let f=1;
+    const rear=ch===1&&(slot<0||slot>=2),fore=ch===4&&slot<0||slot>=0&&slot<2;
+    if(rear&&p.pv>0||fore&&p.pv<0||slot>=2)f=1-pin*p.plant;
+    else if(fore&&p.pitch<0||rear&&p.pitch>0)f=1-pin*.9*p.plant;
+    else if(ch===3)f=1-(p.pv>0&&p.pitch>0?.85:.45)*smooth(0,.4,w)*(m.undulate?0:1);
+    const a=p.pitch*f,c=f===1?p.c:Math.cos(a),s=f===1?p.s:Math.sin(a),dy=y-p.py,dz=z-p.pz;
+    y=p.py+dy*c-dz*s;z=p.pz+dy*s+dz*c;q=ny;ny=q*c-nz*s;nz=q*s+nz*c;
+  }
+  const free=1-pin*p.plant;
+  y-=p.sq*H*.17*(leg&&w>0?1-w:1);
+  if(p.sq&&leg&&w>0&&!arm)z-=p.sq*H*.07*Math.sin(Math.PI*w);
+  z+=p.rz*(.12*(1-free)+free);y+=p.ry*free+(p.plant<1?p.ry*(1-free):0);x+=p.rx*free;
+  if(p.roll){const f=m.swim||m.undulate||p.plant<.5?1:free,g=p.roll*f,C=f===1?p.rc:Math.cos(g),S=f===1?p.rs:Math.sin(g),X=x,D=y-H;x=X*C-D*S;y=H+X*S+D*C;q=nx;nx=q*C-ny*S;ny=q*S+ny*C;}
+  if(p.yaw){const X=x;x=X*p.yc+z*p.ys;z=z*p.yc-X*p.ys;q=nx;nx=q*p.yc+nz*p.ys;nz=nz*p.yc-q*p.ys;}
+  atkOut[0]=x;atkOut[1]=y;atkOut[2]=z;atkOut[3]=nx;atkOut[4]=ny;atkOut[5]=nz;return atkOut;
+}
+function wildStyle(t){
+  return attackMoves(t).join(', ');
 }
 // Local joint simulation. Advance on a fixed clock so LOD changes and
 // different render rates cannot change the order of ground contacts.
@@ -30326,7 +30754,7 @@ function stepShoulderHunter(a,t,foes,dt){
     if(!target&&!h)return;
     const yaw=target?Math.atan2(a.x-target.x,a.z-target.z):Math.atan2(a.x-P.x,a.z-P.z);
     h={target,x:a.x,y:a.y,z:a.z,yaw,u:0,next:0,duration:.16+.045*(target?range:wildDistance(a,P))};
-    shoulderHunts.set(a,h);a.attackAt=wild.time;
+    shoulderHunts.set(a,h);startAttack(a,t,null,0,{move:'Pounce'});
   }
   const e=h.target;
   h.u=Math.min(1,h.u+dt/h.duration);
@@ -30343,7 +30771,7 @@ function stepShoulderHunter(a,t,foes,dt){
   a.x=h.x+(a.x-h.x)*u;a.z=h.z+(a.z-h.z)*u;
   a.y=h.y+(a.y-h.y)*u+.65*Math.sin(Math.PI*u);
   if(e&&u===1&&wild.time>=h.next){
-    h.next=wild.time+.8;a.attackAt=wild.time;wildStrike(a,e);
+    h.next=wild.time+.8;startAttack(a,t);wildStrike(a,e);
   }
 }
 let perchTorso=null;
@@ -30525,7 +30953,7 @@ function spawnMarine(used){
     if(!big&&left<=0)continue;
     const id=(big?'abyss/':'shoal/')+u+'/'+v;
     if(used.has(id)||wild.cool[id])continue;
-    const type=big?giantBase+Math.floor(hash3(u,320,v)*4096):marineBase+Math.floor(hash3(u,321,v)*reefs.length*3);
+    const type=big?giantBase+Math.floor(hash3(u,320,v)*4096):genoType(x,z,local,8+Math.floor(hash3(u,321,v)*7.999));
     const t=wildType(type),clear=(t.body.height+t.body.depth+.19)*t.s;
     if(depth<=clear+1)continue;
     const y=clamp(big?P.y-10:bed+depth*hash3(u,324,v),bed+.3,top-clear);
@@ -30540,7 +30968,7 @@ function wildSpawn(){
   const used=new Set(wild.animals.map(a=>a.id));
   let count=wild.animals.filter(a=>a.mode==='Wild'&&!isMarine(a.type)).length;
   for(const k of Object.keys(wild.cool))if(wild.cool[k]<=wild.time)delete wild.cool[k];
-  spawnMarine(used);
+  spawnMarine(used);pruneGenomes();
   for(let i=-1;i<=1;i++)for(let j=-1;j<=1;j++)for(let zone=0;zone<2;zone++){
     if(hash3(gx+i,771+zone,gz+j)>.43)continue;
     const x0=(gx+i)*64,z0=(gz+j)*64;
@@ -30549,7 +30977,8 @@ function wildSpawn(){
       const d=Math.hypot(x-P.x,z-P.z);
       if(d>54||d<13||count>=5)continue;
       const h=terrainAt(x,z),b=biomeAt(x,z,h),patch=b*2+zone;
-      const type=wildPatch(patch);
+      // Three land or water species and three more, often winged, share each biome of a 640 m region.
+      const type=genoType(x,z,b,zone*3+Math.floor(hash3(gx+i,777+zone,gz+j)*2.999));
       const t=wildType(type),id=[gx+i,gz+j,patch].join('/');
       if(used.has(id)||wild.cool[id])continue;
       const ground=surfaceY(x,z),water=waterTop(x,z,ground,true);
@@ -30914,7 +31343,7 @@ function mountStrike(){
   const a=wildRide;
   if(!a||a.cd>0||DEATH.active||!playing||!P.ready)return false;
   const t=wildIndividual(a),reach=1.75+t.s*(t.body.len+t.body.head+.45);
-  a.attackAt=wild.time;a.cd=Math.max(.55,1.45-.08*a.skill);
+  a.cd=Math.max(.55,1.45-.08*a.skill);
   const aerial=t.medium==='air'&&!P.ground,aim=aerial?P.yaw:a.yaw;
   const fx=-Math.sin(aim),fz=-Math.cos(aim),y=a.y+t.body.height*t.s;
   let best=null,score=Infinity;
@@ -30929,11 +31358,8 @@ function mountStrike(){
   for(const q of wild.animals)if(q.mode==='Wild'&&!q.stored){
     const b=wildType(q.type);consider(q,q.y+b.s*b.body.height);
   }
-  if(best){
-    wildStrike(a,best);
-    if(t.anatomy.seize&&best.kind)best.stunT=Math.max(best.stunT||0,.9);
-    sfx('hurt',0);
-  }
+  startAttack(a,t,best,a.power,{reach:reach+(aerial?1.9:.4),mount:true});
+  a.cd=Math.max(a.cd,attackSpan(a,t)*.9);
   return true;
 }
 function wildOptions(a,t){
@@ -31641,6 +32067,7 @@ function wildStep(dt){
   for(const a of wild.animals){
     if(a.stored||a.mode==='Dead')continue;
     const t=wildIndividual(a),d=wildDistance(a,P),pet=a.mode!=='Wild';
+    stepBlow(a,t);
     if(pet&&d<32&&(a.moving||a===wildGlider&&Math.hypot(P.vx,P.vz)>1))petExperience(a,dt);
     if(!pet&&a.meals){
       if(a.sleep&&wild.time>=a.wakeAt||t.temper==='Afraid'&&!(a.held>wild.time)){
@@ -31744,6 +32171,8 @@ function wildStep(dt){
     a.moving=!!target&&(away||gap>(attack?t.leviathan?t.s*(t.body.len+.36):1.15+t.s*.6:pet?6.3:.32));
     const aim=target&&gap>.13&&(attack||a.moving)?Math.atan2(a.x-target.x,a.z-target.z)+(away?Math.PI:0):a.yaw;
     speed*=wildSteer(a,t,aim,dt,speed*animalSpeedScale*dinosaurPace(t));
+    // Feet stay committed to a swing, so a sidestep during the wind-up makes it miss.
+    if(attacking(a,t))speed*=t.medium==='land'?.12:.45;
     // Track the opponent vertically instead of landing beneath an airborne target.
     const chase=!a.exhausted&&t.medium==='air'&&attack&&(escort||target.kind==='drone'||target.kind==='scout'||
       target.type!=null&&wild.animals.includes(target)&&wildType(target.type).medium==='air'||target===P&&!P.ground);
@@ -31765,18 +32194,7 @@ function wildStep(dt){
     }else if(t.medium==='air')a.ridePitch*=Math.exp(-dt*9);
     if(attack&&!a.moving&&a.cd<=0&&Math.abs(t.medium==='ocean'?swimCenter(a)-swimCenter(target):a.y-target.y)<2.4&&Math.cos(aim-a.yaw)>.55){
       if(pet&&!enemyLineOfSight(a.x,a.y+t.body.height*t.s,a.z,target.x,target.y+.7,target.z))continue;
-      a.cd=1.7-.08*a.skill;a.attackAt=wild.time;const dmg=a.power;
-      if(!pet&&target!==P){
-        wildDamage(target,dmg);
-        if(target.mode==='Dead'){a.eating=target.id;a.eatAt=wild.time+1.45;}
-        continue;
-      }
-      if(m.seize){
-        if(pet)target.stunT=Math.max(target.stunT||0,.9);
-        else{wild.gripUntil=wild.time+.72;toast(t.name+' caught you');}
-      }
-      if(pet)wildStrike(a,target);
-      else damagePlayer(dmg,t.name,a);
+      startAttack(a,t,target,a.power);a.cd=Math.max(1.7-.08*a.skill,attackSpan(a,t)+.25);
     }
   }
   if(wild.animals.some(a=>a.consumed))wild.animals=wild.animals.filter(a=>!a.consumed);
@@ -31860,7 +32278,7 @@ for(const [patch,name,size,frame,parts] of [
     [size===3?'Graviportal':'Cursorial','Plantigrade','','Quadrupedal'];
 }
 function wildBody(t,R){
-  const [l,w,d,h,n,r,pairs,tail,span]=wildFrames[t.form];
+  const [l,w,d,h,n,r,pairs,tail,span]=t.frame||wildFrames[t.form];
   const depth=d*(.9+.2*R()),baseHeight=h*(.88+R()*.24);
   const height=t.form==='Coil snake'||t.form.endsWith('worm')?depth:Math.max(depth+.10,baseHeight);
   return {len:l*t.long,width:w*t.wide,depth,height,rise:n*(.81+.41*R()),head:r*(.9+.2*R()),
@@ -31887,7 +32305,7 @@ function wildModel(t,detail,perched=false){
   const {len:L,width:W,depth:D,height:H,rise:N,head:R,pairs,tail:T,span:S,flare}=body;
   const f=t.form,sea=t.medium==='ocean',air=t.medium==='air',crab=f==='Dune crab',
     mantis=f==='Mantid',hare=f==='Snow hare',moth=f==='Moth',fox=f==='Tree fox',
-    shell=crab||f==='Reef turtle'||f==='Armadillo'||f==='Hornback',heavy=f==='Tusk ox'||f==='Mammoth',
+    shell=t.genes?.shell||crab||f==='Reef turtle'||f==='Armadillo'||f==='Hornback',heavy=f==='Tusk ox'||f==='Mammoth',
     eel=f==='Reef eel',ray=f==='Ray',saw=f==='Sawfin',bird=f==='Kite',drake=f==='Drake';
   const flyer=air&&t.size>=1;
   const c=t.col,b=t.accent,dye=(col,k)=>col.map(x=>Math.min(255,x*k)),
@@ -31985,7 +32403,7 @@ function wildModel(t,detail,perched=false){
   const style=n=>Math.floor(faceRand()*n);
   const bill=style(6),earStyle=style(4),noseStyle=style(4),eyeStyle=style(4),lipStyle=style(4);
   const cat=f==='Prowler',ox=f==='Tusk ox',tusk=f==='Mammoth'||ox||f==='Hornback',
-    beak=bird||drake||/Strider|Tide skater|Reef turtle|Oviraptor|ceratops|Psittacosaurus/i.test(f)||
+    beak=t.genes&&t.genes.beak!=null?t.genes.beak:bird||drake||/Strider|Tide skater|Reef turtle|Oviraptor|ceratops|Psittacosaurus/i.test(f)||
       (/River diver|Hornback|Marsh hopper|gecko|saurus/i.test(f)&&style(4)===0),
     snub=m.ape||f==='Marsh hopper'||crab||moth||hare||cat||mantis,
     Y=H+N,Z=-L-(m.ape?.205:.32)-N*.41,crown=R*(ray||crab?.69:heavy?1.12:1);
@@ -31994,7 +32412,7 @@ function wildModel(t,detail,perched=false){
   const [reach,tip,root,arch,lift]=[[1.69,.09,.50,.39,-.41],[2.56,.055,.29,.14,-.05],
     [1.88,.50,.46,.12,-.18],[1.32,.13,.56,.41,-.12],[2.32,.43,.32,.11,-.20],
     [2.11,.095,.31,.16,.19]][bill];
-  const face=R*(beak?reach:t.marine&&!t.marine.includes('blade')?.96:saw?2.8:snub?.98:fox?1.65:1.36),
+  const face=R*(t.genes?beak?.55+.45*t.genes.snout:t.genes.snout:1)*(beak?reach:t.marine&&!t.marine.includes('blade')?.96:saw?2.8:snub?.98:fox?1.65:1.36),
     jaw=beak?tip:heavy?.77:m.ape?.65:cat||crab?.67:saw?.22:.41;
   if(t.parts&&detail===-1){
     // Distance silhouette. Keep the same joint channels and rest positions.
@@ -32524,8 +32942,9 @@ function wildModel(t,detail,perched=false){
   }
   legSlot=-1;joint=weight=0;
 
-  if(t.parts){
-    const has=name=>t.parts.includes(name);
+  const kitParts=t.genes?t.kit:t.parts;
+  if(kitParts?.length||t.parts){
+    const has=name=>kitParts.includes(name);
     // Tapered spurs and rounded bosses use the same ring builder as the limbs.
     const spur=(x,y,z,dx,dy,dz,r,tip=bone)=>sweep([[x,y,z,r,r,dark],
       [x+dx*.56,y+dy*.56,z+dz*.45,r*.63,r*.71,b],[x+dx,y+dy,z+dz,0,0,tip]],6);
@@ -32564,7 +32983,7 @@ function wildModel(t,detail,perched=false){
       if(has('Cheek prongs'))spur(side*R*.77,Y-.24*R,Z,side*R*.81,-.09,.17,.14*R);
       if(has('Chin wattles'))spur(side*.24*R,Y-.57*R,Z-.57*R,0,-R,.16,.21*R,b);
       if(has('Shoulder spikes'))spur(side*W*.77,H+D*.24,-L*.55,side*W*1.6,.28,.23,.14);
-      if(pairs===1){
+      if(pairs===1&&(!t.genes||t.genes.arms)&&!air&&!sea){
         joint=side*6;
         const x=side*W,y=H-.23,z=-L*.89,long=has('Scythe hands');
         sweep([[x*.73,H,-L*.61,.105,.11,c,0],[x*1.31,y,-L*.57,.071,.08,soft,.45],
@@ -32587,6 +33006,74 @@ function wildModel(t,detail,perched=false){
       if(has('Tail spears')&&j%2===1)for(const side of [-1,1])spur(0,y,z,side*.52,.26,.16,.085);
       if(has('Oar tail'))boss(0,y,z,.055,.31-.025*j,.14*T,b);
     }
+    joint=weight=0;
+  }
+  // Genome accessories shared by every skeleton. Each entry only needs the skull, trunk and tail measures,
+  // so any part can sit on any body. Sizes follow one gene, so a species' parts belong together.
+  if(t.genes){
+    const kit=t.kit||[],has=p=>kit.includes(p),g=t.genes.big,q=detail?6:4,gem=dye(b,1.35);
+    const from=(n,mark)=>{for(let i=n;i<vertices.length;i++)Object.assign(vertices[i],mark);};
+    const spike=(x,y,z,dx,dy,dz,r,col=bone,mid=b)=>sweep([[x,y,z,r,r,dark],[x+dx*.5,y+dy*.5,z+dz*.38,r*.66,r*.7,mid],[x+dx,y+dy,z+dz,0,0,col]],q);
+    const ball=(x,y,z,rx,ry,rz,col)=>sweep([[x,y,z-rz,rx*.36,ry*.36,col],[x,y,z-rz*.5,rx*.87,ry*.87,col],[x,y,z,rx,ry,col],[x,y,z+rz*.5,rx*.87,ry*.87,col],[x,y,z+rz,0,0,col]],detail?8:5);
+    const glowing=(f,k=150)=>{const n=vertices.length;f();from(n,{glow:k,cu:.1,cv:.1});};
+    const curl=(x,y,z,s,turns,rad,r,out,col)=>{
+      const path=[],n=detail?11:6;
+      for(let i=0;i<=n;i++){const u=i/n,a=turns*u*TAU,rr=rad*(1-.35*u);
+        path.push([x+s*out*u,y+rr*Math.sin(a)*.95+rad*.2,z+rad*.4-rr*Math.cos(a)+rr*.6,i===n?0:r*(1-.8*u),r*(1-.8*u),i%2?bone:col]);}
+      sweep(path,q);
+    };
+    // Dorsal line along the trunk; leaves the saddle clear on species that can be ridden.
+    const spineRow=(n,f)=>{for(let i=0;i<n;i++){const u=n>1?i/(n-1):.5,z=(u*1.66-.83)*L;if(t.ride&&Math.abs(z)<.3*L)continue;f(u,z,H+D*(.86+.12*Math.sin(Math.PI*u)),i);}};
+    joint=weight=0;legSlot=-1;
+    const top=Y+R*.62;
+    if(has('Unicorn horn'))spike(0,top-.05,Z-.42*R,0,1.75*R*g,-1.05*R*g,.2*R,white,bone);
+    if(has('Triple horns'))for(const s of [-1,0,1])spike(s*R*.5,top-Math.abs(s)*.1*R,Z-.2*R,s*R*.55*g,(1.55-.3*Math.abs(s))*R*g,-.3*R,.19*R);
+    if(has('Fan crest'))for(let i=-3;i<=3;i++){const a=i*.34;spike(Math.sin(a)*R*.5,top-.12*R*Math.abs(i),Z+.22*R,Math.sin(a)*R*1.5*g,Math.cos(a)*R*1.6*g,.55*R,.14*R,i%2?b:soft,i%2?soft:b);}
+    if(has('Head fin'))sweep([[0,top-.1*R,Z-.55*R,.09*R,.2*R,dark],[0,top+.55*R*g,Z,.06*R,.62*R,b],[0,top+1.05*R*g,Z+.6*R,.035*R,.4*R,soft],[0,top+1.25*R*g,Z+1.1*R,0,0,b]],q);
+    if(has('Crystal crown'))glowing(()=>{for(let i=0;i<6;i++){const a=i*TAU/6+.3,h=(.7+.5*((i*7)%3)/2)*R*g;spike(Math.cos(a)*R*.5,top-.12*R,Z+Math.sin(a)*R*.5,Math.cos(a)*R*.35,h,Math.sin(a)*R*.3,.16*R,white,gem);}},70);
+    if(has('Glow lure')){sweep([[0,top,Z-.2*R,.07*R,.07*R,dark],[0,top+1.1*R*g,Z-.7*R,.05*R,.05*R,c],[0,top+1.2*R*g,Z-1.7*R*g,.04*R,.04*R,soft],[0,top+.75*R*g,Z-2.1*R*g,0,0,b]],4);
+      glowing(()=>ball(0,top+.7*R*g,Z-2.1*R*g,.24*R,.24*R,.24*R,gem),220);}
+    for(const s of [-1,1]){
+      if(has('Ram horns'))curl(s*R*.62,Y+.42*R,Z-.05*R,s,1.15,.72*R*g,.25*R,.75*R*g,dark);
+      if(has('Bull horns'))sweep([[s*R*.6,Y+.5*R,Z,.2*R,.2*R,dark],[s*R*(.9+.55*g),Y+.55*R,Z-.05*R,.17*R,.17*R,bone],[s*R*(1+1.05*g),Y+(.65+.45*g)*R,Z-.35*R,.1*R,.1*R,bone],[s*R*(.9+1.05*g),Y+(.7+1.15*g)*R,Z-.6*R,0,0,ink]],q);
+      if(has('Swept horns'))sweep([[s*R*.5,top-.1*R,Z,.17*R,.17*R,dark],[s*R*.72,top+.7*R*g,Z+.55*R*g,.13*R,.13*R,bone],[s*R*.85,top+.95*R*g,Z+1.5*R*g,.08*R,.08*R,b],[s*R*.7,top+1.35*R*g,Z+2.3*R*g,0,0,bone]],q);
+      if(has('Tall antlers')){
+        const p=[[s*R*.45,top-.1*R,Z,.13*R],[s*R*1.05*g,top+.95*R*g,Z+.3*R,.11*R],[s*R*1.65*g,top+1.9*R*g,Z+.1*R,.09*R],[s*R*1.35*g,top+3*R*g,Z-.25*R,.02*R]];
+        sweep(p.map(([x,y,z,r],i)=>[x,y,z,i===3?0:r,r,i?bone:dark]),q);
+        for(let i=1;i<3;i++)for(const d of [-1,1]){const [x,y,z]=p[i];spike(x,y,z,s*R*.5*g*(d>0?1:-.2),R*.95*g,d*.55*R*g,.07*R,white,bone);}
+      }
+      if(has('Eye stalks')){sweep([[s*R*.4,top-.15*R,Z-.35*R,.13*R,.13*R,c],[s*R*.75,top+.7*R*g,Z-.55*R,.09*R,.09*R,soft],[s*R*.9,top+1.2*R*g,Z-.65*R,.1*R,.1*R,c]],q);
+        ball(s*R*.92,top+1.35*R*g,Z-.68*R,.27*R,.27*R,.27*R,white);ball(s*R*.94,top+1.37*R*g,Z-.88*R,.14*R,.15*R,.13*R,ink);}
+      if(has('Antennae')){sweep([[s*R*.35,top,Z-.4*R,.05*R,.05*R,dark],[s*R*.8,top+1.1*R*g,Z-.85*R,.04*R,.04*R,c],[s*R*1.2,top+1.45*R*g,Z-1.7*R*g,.03*R,.03*R,c],[s*R*1.25,top+1.2*R*g,Z-2.1*R*g,0,0,b]],4);
+        ball(s*R*1.25,top+1.24*R*g,Z-2.05*R*g,.13*R,.13*R,.13*R,b);}
+      if(has('Barbels'))for(const d of [0,1])sweep([[s*R*(.4-.14*d),Y-.3*R,Z-face*.8,.06*R,.06*R,dark],[s*R*(.95-.35*d),Y-.85*R*g,Z-face*1.05,.045*R,.045*R,c],[s*R*(1.15-.4*d),Y-1.35*R*g,Z-face*.75,.03*R,.03*R,b],[s*R*(1.3-.4*d),Y-1.7*R*g,Z-face*.4,0,0,b]],4);
+      if(has('Extra eyes'))for(let i=0;i<3;i++){const e=R*(.17-.03*i),x=s*R*(.62-.17*i),y=Y+R*(.5+.16*i),z=Z-R*(.58-.13*i);ball(x,y,z,e*1.25,e*1.2,e*.9,dark);ball(x+s*e*.15,y+e*.1,z-e*.55,e,e,e*.7,b);ball(x+s*e*.2,y+e*.12,z-e*1.05,e*.45,e*.7,e*.3,ink);}
+      if(has('Side fins'))for(let i=0;i<3;i++){const z=L*(-.35+.4*i),r=(1-.2*i)*g;sweep([[s*W*.72,H+.12*D,z,.05,.13,dark],[s*W*(1.05+.35*r),H+D*.3,z+.12,.03,.17*r,b],[s*W*(1.15+.75*r),H+D*.55*r,z+.34,0,0,soft]],q);}
+      if(has('Stub wings')){for(let i=0;i<5;i++){const u=i/4;coatCard(s*W*.8,H+D*(.62+.05*i),L*(-.5+.14*i),0,.04,.1,s*(.75-.32*u)*g,(.42-.2*u)*g,.18+.24*u,i%2?b:soft,t.genes.hide==='fur'||t.genes.hide==='feather'?33:35);}
+        spike(s*W*.7,H+D*.6,-.52*L,s*.62*g,.4*g,.16,.055,b,c);}
+      if(has('Back tendrils'))for(let i=0;i<3;i++){const z=L*(-.5+.45*i);if(t.ride&&i===1)continue;sweep([[s*W*.4,H+D*.75,z,.055,.055,dark],[s*W*.75,H+D+.32*g,z+.08,.042,.042,c],[s*W*1.25,H+D+.38*g,z+.3,.03,.03,b],[s*W*1.45,H+D+.14*g,z+.52,0,0,b]],4);
+        glowing(()=>ball(s*W*1.45,H+D+.14*g,z+.52,.045,.045,.045,gem),170);}
+      if(has('Glow stripe'))glowing(()=>{const n=detail?7:4;for(let i=0;i<n;i++){const u=i/(n-1);ball(s*W*(.86+.12*Math.sin(Math.PI*u)),H+.1*D,L*(1.55*u-.78),.028,.036,.052,gem);}},190);
+    }
+    if(has('Crystal ridge'))glowing(()=>spineRow(detail?7:4,(u,z,y,i)=>{const h=(.24+.3*Math.sin(Math.PI*u))*g;spike((i%2-.5)*W*.4,y-.06,z,(i%2-.5)*W*.5,h*(1-.3*(i%3)/2),.07,.07*g,white,gem);}),60);
+    if(has('Spine row'))spineRow(detail?10:5,(u,z,y)=>spike(0,y-.05,z,0,(.16+.26*Math.sin(Math.PI*u))*g,.13*g,.045*g,bone,b));
+    if(has('Dorsal fin'))sweep([[0,H+D*.7,-.34*L,.07,.17*L,dark],[0,H+D+.26*g,-.1*L,.045,.24*L,c],[0,H+D+.55*g,.16*L,.025,.13*L,b],[0,H+D+.72*g,.36*L,0,0,b]],q);
+    if(has('Twin humps'))for(const z of [-.42,.36])ball(0,H+D*.8,z*L,W*.62,D*.75*g,L*.34,c);
+    if(has('Dome shell')){ball(0,H+D*.45,.03*L,W*1.18,D*1.12*g,L*.95,dark);for(let i=0;i<(detail?9:4);i++){const a=i*2.4,r=.25+.07*i;ball(Math.cos(a)*W*r*1.05,H+D*(.45+1.02*g*Math.sqrt(Math.max(0,1-r*r))),.03*L+Math.sin(a)*L*r*.85,.09,.05,.1,i%2?b:soft);}}
+    if(has('Fungus caps'))spineRow(detail?6:3,(u,z,y,i)=>{const x=(i%2-.5)*W*.7,h=(.12+.17*((i*5)%3)/2)*g,r=(.1+.05*(i%3))*g;
+      sweep([[x,y-.12,z,.035,.035,belly],[x*1.1,y+h,z,.028,.028,belly],[x*1.1,y+h+.005,z,r,r,dark],[x*1.1,y+h+.05*g,z,r*.8,r*.8,b],[x*1.1,y+h+.085*g,z,0,0,soft]],q+1);});
+    if(has('Leaf fronds'))spineRow(detail?8:4,(u,z,y,i)=>{const s=i%2?1:-1;for(const d of [0,1])sweep([[s*W*.2,y-.05,z,.03,.02,[52,92,44]],[s*W*(.5+.3*d),y+(.3-.1*d)*g,z+.08,.085*g,.02,[86,150,62]],[s*W*(1+.35*d),y+(.3-.2*d)*g,z+.25,0,0,[140,196,88]]],4);});
+    if(has('Glow pods'))glowing(()=>spineRow(detail?6:3,(u,z,y,i)=>ball((i%2-.5)*W*.75,y-.03,z,.075*g,.085*g,.08*g,gem)),160);
+    if(has('Rock armour'))spineRow(detail?8:4,(u,z,y,i)=>{const x=((i*5)%3-1)*W*.5;ball(x,y-.06-Math.abs(x)*.25,z,W*.3,D*.3*g,L*.13,i%2?[112,108,102]:[86,84,82]);});
+    joint=3;weight=1;
+    const [ay,az]=tailAt(1),k=.8*g;
+    if(has('Club tail')){ball(0,ay,az+.05,.17*k,.17*k,.2*k,dark);for(let i=0;i<6;i++){const a=i*TAU/6;spike(Math.cos(a)*.13*k,ay+Math.sin(a)*.13*k,az+.05,Math.cos(a)*.17*k,Math.sin(a)*.17*k,.02,.045*k);}}
+    if(has('Spade tail'))for(const s of [-1,1])sweep([[0,ay,az-.05,.03,.04,dark],[s*.17*k,ay+.01,az+.12*k,.1*k,.02,b],[0,ay,az+.45*k,0,0,b]],4);
+    if(has('Fan tail'))for(let i=-3;i<=3;i++)coatCard(0,ay,az-.05,.06*k,0,0,Math.sin(i*.33)*.62*k,Math.cos(i*.33)*.62*k,.3*k,i%2?b:soft,35);
+    if(has('Flag tail'))sweep([[0,ay,az-.1,.03,.05,dark],[0,ay+.12*k,az+.1*k,.02,.2*k,b],[0,ay+.1*k,az+.35*k,.015,.24*k,soft],[0,ay,az+.62*k,0,0,b]],q);
+    if(has('Twin tail'))for(const s of [-1,1])sweep([[0,ay,az-.08,.05,.05,c],[s*.14*k,ay+.05,az+.2*k,.04,.04,c],[s*.25*k,ay+.14*k,az+.48*k,.025,.025,dark],[s*.22*k,ay+.26*k,az+.7*k,0,0,b]],q);
+    if(has('Stinger')){ball(0,ay,az+.02,.1*k,.11*k,.14*k,dark);sweep([[0,ay,az+.1*k,.06*k,.06*k,b],[0,ay+.1*k,az+.27*k,.04*k,.04*k,ink],[0,ay-.02*k,az+.42*k,0,0,ink]],q);}
+    if(has('Lantern tail'))glowing(()=>ball(0,ay,az+.1*k,.13*k,.14*k,.15*k,gem),230);
     joint=weight=0;
   }
   if(t.marine){
@@ -32758,7 +33245,7 @@ function wildModel(t,detail,perched=false){
           sweep([[xx,yy,zz,.048,.048,bone],[xx+s*.11,yy+.19,zz-.13,0,0,bone]],4);
         }
       }
-      const ear=hare?.62:fox?.35:cat?.16:f==='Mammoth'?.16:.13;
+      const ear=(hare?.62:fox?.35:cat?.16:f==='Mammoth'?.16:.13)*Math.min(hare?1.12:9,t.genes?.ear??1),earGene=.55+.45*Math.min(hare?1.12:9,t.genes?.ear??1);
       if(f==='Mammoth'){
         sweep([[s*R*.64,Y+.13,Z+.06,.22,.11,dark],
           [s*R*1.25,Y+.06,Z+.16,.33,.14,soft],[s*R*1.42,Y-.34,Z+.18,0,0,dark]],7);
@@ -32767,7 +33254,7 @@ function wildModel(t,detail,perched=false){
         const shape=hare?0:earStyle;
         const dx=[.41,.91,1.03,.74][shape],dy=[.76,.45,-.46,.08][shape]+ear/R*(shape===2?-.65:1);
         const width=[.30,.46,.36,.28][shape],n=detail?10:6;
-        const pinna=(u,v,d,paint)=>point(s*R*(.57+dx*u+width*v),Y+R*(.36+dy*u-.18*v+(shape===2?.38:0)*Math.sin(Math.PI*u)),
+        const pinna=(u,v,d,paint)=>point(s*R*(.57+(dx*u+width*v)*earGene),Y+R*(.36+dy*u*earGene-.18*v+(shape===2?.38:0)*Math.sin(Math.PI*u)),
           Z+R*(.12+.42*u+d),paint);
         const outer=[],rim=[],cup=[];
         for(let k=0;k<n;k++){
@@ -32792,7 +33279,7 @@ function wildModel(t,detail,perched=false){
         [s*.24,Y+sign*(heavy?.26:.14),Z-face-(heavy?.26:.09),0,0,white]],5);
     }
     // Inset eye mask, bright iris, pupil and glint on an angled orbital plane.
-    const eye=R*(moth||mantis?.47:heavy||m.ape?.21:cat?.34:.275);
+    const eye=R*(moth||mantis?.47:heavy||m.ape?.21:cat?.34:.275)*(t.genes?.eye??1);
     const ex=s*R*(m.ape?.485:.73),ey=Y+.19*crown,ez=Z-(m.ape?.81:.51)*R;
     if(detail&&(cat||drake||ox||f==='Hornback')){
       sweep([[s*.36*R,ey+eye*.77,ez-.03,.046,.056,dark],
@@ -32910,13 +33397,13 @@ function wildModel(t,detail,perched=false){
     }
   }
   // Grow tapered cards from the actual skinned surface and inherit its joint weights.
-  const plumed=bird||drake||t.parts?.includes('Forearm fans')||t.parts?.includes('Tail fan');
-  const furry=!t.parts&&!sea&&!bird&&!crab&&!mantis&&!m.snake&&!m.worm&&!drake&&
+  const plumed=t.genes?t.genes.hide==='feather'||bird:bird||drake||t.parts?.includes('Forearm fans')||t.parts?.includes('Tail fan');
+  const furry=t.genes?t.genes.hide==='fur':!t.parts&&!sea&&!bird&&!crab&&!mantis&&!m.snake&&!m.worm&&!drake&&
     !['Canopy gecko','Marsh hopper','Hornback'].includes(f);
   const rng=mulberry32(xmur3(seedStr+'|fur|'+t.id)()),roots=vertices.length;
   for(let i=0;i<roots;i++){
     const v=vertices[i];
-    if(v.color!==c&&v.color!==soft&&v.color!==dark&&v.color!==belly)continue;
+    if(v.glow||v.color!==c&&v.color!==soft&&v.color!==dark&&v.color!==belly)continue;
     v.coat=true;
     if(flyer&&plumed&&(v.skull||v.joint===3||v.z<-.5*L))continue;
     if(v.card||(!furry&&!plumed)||v.joint===2||v.y<.08||v.z<Z-.27*R)continue;
@@ -33206,7 +33693,7 @@ function conformPaws(a,t,vertices,base,Y,steps,walking,grab){
     const x=CBORG[0]+sx/leg.sole.length,z=CBORG[2]+sz/leg.sole.length;
     const floor=pawSurface(x,a.y,z,reach);
     if(st)footFall(a,t,st,leg,x,z,floor,low+CBORG[1]-Y-scale*leg.low);
-    const airborne=a.moving&&(steps&&leg.channel===1?steps[leg.side>0?1:0].lift>0:true);
+    const airborne=a.striking||a.moving&&(steps&&leg.channel===1?steps[leg.side>0?1:0].lift>0:true);
     const swing=airborne?Math.max(0,low+CBORG[1]-Y-scale*leg.low):0;
     const delta=floor+.006+swing-(low+CBORG[1]);
     const bend=clamp(delta,-H*.4,H*.4)*(leg.channel===4?1:-1);
@@ -33309,7 +33796,8 @@ function idleVertex(v,b,idle,x,y,z,nx,ny,nz){
 }
 function emitWildAnimal(a,t,time,dist,count,mint,ivory,peripheral=false){
     const s=t.s,body=t.body,sea=t.medium==='ocean';
-    const family=t.marine?.includes('plates')||/Armadillo|crab|turtle|Mantid/.test(t.form)?4:
+    const genes=t.genes,marking=genes?.pattern||0,skyByte=marking?240+genes.patternHue:249;
+    const family=genes?genes.family:t.marine?.includes('plates')||/Armadillo|crab|turtle|Mantid/.test(t.form)?4:
       /Kite|Moth/.test(t.form)||t.parts?.includes('Forearm fans')?3:
       /octopus|squid|manta|skate/.test(t.name)||/worm|seal|hopper/.test(t.form)?0:
       sea||t.parts||/snake|Drake|gecko/.test(t.form)?1:2;
@@ -33340,7 +33828,8 @@ function emitWildAnimal(a,t,time,dist,count,mint,ivory,peripheral=false){
     const inhale=sleeping?sleepBreath(a.type*.31+a.level*.03)*smooth(73,120,rag.tick):0;
     let skullX=0,skullY=-Infinity,skullZ=0;
     const roll=rag?rag.roll*(a.fallSide||1):0;
-    const flash=Math.round(255*smooth(0,.09,(a.hitUntil||0)-wild.time));
+    // Hit flash in the top three bits, marking style in the lower five.
+    const flash=32*Math.round(7*smooth(0,.09,(a.hitUntil||0)-wild.time))+marking;
     const cr=Math.cos(roll),sr=Math.sin(roll);
     const pitch=rag?.pitch||0,cpFall=Math.cos(pitch),spFall=Math.sin(pitch);
     const cs=Math.cos(a.yaw),sn=Math.sin(a.yaw);
@@ -33355,12 +33844,10 @@ function emitWildAnimal(a,t,time,dist,count,mint,ivory,peripheral=false){
     const tilt=a.tunnel&&!down?a.ridePitch||0:a===wildRide||(sea||t.medium==='air')&&!down?(a.ridePitch||0):climbing?1.05:hanging?.23:0,ct=Math.cos(tilt),st=Math.sin(tilt);
     const bank=a===wildRide&&!down?a.bank||0:0,cbank=Math.cos(bank),sbank=Math.sin(bank);
 
-    const swingTime=clamp((wild.time-(a.attackAt??-10))/.54,0,1);
-    const style=walking?'Strike':wildStyle(t);
-    const wind=down?0:smooth(0,.29,swingTime)*(1-smooth(.29,.49,swingTime));
-    const strike=down?0:smooth(.27,.49,swingTime)*(1-smooth(.51,1,swingTime));
-    const bite=down?0:smooth(.04,.32,swingTime)*(1-smooth(.37,.51,swingTime));
-    const jawAngle=.68*bite,jc=Math.cos(jawAngle),js=Math.sin(jawAngle);
+    const hit=down||onShoulder?null:attackPose(a,t,wild.time);
+    const wind=hit?hit.wind:0,strike=hit?hit.strike:0,bite=hit?hit.jaw:0;
+    a.striking=!!hit;
+    const jawAngle=.74*bite,jc=Math.cos(jawAngle),js=Math.sin(jawAngle);
     const digging=!down&&(a.tunnel||a.digUntil>wild.time);
     const grasp=!down&&a.graspUntil>wild.time?Math.sin((a.graspUntil-wild.time)*Math.PI):0;
     const swingAngle=(a.tree?.u||0)*Math.PI*2;
@@ -33417,13 +33904,13 @@ function emitWildAnimal(a,t,time,dist,count,mint,ivory,peripheral=false){
     }):null;
     const perch=onShoulder?shoulderPose(a,t,mesh,time):null;
     const rest=down||perch||grab||digging||a.tunnel||a.bound||a.leap||a.jumpPhase?0:
-      (1-smooth(.04,.82,drive))*(1-Math.max(wind,strike,bite));
+      (1-smooth(.04,.82,drive))*(hit?0:1);
     const idle=rest>0?animalIdle(a,t,time,rest):null;
     for(const v of mesh.vertices){
       if(perch){
         const color=v.collar?mint:paint[v.pigment]??v.color;
         cbVtx(...shoulderVertex(perch,v),v.cu??(.5+v.z/(4*body.len)),v.cv??(v.y/(2*body.height)),
-          ...color,v.coat?225:241,249,0,flash,192+(v.card??coatId));
+          ...color,v.coat?225:241,skyByte,v.glow||0,flash,192+(v.card??coatId));
         continue;
       }
       let {x,y,z,nx,ny,nz,joint,weight:w}=v;
@@ -33578,30 +34065,10 @@ function emitWildAnimal(a,t,time,dist,count,mint,ivory,peripheral=false){
         z+=gallop*flex*Math.sin(w*Math.PI)*(channel===4?.15:-.15);
         }
       }
-      if(wind||strike||bite){
-        const neck=smooth(.4,1.18,-v.z/body.len)*(v.legSlot>=0?1-w:1);
-        if(v.mandible&&bite){
-          const dy=y-mesh.mouthY,dz=z-mesh.hinge;
-          y+=v.mandible*(dy*(jc-1)+dz*js);z+=v.mandible*(dz*(jc-1)-dy*js);
-          const old=ny;ny=ny*jc+nz*js;nz=nz*jc-old*js;
-        }
-        z+=neck*(wind*.235-strike*.18);
-        y+=neck*(wind*.19-strike*.094);
-        x+=neck*(wind*.08-strike*.037);
-        if(channel===4)y+=wind*w*.13;
-      }
-      if(strike){
-        const front=clamp(.52-z/(body.len*2),0,1);
-        switch(style){
-          case 'Kick':if(channel===1){z-=w*strike*.8;y+=w*strike*.55;}else y+=strike*.17;break;
-          case 'Dive':y-=strike*.28;z-=strike*.56;if(channel===2)y+=strike*w*.46;break;
-          case 'Ram':y-=strike*front*.27;z-=strike*.52;break;
-          case 'Swipe':if(channel===4&&side>0){x-=strike*w*.62;z-=strike*w*.62;y+=strike*w*.44;}break;
-          case 'Grab':if(z<0){x*=1-.38*front*strike;z-=strike*front*.32;}break;
-          case 'Tail slap':x+=strike*Math.max(0,z)*.69;break;
-          case 'Strike':y+=front*strike*.24;z-=front*strike*.72;break;
-          default:z-=front*strike*.39;y+=front*strike*.12;
-        }
+      if(v.mandible&&bite){
+        const dy=y-mesh.mouthY,dz=z-mesh.hinge;
+        y+=v.mandible*(dy*(jc-1)+dz*js);z+=v.mandible*(dz*(jc-1)-dy*js);
+        const old=ny;ny=ny*jc+nz*js;nz=nz*jc-old*js;
       }
       if(a.eating)y-=clamp(-z/body.len,0,1)*(.52+.09*Math.sin(time*15))*body.height;
       if(m.undulate&&!down){
@@ -33669,6 +34136,7 @@ function emitWildAnimal(a,t,time,dist,count,mint,ivory,peripheral=false){
         const weight=joint===3?1-w:joint?1-w:1;
         y-=z*(bound.lean-.27*plant)*weight;
       }
+      if(hit){const o=attackVertex(v,hit,body,m,x,y,z,nx,ny,nz);x=o[0];y=o[1];z=o[2];nx=o[3];ny=o[4];nz=o[5];}
       if(idle)[x,y,z,nx,ny,nz]=idleVertex(v,body,idle,x,y,z,nx,ny,nz);
       if(bank){
         const dx=x,dy=y-body.height,n=nx;
@@ -33745,7 +34213,7 @@ function emitWildAnimal(a,t,time,dist,count,mint,ivory,peripheral=false){
         core.x+=a.x+s*(x*cs+z*sn);core.y+=Y+s*y;core.z+=a.z+s*(z*cs-x*sn);core.n++;
       }
       cbVtx(a.x+s*(x*cs+z*sn),Y+s*y,a.z+s*(z*cs-x*sn),
-        nx*cs+nz*sn,ny,nz*cs-nx*sn,v.cu??(.5+v.z/(4*body.len)),v.cv??(v.y/(2*body.height)),color[0],color[1],color[2],v.coat?225:241,249,0,flash,(a===wildRide||a.perched||a===wildGlider?192:64)+(v.core?34:v.card??coatId));
+        nx*cs+nz*sn,ny,nz*cs-nx*sn,v.cu??(.5+v.z/(4*body.len)),v.cv??(v.y/(2*body.height)),color[0],color[1],color[2],v.coat?225:241,skyByte,v.glow||0,flash,(a===wildRide||a.perched||a===wildGlider?192:64)+(v.core?34:v.card??coatId));
     }
     if(!cbLocal&&!onShoulder&&!down&&Math.abs(tilt)<.01&&!a.tree&&!a.swimming&&!a.tunnel&&!a.freeFall&&
       (groundGait||bound&&!a.hop&&!a.jumpPhase)&&!(a.leap>0)&&!a.bound&&
@@ -39568,12 +40036,12 @@ function specimenModel(F,item){
   }
 }
 
-function creaturePortrait(t,coatRoll=0){
+function creaturePortrait(t,coatRoll=0,pose=null){
   // Use the same rig, packed material bytes and indexed geometry as a nearby animal.
   const prev=[cbo,cbRep,cbLocal];
   try{
     cbo=0;cbRep=127;cbLocal=1;
-    const a={type:t.id,coatRoll,x:0,y:P.y,z:0,yaw:0,mode:'Wild',level:1,landed:false};
+    const a={type:t.id,coatRoll,x:0,y:P.y,z:0,yaw:0,mode:'Wild',level:1,landed:false,...pose};
     const n=emitWildAnimal(a,t,0,0,0,[82,244,196],[245,231,188]);
     const bytes=CBu.slice(0,cbo),xyz=new Float32Array(bytes.buffer);
     for(let j=0;j<3;j++){
