@@ -14172,8 +14172,9 @@ function emitGBox(F,cx,cy,cz,sx,sy,sz,mat,col=WHT,aoLo=165,aoHi=245,sky=255,emi=
   const tx=sx*taper,tz=sz*taper,y0=cy-sy,y1=cy+sy,TL=tile?CBTILE:0;
   const q=(ax,ay,az,bx,by,bz,ex,ey,ez,fx,fy,fz,nx,ny,nz,a0,a1,ru,rv)=>{
     cbRep=TL>0?repCode(repN(ru/TL),repN(rv/TL)):0;
-    emitV(F,ax,ay,az,nx,ny,nz,mat,0.04,0.04,col,a0,sky,emi);emitV(F,bx,by,bz,nx,ny,nz,mat,0.96,0.04,col,a0,sky,emi);emitV(F,ex,ey,ez,nx,ny,nz,mat,0.96,0.96,col,a1,sky,emi);
-    emitV(F,ax,ay,az,nx,ny,nz,mat,0.04,0.04,col,a0,sky,emi);emitV(F,ex,ey,ez,nx,ny,nz,mat,0.96,0.96,col,a1,sky,emi);emitV(F,fx,fy,fz,nx,ny,nz,mat,0.04,0.96,col,a1,sky,emi);
+    const side=ny===0;   // the wall faces are listed clockwise; wind them outward like the lids
+    emitV(F,ax,ay,az,nx,ny,nz,mat,0.04,0.04,col,a0,sky,emi);if(side)emitV(F,ex,ey,ez,nx,ny,nz,mat,0.96,0.96,col,a1,sky,emi);emitV(F,bx,by,bz,nx,ny,nz,mat,0.96,0.04,col,a0,sky,emi);if(!side)emitV(F,ex,ey,ez,nx,ny,nz,mat,0.96,0.96,col,a1,sky,emi);
+    emitV(F,ax,ay,az,nx,ny,nz,mat,0.04,0.04,col,a0,sky,emi);if(side)emitV(F,fx,fy,fz,nx,ny,nz,mat,0.04,0.96,col,a1,sky,emi);emitV(F,ex,ey,ez,nx,ny,nz,mat,0.96,0.96,col,a1,sky,emi);if(!side)emitV(F,fx,fy,fz,nx,ny,nz,mat,0.04,0.96,col,a1,sky,emi);
   };
   q(cx+sx,y0,cz-sz,cx+sx,y0,cz+sz,cx+tx,y1,cz+tz,cx+tx,y1,cz-tz,1,0,0,aoLo,aoHi,2*sz,2*sy);
   q(cx-sx,y0,cz+sz,cx-sx,y0,cz-sz,cx-tx,y1,cz-tz,cx-tx,y1,cz+tz,-1,0,0,aoLo,aoHi,2*sz,2*sy);
@@ -19353,6 +19354,7 @@ function genCraftDesign(seed,tier,opts=null){
       len:13.8,wid:5.2,hgt:2.85,wingSpan:6.4,
       hullClass:0,noseStyle:0,cockpitStyle:0,wingStyle:0,wingtipStyle:3,
       engineStyle:2,engineCount:3,dorsalStyle:0,ventralStyle:0,sidePods:3,damageProfile:0,
+      v:{hull:7,nose:0,cock:0,wing:0,tip:3,eng:2,dors:0,pod:3,vent:0,liv:0,num:1,tone:0.9,block:1},
       brokenSide:1,pitch:0.20,roll:-0.24,yaw:opts.yaw!=null?opts.yaw:0.8,
       debrisDist:7.8,debrisAng:1.25,
       debrisPieces:[
@@ -19408,14 +19410,14 @@ function genCraftDesign(seed,tier,opts=null){
       sc:0.75+R()*0.45
     });
   }
-  return {
+  return dressCraft({
     archIdx,className:arch.name,faction:arch.faction,shipName,isPlayerShip:false,
     hullPal,trimPal,accentPal,coreCol,
     len,wid,hgt,wingSpan,
     hullClass,noseStyle,cockpitStyle,wingStyle,wingtipStyle,
     engineStyle,engineCount,dorsalStyle,ventralStyle,sidePods,damageProfile,
     brokenSide,pitch,roll,yaw,debrisDist,debrisAng,debrisPieces
-  };
+  },seed,tier);
 }
 
 function isAreaExplored(x,z,rad=48){
@@ -19630,38 +19632,687 @@ function raycastCrafts(ox,oy,oz,dx,dy,dz,maxD,minT=0.12){
   return hit;
 }
 
-// Sculpted multi-stage aerospace vector thruster: armored cowl, cooling collar, 6 gimbal actuators, 8 turkey-feather petals, recessed plasma core
+// ---- Ship hull kit: continuous lofted hulls, airfoil wings, and strips/frames that follow a hull's surface ----
+const shAdd=(a,b,k)=>[a[0]+b[0]*k,a[1]+b[1]*k,a[2]+b[2]*k];
+const shSub=(a,b)=>[a[0]-b[0],a[1]-b[1],a[2]-b[2]];
+const shCross=(a,b)=>[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]];
+const shLen=a=>Math.hypot(a[0],a[1],a[2]);
+const shNorm=a=>{const l=shLen(a)||1;return [a[0]/l,a[1]/l,a[2]/l];};
+const shLerp=(a,b,t)=>[a[0]+(b[0]-a[0])*t,a[1]+(b[1]-a[1])*t,a[2]+(b[2]-a[2])*t];
+const shTone=(c,k)=>[Math.min(255,c[0]*k)|0,Math.min(255,c[1]*k)|0,Math.min(255,c[2]*k)|0];
+const shMix=(a,b,t)=>[a[0]+(b[0]-a[0])*t|0,a[1]+(b[1]-a[1])*t|0,a[2]+(b[2]-a[2])*t|0];
+// one quad a,b (first edge) c,d (second edge): a-b runs across, a-c runs along. Tiles repeat every CBTILE metres.
+function shQuad(F,a,b,c,d,na,nb,nc,nd,mat,col,ao0,ao1,sky,emi,fit){
+  cbRep=CBTILE>0&&!fit?repCode(repN((shLen(shSub(b,a))+shLen(shSub(d,c)))*0.5/CBTILE),repN((shLen(shSub(c,a))+shLen(shSub(d,b)))*0.5/CBTILE)):0;
+  // the shader turns a back face's normal round, so each quad is wound to agree with the normal it is given
+  const g=shCross(shSub(b,a),shSub(d,a)),g2=shCross(shSub(d,a),shSub(c,a)),flip=(g[0]+g2[0])*na[0]+(g[1]+g2[1])*na[1]+(g[2]+g2[2])*na[2]<0;
+  const A=[a,na,0.03,0.03,ao0],B=[b,nb,0.97,0.03,ao1],C=[c,nc,0.03,0.97,ao0],D=[d,nd,0.97,0.97,ao1];
+  for(const q of flip?[A,D,B,A,C,D]:[A,B,D,A,D,C]){const p=q[0],n=q[1];emitV(F,p[0],p[1],p[2],n[0],n[1],n[2],mat,q[2],q[3],col,q[4],sky,emi);}
+  cbRep=0;
+}
+// Cross-sections, listed from the top centre-right clockwise; [x,y] in ±1.
+const SH_PROF=(()=>{
+  const mir=h=>h.concat(h.slice().reverse().map(p=>[-p[0],p[1]]));
+  const ring=(n,e)=>{const o=[];for(let i=0;i<n;i++){const a=(i+0.5)/n*Math.PI*2,s=Math.sin(a),c=Math.cos(a),q=Math.pow(Math.pow(Math.abs(s),e)+Math.pow(Math.abs(c),e),-1/e);o.push([s*q,c*q]);}return o;};
+  return {round:ring(16,2),soft:ring(16,3.2),lift:mir([[0.34,0.98],[0.72,0.70],[0.97,0.16],[0.94,-0.42],[0.62,-0.94],[0.20,-1]]),
+    hex:mir([[0.44,1],[0.88,0.44],[1,-0.06],[0.80,-0.62],[0.40,-1]]),blade:mir([[0.20,1],[0.66,0.42],[1,0.05],[1,-0.14],[0.30,-1]]),
+    slab:mir([[0.62,1],[1,0.52],[1,-0.46],[0.74,-1]]),delta:mir([[0.26,1],[0.60,0.46],[1,-0.06],[1,-0.24],[0.56,-1]]),
+    arch:[[1,0],[0.93,0.52],[0.60,0.90],[0,1.02],[-0.60,0.90],[-0.93,0.52],[-1,0]],wedge:[[1,0],[0.72,1],[-0.72,1],[-1,0]]};
+})();
+// Loft: st=[[z,halfWidth,top,bottom,yCentre,xCentre],...] nose to stern. o: smooth, open, fit, paint(i,k)->[mat,col,emi]|null, cap0/cap1.
+function emitLoft(F,st,prof,mat,col,sky,o={}){
+  const n=st.length,m=prof.length,P=[],closed=!o.open,aL=o.ao0||168,aH=o.ao1||252;
+  for(const s of st)P.push(prof.map(p=>[(s[5]||0)+p[0]*s[1],(s[4]||0)+(p[1]>=0?p[1]*s[2]:p[1]*s[3]),s[0]]));
+  const L={P,st,prof,n,m,F,sky,edges:closed?m:m-1},ce=i=>[st[i][5]||0,st[i][4]||0,st[i][0]];
+  const face=(i,k)=>{const k2=(k+1)%m,a=P[i][k],b=P[i][k2],c=P[i+1][k],d=P[i+1][k2];let N=shNorm(shCross(shSub(d,a),shSub(b,c)));
+    const mid=shLerp(shLerp(a,b,0.5),shLerp(c,d,0.5),0.5),cc=shLerp(ce(i),ce(i+1),0.5);if((mid[0]-cc[0])*N[0]+(mid[1]-cc[1])*N[1]<0)N=[-N[0],-N[1],-N[2]];return N;};
+  const FN=[];for(let i=0;i<n-1;i++){FN[i]=[];for(let k=0;k<L.edges;k++)FN[i][k]=face(i,k);}
+  L.FN=FN;
+  const vn=(i,k)=>{let x=0,y=0,z=0;for(const ii of [i-1,i])for(const kk of [k-1,k]){const q=FN[ii]&&FN[ii][closed?(kk+m)%m:kk];if(q){x+=q[0];y+=q[1];z+=q[2];}}return shNorm([x,y,z]);};
+  if(!o.ghost)for(let i=0;i<n-1;i++)for(let k=0;k<L.edges;k++){
+    const k2=(k+1)%m,pt=o.paint?o.paint(i,k):null;
+    const N=FN[i][k],A0=aL+(aH-aL)*(prof[k][1]+1)*0.5|0,A1=aL+(aH-aL)*(prof[k2][1]+1)*0.5|0;
+    const sm=o.smooth;
+    shQuad(F,P[i][k],P[i][k2],P[i+1][k],P[i+1][k2],sm?vn(i,k):N,sm?vn(i,k2):N,sm?vn(i+1,k):N,sm?vn(i+1,k2):N,pt?pt[0]:mat,pt&&pt[1]||col,A0,A1,sky,pt&&pt[2]||0,o.fit);
+  }
+  const cap=(i,nz,cm,cc,ce_)=>{const c=ce(i),N=[0,0,nz];cbRep=0;const w=Math.max(st[i][1],0.01),h=Math.max(st[i][2],st[i][3],0.01);
+    if(w<0.03)return;
+    for(let k=0;k<L.edges;k++){const a=P[i][k],b=P[i][(k+1)%m];const w3=((a[0]-c[0])*(b[1]-c[1])-(a[1]-c[1])*(b[0]-c[0]))*nz;for(const q of w3<0?[c,b,a]:[c,a,b])emitV(F,q[0],q[1],q[2],0,0,nz,cm,0.5+(q[0]-c[0])/w*0.46,0.5+(q[1]-c[1])/h*0.46,cc,190,sky,ce_||0);}};
+  if(o.cap0)cap(0,-1,...(Array.isArray(o.cap0)?o.cap0:[mat,col]));
+  if(o.cap1)cap(n-1,1,...(Array.isArray(o.cap1)?o.cap1:[mat,col]));
+  return L;
+}
+const loftSpan=(L,z)=>{let i=0;while(i<L.n-2&&z>L.st[i+1][0])i++;const a=L.st[i],b=L.st[i+1],t=clamp((z-a[0])/((b[0]-a[0])||1),0,1);return [i,t,a[1]+(b[1]-a[1])*t,a[2]+(b[2]-a[2])*t,a[3]+(b[3]-a[3])*t,(a[4]||0)+((b[4]||0)-(a[4]||0))*t];};
+const loftPt=(L,i,t,k,u)=>{const k2=(k+1)%L.m;return shLerp(shLerp(L.P[i][k],L.P[i][k2],u),shLerp(L.P[i+1][k],L.P[i+1][k2],u),t);};
+// A frame standing on the hull at z on edge k (u across it): +Y out of the hull, +Z sternward.
+function loftFrame(L,z,k,u=0.5,lift=0){
+  const [i,t]=loftSpan(L,z),N=L.FN[i][k],p=shAdd(loftPt(L,i,t,k,u),N,lift);
+  let Z=shSub(L.P[i+1][k],L.P[i][k]);const zd=Z[0]*N[0]+Z[1]*N[1]+Z[2]*N[2];Z=shNorm(shAdd(Z,N,-zd));const X=shCross(N,Z);
+  return {p:xformPt(L.F,p[0],p[1],p[2]),R:m3Mul(L.F.R,[X[0],N[0],Z[0],X[1],N[1],Z[1],X[2],N[2],Z[2]])};
+}
+// A painted, lit or recessed-looking strip laid along edge k from z0 to z1, covering u0..u1 of the edge.
+function loftStrip(L,k,u0,u1,z0,z1,mat,col,emi=0,off=0.022,u2=u0,u3=u1){
+  const cuts=[z0];for(const s of L.st)if(s[0]>z0+0.02&&s[0]<z1-0.02)cuts.push(s[0]);cuts.push(z1);
+  for(let j=0;j<cuts.length-1;j++){
+    const [i]=loftSpan(L,(cuts[j]+cuts[j+1])*0.5),za=L.st[i][0],zb=L.st[i+1][0],ta=(cuts[j]-za)/(zb-za),tb=(cuts[j+1]-za)/(zb-za),N=L.FN[i][k];
+    const f=q=>(q-z0)/(z1-z0),a0=u0+(u2-u0)*f(cuts[j]),a1=u1+(u3-u1)*f(cuts[j]),b0=u0+(u2-u0)*f(cuts[j+1]),b1=u1+(u3-u1)*f(cuts[j+1]);
+    shQuad(L.F,shAdd(loftPt(L,i,ta,k,a0),N,off),shAdd(loftPt(L,i,ta,k,a1),N,off),shAdd(loftPt(L,i,tb,k,b0),N,off),shAdd(loftPt(L,i,tb,k,b1),N,off),N,N,N,N,mat,col,225,238,L.sky,emi);
+  }
+}
+// Window rows run along the hull, so their quads are turned to put the panes in a line.
+function loftWindows(L,k,u0,u1,z0,z1,col,emi){
+  const [i0,t0]=loftSpan(L,z0),[i1,t1]=loftSpan(L,z1),N=L.FN[i0][k],off=0.03,T0=CBTILE;CBTILE=1.5;
+  const cuts=[z0];for(const s of L.st)if(s[0]>z0+0.02&&s[0]<z1-0.02)cuts.push(s[0]);cuts.push(z1);
+  for(let j=0;j<cuts.length-1;j++){const [i]=loftSpan(L,(cuts[j]+cuts[j+1])*0.5),za=L.st[i][0],zb=L.st[i+1][0],ta=(cuts[j]-za)/(zb-za),tb=(cuts[j+1]-za)/(zb-za),M=L.FN[i][k];
+    shQuad(L.F,shAdd(loftPt(L,i,ta,k,u0),M,off),shAdd(loftPt(L,i,tb,k,u0),M,off),shAdd(loftPt(L,i,ta,k,u1),M,off),shAdd(loftPt(L,i,tb,k,u1),M,off),M,M,M,M,SMAT.WINDOWS,col,235,245,L.sky,emi);}
+  CBTILE=T0;
+}
+// Airfoil surface through sections [{p:[x,y,z] leading edge, c:chord, t:half thickness}], root to tip; serves wings, fins, struts and blades.
+function emitWing(F,secs,C,sky,o={}){
+  const Q=[[0,0],[0.26,1],[0.70,0.86],[1,0.05]],n=secs.length,up=[];
+  for(let j=0;j<n;j++){const a=secs[Math.max(0,j-1)].p,b=secs[Math.min(n-1,j+1)].p,s=shSub(b,a);s[2]=0;let U=shNorm(shCross([0,0,1],s));if(U[1]<-1e-4||(Math.abs(U[1])<1e-4&&U[0]<0))U=[-U[0],-U[1],0];up.push(U);}
+  const pt=(j,q,s)=>{const S=secs[j];return [S.p[0]+up[j][0]*q[1]*S.t*s,S.p[1]+up[j][1]*q[1]*S.t*s,S.p[2]+q[0]*S.c];};
+  for(let j=0;j<n-1;j++)for(const s of [1,-1])for(let e=0;e<3;e++){
+    const a=pt(j,Q[e],s),b=pt(j,Q[e+1],s),c=pt(j+1,Q[e],s),d=pt(j+1,Q[e+1],s);
+    let N=shNorm(shCross(shSub(d,a),shSub(b,c)));const U=up[j];if((N[0]*U[0]+N[1]*U[1])*s<0)N=[-N[0],-N[1],-N[2]];
+    const N2=e===0?shNorm(shAdd(N,[U[0]*s,U[1]*s,0],1.1)):N,k=o.paint?o.paint(j,e,s):null;
+    const mat=k?k[0]:e<2?SMAT.PLATE:SMAT.RIB,col=k?k[1]:e===0?C.edge:e===1?(s>0?C.hull:C.under):C.flap;
+    shQuad(F,a,b,c,d,N,N2,N,N2,mat,col,s>0?232:176,s>0?252:196,sky,k&&k[2]||0);
+  }
+  const j=n-1,T=[pt(j,Q[0],1),pt(j,Q[1],1),pt(j,Q[2],1),pt(j,Q[3],1),pt(j,Q[2],-1),pt(j,Q[1],-1)],ts=shNorm([...shSub(secs[j].p,secs[j-1].p).slice(0,2),0]);
+  if(secs[j].t>0.025){cbRep=0;for(let k=1;k<5;k++){const g=shCross(shSub(T[k],T[0]),shSub(T[k+1],T[0]));for(const q of g[0]*ts[0]+g[1]*ts[1]<0?[T[0],T[k+1],T[k]]:[T[0],T[k],T[k+1]])emitV(F,q[0],q[1],q[2],ts[0],ts[1],0,SMAT.METAL,0.5,0.5,C.edge,220,sky,0);}}
+  return {up,secs};
+}
+// Slim faceted gun, twin turret, landing light, missile rack: small parts shared by many ships
+function emitBarrel(F,x,y,z,len,r,col,sky,tip){
+  emitLathe(F,x,y,z,[[-len,r*1.25,r*1.25,245],[-len*0.86,r*1.25,r*1.25,235],[-len*0.84,r*0.8,r*0.8,215],[-len*0.3,r*0.8,r*0.8,215],[-len*0.28,r*1.4,r*1.4,235],[0,r*1.5,r*1.5,205]],6,'z',SMAT.METAL,col,sky,0,false,false);
+  if(tip)emitGBox(F,x,y,z-len,r*0.7,r*0.7,0.03,SMAT.CORE,tip,255,255,sky,235);
+}
+function emitGunTurret(F,s,hull,acc,metal,sky,barrels=2,aim=0,len=1.5){
+  emitLathe(F,0,0,0,[[0,s*0.58,s*0.58,180],[s*0.16,s*0.54,s*0.54,235]],8,'y',SMAT.RIB,acc,sky,0,false,true);
+  const T=childFrame(F,0,s*0.16,0,0,aim,0);
+  emitLoft(T,[[-s*0.62,s*0.22,s*0.20,0,0],[-s*0.34,s*0.46,s*0.46,0,0],[s*0.30,s*0.44,s*0.50,0,0],[s*0.62,s*0.30,s*0.34,0,0]],SH_PROF.wedge,SMAT.PLATE,hull,sky,{open:true,cap0:[SMAT.HEAT,acc],cap1:[SMAT.VENT,acc]});
+  for(let b=0;b<barrels;b++)emitBarrel(T,barrels===1?0:(b/(barrels-1)-0.5)*s*0.42,s*0.24,-s*0.45,s*len,s*0.07,metal,sky);
+}
+function emitMissileRack(F,n,s,body,tip,sky){
+  emitGBox(F,0,s*0.10,0,s*0.17*n,s*0.09,s*0.62,SMAT.RIB,body,150,225,sky);
+  for(let i=0;i<n;i++){const x=(i-(n-1)/2)*s*0.30;
+    emitLathe(F,x,-s*0.10,0,[[-s*1.05,0.012,0.012,250],[-s*0.80,s*0.10,s*0.10,240],[-s*0.62,s*0.115,s*0.115,235],[s*0.78,s*0.115,s*0.115,205]],6,'z',SMAT.PAINT,i&1?tip:[206,210,214],sky,0,false,true);
+    emitGBox(F,x,-s*0.10,s*0.62,s*0.22,0.012,s*0.13,SMAT.METAL,tip,190,230,sky);emitGBox(F,x,-s*0.10,s*0.62,0.012,s*0.22,s*0.13,SMAT.METAL,tip,190,230,sky);}
+}
+// Streamlined pod: intake lip, body, optional livery band
+function emitNacelle(F,r,len,hull,trim,acc,sky,glow,emi,smooth=true){
+  const st=[[-len,r*0.70,r*0.70,r*0.70],[-len*0.92,r*0.86,r*0.86,r*0.86],[-len*0.60,r,r,r],[-len*0.42,r*1.02,r*1.02,r*1.02],[len*0.34,r*0.98,r*0.98,r*0.98],[len*0.62,r*0.84,r*0.84,r*0.84]];
+  const L=emitLoft(F,st,smooth?SH_PROF.round:SH_PROF.hex,SMAT.PLATE,hull,sky,{smooth,paint:(i,k)=>i===0?[SMAT.METAL,acc]:i===2?[SMAT.PAINT,trim]:null});
+  emitLathe(F,0,0,-len,[[0,r*0.70,r*0.70,200],[len*0.10,r*0.46,r*0.46,80]],10,'z',SMAT.THRUST,[70,76,86],sky,0,false,false);
+  emitLathe(F,0,0,-len*0.90,[[-len*0.05,0.02,0.02,255],[0,r*0.46,r*0.46,190]],8,'z',SMAT.CORE,glow,sky,emi*0.7|0,false,false);
+  return L;
+}
+
+// Vectoring thruster: a smooth cowl, cooling ring, hinged petals and a hot bell whose glow deepens toward the throat
 function emitAeroThruster(F,rad,len,coreCol,emi,sky,metal,acc,dark){
   const T0=CBTILE;CBTILE=0;
-  // Outer armored shroud + recessed radiator collar
-  emitLathe(F,0,0,0,[[-len*0.22,rad*0.92,rad*0.92,190],[len*0.18,rad*1.12,rad*1.12,242],[len*0.42,rad*1.04,rad*1.04,220]],14,'z',SMAT.METAL,acc,sky);
-  emitLathe(F,0,0,len*0.30,[[-len*0.12,rad*1.15,rad*1.15,200],[len*0.12,rad*1.15,rad*1.15,244]],14,'z',SMAT.VENT,metal,sky,0,false,false);
-  // Converging-diverging titanium combustion bell throat
-  emitLathe(F,0,0,len*0.38,[[0,rad*0.86,rad*0.86,180],[len*0.24,rad*0.76,rad*0.76,225],[len*0.68,rad*0.96,rad*0.96,215]],14,'z',SMAT.THRUST,metal,sky);
-  // 6 radial gimbal hydraulic actuator struts linking cowl to vector nozzle ring
-  for(let k=0;k<6;k++){
-    const a=k*Math.PI/3,af=childFrame(F,Math.cos(a)*rad*1.02,Math.sin(a)*rad*1.02,len*0.58,0,0,a);
-    emitGBox(af,0,0,0,rad*0.10,rad*0.09,len*0.24,SMAT.METAL,metal,175,245,sky);
+  emitLathe(F,0,0,0,[[-len*0.30,rad*0.82,rad*0.82,170],[-len*0.10,rad*1.06,rad*1.06,232],[len*0.20,rad*1.14,rad*1.14,246],[len*0.34,rad*1.10,rad*1.10,236]],12,'z',SMAT.METAL,acc,sky,0,false,false);
+  emitLathe(F,0,0,len*0.34,[[0,rad*1.00,rad*1.00,90],[len*0.14,rad*1.00,rad*1.00,140]],12,'z',SMAT.VENT,metal,sky,0,false,false);
+  emitLathe(F,0,0,len*0.46,[[0,rad*1.13,rad*1.13,240],[len*0.07,rad*1.13,rad*1.13,246]],12,'z',SMAT.METAL,metal,sky,0,true,false);
+  // twelve petals, alternately long and short, so the lip is serrated
+  for(let k=0;k<12;k++){
+    const a0=(k+0.06)/12*6.2832,a1=(k+0.94)/12*6.2832,z0=len*0.52,z1=len*(k&1?1.10:1.20),r0=rad*1.06,r1=rad*(k&1?0.86:0.90),q=(a,r,z)=>[Math.cos(a)*r,Math.sin(a)*r,z];
+    const am=(a0+a1)/2,N=[Math.cos(am),Math.sin(am),0.18],I=[-Math.cos(am),-Math.sin(am),0.2];
+    shQuad(F,q(a0,r0,z0),q(a1,r0,z0),q(a0,r1,z1),q(a1,r1,z1),N,N,N,N,SMAT.THRUST,k&1?dark:metal,236,236,sky,0);
+    shQuad(F,q(a0,r0*0.94,z0),q(a1,r0*0.94,z0),q(a0,r1*0.985,z1),q(a1,r1*0.985,z1),I,I,I,I,SMAT.THRUST,shMix(metal,coreCol,0.55),200,200,sky,emi*0.22|0);
   }
-  // 8 segmented overlapping turkey-feather vector exhaust petals forming the nozzle lip
-  for(let k=0;k<8;k++){
-    const a=k*Math.PI*0.25,pf=childFrame(F,Math.cos(a)*rad*0.92,Math.sin(a)*rad*0.92,len*0.92,0,0,a);
-    const tiltF=childFrame(pf,0,0,0,0,-0.16,0);
-    emitGBox(tiltF,0,0,0,rad*0.08,rad*0.34,len*0.26,SMAT.THRUST,k&1?dark:acc,170,240,sky,0,0.78);
-  }
-  // Deep recessed glowing plasma turbine core + concentric stabilizer injector ring
-  emitArcLathe(F,0,0,len*0.84,[[-len*0.07,rad*0.64,rad*0.64,235],[len*0.07,rad*0.64,rad*0.64,255]],12,0,Math.PI*2,'z',SMAT.CORE,coreCol,sky,emi);
-  emitEllipsoid(F,0,0,len*0.76,rad*0.56,rad*0.56,len*0.24,10,5,SMAT.CORE,coreCol,242,255,sky,emi);
+  emitLathe(F,0,0,len*0.50,[[0,rad*0.52,rad*0.52,255],[len*0.24,rad*0.90,rad*0.90,235]],12,'z',SMAT.THRUST,shMix(metal,coreCol,0.75),sky,emi*0.55|0,false,false);
+  emitLathe(F,0,0,len*0.46,[[0,rad*0.72,rad*0.72,255],[len*0.05,rad*0.60,rad*0.60,255]],12,'z',SMAT.CORE,coreCol,sky,emi,true,true);
+  emitEllipsoid(F,0,0,len*0.54,rad*0.24,rad*0.24,len*0.20,8,4,SMAT.CORE,shMix(coreCol,[255,255,255],0.55),255,255,sky,emi);
+  CBTILE=T0;
+}
+// Slab-sided nozzle for boxy Federation sterns
+function emitSlotThruster(F,w,h,len,coreCol,emi,sky,metal,acc,dark){
+  const T0=CBTILE;CBTILE=0;const pr=SH_PROF.slab;
+  emitLoft(F,[[-len*0.3,w*0.8,h*0.8,h*0.8],[0,w,h,h],[len*0.55,w*0.98,h*0.96,h*0.96],[len,w*0.86,h*0.74,h*0.74]],pr,SMAT.THRUST,acc,sky,{paint:i=>i===1?[SMAT.VENT,metal]:null});
+  emitLoft(F,[[len*0.45,w*0.62,h*0.40,h*0.40],[len,w*0.80,h*0.68,h*0.68]],pr,SMAT.THRUST,shMix(metal,coreCol,0.7),sky,{ghost:false,paint:()=>[SMAT.THRUST,shMix(metal,coreCol,0.7),emi*0.45|0]});
+  emitGBox(F,0,0,len*0.46,w*0.66,h*0.44,0.03,SMAT.CORE,coreCol,255,255,sky,emi);
+  const nv=Math.max(2,Math.round(w/0.26));for(let i=1;i<nv;i++)emitGBox(F,(i/nv*2-1)*w*0.74,0,len*0.80,0.025,h*0.62,len*0.16,SMAT.METAL,dark,190,220,sky);
+  for(const s of [-1,1]){const p=childFrame(F,0,s*h*0.80,len*1.02,s*0.22,0,0);emitGBox(p,0,0,len*0.12,w*0.72,0.035,len*0.24,SMAT.THRUST,metal,185,235,sky,0,1);}
   CBTILE=T0;
 }
 
-// Reusable modular PBR spacecraft builder shared by downed planetary wrecks & opening cutscene vessels
+// ---- Ship variants: which parts each class of ship may roll ----
+// hull/nose/cock/wing/tip/eng/dors/vent/pod index the builders in emitCraftVessel. A pool lists what suits the class.
+const SHIP_CLASSES=[
+  {hull:[2,5,6,2],nose:[1,3,6,0],wing:[8,0,5,2],eng:[2,5,9,0],dors:[0,8,0,4],pod:[2,3,5,0]},                    // Colony Seed-Ship
+  {hull:[8,12,14,9],nose:[2,4,8,9],wing:[1,9,12,0],eng:[1,4,10,7],dors:[2,6,8,10],pod:[1,6,7,3]},               // Federation Patrol Corvette
+  {hull:[0,4,1,7],nose:[5,0,3,6],wing:[5,0,10,13],eng:[3,8,2,6],dors:[1,11,9,7],pod:[3,4,5,8]},                 // Autonomous Survey Frigate
+  {hull:[11,13,15,9],nose:[7,8,4,9],wing:[4,9,13,2],eng:[4,7,10,1],dors:[5,4,3,10],pod:[0,1,6,2]},              // Heavy Orbital Freighter
+  {hull:[10,12,8,14],nose:[0,9,4,2],wing:[3,12,1,7],eng:[0,2,1,8],dors:[6,9,2,8],pod:[7,3,1,6]},                // Vanguard Interceptor
+  {hull:[3,6,7,1],nose:[1,6,3,1],wing:[4,2,13,10],eng:[5,4,0,6],dors:[4,8,3,1],pod:[0,4,8,5]},                  // Terraforming Research Lander
+  {hull:[3,0,5],nose:[1,3,6],wing:[2,0,11],eng:[2,0,8],dors:[10,9,11],pod:[2,8,4]},                             // Rescue Hospital Cutter
+  {hull:[4,2,6],nose:[3,5,1],wing:[8,8,10],eng:[9,6,3],dors:[8,0,11],pod:[5,3,0]},                              // Ring Habitat Ark
+  {hull:[0,7,1],nose:[0,5,6],wing:[7,11,0],eng:[2,8,6],dors:[9,6,7],pod:[3,8,4]},                               // Courier Clipper
+  {hull:[4,1,6],nose:[5,1,3],wing:[5,10,5],eng:[3,9,5],dors:[7,3,1],pod:[0,5,2]},                               // Solar Freighter
+  {hull:[9,15,11],nose:[9,2,8],wing:[9,4,1],eng:[1,10,4],dors:[2,7,8],pod:[6,7,1]},                             // Strike Gunship
+  {hull:[11,14,13],nose:[7,4,8],wing:[9,13,2],eng:[7,4,1],dors:[5,10,7],pod:[2,6,1]},                           // Drone Carrier
+  {hull:[14,13,12],nose:[7,9,8],wing:[13,9,12],eng:[10,7,4],dors:[8,8,2],pod:[1,6,7]},                          // Siege Monitor
+  {hull:[13,8,10],nose:[8,2,4],wing:[12,3,1],eng:[0,1,8],dors:[3,9,6],pod:[1,7,6]}                              // Boarding Breacher
+];
+const SHIP_CLASS_NAMES={
+  6:['Rescue Hospital Cutter','RHC',['Mercy Tern','Quiet Lantern','Second Dawn','Kind Harbor','White Heron']],
+  7:['Ring Habitat Ark','RHA',['Halo Meadow','Orchard Wheel','Slow Carousel','Longsummer','Garden Orbit']],
+  8:['Courier Clipper','CCL',['Swift Letter','Paper Comet','Quicksilver Post','Skylark Nine','Bright Errand']],
+  9:['Solar Freighter','SOF',['Sunhauler','Amber Sail','Daybreak Mule','Glasswing Barge','Photon Drover']],
+  10:['Strike Gunship','FSG',['Hammer Writ','Gallows Kite','Brass Verdict','Red Mantle','Coil Viper']],
+  11:['Drone Carrier','FDC',['Hive Mandate','Locust Decree','Black Rookery','Wasp Bastion','Swarm Edict']],
+  12:['Siege Monitor','FSM',['Wall Breaker','Iron Psalm','Judgement Bore','Cinder Throne','Last Argument']],
+  13:['Boarding Breacher','FBB',['Can Opener','Hook and Chain','Ragged Tooth','Grapnel Oath','Maw of Korr']]
+};
+const SHIP_HUMAN_EXTRA=[[240,240,236],[212,222,214],[242,232,210],[196,208,222],[232,218,214],[222,232,240]];
+const SHIP_FED_EXTRA=[[58,60,66],[74,64,62],[50,58,66],[92,92,96],[66,70,58],[44,46,54]];
+const SHIP_HUMAN_TRIM=[[36,128,196],[240,150,40],[44,160,120],[226,84,56],[88,108,206],[244,200,64],[34,178,190],[150,190,70]];
+const SHIP_FED_TRIM=[[206,34,40],[232,84,30],[190,24,52],[236,158,40],[214,46,30],[160,30,36],[222,204,190],[120,58,190]];
+// Colours, class and parts for a rolled design. It draws from its own generator, so positions, debris and cargo of ships in old saves stay put.
+function dressCraft(d,seed,tier){
+  const R=mulberry32((seed^0x5A1CE)>>>0),fed=d.faction==='federation',p=a=>a[Math.floor(R()*a.length)];
+  for(let i=0;i<3;i++)R();
+  d.hullPal=p(fed?CRAFT_FED_HULLS.concat(SHIP_FED_EXTRA):CRAFT_HUMAN_HULLS.concat(SHIP_HUMAN_EXTRA));d.trimPal=p(fed?SHIP_FED_TRIM:SHIP_HUMAN_TRIM);
+  if(tier>=2&&R()<0.55){d.cls=p(fed?[10,11,12,13]:[6,7,8,9]);const n=SHIP_CLASS_NAMES[d.cls];d.className=n[0];d.shipName=n[1]+d.shipName.slice(3,7).replace(/ $/,'')+' "'+p(n[2])+'"';}
+  d.v=craftVariant(d);return d;
+}
+function craftVariant(d){
+  const R=mulberry32((Math.round(d.len*9173)^Math.round(d.wid*61211)^Math.round(d.hgt*3571)^(d.hullClass*7+d.noseStyle*53+d.wingStyle*331+d.engineStyle*1723+d.dorsalStyle*7741))>>>0);
+  for(let i=0;i<4;i++)R();
+  const cls=SHIP_CLASSES[d.cls==null?d.archIdx:d.cls]||SHIP_CLASSES[0],fed=d.faction==='federation',p=a=>a[Math.floor(R()*a.length)];
+  const v={hull:p(cls.hull),nose:p(cls.nose),wing:p(cls.wing),eng:p(cls.eng),dors:p(cls.dors),pod:p(cls.pod),
+    tip:Math.floor(R()*9),vent:Math.floor(R()*7),liv:Math.floor(R()*8),num:Math.floor(R()*4),tone:0.80+R()*0.14};
+  // one part in five comes from anywhere in the faction, so odd ships turn up
+  if(R()<0.22)v.wing=p(fed?[0,1,2,3,4,6,7,9,11,12,13]:[0,2,4,5,6,7,8,10,11,13]);
+  if(R()<0.22)v.eng=Math.floor(R()*11);
+  if(R()<0.22)v.dors=Math.floor(R()*12);
+  if(d.isScout){v.hull=p([8,9,10,11,12,13,14,15]);v.nose=p([0,2,4,7,8,9]);v.wing=p([0,1,2,3,4,7,9,11,12,13]);v.eng=Math.floor(R()*11);v.dors=Math.floor(R()*12);v.pod=Math.floor(R()*9);}
+  if(R()<0.38&&(d.cls==null||R()<0.5))v.block=1;   // the original blocky build
+  // new canopies share the volume of the rolled one, so weak points and collision boxes still fit
+  const c=d.cockpitStyle;v.cock=c===0?p([0,0,5,7]):c===2?p([2,2,6]):c===4?p([4,8]):c;
+  return v;
+}
+
+// Modular spacecraft builder shared by downed wrecks, scouts, the menu and the opening cutscene.
+// A wreck, a flying ship and a damaged one all come from the same design; only the state differs.
+const CRAFT_TRI_MAX=6900;
 function emitCraftVessel(F,d,sky,mode='wreck'){
+  if((d.v||(d.v=craftVariant(d))).block){emitBlockVessel(F,d,sky,mode);return;}
+  const TILE0=CBTILE,start=cbo;CBTILE=2.2;
+  const triLeft=()=>CRAFT_TRI_MAX-(cbo-start)/84;
+  const isWreck=mode==='wreck',isDamaged=mode==='damaged'||isWreck,fed=d.faction==='federation';
+  const V=d.v||(d.v=craftVariant(d));
+  const hull=d.hullPal,trim=d.trimPal,acc=d.accentPal||[52,60,70],coreCol=d.coreCol||[76,240,196];
+  const hull2=shTone(hull,V.tone),deep=shTone(hull,fed?0.62:0.70),dark=[38,42,50],scorch=[34,31,33],metal=fed?[132,136,146]:[172,182,192],copper=[206,124,62],solar=[30,58,120],amber=[255,138,42];
+  const glass=fed?[136,44,40]:[44,112,140],gE=isWreck?0:fed?34:46,lit=isWreck?0:230,HP=Math.PI*0.5;
+  const thrustCol=fed?[255,92,48]:[88,214,255],marker=fed?[255,58,48]:coreCol;
+  const hl=d.len*0.5,hw=d.wid*0.5,hh=d.hgt*0.5,wS=d.brokenSide||1;
+  const PR=SH_PROF,M=SMAT,zS=hl*0.68;
+  const GR=mulberry32((Math.round(d.len*977)^Math.round(d.wid*7919)^(V.hull*131+V.wing*17+V.eng*5+V.dors*3+11))>>>0),gPal=[hull2,acc,metal,trim];
+  const wreckE=(on,off=0)=>isWreck?off:on;
+
+  // 1. HULL: sixteen bodies (0-7 human, 8-15 Federation). Stations are [z/hl, w/hw, top/hh, bottom/hh, y/hh] from the shoulder aft; the nose is lofted on in front.
+  const H=[
+    {p:'round',s:1,st:[[-0.55,0.62,0.66,0.62],[-0.28,0.80,0.80,0.74],[0.10,0.84,0.80,0.76],[0.44,0.72,0.72,0.66],[0.68,0.52,0.56,0.50]]},                                   // clipper: slim airliner body
+    {p:'soft',s:1,twin:1,st:[[-0.50,0.40,0.62,0.40],[-0.20,0.50,0.74,0.46],[0.20,0.50,0.72,0.46],[0.56,0.36,0.52,0.38]]},                                                     // catamaran
+    {p:'round',s:1,ribs:1,st:[[-0.55,0.72,0.70,0.72],[-0.34,0.88,0.84,0.84],[0.40,0.88,0.84,0.84],[0.60,0.72,0.70,0.70],[0.68,0.60,0.58,0.58]]},                             // habitat liner
+    {p:'lift',s:1,tiles:1,st:[[-0.55,0.62,0.62,0.44,-0.06],[-0.20,0.86,0.80,0.48,-0.06],[0.20,1.00,0.82,0.48,-0.06],[0.68,1.02,0.66,0.44,-0.02]]},                           // lifting body
+    {p:'round',s:1,truss:1,st:[[-0.55,0.74,0.76,0.70],[-0.36,0.82,0.80,0.76],[-0.16,0.70,0.68,0.66],[-0.10,0.44,0.44,0.44]]},                                                // spindle: command sphere, truss, tanks
+    {p:'soft',s:1,st:[[-0.55,0.80,0.72,0.80],[-0.25,0.98,0.86,0.96],[0.10,0.92,0.84,0.86],[0.45,0.66,0.66,0.52],[0.68,0.46,0.50,0.34]]},                                     // whale
+    {p:'soft',s:1,drums:1,st:[[-0.55,0.78,0.78,0.72],[-0.26,0.78,0.78,0.72],[-0.24,0.58,0.60,0.56],[-0.15,0.58,0.60,0.56],[-0.13,0.84,0.82,0.78],[0.20,0.84,0.82,0.78],[0.22,0.60,0.60,0.56],[0.31,0.60,0.60,0.56],[0.33,0.78,0.76,0.70],[0.68,0.70,0.68,0.62]]}, // module stack
+    {p:'lift',s:1,st:[[-0.55,0.58,0.62,0.46],[-0.20,0.94,0.76,0.46],[0.06,1.16,0.78,0.40],[0.40,1.02,0.68,0.40],[0.68,0.66,0.52,0.38]]},                                     // manta
+    {p:'hex',st:[[-0.55,0.58,0.62,0.52],[-0.10,0.84,0.80,0.62],[0.34,0.98,0.80,0.66],[0.52,0.98,0.74,0.62],[0.68,0.82,0.60,0.52]]},                                          // arrowhead
+    {p:'slab',twin:1,st:[[-0.62,0.30,0.50,0.40],[-0.30,0.46,0.74,0.52],[0.30,0.50,0.76,0.52],[0.62,0.42,0.60,0.44]]},                                                       // twin-boom gunship
+    {p:'blade',st:[[-0.55,0.52,0.66,0.52],[-0.05,0.72,0.82,0.64],[0.30,0.90,0.80,0.62],[0.68,0.70,0.62,0.50]]},                                                             // dagger
+    {p:'slab',skirt:1,st:[[-0.55,0.82,0.62,0.66],[-0.36,0.98,0.78,0.74],[0.40,1.00,0.80,0.74],[0.58,0.90,0.68,0.64],[0.68,0.80,0.56,0.56]]},                                 // assault slab
+    {p:'delta',st:[[-0.55,0.60,0.64,0.40],[-0.12,0.92,0.80,0.46],[0.36,1.14,0.76,0.48],[0.56,1.18,0.64,0.44],[0.68,0.92,0.50,0.38]]},                                        // stealth delta
+    {p:'slab',split:1,st:[[-0.55,0.72,0.74,-0.06],[-0.20,0.86,0.80,-0.06],[0.40,0.92,0.78,-0.06],[0.68,0.78,0.62,-0.06]]},                                                   // split hull over a lit trench
+    {p:'hex',st:[[-0.55,1.06,0.62,0.56],[-0.38,1.00,0.70,0.60],[-0.24,0.56,0.76,0.52],[0.08,0.60,0.78,0.54],[0.30,0.96,0.78,0.66],[0.56,0.96,0.70,0.62],[0.68,0.78,0.56,0.50]]}, // hammerhead
+    {p:'hex',shell:1,st:[[-0.55,0.62,0.64,0.52],[-0.24,0.80,0.80,0.56],[-0.235,0.70,0.66,0.52],[0.10,0.92,0.82,0.62],[0.105,0.80,0.68,0.56],[0.46,0.98,0.80,0.64],[0.465,0.84,0.62,0.54],[0.68,0.80,0.58,0.50]]} // carapace
+  ][V.hull];
+  const prof=PR[H.p],m=prof.length,half=m>>1,smooth=!!H.s,xBoom=H.twin?hw*0.56:0;
+  const abs=s=>[s[0]*hl,s[1]*hw,s[2]*hh,s[3]*hh,(s[4]||0)*hh];
+  const S0=H.st[0],nz=(z,w,t,b,y=0)=>[z,S0[1]*w,S0[2]*t,S0[3]*b,(S0[4]||0)+y];
+  // nose stations in front of the shoulder: 0 needle, 1 rounded, 2 mandibles, 3 glass dome, 4 shovel, 5 recon spire, 6 ram intake, 7 hammer prow, 8 armoured beak, 9 chin-gun chisel
+  const nose=[
+    [nz(-1.30,0.05,0.05,0.05,-0.10),nz(-1.12,0.30,0.32,0.30,-0.08),nz(-0.86,0.68,0.70,0.66,-0.03)],
+    [nz(-1.10,0.03,0.03,0.03,-0.08),nz(-1.075,0.24,0.24,0.24,-0.08),nz(-1.02,0.46,0.46,0.46,-0.07),nz(-0.90,0.72,0.72,0.72,-0.04),nz(-0.74,0.90,0.90,0.90,-0.01)],
+    [nz(-0.88,0.62,0.44,0.60,-0.04),nz(-0.74,0.86,0.80,0.84,-0.02)],
+    [nz(-0.84,0.62,0.62,0.62,-0.04),nz(-0.72,0.84,0.84,0.84,-0.02)],
+    [nz(-1.22,0.62,0.04,0.12,-0.26),nz(-1.18,0.74,0.10,0.18,-0.25),nz(-0.86,0.88,0.58,0.66,-0.08)],
+    [nz(-1.46,0.05,0.05,0.05,-0.04),nz(-1.10,0.16,0.17,0.17,-0.04),nz(-0.88,0.46,0.48,0.46,-0.02),nz(-0.72,0.80,0.80,0.80)],
+    [nz(-1.02,0.60,0.60,0.60,-0.04),nz(-0.98,0.70,0.70,0.70,-0.04),nz(-0.76,0.90,0.90,0.90,-0.02)],
+    [nz(-0.94,0.52,0.56,0.62,-0.02),nz(-0.74,0.72,0.80,0.80)],
+    [nz(-1.20,0.10,0.10,0.24,-0.34),nz(-1.02,0.44,0.44,0.44,-0.20),nz(-0.99,0.56,0.58,0.52,-0.18),nz(-0.76,0.80,0.84,0.80,-0.04)],
+    [nz(-1.16,0.34,0.06,0.20,-0.02),nz(-0.96,0.56,0.50,0.38,-0.02),nz(-0.76,0.80,0.82,0.76)]
+  ][V.nose];
+  // livery by panel: eight schemes
+  const topK=k=>prof[k][1]>0.55&&prof[(k+1)%m][1]>0.55,botK=k=>prof[k][1]<-0.5&&prof[(k+1)%m][1]<-0.5,sideK=k=>!topK(k)&&!botK(k);
+  const nN=nose.length,brk=k=>(k<half?1:-1)===-wS;
+  const paint=(i,k)=>{
+    const z=(S[i][0]+S[i+1][0])*0.5/hl;
+    if(botK(k))return H.tiles||V.liv===5?[M.HEAT,dark]:[fed?M.PLATE:M.HEAT,deep];
+    if(H.shell&&S[i+1][0]-S[i][0]<hl*0.02)return [M.METAL,acc];
+    if(H.drums&&(S[i][1]!==S[i+1][1]||S[i][1]<hw*0.65)&&i>=nN&&i<S.length-2)return [M.RIB,acc];
+    if(V.liv===0&&topK(k))return [M.PLATE,fed?hull2:hull];
+    if(V.liv===1&&i===0)return [M.PAINT,trim];
+    if(V.liv===2&&i===S.length-2)return [M.PAINT,trim];
+    if(V.liv===3&&sideK(k)&&prof[k][1]+prof[(k+1)%m][1]<0.1)return [M.PLATE,deep];
+    if(V.liv===4&&z>0.25&&z<0.5)return [M.PAINT,trim];
+    if(V.liv===6&&topK(k)&&z<-0.6)return [M.HEAT,dark];
+    if(V.liv===7&&((i+k)%5===0))return [M.PLATE,hull2];
+    return null;
+  };
+  let S=nose.concat(H.st).map(abs),bodies=[],L;
+  const capN=[M.HEAT,acc],capT=[M.RIB,acc],capF=V.nose===6?null:capN;
+  if(H.twin){
+    // twin booms, each with its own nose, joined by a slim centre body
+    for(const s of [-1,1]){
+      const B=nose.concat(H.st).map(a=>{const q=abs(a);q[1]*=0.92;q[5]=s*xBoom;return q;});S=B;
+      bodies.push(emitLoft(F,B,prof,M.PLATE,hull,sky,{smooth,paint,cap0:capF,cap1:capT}));
+    }
+    S=[[-hl*0.66,hw*0.14,hh*0.10,hh*0.10,hh*0.12],[-hl*0.46,hw*0.40,hh*0.62,hh*0.22,hh*0.08],[hl*0.10,hw*0.46,hh*0.70,hh*0.30,hh*0.08],[hl*0.60,hw*0.34,hh*0.46,hh*0.28,hh*0.06]];
+    L=emitLoft(F,S,prof,M.PLATE,hull2,sky,{smooth,cap1:capT});
+    for(const z of [-0.30,0.36])emitWing(F,[{p:[-xBoom,-hh*0.06,z*hl],c:hl*0.22,t:0.13},{p:[xBoom,-hh*0.06,z*hl],c:hl*0.22,t:0.13}],{hull:acc,under:acc,edge:metal,flap:dark},sky);
+  }else if(H.split){
+    L=emitLoft(F,S,prof,M.PLATE,hull,sky,{paint,cap0:capF,cap1:capT});
+    const lo=S.map(q=>[q[0],q[1]*0.96,-hh*0.24,q[2]*0.92,q[4]]);
+    bodies.push(emitLoft(F,lo,prof,M.PLATE,hull2,sky,{cap0:capN,cap1:capT}));
+    const c=S.slice(1).map(q=>[q[0],q[1]*0.78,hh*0.12,hh*0.30,q[4]]);
+    emitLoft(F,c,PR.slab,M.GREEBLE,acc,sky,{ao0:120,ao1:170});
+    for(const s of [-1,1])emitGBox(F,s*hw*0.74,-hh*0.08,hl*0.06,0.03,0.05,hl*0.42,M.CORE,marker,235,250,sky,wreckE(200,40),1,true);
+  }else L=emitLoft(F,S,prof,M.PLATE,hull,sky,{smooth,paint,cap0:capF,cap1:capT});
+  bodies.push(L);
+  const main=H.twin?bodies[0]:L,flank=s=>H.twin?bodies[s>0?1:0]:L;
+  // side panels of the profile: index of the edge facing ±x at mid height
+  const kSide=s=>{let b=0,bv=9;for(let k=0;k<m;k++){const y=(prof[k][1]+prof[(k+1)%m][1])*0.5,x=(prof[k][0]+prof[(k+1)%m][0])*0.5;if(x*s<=0)continue;const q=Math.abs(y-0.22);if(q<bv){bv=q;b=k;}}return b;};
+  const kShoulder=s=>{let b=0,bv=9;for(let k=0;k<m;k++){const y=(prof[k][1]+prof[(k+1)%m][1])*0.5,x=(prof[k][0]+prof[(k+1)%m][0])*0.5;if(x*s<=0)continue;const q=Math.abs(y-0.72);if(q<bv){bv=q;b=k;}}return b;};
+  const kTop=m-1,kBot=half-1;
+  const topAt=z=>{const q=loftSpan(L,z);return q[5]+q[3];},botAt=z=>{const q=loftSpan(L,z);return H.split?-hh*0.76:q[5]-q[4];},widAt=z=>xBoom+loftSpan(main,z)[2];
+  if(H.ribs)for(const z of [-0.30,-0.08,0.16,0.38]){const q=loftSpan(L,z*hl);emitLathe(F,0,q[5],z*hl,[[-0.13,q[2]*0.99,q[3]*0.99,190],[-0.10,q[2]*1.055,q[3]*1.055,240],[0.10,q[2]*1.055,q[3]*1.055,240],[0.13,q[2]*0.99,q[3]*0.99,190]],14,'z',M.METAL,acc,sky,0,false,false);}
+  if(H.truss){
+    // open lattice spine with strapped tanks, ending in an engineering drum
+    const z0=-hl*0.12,z1=hl*0.42,r=hh*0.36;
+    for(const [a,b] of [[1,1],[-1,1],[1,-1],[-1,-1]])emitGBox(F,a*r,b*r,(z0+z1)/2,0.07,0.07,(z1-z0)/2,M.METAL,metal,180,240,sky,0,1,true);
+    for(let i=0;i<4;i++){const a=z0+(z1-z0)*i/4,b=z0+(z1-z0)*(i+1)/4,f=i&1?-1:1;for(const s of [-1,1]){emitTube(F,[[s*r,-r*f,a],[s*r,r*f,b]],0.045,0.045,4,M.METAL,metal,215,sky);emitTube(F,[[-r*f,s*r,a],[r*f,s*r,b]],0.045,0.045,4,M.METAL,metal,215,sky);}}
+    for(const s of [-1,1])for(const sy of [-1,1]){const tx=s*hw*0.52,ty=sy*hh*0.40;emitLoft(F,[[z0+hl*0.03,0.05,0.05,0.05,ty,tx],[z0+hl*0.08,hh*0.30,hh*0.30,hh*0.30,ty,tx],[z0+hl*0.13,hh*0.38,hh*0.38,hh*0.38,ty,tx],[z1-hl*0.12,hh*0.38,hh*0.38,hh*0.38,ty,tx],[z1-hl*0.04,hh*0.20,hh*0.20,hh*0.20,ty,tx]],PR.round,M.PLATE,sy>0?hull:hull2,sky,{smooth:1,paint:i=>i===2&&sy>0?null:i===1?[M.PAINT,trim]:null,cap1:capT});}
+    emitTube(F,[[0,0,z0],[0,0,z1]],r*0.42,r*0.42,8,M.CONDUIT,coreCol,230,sky,wreckE(150,60));
+    const E=[[hl*0.40,hw*0.50,hh*0.52,hh*0.50],[hl*0.45,hw*0.74,hh*0.74,hh*0.70],[hl*0.60,hw*0.74,hh*0.74,hh*0.70],[zS,hw*0.60,hh*0.60,hh*0.56]];
+    bodies.push(emitLoft(F,E,PR.soft,M.PLATE,hull,sky,{smooth:1,cap0:capT,cap1:capT,paint:i=>i===1&&V.liv&1?[M.PAINT,trim]:null}));
+  }
+  if(H.skirt)for(const s of [-1,1]){const kf=childFrame(F,s*hw*1.0,-hh*0.42,hl*0.02,0,0,s*0.16);emitGBox(kf,0,0,0,0.07,hh*0.30,hl*0.40,M.PLATE,deep,160,235,sky,0,1,true);for(const z of [-0.26,0,0.26])emitGBox(kf,s*0.07,0,z*hl,0.03,hh*0.32,0.06,M.METAL,metal,170,235,sky);}
+
+  // panel seams, a dorsal line, stripes and lit window rows laid on the skin
+  if(!H.truss&&!H.drums&&!H.shell)for(const z of [-0.36,0.22])for(const B of H.twin?bodies.slice(0,2):[L])for(let k=0;k<m;k++)if(prof[k][1]>-0.5&&smooth===false)loftStrip(B,k,0,1,z*hl,z*hl+0.05,M.METAL,shTone(acc,0.7),0,0.012);
+  const zA=H.truss?-hl*0.50:-hl*0.52,zB=H.truss?-hl*0.18:hl*0.62;
+  for(const s of [-1,1]){
+    const B=flank(s),ks=kSide(s),kh=kShoulder(s),right=s>0;
+    const lo=right?[0.08,0.24]:[0.76,0.92],hi=right?[0.42,0.66]:[0.34,0.58];
+    if(isDamaged&&s===-wS)continue;
+    if(V.num!==3)loftWindows(B,ks,hi[0],hi[1],zA+hl*0.10,H.truss?zB:hl*0.24,fed?[255,164,112]:[255,232,186],wreckE(225));
+    if(fed){
+      // slashed shoulder flash, tapering aft
+      loftStrip(B,kh,right?0.30:0.10,right?0.90:0.70,-hl*0.46,H.truss?zB:hl*(0.05+V.num*0.12),M.PAINT,trim,0,0.02,right?0.80:0.10,right?0.90:0.20);
+      loftStrip(B,ks,lo[0],lo[1],hl*0.02,hl*0.56,M.VENT,dark);
+    }else{
+      loftStrip(B,ks,lo[0],lo[1],zA,zB,M.PAINT,trim);
+      if(V.num&1)loftStrip(B,kh,right?0.82:0.10,right?0.90:0.18,zA,zB,M.PAINT,shTone(trim,0.6));
+    }
+  }
+  if(!H.truss&&V.liv<4)loftStrip(L,kTop,0.36,0.64,-hl*0.98<S[0][0]?S[0][0]+0.1:-hl*0.98,-hl*0.62,M.PAINT,trim);
+
+  // nose furniture
+  const nF=childFrame(F,0,S0[4]*hh||0,-hl*0.88),nW=S0[1]*hw,nT=S0[2]*hh,noseX=H.twin?[-xBoom,xBoom]:[0],kN=H.twin?0.92:1;
+  for(const nx of noseX){
+    const N=childFrame(F,nx,-0.04*hh+(S0[4]||0)*hh,0),w=nW*kN;
+    if(V.nose===0)emitLathe(N,0,-hh*0.06,-hl*1.30,[[-0.9,0.018,0.018,250],[0,0.05,0.05,215]],5,'z',M.METAL,metal,sky,0,false,false);
+    else if(V.nose===2){
+      for(const s of H.twin?[0]:[-1,1]){const x=s*w*0.52;
+        const ML=emitLoft(N,[[-hl*1.26,w*0.10,hh*0.08,hh*0.08,-hh*0.04,x*1.04],[-hl*1.08,w*0.22,hh*0.24,hh*0.20,-hh*0.03,x*1.04],[-hl*0.80,w*0.32,hh*0.38,hh*0.34,0,x]],smooth?PR.soft:PR.hex,M.PLATE,hull2,sky,{smooth,cap0:[M.CORE,marker,lit],paint:i=>i===0?[M.PAINT,trim]:null});
+        emitGBox(N,x*0.62,0,-hl*0.98,0.03,0.05,hl*0.14,M.CORE,marker,240,250,sky,wreckE(200,60));}
+      emitLathe(N,0,0,-hl*0.88,[[-hl*0.20,0.05,0.05,245],[-hl*0.16,w*0.15,w*0.15,235],[0,w*0.20,w*0.20,190]],8,'z',M.METAL,acc,sky);
+    }else if(V.nose===3){
+      emitLoft(N,[[-hl*1.12,0.02,0.02,0.02,-hh*0.04],[-hl*1.09,w*0.30,nT*0.30,nT*0.30,-hh*0.04],[-hl*0.99,w*0.52,nT*0.52,nT*0.52,-hh*0.03],[-hl*0.84,w*0.62,nT*0.62,nT*0.60,-hh*0.02]],PR.round,M.GLASS,glass,sky,{smooth:1,fit:1,paint:()=>[M.GLASS,glass,gE]});
+      emitLathe(N,0,-hh*0.02,-hl*0.84,[[-0.10,w*0.60,nT*0.61,200],[-0.06,w*0.68,nT*0.68,245],[0.10,w*0.68,nT*0.68,235]],12,'z',M.METAL,trim,sky,0,false,false);
+    }else if(V.nose===4){
+      for(const s of [-1,1])emitGBox(N,s*w*0.44,-hh*0.17,-hl*1.10,w*0.16,0.05,0.05,M.CORE,marker,245,255,sky,wreckE(220,50));
+      emitGBox(N,0,-hh*0.24,-hl*1.0,w*0.5,0.05,hl*0.10,M.VENT,dark,120,200,sky);
+    }else if(V.nose===5){
+      emitLathe(N,0,0,-hl*1.12,[[-0.10,0.10,0.10,190],[-0.18,hh*0.42,hh*0.42,250],[-0.12,hh*0.44,hh*0.44,235],[0.10,0.14,0.14,190]],12,'z',M.METAL,trim,sky,0,false,false);
+      emitEllipsoid(N,0,0,-hl*1.48,0.09,0.09,0.14,6,4,M.CORE,coreCol,250,255,sky,wreckE(235,90));
+    }else if(V.nose===6){
+      emitLathe(N,0,-hh*0.02,-hl*1.02,[[0,w*0.60,nT*0.60,200],[hl*0.18,w*0.48,nT*0.48,40]],14,'z',M.THRUST,dark,sky,0,false,false);
+      emitLathe(N,0,-hh*0.02,-hl*1.10,[[0,0.02,0.02,250],[hl*0.10,w*0.24,nT*0.24,225],[hl*0.24,w*0.42,nT*0.42,120]],10,'z',M.METAL,trim,sky,0,false,false);
+      for(let q=0;q<4;q++){const a=q*HP+0.785;emitGBox(childFrame(N,Math.cos(a)*w*0.38,Math.sin(a)*nT*0.38,-hl*0.97,0,0,a),0,0,0,w*0.20,0.03,hl*0.04,M.METAL,metal,180,230,sky);}
+    }else if(V.nose===7&&(!H.twin||nx<0)){
+      const hx=H.twin?-nx:0,W=H.twin?hw*1.0:Math.max(w*1.15,hw*0.86);
+      emitWing(N,[{p:[hx-W,-hh*0.10,-hl*1.06],c:hl*0.22,t:hh*0.14},{p:[hx-W*0.42,-hh*0.06,-hl*1.12],c:hl*0.34,t:hh*0.27},{p:[hx+W*0.42,-hh*0.06,-hl*1.12],c:hl*0.34,t:hh*0.27},{p:[hx+W,-hh*0.10,-hl*1.06],c:hl*0.22,t:hh*0.14}],{hull,under:deep,edge:metal,flap:acc},sky,{paint:(j,e,s)=>j!==1&&e===1&&s>0?[M.PAINT,trim]:null});
+      for(const s of [-1,1]){emitGBox(N,hx+s*W,-hh*0.10,-hl*0.95,0.10,hh*0.22,hl*0.13,M.PLATE,hull2,185,245,sky);emitGBox(N,hx+s*W,-hh*0.10,-hl*1.09,0.06,0.06,0.03,M.CORE,marker,250,255,sky,wreckE(230,60));}
+    }else if(V.nose===8){
+      for(const s of [-1,1])emitWing(N,[{p:[s*w*0.40,-hh*0.08,-hl*1.02],c:hl*0.30,t:0.10},{p:[s*w*0.70,-hh*0.30,-hl*1.10],c:hl*0.22,t:0.05}],{hull:trim,under:trim,edge:trim,flap:acc},sky);
+      for(let i=-1;i<=1;i++)emitGBox(N,i*w*0.22,nT*0.46,-hl*0.90,0.05,0.07,hl*0.10,M.METAL,metal,190,245,sky);
+    }else if(V.nose===9){
+      const y=-nT*0.62;emitLoft(N,[[-hl*1.02,w*0.16,0.10,0.14,y],[-hl*0.90,w*0.30,0.18,0.22,y],[-hl*0.66,w*0.30,0.20,0.20,y]],PR.slab,M.HEAT,acc,sky,{cap0:true,cap1:true});
+      for(const s of [-1,1])emitBarrel(N,s*w*0.14,y,-hl*0.98,hl*0.30,0.075,metal,sky,isWreck?null:marker);
+    }
+  }
+  void nF;
+
+  // 3. COCKPIT: 0 teardrop canopy, 1 bridge tower, 2 armoured slit, 3 offset pod, 4 twin-deck bridge, 5 raked greenhouse, 6 armoured dome, 7 tandem canopy, 8 wide panorama bridge
+  const zc=-hl*0.30,yc=topAt(zc)-0.10,cw=hw*0.36,kitGlass=(st,pr=PR.arch,o={})=>emitLoft(F,st,pr,M.GLASS,glass,sky,Object.assign({open:true,smooth:1,fit:1,paint:i=>st[i+1][0]-st[i][0]<0.13?[M.METAL,acc]:[M.GLASS,glass,gE]},o));
+  if(V.cock===1){
+    const bL=emitLoft(F,[[zc-hl*0.16,cw*0.70,hh*0.34,0,yc],[zc-hl*0.10,cw*1.05,hh*0.62,0,yc],[zc+hl*0.14,cw*1.10,hh*0.66,0,yc],[zc+hl*0.30,cw*0.72,hh*0.24,0,yc]],smooth?PR.arch:PR.wedge,M.PLATE,hull,sky,{open:true,smooth,cap0:capN,cap1:capT});
+    emitLoft(F,[[zc-hl*0.13,cw*0.80,hh*0.16,0,yc+hh*0.52],[zc-hl*0.07,cw*1.30,hh*0.30,0,yc+hh*0.54],[zc+hl*0.10,cw*1.30,hh*0.30,0,yc+hh*0.54],[zc+hl*0.18,cw*0.9,hh*0.16,0,yc+hh*0.54]],PR.wedge,M.GLASS,glass,sky,{open:true,fit:1,paint:(i,k)=>k===1?[M.PLATE,hull2]:[M.GLASS,glass,gE],cap0:[M.GLASS,glass,gE],cap1:capT});
+    emitGBox(F,0,yc+hh*0.52,zc+hl*0.02,cw*1.38,0.035,hl*0.13,M.METAL,acc,185,235,sky);
+    for(const s of [-1,1]){emitGBox(F,s*cw*0.7,yc+hh*1.12,zc+hl*0.06,0.022,hh*0.36,0.022,M.METAL,metal,200,250,sky);emitGBox(F,s*cw*0.7,yc+hh*1.48,zc+hl*0.06,0.045,0.045,0.045,M.CORE,marker,255,255,sky,wreckE(230,20));}
+    emitGBox(F,0,yc+hh*0.92,zc+hl*0.04,cw*0.8,0.05,0.10,M.METAL,trim,200,250,sky);void bL;
+  }else if(V.cock===2){
+    emitLoft(F,[[zc-hl*0.24,cw*0.55,0.05,0,yc],[zc-hl*0.12,cw*1.05,hh*0.36,0,yc],[zc+hl*0.10,cw*1.20,hh*0.42,0,yc],[zc+hl*0.26,cw*0.80,0.10,0,yc]],PR.wedge,M.HEAT,acc,sky,{open:true,paint:(i,k)=>i===0&&k===1?[M.GLASS,glass,gE]:k===1?[M.PLATE,hull2]:null});
+    for(const s of [-1,1])emitWing(F,[{p:[s*cw*0.75,yc+hh*0.06,zc-hl*0.20],c:hl*0.34,t:0.05},{p:[s*cw*0.98,yc+hh*0.40,zc-hl*0.10],c:hl*0.22,t:0.04}],{hull,under:hull2,edge:metal,flap:acc},sky);
+    for(const x of [-0.25,0.25])emitGBox(childFrame(F,x*cw,yc+hh*0.23,zc-hl*0.18,-0.32,0,0),0,0,0,0.03,0.04,hl*0.07,M.METAL,metal,200,250,sky);
+    emitGBox(F,0,yc+hh*0.45,zc+hl*0.02,cw*0.30,0.05,hl*0.06,M.VENT,dark,150,225,sky);
+  }else if(V.cock===3){
+    const px=wS*hw*1.26,py=hh*0.22,pz=-hl*0.20;
+    emitWing(F,[{p:[wS*hw*0.5,py-0.06,pz-hl*0.08],c:hl*0.22,t:0.20},{p:[px,py,pz-hl*0.10],c:hl*0.24,t:0.22}],{hull:acc,under:deep,edge:metal,flap:acc},sky);
+    emitLoft(F,[[pz-hl*0.18,0.46,0.42,0.40,py,px],[pz,0.60,0.56,0.52,py,px],[pz+hl*0.20,0.44,0.42,0.38,py,px],[pz+hl*0.34,0.10,0.10,0.10,py,px]],smooth?PR.round:PR.hex,M.PLATE,hull,sky,{smooth,paint:i=>i===2?[M.PAINT,trim]:null});
+    emitLoft(F,[[pz-hl*0.36,0.04,0.04,0.04,py,px],[pz-hl*0.32,0.26,0.24,0.24,py,px],[pz-hl*0.18,0.46,0.42,0.40,py,px]],PR.round,M.GLASS,glass,sky,{smooth:1,fit:1,paint:()=>[M.GLASS,glass,gE]});
+  }else if(V.cock===4||V.cock===8){
+    const wd=V.cock===8?1.45:1.0,B=[[zc-hl*0.22,cw*0.5*wd,0.04,0,yc],[zc-hl*0.13,cw*0.95*wd,hh*0.40,0,yc],[zc+hl*0.12,cw*1.12*wd,hh*0.52,0,yc],[zc+hl*0.30,cw*0.8*wd,0.08,0,yc]];
+    emitLoft(F,B,smooth?PR.arch:PR.wedge,M.PLATE,hull2,sky,{open:true,smooth,fit:0,paint:i=>i===0?[M.GLASS,glass,gE]:null});
+    const U=yc+hh*0.36;emitLoft(F,[[zc-hl*0.10,cw*0.45*wd,0.04,0,U],[zc-hl*0.04,cw*0.72*wd,hh*0.34,0,U],[zc+hl*0.12,cw*0.80*wd,hh*0.36,0,U],[zc+hl*0.22,cw*0.6*wd,0.06,0,U]],PR.wedge,M.PLATE,hull,sky,{open:true,paint:(i,k)=>i===0||(i===1&&k!==1)?[M.GLASS,glass,gE]:null});
+    if(V.cock===8)for(const s of [-1,1])emitGBox(F,s*cw*1.40,yc+hh*0.24,zc,0.05,0.05,hl*0.12,M.CORE,fed?amber:coreCol,240,250,sky,wreckE(170,20));
+    emitGBox(F,0,U+hh*0.38,zc+hl*0.06,cw*0.5,0.035,hl*0.05,M.PAINT,trim,205,250,sky);
+  }else if(V.cock===5){
+    kitGlass([[zc-hl*0.36,cw*0.35,0.03,0,yc],[zc-hl*0.20,cw*0.90,hh*0.34,0,yc],[zc-hl*0.20+0.09,cw*0.92,hh*0.36,0,yc],[zc,cw,hh*0.50,0,yc],[zc+0.09,cw,hh*0.50,0,yc],[zc+hl*0.20,cw*0.86,hh*0.34,0,yc]],PR.wedge,{smooth:0});
+    emitLoft(F,[[zc+hl*0.20,cw*0.92,hh*0.38,0,yc],[zc+hl*0.36,cw*0.7,hh*0.14,0,yc],[zc+hl*0.56,cw*0.3,0.03,0,yc-0.04]],PR.wedge,M.PLATE,hull2,sky,{open:true,cap0:capN});
+  }else if(V.cock===6){
+    emitLathe(F,0,yc,zc,[[0,cw*1.12,hl*0.24,180],[hh*0.16,cw*1.05,hl*0.225,240]],14,'y',M.RIB,acc,sky,0,false,false);
+    emitLathe(F,0,yc+hh*0.14,zc,[[0,cw*0.98,hl*0.21,225],[hh*0.20,cw*0.86,hl*0.185,240],[hh*0.34,cw*0.55,hl*0.12,250],[hh*0.40,cw*0.20,hl*0.04,255]],12,'y',M.GLASS,glass,sky,gE,false,true);
+    for(const a of [0.6,-0.6,2.54,-2.54])emitTube(F,[[Math.sin(a)*cw*1.0,yc+hh*0.14,zc-Math.cos(a)*hl*0.215],[Math.sin(a)*cw*0.88,yc+hh*0.36,zc-Math.cos(a)*hl*0.19],[Math.sin(a)*cw*0.3,yc+hh*0.55,zc-Math.cos(a)*hl*0.06]],0.045,0.045,4,M.METAL,metal,225,sky);
+  }else{
+    // teardrop (0) or tandem (7): framed panes, coaming, seat-lit interior and a spine fairing running aft
+    const sL=smooth?0.40:0.36,t7=V.cock===7;
+    emitLoft(F,[[zc-hl*sL,cw*0.40,0.04,0,yc-0.02],[zc-hl*0.16,cw*1.12,hh*0.10,0,yc],[zc+hl*0.20,cw*1.14,hh*0.10,0,yc],[zc+hl*0.34,cw*0.8,0.05,0,yc]],PR.wedge,M.METAL,acc,sky,{open:true});
+    const g=t7?[[zc-hl*0.33,cw*0.22,0.05,0,yc],[zc-hl*0.22,cw*0.70,hh*0.30,0,yc],[zc-hl*0.10,cw*0.82,hh*0.40,0,yc],[zc-hl*0.10+0.10,cw*0.84,hh*0.40,0,yc],[zc-hl*0.02,cw*0.90,hh*0.46,0,yc],[zc+hl*0.06,cw*0.92,hh*0.58,0,yc],[zc+hl*0.06+0.10,cw*0.92,hh*0.58,0,yc],[zc+hl*0.22,cw*0.74,hh*0.46,0,yc]]
+      :[[zc-hl*0.35,cw*0.18,0.05,0,yc],[zc-hl*0.23,cw*0.68,hh*0.32,0,yc],[zc-hl*0.13,cw*0.86,hh*0.47,0,yc],[zc-hl*0.13+0.10,cw*0.88,hh*0.48,0,yc],[zc+hl*0.02,cw*0.94,hh*0.54,0,yc],[zc+hl*0.02+0.10,cw*0.94,hh*0.54,0,yc],[zc+hl*0.17,cw*0.80,hh*0.46,0,yc]];
+    kitGlass(g);
+    const e=g[g.length-1];emitLoft(F,[[e[0],e[1]*1.05,e[2]*1.04,0,yc],[e[0]+hl*0.18,e[1]*0.74,e[2]*0.62,0,yc-0.02],[e[0]+hl*0.44,e[1]*0.22,0.04,0,yc-0.04]],PR.arch,M.PLATE,d.isScout?hull2:hull,sky,{open:true,smooth:1,cap0:capN,paint:(i,k)=>i===0&&(k===2||k===3)?[M.PAINT,trim]:null});
+  }
+  // chin sensor ball
+  {const z=-hl*0.56,y=H.twin?-hh*0.14:botAt(z);emitLathe(F,0,y+0.10,z,[[-0.16,0.17,0.17,215],[0.04,0.24,0.24,180]],8,'y',M.METAL,acc,sky,0,false,false);emitEllipsoid(F,0,y-0.12,z,0.18,0.17,0.19,8,5,M.HEAT,dark,190,235,sky);emitGBox(F,0,y-0.13,z-0.17,0.08,0.06,0.04,M.CORE,marker,250,255,sky,wreckE(225,60));}
+
+  // 4. DORSAL: twelve structures. Scouts carry them further aft, clear of the reactor vent and boarding deck.
+  const zd=d.isScout?hl*0.44:hl*0.18,yd=(H.truss&&zd<hl*0.42?hh*0.62:topAt(zd))-0.06,D=childFrame(F,0,yd,zd),q=d.isScout?0.78:1,A=d.isScout?0.62:1;
+  if(V.dors===0){
+    // seed vault: a glowing glass dome under white rib hoops
+    emitLoft(D,[[-hl*0.30*A,hw*0.44*q,0.10,0],[-hl*0.24*A,hw*0.50*q,hh*0.16,0],[hl*0.24*A,hw*0.50*q,hh*0.16,0],[hl*0.30*A,hw*0.44*q,0.10,0]],PR.wedge,M.PLATE,trim,sky,{open:true});
+    emitLathe(D,0,hh*0.12,0,[[0,hw*0.40*q,hl*0.24*A,235],[hh*0.24*q,hw*0.35*q,hl*0.21*A,245],[hh*0.42*q,hw*0.22*q,hl*0.13*A,252],[hh*0.49*q,hw*0.07*q,hl*0.04*A,255]],14,'y',M.CORE,shTone(coreCol,0.9),sky,wreckE(170,70),false,true);
+    for(const z of [-0.15,0,0.15])emitTube(D,[-1,-0.72,-0.3,0.3,0.72,1].map(a=>[a*hw*0.52*q,hh*0.10+Math.sqrt(1-a*a)*hh*0.52*q,z*hl*A]),0.06,0.06,5,M.METAL,metal,235,sky);
+  }else if(V.dors===1){
+    const f=childFrame(D,0,0,0,isWreck?0.35:0.12,0.4,isWreck?-0.3:0);
+    emitLathe(f,0,0,0,[[0,0.34*q,0.34*q,190],[0.30*q,0.16*q,0.16*q,230],[0.72*q,0.12*q,0.12*q,235]],8,'y',M.METAL,acc,sky,0,false,false);
+    const di=childFrame(f,0,0.86*q,0,-0.7,0,0);
+    emitLathe(di,0,0,0,[[0,0.10,0.10,180],[0.14*q,0.62*q,0.62*q,225],[0.40*q,1.12*q,1.12*q,250]],16,'y',M.PLATE,hull,sky,0,true,false);
+    emitLathe(di,0,0,0,[[0.40*q,1.16*q,1.16*q,250],[0.45*q,1.16*q,1.16*q,250]],16,'y',M.METAL,trim,sky,0,false,false);
+    for(let i=0;i<3;i++){const a=i*2.094;emitTube(di,[[Math.cos(a)*0.95*q,0.32*q,Math.sin(a)*0.95*q],[0,0.98*q,0]],0.025,0.025,4,M.METAL,metal,230,sky);}
+    emitGBox(di,0,1.0*q,0,0.09,0.09,0.09,M.CORE,coreCol,255,255,sky,wreckE(235,60));
+  }else if(V.dors===2){
+    emitGunTurret(childFrame(D,0,0.02,0,isWreck?0.16:0,0,isWreck?-0.2:0),0.98*q,hull,acc,metal,sky,2,isWreck?0.7:0,1.7);
+    for(const s of [-1,1])emitGBox(D,s*hw*0.40*q,0.06,0,0.12,0.12,0.32,M.VENT,dark,150,225,sky);
+  }else if(V.dors===3){
+    emitGBox(D,0,0.06,0,hw*0.42*q,0.10,hl*0.30*A,M.METAL,acc,170,240,sky);
+    for(let i=-2;i<=2;i++)emitWing(D,[{p:[i*hw*0.17*q,0.1,-hl*0.28*A],c:hl*0.58*A,t:0.045},{p:[i*hw*0.21*q,hh*0.78*q,-hl*0.16*A],c:hl*0.42*A,t:0.02}],{hull:copper,under:copper,edge:metal,flap:shTone(copper,0.8)},sky,{paint:(j,e)=>e===1?[M.RIB,copper,wreckE(70)]:null});
+  }else if(V.dors===4){
+    for(const s of [-1,1])for(const z of [-0.17,0.17]){const x=s*hw*0.32*q,zz=z*hl*A*1.1,r=0.56*q;emitEllipsoid(D,x,r*0.72,zz,r,r,r,12,7,M.PLATE,hull,195,254,sky);emitLathe(D,x,r*0.72,zz,[[-0.07,r*1.05,r*1.05,215],[0.07,r*1.05,r*1.05,245]],12,'y',M.METAL,trim,sky,0,false,false);}
+    emitTube(D,[[0,0.4*q,-hl*0.26*A],[0,0.52*q,0],[0,0.4*q,hl*0.26*A]],0.10,0.10,6,M.CONDUIT,coreCol,230,sky,wreckE(150,50));
+  }else if(V.dors===5){
+    // strapped containers under a gantry
+    for(let i=0;i<3;i++){const z=(i-1)*hl*0.19*A,c=[trim,shTone(acc,1.5),hull2][i];emitGBox(D,0,0.36*q,z,hw*0.46*q,0.34*q,hl*0.085*A,M.RIB,c,170,246,sky);emitGBox(D,0,0.36*q,z,hw*0.475*q,0.35*q,0.045,M.METAL,metal,180,246,sky);}
+    for(const s of [-1,1]){emitGBox(D,s*hw*0.54*q,0.50*q,0,0.05,0.06,hl*0.30*A,M.METAL,metal,190,246,sky);for(const z of [-0.26,0.26])emitGBox(D,s*hw*0.54*q,0.40*q,z*hl*A,0.05,0.48*q,0.06,M.METAL,metal,170,246,sky);}
+    emitGBox(D,0,0.94*q,hl*0.06*A,hw*0.60*q,0.06,0.10,M.HAZARD,WHT,190,248,sky);emitGBox(D,hw*0.1,0.82*q,hl*0.06*A,0.12,0.10,0.12,M.METAL,acc,180,240,sky);
+  }else if(V.dors===6||V.dors===9){
+    // tail fins: one tall, or a canted pair
+    for(const s of V.dors===6?[0]:[-1,1]){const x=s*hw*0.40,lean=s*0.42;
+      emitWing(D,[{p:[x,-0.05,-hl*0.22*A],c:hl*0.50*A,t:0.14},{p:[x+lean*hh*0.5,hh*0.62*q,-hl*0.02*A],c:hl*0.34*A,t:0.09},{p:[x+lean*hh*1.15,hh*(s?1.15:1.5)*q,hl*0.16*A],c:hl*0.20*A,t:0.045}],{hull,under:hull,edge:metal,flap:acc},sky,{paint:(j,e)=>j===1&&e===1?[M.PAINT,trim]:null});
+      emitGBox(D,x+lean*hh*1.15,hh*(s?1.17:1.52)*q,hl*0.24*A,0.05,0.05,0.10,M.CORE,marker,255,255,sky,wreckE(235,20));}
+    if(V.dors===6)emitLathe(D,0,0,-hl*0.28*A,[[0,0.12,0.12,195],[0.32,0.10,0.10,225],[0.38,0.58*q,0.58*q,240],[0.50,0.50*q,0.50*q,250]],12,'y',M.PLATE,metal,sky,0,false,true);
+  }else if(V.dors===7){
+    if(fed){ // vertical missile cells
+      emitGBox(D,0,0.10,0,hw*0.46*q,0.16,hl*0.28*A,M.PLATE,hull2,175,245,sky,0,0.94,true);
+      for(const s of [-1,1])for(let i=0;i<4;i++){const x=s*hw*0.20*q,z=(i-1.5)*hl*0.125*A,open=isWreck&&i===2;emitGBox(D,x,0.28,z,hw*0.15*q,0.03,hl*0.05*A,open?M.SCORCH:M.HAZARD,open?scorch:WHT,190,248,sky);if(open)emitLathe(D,x,0.26,z,[[0,0.13,0.13,200],[0.34,0.10,0.10,245],[0.50,0.01,0.01,250]],6,'y',M.PAINT,trim,sky,0,false,false);}
+    }else{ // folding solar mast
+      emitGBox(D,0,0.45*q,0,0.07,0.55*q,0.07,M.METAL,metal,180,246,sky);
+      for(const s of [-1,1]){const f=childFrame(D,0,1.0*q,0,0,0,s*0.30);emitGBox(f,s*hw*0.42*q,0,0,hw*0.38*q,0.03,hl*0.24*A,M.GLASS,solar,215,255,sky,20,1,true);emitGBox(f,s*hw*0.42*q,-0.03,0,hw*0.40*q,0.03,0.05,M.METAL,copper,190,240,sky);emitGBox(f,s*hw*0.82*q,0,0,0.03,0.04,hl*0.25*A,M.METAL,metal,190,250,sky);}
+    }
+  }else if(V.dors===8){
+    if(fed){ // spinal railgun
+      const y=hh*0.36*q,L0=hl*0.9*A;
+      for(const s of [-1,1]){emitGBox(D,s*0.17*q,y,-L0*0.30,0.07,0.13*q,L0*0.62,M.METAL,metal,175,245,sky,0,1,true);for(let i=0;i<4;i++)emitGBox(D,0,y,-L0*(0.72-i*0.26),0.30*q,0.22*q,0.07,M.RIB,acc,170,240,sky);}
+      emitGBox(D,0,y,-L0*0.30,0.05,0.05,L0*0.58,M.CORE,thrustCol,245,255,sky,wreckE(210,50),1,true);
+      emitLoft(D,[[-L0*0.10,hw*0.18*q,hh*0.40*q,0],[L0*0.08,hw*0.34*q,hh*0.66*q,0],[L0*0.34,hw*0.30*q,hh*0.56*q,0],[L0*0.42,hw*0.18*q,hh*0.24*q,0]],PR.wedge,M.PLATE,hull,sky,{open:true,cap0:capN,cap1:capT,paint:(i,k)=>k===1&&i===1?[M.PAINT,trim]:null});
+    }else{ // greenhouse gallery
+      const g=[92,176,84];emitGBox(D,0,0.08,0,hw*0.36*q,0.10,hl*0.32*A,M.PLATE,hull2,175,245,sky,0,1,true);
+      {const T1=CBTILE;CBTILE=0;const plain=(fn)=>{cbRep=126;fn();cbRep=0;};
+        plain(()=>emitEllipsoid(D,0,0.18,0,hw*0.30*q,0.05,hl*0.29*A,8,2,M.PLATE,[70,52,38],190,230,sky,0,235,20));
+        for(let i=0;i<9;i++){const z=(i-4)*hl*0.068*A,x=((i*37%9)/8-0.5)*hw*0.40*q,r=0.19+(i*5%4)*0.045;plain(()=>emitEllipsoid(D,x,0.18+r*0.9*q,z,r*1.1,r*1.15*q,r*1.1,6,4,M.PLATE,i%3===1?[150,196,70]:i%4===2?[60,134,74]:g,150,250,sky,0,235,20));}CBTILE=T1;}
+      const G=[];for(let i=0;i<=4;i++){const z=(-0.30+i*0.15)*hl*A;G.push([z,hw*0.33*q,hh*0.56*q,0,0.14]);if(i<4)G.push([z+0.07,hw*0.33*q,hh*0.56*q,0,0.14]);}
+      for(let i=0;i<G.length-1;i+=2)emitLoft(D,[G[i],G[i+1]],PR.arch,M.METAL,metal,sky,{open:true,smooth:1});
+      emitGBox(D,0,0.14+hh*0.56*q,0,0.05,0.04,hl*0.31*A,M.METAL,metal,210,250,sky);for(const s of [-1,1])emitGBox(D,s*hw*0.28*q,0.14+hh*0.32*q,0,0.03,0.03,hl*0.31*A,M.METAL,metal,210,250,sky);
+      if(!isWreck)for(const s of [-1,1])emitGBox(D,s*hw*0.31*q,0.20,0,0.03,0.03,hl*0.30*A,M.CORE,[255,150,224],235,250,sky,170);
+    }
+  }else if(V.dors===10){
+    // command island offset from the centreline
+    const x=-wS*hw*0.22;emitLoft(D,[[-hl*0.16*A,0.30*q,hh*0.60*q,0,0,x],[-hl*0.10*A,0.42*q,hh*0.92*q,0,0,x],[hl*0.14*A,0.42*q,hh*0.92*q,0,0,x],[hl*0.22*A,0.28*q,hh*0.40*q,0,0,x]],PR.wedge,M.PLATE,hull,sky,{open:true,cap0:capN,cap1:capT});
+    emitGBox(D,x,hh*0.72*q,-hl*0.13*A,0.34*q,0.08,hl*0.035*A,M.WINDOWS,fed?[255,170,110]:[210,240,255],230,250,sky,wreckE(220));
+    emitGBox(D,x,hh*0.96*q,hl*0.02*A,0.60*q,0.05,hl*0.09*A,M.PLATE,trim,190,250,sky);
+    emitGBox(D,x,hh*1.35*q,hl*0.05*A,0.035,hh*0.40*q,0.035,M.METAL,metal,190,250,sky);for(const y of [1.25,1.48,1.66])emitGBox(D,x,hh*y*q,hl*0.05*A,0.30*q/y,0.025,0.03,M.METAL,metal,200,250,sky);
+    emitGBox(D,x,hh*1.78*q,hl*0.05*A,0.05,0.05,0.05,M.CORE,marker,255,255,sky,wreckE(240,20));
+  }else{
+    // sensor garden: radomes of three sizes and whip aerials
+    for(const [x,z,r] of [[0.16,-0.12,0.44],[-0.24,0.10,0.34],[0.26,0.20,0.24]]){emitLathe(D,x*hw,0,z*hl*A,[[0,r*0.8*q,r*0.8*q,180],[r*0.4*q,r*0.7*q,r*0.7*q,230]],8,'y',M.RIB,acc,sky,0,false,false);emitEllipsoid(D,x*hw,r*0.95*q,z*hl*A,r*q,r*q,r*q,10,6,M.HEAT,shTone(hull,1.05),205,254,sky);}
+    for(const [x,z,h] of [[-0.30,-0.18,1.1],[0.02,0.26,1.5],[0.34,0.02,0.8]]){emitGBox(D,x*hw,h*0.5*q,z*hl*A,0.018,h*0.5*q,0.018,M.METAL,metal,190,250,sky);emitGBox(D,x*hw,h*q,z*hl*A,0.035,0.035,0.035,M.CORE,marker,255,255,sky,wreckE(230,20));}
+  }
+
+  // 5. FLANKS: nine fittings
+  if(!H.truss)for(const s of [-1,1]){
+    if(isWreck&&s===-wS&&d.damageProfile===0)continue;
+    const zz=hl*0.10,x=widAt(zz),y=-hh*0.16;
+    if(V.pod===0){emitLoft(F,[[-hl*0.24,0.05,0.05,0.05,y,s*x*1.02],[-hl*0.18,0.30,0.30,0.30,y,s*x*1.02],[hl*0.32,0.32,0.32,0.32,y,s*x*1.02],[hl*0.40,0.14,0.14,0.14,y,s*x*1.02]],PR.round,M.PLATE,hull2,sky,{smooth:1,paint:i=>i===0?[M.PAINT,trim]:null,cap1:capT});for(const z of [-0.08,0.22])emitLathe(F,s*x*1.02,y,z*hl,[[-0.06,0.35,0.35,210],[0.06,0.35,0.35,240]],10,'z',M.METAL,acc,sky,0,false,false);}
+    else if(V.pod===1){for(let i=0;i<4;i++){const z=(-0.34+i*0.22)*hl,G=loftFrame(flank(s),z,kSide(s),0.5,0.05);emitGBox(G,0,0,0,hh*0.30,0.07,hl*0.095,M.PLATE,i===1?trim:hull2,170,248,sky,0,0.90);}}
+    else if(V.pod===2){for(const z of [-0.18,0.04,0.26]){const f=childFrame(F,s*x*0.93,y+hh*0.10,z*hl,0,-s*HP,0),out=isWreck&&s===wS&&z>0.2;emitLathe(f,0,0,0,[[-0.30,0.34,0.34,240],[-0.24,0.38,0.38,248],[0.10,0.38,0.38,190]],10,'z',M.METAL,acc,sky,0,false,false);emitEllipsoid(f,0,0,out?0.02:-0.22,0.29,0.29,out?0.05:0.20,8,4,out?M.SCORCH:M.PAINT,out?scorch:trim,205,252,sky);}}
+    else if(V.pod===3){emitTube(F,[[s*x*0.80,hh*0.06,-hl*0.44],[s*x*0.98,hh*0.02,-hl*0.20],[s*x*1.01,hh*0.02,hl*0.24],[s*x*0.88,hh*0.02,hl*0.56]],0.085,0.085,6,M.CONDUIT,coreCol,235,sky,wreckE(190,70));emitTube(F,[[s*x*0.78,-hh*0.14,-hl*0.40],[s*x*0.96,-hh*0.16,-hl*0.18],[s*x*0.99,-hh*0.16,hl*0.26],[s*x*0.86,-hh*0.14,hl*0.54]],0.10,0.10,6,M.METAL,metal,205,sky);for(const z of [-0.16,0.04,0.24])emitGBox(F,s*x*0.99,-hh*0.06,z*hl,0.13,hh*0.20,0.06,M.METAL,acc,170,240,sky);}
+    else if(V.pod===4){emitGBox(F,s*x*0.95,0,hl*0.10,0.16,0.46,0.36,M.METAL,trim,180,245,sky,0,0.92);emitGBox(F,s*(x*0.95+0.16),0.02,hl*0.10,0.03,0.34,0.24,M.HAZARD,WHT,190,248,sky);emitEllipsoid(F,s*x*0.92,0.04,-hl*0.22,0.26,0.28,0.50,8,5,M.GLASS,glass,205,250,sky,gE);}
+    else if(V.pod===5){for(const z of [-0.20,0.06,0.32]){const G=loftFrame(flank(s),z*hl,kSide(s),0.5,0);emitLathe(G,0,0,0,[[0,0.40,0.40,190],[0.07,0.36,0.36,245]],10,'y',M.METAL,metal,sky,0,false,false);emitEllipsoid(G,0,0.04,0,0.30,0.20,0.30,10,5,M.GLASS,glass,225,255,sky,gE);}}
+    else if(V.pod===6)emitMissileRack(childFrame(F,s*(x+0.20),-hh*0.34,hl*0.02),2,1.15*q,acc,trim,sky);
+    else if(V.pod===7){for(const z of [-0.30,0.22]){const G=childFrame(F,s*(x*0.96),hh*0.02,z*hl,0,0,-s*0.9);emitGunTurret(G,0.50,hull2,acc,metal,sky,2,s*0.2,1.9);}}
+    else{emitLoft(F,[[-hl*0.40,0.16,0.20,0.20,y*0.4,s*x*0.90],[-hl*0.36,0.26,0.32,0.30,y*0.4,s*x*0.94],[hl*0.10,0.24,0.28,0.26,y*0.4,s*x*0.96],[hl*0.34,0.06,0.10,0.10,y*0.4,s*x*0.86]],smooth?PR.soft:PR.slab,M.PLATE,hull2,sky,{smooth,cap0:[M.VENT,dark],paint:i=>i===0?[M.METAL,metal]:null});}
+  }
+
+  // 6. WINGS: fourteen plans. The far side of a wreck keeps only a torn stub.
+  const wC={hull,under:deep,edge:shTone(shMix(hull,metal,0.35),0.80),flap:acc},ws=d.wingSpan,xT=hw*0.78+ws*0.92;
+  const stripe=(a)=>(j,e,s)=>e===1&&s>0&&j===a?[M.PAINT,trim]:e===0&&j===a?[M.PAINT,shTone(trim,0.8)]:null;
+  const wing=side=>{
+    const W=V.wing,zr=(W===1?-0.02:W===7?-0.22:W===12?-0.02:-0.16)*hl,xr=Math.max(hw*0.5,widAt(zr+hl*0.2)*0.86),yr=-hh*0.06,X=t=>side*(xr+(xT-xr)*t);
+    if(side===-wS&&isDamaged){
+      emitWing(F,[{p:[X(0),yr,zr],c:hl*0.52,t:0.20},{p:[X(0.13),yr,zr+hl*0.05],c:hl*0.44,t:0.15},{p:[X(0.22),yr-0.05,zr+hl*0.14],c:hl*0.24,t:0.07}],wC,sky,{paint:(j,e)=>j===1?[M.SCORCH,scorch]:null});
+      for(const [z,l] of [[0.10,0.32],[0.24,0.26],[0.36,0.36]]){emitTube(F,[[X(0.10),yr,zr+z*hl],[X(l),yr-0.10,zr+z*hl+0.1]],0.05,0.05,4,M.METAL,metal,205,sky);}
+      emitEllipsoid(F,X(0.17),yr,zr+hl*0.24,0.16,0.10,0.30,6,4,M.CORE,amber,240,255,sky,210);return null;
+    }
+    // root fairing blends every wing into the hull
+    if(W!==8&&W!==6)emitLoft(F,[[zr-hl*0.12,0.06,0.10,0.10,yr,X(0)],[zr+hl*0.04,0.34,hh*0.30,hh*0.26,yr,X(0)],[zr+hl*0.40,0.34,hh*0.28,hh*0.26,yr,X(0)],[zr+hl*0.62,0.08,0.10,0.10,yr,X(0)]],smooth?PR.soft:PR.slab,M.PLATE,hull2,sky,{smooth});
+    const nav=(p,c)=>emitGBox(F,p[0],p[1],p[2],0.055,0.055,0.09,M.CORE,side>0?[96,255,150]:[255,70,64],255,255,sky,c||wreckE(240,60));
+    let tip,swept=null;
+    if(W===3){
+      for(const v of [-1,1]){const t=[X(0.92),yr+v*hh*0.95,zr+hl*0.26];emitWing(F,[{p:[X(0),yr+v*0.12,zr],c:hl*0.44,t:0.13},{p:[X(0.5),yr+v*hh*0.55,zr+hl*0.13],c:hl*0.33,t:0.10},{p:t,c:hl*0.22,t:0.06}],wC,sky,{paint:stripe(1)});
+        const g=childFrame(F,t[0],t[1],t[2]+hl*0.12);emitLoft(g,[[-hl*0.20,0.10,0.10,0.10],[-hl*0.14,0.15,0.15,0.15],[hl*0.14,0.13,0.13,0.13]],PR.hex,M.PLATE,hull2,sky,{cap0:true,cap1:[M.CORE,thrustCol,wreckE(200)]});emitBarrel(g,0,0,-hl*0.18,hl*0.34,0.05,metal,sky,isWreck?null:marker);}
+      return null;
+    }
+    if(W===4){
+      const px=side*(xr+ws*0.66),pz=zr+hl*0.22;emitWing(F,[{p:[X(0),yr,zr+hl*0.02],c:hl*0.40,t:0.17},{p:[px,yr+0.05,zr+hl*0.08],c:hl*0.26,t:0.13}],wC,sky,{paint:stripe(0)});
+      const f=childFrame(F,px,yr+0.05,pz,isWreck?0.5:0.16,0,0),r=0.92;
+      emitLathe(f,0,0,0,[[-0.42,r*0.86,r*0.86,90],[-0.46,r*0.98,r*0.98,245],[-0.20,r*1.10,r*1.10,250],[0.30,r*1.02,r*1.02,235],[0.44,r*0.90,r*0.90,180],[0.10,r*0.86,r*0.86,110],[-0.42,r*0.86,r*0.86,90]],14,'z',M.PLATE,hull,sky,0,false,false);
+      for(let i=0;i<6;i++){const b=childFrame(f,0,0,0,0,0,i*1.0472);emitGBox(childFrame(b,r*0.5,0,-0.06,0.6,0,0),0,0,0,r*0.40,0.02,0.13,M.METAL,i&1?acc:metal,190,240,sky);}
+      emitLathe(f,0,0,0,[[-0.42,0.03,0.03,250],[-0.16,0.20,0.20,235],[0.42,0.16,0.16,190]],8,'z',M.PAINT,trim,sky);emitLathe(f,0,0,0.30,[[0,r*0.62,r*0.62,255],[0.03,r*0.52,r*0.52,255]],12,'z',M.CORE,thrustCol,sky,wreckE(220,60),false,false);
+      return null;
+    }
+    if(W===5){
+      // solar arrays: three framed blankets each side on a copper boom
+      emitTube(F,[[X(0),yr+0.1,zr+hl*0.24],[X(1.06),yr+0.22,zr+hl*0.24]],0.09,0.09,6,M.METAL,copper,230,sky);
+      for(let i=0;i<3;i++){const a=0.12+i*0.32,b=a+0.28,xm=(X(a)+X(b))/2,xh=Math.abs(X(b)-X(a))/2,f=childFrame(F,xm,yr+0.14+i*0.04,zr+hl*0.24,isWreck&&i===2?0.5:0.10,0,0);
+        emitGBox(f,0,0,0,xh+0.05,0.025,hl*0.33,M.METAL,metal,185,245,sky);
+        for(const s of [-1,1])emitGBox(f,0,0.03,s*hl*0.165,xh,0.018,hl*0.145,M.GLASS,solar,215,255,sky,16,1,true);}
+      nav([X(1.08),yr+0.22,zr+hl*0.24]);return null;
+    }
+    if(W===6||W===8){
+      // annular wing (6) or spinning habitat ring on spokes (8), half on each side
+      const a0=side>0?-HP:HP,z=zr+hl*0.24,rx=W===6?hw+ws*0.42:hw+ws*0.62,ry=W===6?hh+ws*0.30:hw+ws*0.62,n=12;
+      if(W===6){emitArcLathe(F,0,0,z,[[-hl*0.24,rx*0.985,ry*0.985,215],[-hl*0.16,rx*1.03,ry*1.03,250],[hl*0.02,rx*1.045,ry*1.045,250],[hl*0.22,rx,ry,225]],n,a0,a0+Math.PI,'z',M.PLATE,hull,sky);emitArcLathe(F,0,0,z,[[-hl*0.24,rx*0.985,ry*0.985,190],[hl*0.22,rx*0.99,ry*0.99,160]],n,a0,a0+Math.PI,'z',M.RIB,acc,sky);emitArcLathe(F,0,0,z,[[-hl*0.05,rx*1.055,ry*1.055,245],[hl*0.03,rx*1.055,ry*1.055,245]],n,a0,a0+Math.PI,'z',M.PAINT,trim,sky);
+        emitWing(F,[{p:[X(0)*0.9,0,zr],c:hl*0.42,t:0.15},{p:[side*rx,0,zr+hl*0.06],c:hl*0.34,t:0.10}],wC,sky);}
+      else{const r=rx*0.96,b=0.34;
+        emitArcLathe(F,0,0,z,[[-b*1.3,r-b*0.6,r-b*0.6,190],[-b*1.3,r+b*0.55,r+b*0.55,235],[-b*0.5,r+b,r+b,252],[b*0.5,r+b,r+b,252],[b*1.3,r+b*0.55,r+b*0.55,235],[b*1.3,r-b*0.6,r-b*0.6,190],[-b*1.3,r-b*0.6,r-b*0.6,150]],n,a0,a0+Math.PI,'z',M.PLATE,hull,sky);
+        emitArcLathe(F,0,0,z,[[-b*0.24,r+b*1.03,r+b*1.03,245],[b*0.24,r+b*1.03,r+b*1.03,245]],n,a0,a0+Math.PI,'z',M.WINDOWS,[255,230,184],sky,wreckE(210));
+        emitArcLathe(F,0,0,z,[[-b*1.33,r+b*0.10,r+b*0.10,245],[-b*1.33,r+b*0.42,r+b*0.42,245]],n,a0,a0+Math.PI,'z',M.PAINT,trim,sky);
+        for(const a of [-0.9,0,0.9]){const c=Math.cos(a)*side,s=Math.sin(a);emitTube(F,[[c*hw*0.5,s*hh*0.6,z],[c*(r-b*0.4),s*(r-b*0.4),z]],0.10,0.16,5,M.METAL,a?metal:trim,225,sky);}}
+      return null;
+    }
+    if(W===9){
+      // armed sponson
+      tip=[X(0.55),yr-0.02,zr+hl*0.05];emitWing(F,[{p:[X(0),yr,zr-hl*0.02],c:hl*0.52,t:0.24},{p:tip,c:hl*0.40,t:0.18}],wC,sky,{paint:stripe(0)});
+      emitLoft(F,[[tip[2]-hl*0.18,0.18,0.18,0.18,tip[1],tip[0]],[tip[2]-hl*0.04,0.30,0.30,0.26,tip[1],tip[0]],[tip[2]+hl*0.40,0.30,0.30,0.26,tip[1],tip[0]],[tip[2]+hl*0.50,0.18,0.18,0.16,tip[1],tip[0]]],PR.hex,M.PLATE,hull2,sky,{cap0:[M.HEAT,dark],cap1:[M.CORE,thrustCol,wreckE(190)],paint:i=>i===0?[M.PAINT,trim]:null});
+      for(const s of [-1,1])emitBarrel(F,tip[0]+s*0.11,tip[1],tip[2]-hl*0.14,hl*0.30,0.05,metal,sky,isWreck?null:marker);
+      emitMissileRack(childFrame(F,X(0.30),yr-0.34,zr+hl*0.16),3,1.0,acc,trim,sky);nav([tip[0]+side*0.32,tip[1],tip[2]+hl*0.2]);return null;
+    }
+    if(W===10){
+      // radiator sails, faintly hot
+      for(const v of [-1,0,1]){const a=v*0.55+0.05,c=Math.cos(a)*side,s=Math.sin(a),l=ws*0.92*(v?0.86:1),o=[c*xr*0.9,s*hh*0.4,0],e=[c*(xr+l),s*(hh*0.4+l),0];
+        emitWing(F,[{p:[o[0],o[1],zr+hl*0.02],c:hl*0.44,t:0.05},{p:shLerp([o[0],o[1],zr+hl*0.02],[e[0],e[1],zr+hl*0.12],0.55),c:hl*0.44,t:0.035},{p:[e[0],e[1],zr+hl*0.16],c:hl*0.34,t:0.03}],{hull:copper,under:copper,edge:metal,flap:metal},sky,{paint:(j,q)=>q===1&&j?[M.VENT,copper,wreckE(46)]:[M.PLATE,q===1?hull2:shTone(hull2,0.7)]});}
+      return null;
+    }
+    if(W===11){
+      // box wing: two planes meeting at the tip
+      const a={p:[X(0.98),yr+hh*0.50,zr+hl*0.22],c:hl*0.20,t:0.06};
+      emitWing(F,[{p:[X(0),yr-hh*0.12,zr-hl*0.12],c:hl*0.30,t:0.12},{p:[X(0.55),yr+hh*0.02,zr+hl*0.06],c:hl*0.24,t:0.09},{p:[X(0.98),yr+hh*0.10,zr+hl*0.20],c:hl*0.20,t:0.06},a],wC,sky,{paint:stripe(1)});
+      emitWing(F,[{p:[X(0)*0.8,yr+hh*0.62,zr+hl*0.46],c:hl*0.24,t:0.10},{p:[X(0.55),yr+hh*0.58,zr+hl*0.34],c:hl*0.22,t:0.07},a],wC,sky,{paint:stripe(0)});nav([a.p[0],a.p[1]+0.08,a.p[2]+0.1]);return null;
+    }
+    if(W===13){
+      // foreplanes and short main wings
+      emitWing(F,[{p:[side*widAt(-hl*0.5)*0.85,hh*0.10,-hl*0.62],c:hl*0.20,t:0.07},{p:[side*(widAt(-hl*0.5)+ws*0.34),hh*0.16,-hl*0.50],c:hl*0.11,t:0.03}],wC,sky,{paint:stripe(0)});
+      tip=[X(0.62),yr+0.06,zr+hl*0.34];swept=emitWing(F,[{p:[X(0),yr,zr+hl*0.04],c:hl*0.54,t:0.18},{p:[X(0.34),yr+0.02,zr+hl*0.20],c:hl*0.40,t:0.13},{p:tip,c:hl*0.24,t:0.08}],wC,sky,{paint:stripe(1)});
+    }else if(W===2){
+      tip=[X(0.98),yr-hh*0.10,zr+hl*0.26];swept=emitWing(F,[{p:[X(0),yr+0.05,zr],c:hl*0.50,t:0.20},{p:[X(0.32),yr+hh*0.55,zr+hl*0.06],c:hl*0.42,t:0.15},{p:[X(0.66),yr+hh*0.32,zr+hl*0.16],c:hl*0.32,t:0.11},{p:tip,c:hl*0.20,t:0.06}],wC,sky,{paint:stripe(1)});
+    }else if(W===7){
+      tip=[X(0.94),yr+0.02,zr+hl*0.66];swept=emitWing(F,[{p:[X(-0.06),yr,zr-hl*0.22],c:hl*1.06,t:0.18},{p:[X(0.18),yr,zr+hl*0.10],c:hl*0.76,t:0.16},{p:[X(0.56),yr+0.01,zr+hl*0.40],c:hl*0.46,t:0.10},{p:tip,c:hl*0.18,t:0.05}],wC,sky,{paint:stripe(1)});
+    }else if(W===12){
+      tip=[X(1.0),yr-0.05,zr-hl*0.42];swept=emitWing(F,[{p:[X(0),yr,zr+hl*0.06],c:hl*0.48,t:0.18},{p:[X(0.42),yr+0.05,zr+hl*0.12],c:hl*0.34,t:0.13},{p:[X(0.80),yr+0.02,zr-hl*0.02],c:hl*0.26,t:0.09},{p:tip,c:hl*0.10,t:0.03}],wC,sky,{paint:(j,e,s)=>e===0?[M.PAINT,j?trim:wC.edge]:j===1&&e===1&&s>0?[M.PAINT,trim]:null});
+    }else if(W===1){
+      tip=[X(0.98),yr+0.10,zr-hl*0.20];swept=emitWing(F,[{p:[X(0),yr,zr+hl*0.02],c:hl*0.52,t:0.19},{p:[X(0.30),yr+0.03,zr-hl*0.02],c:hl*0.42,t:0.15},{p:[X(0.62),yr+0.06,zr-hl*0.10],c:hl*0.32,t:0.11},{p:tip,c:hl*0.20,t:0.06}],wC,sky,{paint:stripe(1)});
+    }else{
+      tip=[X(0.98),yr-0.06,zr+hl*0.32];swept=emitWing(F,[{p:[X(0),yr,zr-hl*0.04],c:hl*0.58,t:0.20},{p:[X(0.24),yr,zr+hl*0.07],c:hl*0.46,t:0.16},{p:[X(0.64),yr-0.03,zr+hl*0.20],c:hl*0.32,t:0.11},{p:tip,c:hl*0.20,t:0.06}],wC,sky,{paint:stripe(1)});
+    }
+    // flap-track fairings hung under the wing's own surface
+    if(swept)for(const t of [0.8,1.6]){const j=t|0,a=swept.secs[j],b=swept.secs[j+1];if(!b)continue;const p=shLerp(a.p,b.p,t-j),c=a.c+(b.c-a.c)*(t-j),h=a.t+(b.t-a.t)*(t-j);
+      emitLoft(F,[[p[2]+c*0.42,0.03,0.03,0.05,p[1]-h*0.9,p[0]],[p[2]+c*0.68,0.08,0.06,0.12,p[1]-h*0.8,p[0]],[p[2]+c*1.12,0.02,0.03,0.03,p[1]-h*0.3,p[0]]],PR.hex,M.METAL,acc,sky);}
+    return {tip,c:hl*0.20,X,yr,zr,nav};
+  };
+  // wingtips: 0 up winglet, 1 fuel pod, 2 cannon, 3 split winglet, 4 down fin, 5 lamp, 6 missile, 7 sensor boom, 8 end plate
+  const tips=(w,side)=>{
+    const [x,y,z]=w.tip,c=w.c,o=side,wl=(dx,dy,k=1)=>emitWing(F,[{p:[x,y,z],c,t:0.055},{p:[x+o*dx*0.3,y+dy*0.45,z+c*0.25*k],c:c*0.8,t:0.05},{p:[x+o*dx,y+dy,z+c*0.7*k],c:c*0.45,t:0.025}],{hull:trim,under:trim,edge:metal,flap:acc},sky);
+    if(V.tip===0)wl(0.22,hh*0.62);
+    else if(V.tip===3){wl(0.30,hh*0.46);wl(0.22,-hh*0.30);}
+    else if(V.tip===4)wl(0.14,-hh*0.56);
+    else if(V.tip===8)emitGBox(F,x,y,z+c*0.5,0.05,hh*0.26,c*0.62,M.PAINT,trim,185,248,sky,0,0.8);
+    else if(V.tip===1)emitLoft(F,[[z-c*0.9,0.03,0.03,0.03,y,x],[z-c*0.4,0.20,0.20,0.20,y,x],[z+c*0.9,0.20,0.20,0.20,y,x],[z+c*1.6,0.05,0.05,0.05,y,x]],PR.round,M.PLATE,hull2,sky,{smooth:1,paint:i=>i===0?[M.PAINT,trim]:null});
+    else if(V.tip===2){emitLoft(F,[[z-c*0.4,0.11,0.11,0.11,y,x],[z,0.16,0.16,0.16,y,x],[z+c*0.9,0.12,0.12,0.12,y,x]],PR.hex,M.PLATE,hull2,sky,{cap0:true,cap1:capT});emitBarrel(F,x,y,z-c*0.3,hl*0.28,0.055,metal,sky,isWreck?null:marker);}
+    else if(V.tip===6)emitMissileRack(childFrame(F,x+o*0.10,y+0.06,z+c*0.4),1,1.1,acc,trim,sky);
+    else if(V.tip===7){emitTube(F,[[x,y,z+c*0.6],[x,y,z-c*1.5]],0.04,0.04,5,M.METAL,metal,230,sky);emitGBox(F,x,y,z-c*0.5,0.16,0.02,0.05,M.METAL,trim,210,250,sky);}
+    w.nav([x+o*0.05,y+0.03,z+c*0.3]);
+  };
+  if(!(H.truss&&V.wing===8))for(const s of [wS,-wS]){const w=wing(s);if(w)tips(w,s);}
+  else for(const s of [wS,-wS])wing(s);
+
+  // 7. BELLY: landing gear or doors, keel, skids, cargo cradle, intakes, bomb bay, sensor blisters
+  const yb=z=>H.twin?-hh*0.36:botAt(z);
+  if(V.vent===0||isWreck&&V.vent===6){
+    for(const [sx,sz,bent] of [[-0.5,-0.32,0],[0.5,-0.32,1],[-0.55,0.32,1],[0.55,0.32,0]]){const x=H.twin?Math.sign(sx)*xBoom:sx*hw,z=sz*hl,y=yb(z);
+      if(isWreck){const l=childFrame(F,x,y+0.10,z,bent?0.55:0.08,0,bent?-0.42:0);emitTube(l,[[0,0,0],[0,-0.45,0.02],[0,-0.95,0]],0.10,0.10,6,M.METAL,metal,225,sky);emitTube(l,[[0,-0.05,0.40],[0,-0.62,0.05]],0.05,0.05,4,M.METAL,acc,215,sky);emitLoft(l,[[-0.44,0.12,0.05,0.05,-1.0],[-0.2,0.28,0.09,0.06,-1.0],[0.3,0.28,0.09,0.06,-1.0],[0.44,0.16,0.05,0.05,-1.0]],PR.slab,M.HEAT,dark,sky,{cap0:true,cap1:true});}
+      else emitGBox(F,x,y+0.04,z,0.24,0.06,0.42,M.HEAT,acc,160,220,sky);}
+  }else if(V.vent===1){emitWing(F,[{p:[0,yb(0)+0.1,-hl*0.42],c:hl*0.92,t:0.20},{p:[0,yb(0)-hh*0.34,-hl*0.18],c:hl*0.56,t:0.10}],{hull:hull2,under:hull2,edge:metal,flap:acc},sky);}
+  else if(V.vent===2){for(const s of [-1,1]){const x=s*hw*0.52,y=yb(0)-0.22;emitTube(F,[[x,y+0.16,-hl*0.52],[x,y,-hl*0.40],[x,y,hl*0.40],[x,y+0.10,hl*0.50]],0.075,0.075,5,M.METAL,metal,205,sky);for(const z of [-0.26,0.26])emitGBox(F,x*0.92,y+0.14,z*hl,0.05,0.16,0.10,M.METAL,acc,160,220,sky);}}
+  else if(V.vent===3){for(const z of [-0.18,0.10]){emitGBox(F,0,yb(z*hl)-0.14,z*hl,hw*0.36,0.20,hl*0.12,M.RIB,z<0?trim:hull2,155,230,sky,0,1.06);emitGBox(F,0,yb(z*hl)-0.14,z*hl,hw*0.40,0.22,0.05,M.METAL,metal,160,230,sky);}}
+  else if(V.vent===4){for(const s of H.twin?[]:[-1,1])emitLoft(F,[[-hl*0.40,hw*0.17,0.15,0.22,yb(0)+0.08,s*hw*0.34],[-hl*0.10,hw*0.19,0.15,0.24,yb(0)+0.08,s*hw*0.34],[hl*0.42,hw*0.10,0.15,0.06,yb(0.3)+0.08,s*hw*0.30]],PR.slab,M.PLATE,hull2,sky,{cap0:[M.VENT,dark]});}
+  else if(V.vent===5){emitGBox(F,0,yb(0)-0.02,0,hw*0.30,0.06,hl*0.30,M.HAZARD,WHT,165,225,sky);for(const s of [-1,1])emitGBox(childFrame(F,s*hw*0.32,yb(0)-0.04,0,0,0,isWreck?s*0.9:0),0,0,0,0.05,0.07,hl*0.31,M.METAL,metal,165,225,sky);}
+  else for(const [x,z,r] of [[0,-0.22,0.30],[0,0.12,0.38],[0.3,0.30,0.22],[-0.3,0.30,0.22]])emitEllipsoid(F,x*hw,yb(z*hl)+0.02,z*hl,r,r*0.7,r*1.3,8,4,M.HEAT,acc,170,225,sky);
+
+  // 8. ENGINES: eleven layouts
+  const split=isWreck&&d.damageProfile===1,E=split?childFrame(F,wS*0.85,-0.55,hl*0.96,-0.32,wS*0.38,wS*0.26):childFrame(F,0,0,zS);
+  if(split){emitLoft(E,[[-1.1,hw*0.52,hh*0.50,hh*0.46],[-0.8,hw*0.62,hh*0.60,hh*0.56],[0,hw*0.58,hh*0.56,hh*0.50]],prof,M.PLATE,hull,sky,{smooth,paint:i=>i===0?[M.SCORCH,scorch]:null,cap0:[M.SCORCH,scorch],cap1:capT});emitTube(F,[[-hw*0.24,0,hl*0.62],[wS*0.25,-0.35,hl*0.72],[wS*0.65,-0.45,hl*0.84]],0.08,0.08,5,M.CONDUIT,amber,220,sky,155);}
+  const eK=Math.max(0.85,Math.min(1.12,hh/1.35)),hot=(h)=>h?amber:thrustCol,pw=h=>h?225:isWreck?90:255;
+  const jet=(f,r,l,h)=>emitAeroThruster(f,r,l,hot(h),pw(h),sky,metal,acc,dark);
+  if(V.eng===1){const n=clamp(d.engineCount,2,4);for(let i=0;i<n;i++){const fr=(i/(n-1)-0.5)*2;emitSlotThruster(childFrame(E,fr*hw*0.60,-0.02,0),hw*0.52/(n-0.6),hh*0.36,0.95,hot(isWreck&&i===0),pw(isWreck&&i===0),sky,metal,acc,dark);}}
+  else if(V.eng===2){
+    for(const s of [-1,1]){const h=isDamaged&&s===-wS,p=childFrame(E,s*hw*0.92,0.22,-0.25,h?0.24:0,0,h?s*0.26:0);
+      emitWing(p,[{p:[-s*hw*0.42,-0.16,-0.75],c:1.35,t:0.14},{p:[0,0,-0.60],c:1.1,t:0.12}],wC,sky);
+      emitNacelle(p,0.60,1.40,hull,trim,acc,sky,hot(h),pw(h));emitLathe(p,0,0,0.10,[[-0.26,0.612,0.612,245],[0.26,0.612,0.612,245]],12,'z',M.CORE,hot(h),sky,h?225:wreckE(210,60),false,false);
+      jet(childFrame(p,0,0,0.88),0.50,0.88,h);}
+    jet(childFrame(E,0,-0.10,0.10),0.46,0.86,0);
+  }else if(V.eng===3){
+    const rx=hw*0.74,ry=hh*0.86;emitArcLathe(E,0,0,0.55,[[-0.34,rx*0.93,ry*0.93,160],[-0.40,rx,ry,240],[-0.10,rx*1.08,ry*1.08,252],[0.30,rx*1.02,ry*1.02,240],[0.36,rx*0.92,ry*0.92,190]],18,0,Math.PI*2,'z',M.PLATE,hull,sky);emitArcLathe(E,0,0,0.55,[[-0.30,rx*0.90,ry*0.90,230],[0.34,rx*0.92,ry*0.92,255]],18,0,Math.PI*2,'z',M.CORE,thrustCol,sky,wreckE(240,60));
+    for(let i=0;i<4;i++){const a=i*HP+0.785;emitTube(E,[[Math.cos(a)*hw*0.24,Math.sin(a)*hh*0.24,0.1],[Math.cos(a)*rx*0.94,Math.sin(a)*ry*0.94,0.50]],0.09,0.09,5,M.METAL,metal,225,sky);}
+    jet(childFrame(E,0,0,0.10),0.44,0.80,0);
+  }else if(V.eng===4){for(const sx of [-1,1])for(const sy of [-1,1])jet(childFrame(E,sx*hw*0.44,sy*hh*0.36,0),0.48*eK,0.94,isWreck&&sx<0&&sy<0);}
+  else if(V.eng===5){jet(childFrame(E,0,0.04,0.12),0.76*eK,1.20,isWreck);for(const s of [-1,1])jet(childFrame(E,s*hw*0.66,-0.14,0),0.38,0.80,0);}
+  else if(V.eng===6){const r=Math.min(hh*0.86,1.25);emitLathe(E,0,0,0,[[-0.10,r*0.70,r*0.70,190],[0.24,r*0.98,r*0.98,245],[0.46,r,r,248]],14,'z',M.PLATE,hull2,sky,0,false,false);jet(childFrame(E,0,0,0.26),r*0.82,1.55,isWreck);for(let i=0;i<6;i++){const a=i*1.0472;emitTube(E,[[Math.cos(a)*r*0.98,Math.sin(a)*r*0.98,0.30],[Math.cos(a)*r*0.94,Math.sin(a)*r*0.94,1.05]],0.045,0.045,4,M.METAL,trim,225,sky);}}
+  else if(V.eng===7){ // linear aerospike across the stern
+    const w=hw*0.80;for(const s of [-1,1])emitWing(E,[{p:[-w,s*hh*0.34,-0.10],c:1.05,t:0.13},{p:[w,s*hh*0.34,-0.10],c:1.05,t:0.13}],{hull:hull2,under:deep,edge:metal,flap:dark},sky);
+    for(const s of [-1,1])emitGBox(E,s*w,0,0.35,0.07,hh*0.46,0.50,M.PLATE,trim,180,245,sky);
+    emitWing(E,[{p:[-w*0.96,0,-0.05],c:1.35,t:hh*0.20},{p:[w*0.96,0,-0.05],c:1.35,t:hh*0.20}],wC,sky,{paint:(j,e)=>[e===2?M.THRUST:M.CORE,e===2?metal:thrustCol,e===2?wreckE(70):wreckE(240,60)]});
+    for(let i=1;i<6;i++)emitGBox(E,(i/3-1)*w,0,0.40,0.035,hh*0.30,0.34,M.METAL,dark,175,225,sky);
+  }else if(V.eng===8){for(let i=0;i<3;i++){const a=-HP+i*2.094+Math.PI,cx=Math.cos(a)*hw*0.92,cy=Math.sin(a)*hh*0.92,h=isDamaged&&i===1;const p=childFrame(E,cx,cy,-0.2,h?0.2:0,0,0);emitWing(E,[{p:[cx*0.3,cy*0.3,-0.85],c:1.3,t:0.12},{p:[cx,cy,-0.55],c:0.95,t:0.10}],wC,sky);emitNacelle(p,0.44,1.05,hull,trim,acc,sky,hot(h),pw(h),smooth);jet(childFrame(p,0,0,0.60),0.38,0.78,h);}
+  }else if(V.eng===9){ // magnetic tulip
+    for(let i=0;i<6;i++){const a0=i*1.0472+0.08,a1=a0+0.90,r=hh;
+      for(const [o,mt,co,e] of [[1,M.PLATE,hull,0],[0.94,M.THRUST,shMix(metal,thrustCol,0.5),wreckE(50)]])emitArcLathe(E,0,0,0,[[0.05,r*0.62*o,r*0.62*o,190],[0.45,r*0.84*o,r*0.84*o,235],[0.95,r*0.80*o,r*0.80*o,245]],2,a0,a1,'z',mt,co,sky,e);
+      const am=(a0+a1)/2,q=(a,k,z)=>[Math.cos(a)*r*k,Math.sin(a)*r*k,z],N=[Math.cos(am),Math.sin(am),0.2],t=q(am,0.58,1.55);shQuad(E,q(a0,0.80,0.95),q(a1,0.80,0.95),t,t,N,N,N,N,M.PAINT,trim,235,245,sky,0,true);}
+    emitLathe(E,0,0,0,[[-0.05,hh*0.60,hh*0.60,180],[0.30,hh*0.52,hh*0.52,220]],12,'z',M.VENT,metal,sky,0,false,true);
+    emitLathe(E,0,0,0.30,[[0,hh*0.34,hh*0.34,255],[0.50,hh*0.24,hh*0.24,255],[1.10,0.03,0.03,255]],10,'z',M.CORE,thrustCol,sky,wreckE(255,70),false,false);
+  }else if(V.eng===10){for(const s of [-1,1])for(const y of [-0.36,0.36])emitSlotThruster(childFrame(E,s*hw*0.42,y*hh,0),hw*0.32,hh*0.28,0.9,hot(isWreck&&s<0&&y<0),pw(isWreck&&s<0&&y<0),sky,metal,acc,dark);emitGBox(E,0,0,0.25,0.10,hh*0.62,0.42,M.PLATE,trim,180,245,sky);}
+  else{const n=d.engineCount;for(let i=0;i<n;i++){const fr=n===1?0:(i/(n-1)-0.5)*2,h=isWreck&&i===0;jet(childFrame(E,fr*hw*0.60,(n>=3&&(i&1))?hh*0.26:-hh*0.08,0,h?0.18:0,0,h?-0.22:0),Math.min(0.56*eK,hw*0.86/n+0.16),1.05,h);}}
+
+  // 9. DAMAGE: a torn, still-glowing breach along the struck flank
+  if(isDamaged){
+    const B=flank(-wS),k=kSide(-wS),z0=-hl*0.16,z1=hl*0.40;
+    if(!H.truss||z1<0){for(let kk=0;kk<m;kk++){const x=(prof[kk][0]+prof[(kk+1)%m][0])*-wS;if(x>1.2)loftStrip(B,kk,0,1,z0-0.4,z1+0.4,M.SCORCH,scorch,0,0.03);}
+      loftStrip(B,k,0.12,0.88,z0,z1,M.GREEBLE,shTone(amber,0.5),70,0.05);loftStrip(B,k,0.34,0.66,z0+0.3,z1-0.4,M.CORE,amber,210,0.07);
+      for(let i=0;i<5;i++){const G=loftFrame(B,z0+(z1-z0)*(i+0.5)/5,k,0.5,0.05);emitGBox(childFrame(G,0,0,0,0,(i%3-1)*0.18,0),0,0.03,0,hh*0.36,0.05,0.05,M.METAL,dark,170,225,sky);if(i&1){const p=childFrame(G,hh*0.34,0.05,0,0,0.3,0.7);emitGBox(p,0,0,0,hh*0.16,0.025,0.26,M.SCORCH,shTone(hull,0.5),170,230,sky);}}}
+    if(isWreck&&d.damageProfile===4){const y=topAt(hl*0.02);emitGBox(F,0,y,hl*0.02,hw*0.40,0.05,hl*0.22,M.SCORCH,scorch,135,190,sky);emitEllipsoid(F,0,y,hl*0.02,hw*0.22,0.22,hl*0.13,8,5,M.CORE,amber,248,255,sky,230);}
+  }
+
+  // 10. GREEBLES, frames and lights on the skin, until the triangle allowance is spent
+  if(!split)emitGreebles(childFrame(F,0,0,zS-0.02,HP,0,0),GR,hw*0.5,hh*0.44,5,gPal,sky,1,null,0);
+  let gc=0;const GQ=()=>{const v=GR();return gc++%6===2&&v>=0.87&&v<0.94?v*0.55:v;};   // aerials belong on top
+  const patches=[];
+  for(const B of bodies)for(let i=Math.min(nN,B.n-2);i<B.n-1;i++)for(let k=0;k<B.m;k++){
+    const a=B.P[i][k],b=B.P[i][(k+1)%B.m],w=shLen(shSub(b,a)),l=B.st[i+1][0]-B.st[i][0];if(w<0.34||l<0.4)continue;
+    const z=(B.st[i][0]+B.st[i+1][0])*0.5,xm=(a[0]+b[0])*0.5,top=B.FN[i][k][1]>0.7,bot=B.FN[i][k][1]<-0.6;
+    // decks stay clear under the cockpit and dorsal structure, and on scouts wherever a player may stand
+    if(top&&(Math.abs(xm)<hw*0.5&&z>-hl*0.62&&z<hl*0.5||d.isScout))continue;
+    patches.push([B,z,k,w,l,bot]);
+  }
+  const area=patches.reduce((t,q)=>t+q[3]*q[4]*(q[5]?0.5:1),0),want=smooth?42:66;
+  for(const [B,z,k,w,l,bot] of patches){if(triLeft()<520)break;
+    const n=Math.max(0,Math.round(want*w*l*(bot?0.5:1)/area+GR()*0.8-0.3));gc=0;if(n)emitGreebles(loftFrame(B,z,k,0.5,0),GQ,w*0.34,l*0.42,n,gPal,sky,smooth?0.62:0.80,null,bot?0:lit);}
+  for(const s of [-1,1])if(!(isDamaged&&s===-wS)&&triLeft()>200)for(const z of [-0.44,0.50]){const G=loftFrame(flank(s),z*hl*(H.truss?0.5:1),kSide(s),0.5,0.02);emitGBox(G,0,0,0,0.05,0.04,0.09,M.CORE,s>0?[96,255,150]:[255,70,64],255,255,sky,wreckE(235,20));}
+  CBTILE=TILE0;
+}
+
+// The original block-built fleet: chamfered slabs bolted together. The opening's ships are these, and wrecks and scouts still roll them.
+function emitBlockVessel(F,d,sky,mode='wreck'){
   const M=CMAT,TILE0=CBTILE;
   CBTILE=2.2;   // hull faces repeat the ship atlas every 2.2 m
   const isWreck=mode==='wreck',isDamaged=mode==='damaged'||isWreck;
   const hull=d.hullPal,trim=d.trimPal,acc=d.accentPal||[52,60,70],coreCol=d.coreCol||[76,240,196];
-  const dark=[42,48,56],scorch=[32,30,34],metal=[156,166,178],copper=[208,128,68],solar=[34,64,118],glass=d.faction==='federation'?[232,74,82]:[86,216,238],amber=[255,148,46];
+  const dark=[42,48,56],scorch=[32,30,34],metal=[156,166,178],copper=[208,128,68],solar=[34,64,118],glass=d.faction==='federation'?[158,46,44]:[52,138,168],gE=isWreck?0:d.faction==='federation'?46:58,amber=[255,148,46];
   const hl=d.len*0.5,hw=d.wid*0.5,hh=d.hgt*0.5;
   const wS=d.brokenSide||1;
 
@@ -19731,7 +20382,7 @@ function emitCraftVessel(F,d,sky,mode='wreck'){
     // Sculpted Conical Prow + Pitot Sensor Probe + Forward Accent Ring
     emitLathe(F,0,0,-hl*0.60,[
       [-hl*0.58,hw*0.10,hh*0.14,248],[-hl*0.30,hw*0.48,hh*0.52,235],[0.08,hw*0.78,hh*0.72,205]
-    ],12,'z',M.ARMOR,hull,sky);
+    ],18,'z',M.ARMOR,hull,sky);
     emitLathe(F,0,0,-hl*0.92,[[-0.14,hw*0.34,hh*0.38,215],[0.14,hw*0.42,hh*0.45,248]],10,'z',M.TRIM,trim,sky,0,false,false);
     emitLathe(F,0,-0.02,-hl*1.16,[[-0.85,0.03,0.03,248],[0.0,0.09,0.09,215]],8,'z',M.METAL,metal,sky);
   }else if(d.noseStyle===1){
@@ -19751,7 +20402,7 @@ function emitCraftVessel(F,d,sky,mode='wreck'){
   }else if(d.noseStyle===3){
     // Panoramic Glass Observation Dome / Bubble Nose with Frame Mullions
     emitChamferBox(noseF,0,-0.08,-hl*0.10,hw*0.68,hl*0.24,hw*0.58,hl*0.20,d.hgt*0.66,0.14,M.ARMOR,hull,185,248,sky);
-    emitEllipsoid(noseF,0,0.02,-hl*0.32,hw*0.56,hh*0.62,hl*0.32,12,7,M.VISOR,glass,225,255,sky,isWreck?95:165);
+    emitEllipsoid(noseF,0,0.02,-hl*0.32,hw*0.56,hh*0.62,hl*0.32,12,7,M.VISOR,glass,225,255,sky,gE);
     for(const a of [-0.45,0,0.45]){
       const mF=childFrame(noseF,0,0.02,-hl*0.32,0,a,0);
       emitChamferBox(mF,0,0,-hl*0.30,0.08,0.10,0.06,0.08,hh*1.12,0.02,M.METAL,dark,185,242,sky);
@@ -19778,7 +20429,7 @@ function emitCraftVessel(F,d,sky,mode='wreck'){
   if(d.cockpitStyle===1){
     // Raised Command Bridge Tower with Angled Brow Visor, Side Bridge Wings & Twin Comms Masts
     emitChamferBox(F,0,hh*0.88,-hl*0.18,hw*0.50,hl*0.28,hw*0.38,hl*0.21,1.10,0.12,M.ARMOR,hull,195,254,sky);
-    emitChamferBox(F,0,hh*1.12,-hl*0.36,hw*0.40,0.18,hw*0.34,0.14,0.34,0.04,M.VISOR,glass,230,255,sky,isWreck?95:165);
+    emitChamferBox(F,0,hh*1.12,-hl*0.36,hw*0.40,0.18,hw*0.34,0.14,0.34,0.04,M.VISOR,glass,230,255,sky,gE);
     emitChamferBox(F,0,hh*1.32,-hl*0.36,hw*0.42,0.22,hw*0.36,0.16,0.12,0.03,M.METAL,acc,195,250,sky); // angled armored brow hood
     for(const s of [-1,1]){
       emitGBox(F,s*hw*0.46,hh*1.12,-hl*0.20,0.22,0.14,0.30,SMAT.METAL,acc,180,242,sky); // side bridge wing lookouts
@@ -19788,7 +20439,7 @@ function emitCraftVessel(F,d,sky,mode='wreck'){
   }else if(d.cockpitStyle===2){
     // Armored Combat Bridge with Recessed Slit Visor, External Roll-Cage Struts & Side Targeting Pods
     emitChamferBox(F,0,hh*0.76,-hl*0.28,hw*0.54,hl*0.26,hw*0.44,hl*0.20,0.74,0.10,SMAT.HEAT,acc,180,242,sky);
-    emitChamferBox(F,0,hh*0.80,-hl*0.45,hw*0.42,0.14,hw*0.36,0.10,0.30,0.03,M.VISOR,glass,225,255,sky,isWreck?95:175);
+    emitChamferBox(F,0,hh*0.80,-hl*0.45,hw*0.42,0.14,hw*0.36,0.10,0.30,0.03,M.VISOR,glass,225,255,sky,gE);
     emitChamferBox(F,0,hh*1.04,-hl*0.34,hw*0.46,0.24,hw*0.38,0.18,0.14,0.03,M.ARMOR,hull,195,252,sky);
     for(const s of [-1,0,1])emitChamferBox(F,s*hw*0.22,hh*0.84,-hl*0.50,0.055,0.06,0.045,0.05,0.58,0.02,M.METAL,metal,195,250,sky);
   }else if(d.cockpitStyle===3){
@@ -19796,13 +20447,13 @@ function emitCraftVessel(F,d,sky,mode='wreck'){
     const cS=wS;
     emitChamferBox(F,cS*hw*0.92,hh*0.16,-hl*0.18,hw*0.34,0.36,hw*0.28,0.30,0.70,0.08,M.METAL,acc,180,244,sky);
     emitLathe(F,cS*hw*1.28,hh*0.20,-hl*0.22,[[-hl*0.28,0.40,0.40,235],[0,0.64,0.60,248],[hl*0.28,0.46,0.44,215]],12,'z',M.ARMOR,hull,sky);
-    emitEllipsoid(F,cS*hw*1.28,hh*0.26,-hl*0.48,0.44,0.36,0.30,12,6,M.VISOR,glass,230,255,sky,isWreck?105:175);
+    emitEllipsoid(F,cS*hw*1.28,hh*0.26,-hl*0.48,0.44,0.36,0.30,12,6,M.VISOR,glass,230,255,sky,gE);
     emitLathe(F,cS*hw*1.28,hh*0.22,-hl*0.38,[[-0.08,0.54,0.48,200],[0.08,0.56,0.50,245]],10,'z',M.METAL,acc,sky,0,false,false);
   }else if(d.cockpitStyle===4){
     // Twin-Deck Panoramic Observation Bridge with Catwalk Collar & Recessed Frame Bars
     emitChamferBox(F,0,hh*0.86,-hl*0.26,hw*0.52,hl*0.28,hw*0.42,hl*0.22,0.90,0.12,M.ARMOR,hull,195,252,sky);
-    emitChamferBox(F,0,hh*0.72,-hl*0.44,hw*0.46,0.14,hw*0.40,0.12,0.20,0.03,M.VISOR,glass,225,255,sky,isWreck?95:165);
-    emitChamferBox(F,0,hh*1.04,-hl*0.40,hw*0.38,0.14,hw*0.32,0.12,0.22,0.03,M.VISOR,glass,235,255,sky,isWreck?105:180);
+    emitChamferBox(F,0,hh*0.72,-hl*0.44,hw*0.46,0.14,hw*0.40,0.12,0.20,0.03,M.VISOR,glass,225,255,sky,gE);
+    emitChamferBox(F,0,hh*1.04,-hl*0.40,hw*0.38,0.14,hw*0.32,0.12,0.22,0.03,M.VISOR,glass,235,255,sky,gE);
     emitChamferBox(F,0,hh*1.34,-hl*0.24,hw*0.38,hl*0.18,hw*0.32,hl*0.14,0.14,0.04,M.TRIM,trim,210,255,sky);
   }else{
     // 0: Sculpted Multi-Pane Aerospace Canopy with Glare-Shield Coaming, Glowing Console, Angled Mullion Bows & Rear Spine Fairing
@@ -19812,7 +20463,7 @@ function emitCraftVessel(F,d,sky,mode='wreck'){
     if(!isWreck)emitGBox(F,0,hh*0.80,-hl*0.42,hw*0.22,0.07,0.14,SMAT.CORE,coreCol,240,255,sky,175);
     // Tapered faceted glass canopy shell (sleek aerospace forward rake + aft teardrop taper)
     const canF=childFrame(F,0,hh*0.86,-hl*0.30,0.14,0,0);
-    emitChamferBox(canF,0,0.06,0,hw*0.40,hl*0.26,hw*0.24,hl*0.16,0.52,0.16,M.VISOR,glass,228,255,sky,isWreck?90:160);
+    emitChamferBox(canF,0,0.06,0,hw*0.40,hl*0.26,hw*0.24,hl*0.16,0.52,0.16,M.VISOR,glass,228,255,sky,gE);
     // Angled armored canopy framing bows & central windscreen mullion spine
     for(const cz of [-hl*0.18,hl*0.02])emitChamferBox(canF,0,0.10,cz,hw*0.42,0.07,hw*0.26,0.06,0.56,0.03,M.METAL,acc,190,248,sky);
     emitGBox(canF,0,0.32,-hl*0.06,0.05,0.05,hl*0.22,SMAT.METAL,acc,195,250,sky);
@@ -19989,8 +20640,8 @@ function emitCraftVessel(F,d,sky,mode='wreck'){
       emitLathe(wingF,tipX,-0.06,0,[[-hl*0.40,0.12,0.12,242],[-hl*0.22,0.34,0.34,248],[hl*0.18,0.34,0.34,235],[hl*0.38,0.18,0.18,200]],12,'z',M.METAL,trim,sky);
     }else if(d.wingtipStyle===2){
       emitChamferBox(wingF,tipX,0.03,-hl*0.06,0.20,0.52,0.16,0.44,0.26,0.05,M.METAL,dark,180,240,sky);
-      emitLathe(wingF,tipX,0.03,-hl*0.44,[[-1.05,0.06,0.06,248],[-0.15,0.09,0.09,235],[0.45,0.12,0.12,210]],8,'z',M.METAL,metal,sky);
-      emitEllipsoid(wingF,tipX,0.03,-hl*0.66,0.09,0.09,0.12,7,4,M.CORE,d.faction==='federation'?[255,66,78]:coreCol,245,255,sky,isWreck?105:225);
+      emitBarrel(wingF,tipX,0.03,-hl*0.06-0.35,1.55,0.075,metal,sky);
+      emitEllipsoid(wingF,tipX,0.03,-hl*0.06-1.92,0.09,0.09,0.12,7,4,M.CORE,d.faction==='federation'?[255,66,78]:coreCol,245,255,sky,isWreck?105:225);
     }else if(d.wingtipStyle===3){
       // Sculpted canted winglet + navigation strobe pod
       const wlP=childFrame(wingF,tipX,0.34,0.06,0,0,side*-0.24);
@@ -20118,16 +20769,25 @@ function emitCraftVessel(F,d,sky,mode='wreck'){
     }
   }
 
+  // edge slats, intake lips, running lights and seam lines: light touches over the original blocks
+  if(d.wingStyle<2)for(const s of [-1,1]){if(isDamaged&&s===-wS)continue;const ws=d.wingSpan,W=childFrame(F,s*(hw*0.78+ws*0.44),0.02,d.wingStyle===1?-hl*0.22:hl*0.12,0,s*(d.wingStyle===1?-0.30:0.26),s*-0.08);
+    for(const x of [-0.30,0.02,0.34])emitGBox(W,s*x*ws,0.205-Math.max(0,x)*0.22,-hl*0.02,0.025,0.018,hl*0.24,SMAT.METAL,dark,190,240,sky,0,1,true);
+    emitGBox(W,s*ws*0.40,0.13,hl*0.02,ws*0.05,0.02,hl*0.13,SMAT.PAINT,trim,205,252,sky);
+    emitGBox(W,s*ws*0.53,0.05,hl*0.16,0.06,0.06,0.10,SMAT.CORE,s>0?[96,255,150]:[255,70,64],255,255,sky,isWreck?50:240);}
+  if(d.hullClass===0||d.hullClass===4)for(const s of [-1,1]){if(isDamaged&&s===-wS)continue;
+    emitGBox(F,s*hw*(d.hullClass?0.80:0.80),hh*(d.hullClass?0.10:0.33),hl*0.02,0.03,0.035,hl*0.46,SMAT.CORE,d.faction==='federation'?[255,86,60]:coreCol,240,250,sky,isWreck?40:170,1,true);}
+
   // 10. GREEBLES: machinery scattered over each hull class's decks, flanks and belly, and a row of windows down each flank.
   // The scatter is seeded from the design, so a ship keeps the same detail every time it is built.
   {
     const GR=mulberry32((Math.round(d.len*977)^Math.round(d.wid*7919)^(d.hullClass*131+d.wingStyle*17+d.engineStyle*5+d.dorsalStyle*3+11))>>>0);
+    let gc=0;const GQ=()=>{const v=GR();return gc++%6===2&&v>=0.87&&v<0.94?v*0.55:v;};   // no aerials below or sideways
     const gPal=[hull,acc,metal,trim],lit=isWreck?0:230,HP=Math.PI*0.5;
     // decks stay clear where the cockpit and the dorsal structure stand
     const clearTop=(cx,cz)=>(x,z)=>!(Math.abs(cx+x)<hw*0.46&&cz+z>-hl*0.58&&cz+z<hl*0.46);
     const gTop=(cx,cy,cz,hx,hz,n)=>emitGreebles({p:xformPt(F,cx,cy,cz),R:F.R},GR,hx,hz,n,gPal,sky,1,clearTop(cx,cz),lit);
-    const gBot=(cx,cy,cz,hx,hz,n)=>emitGreebles(childFrame(F,cx,cy,cz,Math.PI,0,0),GR,hx,hz,n,gPal,sky,1,null,0);
-    const gSide=(s,x,cy,cz,hy,hz,n)=>emitGreebles(childFrame(F,x,cy,cz,0,0,-s*HP),GR,hy,hz,n,gPal,sky,1,null,lit);
+    const gBot=(cx,cy,cz,hx,hz,n)=>emitGreebles(childFrame(F,cx,cy,cz,Math.PI,0,0),(gc=0,GQ),hx,hz,n,gPal,sky,1,null,0);
+    const gSide=(s,x,cy,cz,hy,hz,n)=>emitGreebles(childFrame(F,x,cy,cz,0,0,-s*HP),(gc=0,GQ),hy,hz,n,gPal,sky,1,null,lit);
     const winCol=d.faction==='federation'?[255,150,110]:[255,226,170],winE=isWreck?0:215;
     const windows=(s,x,cy,cz,hz)=>{if(isDamaged&&s===-wS)return;emitGBox(F,s*x,cy,cz,0.035,0.17,hz,SMAT.WINDOWS,winCol,200,240,sky,winE,1,true);};
     if(d.hullClass===1){
@@ -28223,12 +28883,13 @@ function genDistressVehicle(seed){
   for(let i=compPool.length-1;i>0;i--){const j=pick(i+1),t=compPool[i];compPool[i]=compPool[j];compPool[j]=t;}
   const gPool=[0,1,2,3,4,5,6,7];
   for(let i=gPool.length-1;i>0;i--){const j=pick(i+1),t=gPool[i];gPool[i]=gPool[j];gPool[j]=t;}
+  const R2=mulberry32((seed^0x7E57)>>>0),wide=v=>R2()<0.45?3+Math.floor(R2()*2):v;   // the newer sections, without disturbing the older rolls
   return {
     seed:seed>>>0,
-    fwdStyle:pick(3),
-    midStyle:pick(3),
-    aftStyle:pick(3),
-    wingStyle:pick(3),
+    fwdStyle:wide(pick(3)),
+    midStyle:wide(pick(3)),
+    aftStyle:wide(pick(3)),
+    wingStyle:wide(pick(3)),
     palIdx:pick(DISTRESS_SHIP_PARTS.palettes.length),
     // Mix 8 distinct components across the 3 compartments' hardpoints
     fwdComps:[compPool[0],compPool[1]],
@@ -28370,25 +29031,31 @@ function emitDistressVehicle(d,time,sky){
 
   // ---- COMPARTMENT 1: FORWARD COMMAND & COCKPIT MODULE (z: -5.85 .. -1.45) ----
   if(S.fwdStyle===0){
-    // Armored Wedge Prow
-    emitChamferBox(F,0,0.08,-3.15,1.64,1.72,1.38,1.52,1.18,0.20,SMAT.PLATE,hull,180,248,sky);
-    emitChamferBox(F,0,-0.06,-5.10,1.28,0.92,0.52,0.58,0.84,0.16,SMAT.PLATE,hull,175,244,sky);
-    for(const s of [-1,1])emitGBox(F,s*1.58,0.16,-3.25,0.12,0.22,1.25,SMAT.PAINT,trim,205,252,sky);
+    // armoured wedge prow
+    emitLoft(F,[[-5.75,0.30,0.10,0.20,-0.10],[-5.10,1.02,0.34,0.42,-0.06],[-3.70,1.56,0.54,0.56,0.04],[-1.45,1.68,0.60,0.62,0.08]],SH_PROF.hex,SMAT.PLATE,hull,sky,{cap0:[SMAT.HEAT,dark],paint:i=>i===0?[SMAT.PAINT,trim]:null});
+    for(const s of [-1,1])emitGBox(F,s*1.62,0.16,-2.75,0.08,0.10,1.15,SMAT.PAINT,trim,205,252,sky,0,1,true);
   }else if(S.fwdStyle===1){
-    // Twin-Prong Catamaran Nose
-    emitChamferBox(F,0,0.08,-2.75,1.68,1.35,1.46,1.20,1.18,0.18,SMAT.PLATE,hull,180,248,sky);
+    // twin-prong catamaran nose
+    emitLoft(F,[[-4.05,1.30,0.42,0.50,0.02],[-3.6,1.62,0.55,0.60,0.06],[-1.45,1.70,0.60,0.62,0.08]],SH_PROF.slab,SMAT.PLATE,hull,sky,{cap0:[SMAT.VENT,dark]});
     for(const s of [-1,1]){
-      emitChamferBox(F,s*1.08,-0.02,-4.75,0.48,1.22,0.34,1.05,0.88,0.14,SMAT.PLATE,hull,178,246,sky);
-      emitGBox(F,s*1.08,0.02,-5.92,0.30,0.24,0.12,SMAT.HAZARD,WHT,190,248,sky);
+      emitLoft(F,[[-6.00,0.16,0.14,0.16,-0.04,s*1.12],[-5.60,0.36,0.32,0.34,-0.03,s*1.10],[-3.70,0.50,0.46,0.46,0,s*1.05]],SH_PROF.hex,SMAT.PLATE,hull,sky,{cap0:[SMAT.HAZARD,WHT],paint:i=>i===0?[SMAT.PAINT,trim]:null});
     }
-    emitGBox(F,0,-0.08,-4.45,0.58,0.28,0.68,SMAT.PIPES,acc,165,232,sky);
+    emitGBox(F,0,-0.08,-4.45,0.52,0.28,0.68,SMAT.PIPES,acc,165,232,sky);
     emitEllipsoid(F,0,-0.06,-5.10,0.26,0.22,0.18,8,5,SMAT.CORE,d.resolved?dark:glass,230,255,sky,d.resolved?20:145);
+  }else if(S.fwdStyle===2){
+    // blunt dropship prow
+    emitLoft(F,[[-5.70,1.30,0.42,0.50,0.04],[-5.30,1.64,0.56,0.60,0.06],[-1.45,1.72,0.60,0.64,0.08]],SH_PROF.slab,SMAT.PLATE,hull,sky,{cap0:[SMAT.HEAT,dark]});
+    emitGBox(F,0,-0.14,-5.72,1.0,0.20,0.06,SMAT.HAZARD,WHT,185,248,sky);
+    emitGBox(F,0,0.24,-5.72,0.92,0.11,0.06,SMAT.WINDOWS,glass,215,255,sky,d.resolved?10:120);
+    for(const s of [-1,1])emitGBox(F,s*1.70,0.10,-3.48,0.05,0.09,1.62,SMAT.PAINT,trim,205,252,sky,0,1,true);
+  }else if(S.fwdStyle===3){
+    // rounded shuttle nose over a black heat shield
+    emitLoft(F,[[-5.95,0.05,0.05,0.05,-0.14],[-5.80,0.42,0.18,0.20,-0.12],[-5.25,0.98,0.36,0.38,-0.06],[-4.10,1.44,0.52,0.54,0.03],[-1.45,1.68,0.60,0.62,0.08]],SH_PROF.soft,SMAT.PLATE,hull,sky,{smooth:1,paint:(i,k)=>k>=5&&k<=9?[SMAT.HEAT,dark]:i===2?[SMAT.PAINT,trim]:null});
   }else{
-    // Heavy Blunt Dropship Prow
-    emitChamferBox(F,0,0.10,-3.48,1.70,2.08,1.48,1.88,1.24,0.22,SMAT.PLATE,hull,180,248,sky);
-    emitGBox(F,0,-0.10,-5.56,1.32,0.34,0.12,SMAT.HAZARD,WHT,185,248,sky);
-    emitGBox(F,0,0.42,-5.42,1.10,0.20,0.12,SMAT.WINDOWS,glass,215,255,sky,d.resolved?10:120);
-    for(const s of [-1,1])emitGBox(F,s*1.66,0.24,-3.48,0.10,0.18,1.62,SMAT.PAINT,trim,205,252,sky);
+    // hammerhead survey bow
+    emitLoft(F,[[-5.40,0.70,0.32,0.38,-0.02],[-4.30,1.06,0.46,0.50,0.02],[-3.70,1.62,0.55,0.60,0.06],[-1.45,1.70,0.60,0.62,0.08]],SH_PROF.hex,SMAT.PLATE,hull,sky,{cap0:[SMAT.HEAT,dark]});
+    emitWing(F,[{p:[-1.75,-0.04,-5.50],c:0.80,t:0.16},{p:[-0.6,-0.02,-5.75],c:1.15,t:0.27},{p:[0.6,-0.02,-5.75],c:1.15,t:0.27},{p:[1.75,-0.04,-5.50],c:0.80,t:0.16}],{hull,under:dark,edge:metal,flap:acc},sky,{paint:(j,e,s)=>j!==1&&e===1&&s>0?[SMAT.PAINT,trim]:null});
+    for(const s of [-1,1])emitGBox(F,s*1.80,-0.04,-5.10,0.08,0.24,0.46,SMAT.PLATE,acc,180,244,sky);
   }
   // Forward Cockpit Recessed Bay + Articulated Hinged Canopy (port-upper forward deck, clear for trapped pilot!)
   emitChamferBox(F,-0.52,0.58,-2.45,0.84,1.16,0.74,1.02,0.48,0.08,SMAT.RIB,dark,135,185,sky);
@@ -28406,7 +29073,7 @@ function emitDistressVehicle(d,time,sky){
   // ---- COMPARTMENT 2: MIDSHIP CARGO / UTILITY / WING SPINE (z: -1.45 .. +2.05) ----
   if(S.midStyle===0){
     // Hexagonal Armored Cargo Bay
-    emitChamferBox(F,0,0.12,0.30,1.76,1.72,1.52,1.58,1.36,0.24,SMAT.PLATE,hull,182,248,sky);
+    emitLoft(F,[[-1.45,1.66,0.62,0.62,0.12],[-0.95,1.80,0.68,0.66,0.12],[1.55,1.80,0.68,0.66,0.12],[2.05,1.66,0.62,0.62,0.12]],SH_PROF.hex,SMAT.PLATE,hull,sky,{paint:i=>i===2?[SMAT.PAINT,trim]:null});
     for(const s of [-1,1]){
       emitGBox(F,s*1.74,0.18,0.30,0.08,0.24,1.38,SMAT.PAINT,trim,205,252,sky);
       emitGBox(F,s*1.72,-0.16,0.30,0.06,0.18,1.26,SMAT.WINDOWS,glass,200,248,sky,d.resolved?0:120);
@@ -28416,28 +29083,46 @@ function emitDistressVehicle(d,time,sky){
     emitLathe(F,0,0.14,0.30,[[-1.72,1.38,1.05,190],[-1.25,1.66,1.22,235],[1.25,1.66,1.22,235],[1.72,1.38,1.05,190]],14,'z',SMAT.PLATE,hull,sky);
     for(const oz of [-0.95,0.30,1.55])emitLathe(F,0,0.14,oz,[[-0.14,1.74,1.30,185],[0.14,1.74,1.30,242]],14,'z',SMAT.RIB,acc,sky,0,false,false);
     emitChamferBox(F,0,-0.58,0.30,1.42,1.65,1.52,1.60,0.42,0.08,SMAT.METAL,dark,160,218,sky);
+  }else if(S.midStyle===3){
+    // tank cluster strapped round an open spine
+    emitLoft(F,[[-1.45,0.80,0.66,0.60,0.12],[2.05,0.80,0.66,0.60,0.12]],SH_PROF.slab,SMAT.GREEBLE,acc,sky);
+    for(const s of [-1,1])for(const y of [0.38,-0.36]){emitLoft(F,[[-1.40,0.06,0.06,0.06,y,s*1.22],[-1.18,0.34,0.32,0.32,y,s*1.22],[-0.9,0.42,0.39,0.39,y,s*1.22],[1.5,0.42,0.39,0.39,y,s*1.22],[1.95,0.18,0.18,0.18,y,s*1.22]],SH_PROF.round,SMAT.PLATE,y>0?hull:trim,sky,{smooth:1,cap1:true});}
+    for(const z of [-0.6,1.15])for(const s of [-1,1])emitGBox(F,s*1.22,0.01,z,0.48,0.80,0.07,SMAT.METAL,metal,175,240,sky);
+  }else if(S.midStyle===4){
+    // passenger cabin: smooth shell, long window band
+    emitLoft(F,[[-1.45,1.62,0.64,0.62,0.12],[-0.9,1.78,0.70,0.66,0.12],[1.5,1.78,0.70,0.66,0.12],[2.05,1.62,0.64,0.62,0.12]],SH_PROF.soft,SMAT.PLATE,hull,sky,{smooth:1,paint:(i,k)=>k>=6&&k<=9?[SMAT.HEAT,dark]:null});
+    for(const s of [-1,1]){emitGBox(F,s*1.79,0.18,0.30,0.03,0.13,1.12,SMAT.WINDOWS,glass,215,250,sky,d.resolved?0:170,1,true);emitGBox(F,s*1.78,-0.08,0.30,0.03,0.05,1.2,SMAT.PAINT,trim,205,250,sky,0,1,true);}
   }else{
     // Wide Modular Flatbed Carrier with Twin Side Sponsons
     emitChamferBox(F,0,-0.08,0.30,1.92,1.72,1.84,1.66,0.92,0.16,SMAT.PLATE,hull,178,244,sky);
     emitGBox(F,0,0.42,0.30,1.38,0.06,1.58,SMAT.HAZARD,WHT,185,245,sky);
     for(const s of [-1,1])emitChamferBox(F,s*1.68,0.32,0.30,0.34,1.64,0.28,1.52,0.72,0.08,SMAT.PLATE,acc,180,244,sky);
   }
-  // Intact Starboard Wing / Outrigger + Sheared Scorched Port Wing Stub (3 styles)
+  // Starboard wing or outrigger (5 styles)
+  const dW={hull,under:shTone(hull,0.7),edge:shTone(hull,0.82),flap:acc},dS=(j,e,s)=>j===1&&e===1&&s>0?[SMAT.PAINT,trim]:null;
   if(S.wingStyle===0){
-    emitChamferBox(F,3.35,0.10,0.55,1.95,1.38,1.65,1.08,0.26,0.07,SMAT.PLATE,hull,185,246,sky);
-    emitChamferBox(F,4.88,0.32,0.98,0.28,1.05,0.18,0.78,0.78,0.05,SMAT.PAINT,trim,205,252,sky);
-    emitChamferBox(F,-2.28,0.08,0.68,0.88,1.04,0.68,0.78,0.24,0.05,SMAT.SCORCH,scorch,145,198,sky);
+    emitWing(F,[{p:[1.5,0.08,-0.80],c:2.9,t:0.19},{p:[3.3,0.10,-0.30],c:2.2,t:0.14},{p:[5.1,0.12,0.35],c:1.35,t:0.07}],dW,sky,{paint:dS});
+    emitWing(F,[{p:[5.1,0.12,0.35],c:1.35,t:0.07},{p:[5.35,0.85,0.95],c:0.75,t:0.035}],{hull:trim,under:trim,edge:metal,flap:acc},sky);
   }else if(S.wingStyle===1){
-    emitChamferBox(F,3.25,0.14,0.35,1.85,1.10,1.72,0.96,0.32,0.06,SMAT.PLATE,hull,185,246,sky);
-    emitLathe(F,4.95,0.18,0.55,[[-1.55,0.34,0.34,215],[-0.85,0.48,0.48,245],[1.15,0.46,0.46,238],[1.55,0.36,0.36,200]],10,'z',SMAT.METAL,acc,sky);
-    emitEllipsoid(F,4.95,0.18,-0.98,0.28,0.28,0.14,7,4,SMAT.CORE,d.resolved?dark:glass,235,255,sky,d.resolved?15:185);
-    emitChamferBox(F,-2.20,0.12,0.55,0.82,0.92,0.64,0.72,0.26,0.05,SMAT.SCORCH,scorch,145,198,sky);
+    emitWing(F,[{p:[1.5,0.12,-0.60],c:2.2,t:0.20},{p:[4.95,0.18,-0.45],c:1.7,t:0.16}],dW,sky);
+    emitNacelle(childFrame(F,4.95,0.18,0.55),0.48,1.5,hull,trim,acc,sky,d.resolved?dark:glass,d.resolved?15:185);
+  }else if(S.wingStyle===2){
+    for(const oz of [-0.35,0.95])emitGBox(F,2.85,0.12,oz,1.32,0.12,0.22,SMAT.RIB,acc,180,242,sky);
+    emitLathe(F,4.28,0.14,0.30,[[-0.24,0.86,0.86,150],[-0.26,1.02,1.02,205],[0.10,1.14,1.14,248],[0.24,1.04,1.04,250],[0.22,0.86,0.86,200],[-0.24,0.86,0.86,150]],14,'y',SMAT.PLATE,hull,sky,0,false,false);
+    for(let i=0;i<5;i++){const b=childFrame(F,4.28,0.10,0.30,0,i*1.2566+0.3,0);emitGBox(childFrame(b,0.46,0,0,0.5,0,0),0,0,0,0.38,0.02,0.12,SMAT.METAL,i===2?scorch:metal,185,240,sky);}
+    emitEllipsoid(F,4.28,0.14,0.30,0.20,0.20,0.20,8,4,SMAT.PAINT,trim,175,240,sky);
+  }else if(S.wingStyle===3){
+    // folding solar wing, outer blanket buckled
+    emitTube(F,[[1.6,0.14,0.35],[5.3,0.20,0.35]],0.08,0.08,6,SMAT.METAL,metal,225,sky);
+    for(let i=0;i<3;i++){const f=childFrame(F,2.45+i*1.2,0.17,0.35,i===2?0.45:0.04,0,i===2?0.22:0);emitGBox(f,0,0,0,0.56,0.022,1.18,SMAT.METAL,metal,185,245,sky);for(const s of [-1,1])emitGBox(f,0,0.025,s*0.58,0.51,0.016,0.52,SMAT.GLASS,[34,64,126],210,252,sky,12,1,true);}
   }else{
-    for(const oz of [-0.35,0.95])emitGBox(F,2.85,0.12,oz,1.32,0.16,0.30,SMAT.RIB,acc,180,242,sky);
-    emitPbrRing(childFrame(F,4.28,0.14,0.30,Math.PI*0.5,0,0),0,0.96,0.22,0.18,14,0,SMAT.METAL,hull,215,sky);
-    emitEllipsoid(F,4.28,0.14,0.30,0.32,0.18,0.32,8,4,SMAT.VENT,dark,175,232,sky);
-    emitChamferBox(F,-2.18,0.10,0.45,0.78,0.88,0.58,0.68,0.22,0.05,SMAT.SCORCH,scorch,145,198,sky);
+    // cranked delta with an under-slung cargo pod
+    emitWing(F,[{p:[1.4,0.06,-1.25],c:3.6,t:0.20},{p:[2.5,0.07,-0.20],c:2.45,t:0.16},{p:[4.9,0.10,1.05],c:1.0,t:0.06}],dW,sky,{paint:dS});
+    emitLoft(F,[[-0.75,0.10,0.10,0.10,-0.28,3.0],[-0.35,0.30,0.22,0.24,-0.28,3.0],[1.35,0.30,0.22,0.24,-0.28,3.0],[1.8,0.12,0.12,0.12,-0.26,3.0]],SH_PROF.hex,SMAT.PLATE,acc,sky,{cap1:true,paint:i=>i===0?[SMAT.PAINT,trim]:null});
   }
+  // the port wing broke off in the crash: a scorched root with bare spars
+  emitWing(F,[{p:[-1.5,0.08,-0.55],c:2.1,t:0.19},{p:[-2.25,0.06,-0.25],c:1.7,t:0.14},{p:[-2.85,0.0,0.25],c:0.8,t:0.05}],dW,sky,{paint:(j,e)=>j?[SMAT.SCORCH,scorch]:null});
+  for(const [z,x] of [[0.0,-3.2],[0.55,-2.95],[1.0,-3.35]])emitTube(F,[[-2.0,0.07,z],[x,-0.02,z+0.08]],0.04,0.04,4,SMAT.METAL,metal,205,sky);
 
   // Bulkhead Coupling Collar 2 (Midship <-> Aft at z = +2.05)
   emitChamferBox(F,0,0.14,2.05,1.76,0.26,1.58,0.24,1.34,0.08,SMAT.RIB,dark,160,224,sky);
@@ -28446,7 +29131,7 @@ function emitDistressVehicle(d,time,sky){
   // ---- COMPARTMENT 3: AFT ENGINEERING & DRIVE SECTION (z: +2.05 .. +5.90) ----
   if(S.aftStyle===0){
     // Twin Outrigger Nacelle Stern
-    emitChamferBox(F,0,0.20,3.65,1.38,1.56,1.16,1.38,1.22,0.18,SMAT.PLATE,acc,172,238,sky);
+    emitLoft(F,[[2.05,1.46,0.60,0.62,0.18],[4.4,1.18,0.54,0.52,0.22],[5.2,0.80,0.40,0.36,0.24]],SH_PROF.hex,SMAT.PLATE,hull,sky,{cap1:[SMAT.VENT,dark],paint:i=>i===1?[SMAT.RIB,acc]:null});
     for(const s of [-1,1]){
       const nf=childFrame(F,s*1.58,0.24,3.85,s<0?0.18:0,0,s<0?-0.22:0);
       emitLathe(nf,0,0,0,[[-1.45,0.56,0.56,205],[1.15,0.62,0.62,242]],12,'z',SMAT.PLATE,s<0?scorch:hull,sky);
@@ -28459,14 +29144,24 @@ function emitDistressVehicle(d,time,sky){
     emitArcLathe(F,0,0.26,5.12,[[-0.14,1.48,1.30,230],[0.14,1.48,1.30,255]],16,0,Math.PI*2,'z',SMAT.CORE,d.resolved?dark:amber,sky,d.resolved?20:215);
     for(const a of [0,Math.PI*0.5,Math.PI,Math.PI*1.5])emitGBox(F,Math.cos(a)*0.95,0.26+Math.sin(a)*0.84,4.62,0.18,0.18,0.52,SMAT.RIB,metal,180,242,sky);
     emitAeroThruster(childFrame(F,0,0.22,4.85),0.58,0.92,amber,d.resolved?25:210,sky,metal,acc,dark);
+  }else if(S.aftStyle===3){
+    // linear aerospike stern
+    emitLoft(F,[[2.05,1.56,0.62,0.62,0.20],[3.2,1.70,0.62,0.62,0.22],[4.7,1.62,0.50,0.50,0.22]],SH_PROF.slab,SMAT.PLATE,hull,sky,{cap1:[SMAT.HEAT,dark],paint:i=>i===1?null:[SMAT.PAINT,trim]});
+    for(const s of [-1,1])emitGBox(F,s*1.56,0.22,5.05,0.06,0.42,0.50,SMAT.PLATE,trim,180,245,sky);
+    emitWing(F,[{p:[-1.5,0.22,4.6],c:1.3,t:0.22},{p:[1.5,0.22,4.6],c:1.3,t:0.22}],dW,sky,{paint:(j,e)=>e===2?[SMAT.THRUST,metal]:[SMAT.CORE,d.resolved?dark:amber,d.resolved?15:200]});
+    for(let i=-2;i<=2;i++)emitGBox(F,i*0.55,0.22,5.0,0.035,0.36,0.34,SMAT.METAL,dark,175,230,sky);
+  }else if(S.aftStyle===4){
+    // four small bells behind a barrel tank
+    emitLoft(F,[[2.05,1.30,0.62,0.60,0.20],[2.5,1.42,0.66,0.64,0.20],[4.3,1.42,0.66,0.64,0.20],[4.9,1.10,0.52,0.50,0.20]],SH_PROF.soft,SMAT.PLATE,hull,sky,{smooth:1,cap1:[SMAT.RIB,dark],paint:i=>i===2?[SMAT.PAINT,trim]:null});
+    for(const s of [-1,1])for(const y of [0.44,-0.06])emitAeroThruster(childFrame(F,s*0.58,y,4.95),0.30,0.72,amber,d.resolved?25:(s<0&&y>0?235:185),sky,metal,acc,dark);
   }else{
     // Heavy Boxed Dropship Engineering Stern with Triple Vector Nozzles
-    emitChamferBox(F,0,0.22,3.75,1.68,1.68,1.48,1.48,1.28,0.20,SMAT.PLATE,hull,176,242,sky);
+    emitLoft(F,[[2.05,1.58,0.62,0.62,0.20],[2.6,1.72,0.66,0.66,0.22],[4.6,1.66,0.66,0.62,0.22],[5.3,1.44,0.52,0.52,0.22]],SH_PROF.slab,SMAT.PLATE,hull,sky,{cap1:[SMAT.RIB,dark],paint:i=>i===2?[SMAT.PAINT,trim]:null});
     emitGBox(F,0,0.88,3.75,1.18,0.08,1.22,SMAT.VENT,dark,160,230,sky);
     for(const [ex,ey] of [[-0.92,0.10],[0,0.42],[0.92,0.10]])emitAeroThruster(childFrame(F,ex,ey,5.25),0.48,0.86,amber,d.resolved?25:205,sky,metal,acc,dark);
   }
   // Dorsal Stabilizer Fin & Emergency Red SOS Strobe Beacon
-  emitChamferBox(F,0,1.45,4.15,0.16,1.15,0.10,0.78,1.32,0.05,SMAT.PAINT,trim,195,250,sky);
+  emitWing(F,[{p:[0,0.72,3.0],c:2.2,t:0.13},{p:[0,1.45,3.55],c:1.5,t:0.09},{p:[0,2.10,4.0],c:0.85,t:0.05}],dW,sky,{paint:(j,e)=>j===1&&e<2?[SMAT.PAINT,trim]:null});
   const pulse=!d.resolved&&Math.sin(time*6.2)>-0.15;
   emitEllipsoid(F,0,2.22,4.35,0.22,0.22,0.22,8,5,SMAT.CORE,pulse?[255,72,54]:[92,38,34],240,255,sky,pulse?250:35);
 
@@ -28475,7 +29170,7 @@ function emitDistressVehicle(d,time,sky){
   emitDistressComponent(childFrame(F,1.02,0.68,-3.10),S.fwdComps[0],pal,sky,time,d.resolved,0.88);
   emitDistressComponent(childFrame(F,0.05,0.62,-4.55),S.fwdComps[1],pal,sky,time,d.resolved,0.78);
   // Midship Compartment Hardpoints (dorsal port/starboard & starboard wing root)
-  const midTopY=S.midStyle===1?1.18:S.midStyle===2?0.46:0.80;
+  const midTopY=S.midStyle===1?1.18:S.midStyle===2?0.46:S.midStyle===3?0.77:0.80;
   emitDistressComponent(childFrame(F,-0.78,midTopY,0.35),S.midComps[0],pal,sky,time,d.resolved,0.96);
   emitDistressComponent(childFrame(F,0.82,midTopY,0.15),S.midComps[1],pal,sky,time,d.resolved,0.96);
   emitDistressComponent(childFrame(F,2.75,0.28,0.42),S.midComps[2],pal,sky,time,d.resolved,0.88);
@@ -29634,7 +30329,7 @@ function genScoutDesign(seed){
   const len=9.0+R()*2.4;
   const wid=4.0+R()*1.1;
   const hgt=2.1+R()*0.5;
-  return {
+  return dressCraft({
     archIdx:4,className:'Federation Scout Ship',faction:'federation',shipName,isPlayerShip:false,isScout:true,
     hullPal,trimPal,accentPal,coreCol,
     len,wid,hgt,wingSpan:wid*(0.88+R()*0.46),
@@ -29651,7 +30346,7 @@ function genScoutDesign(seed){
     damageProfile:Math.floor(R()*CRAFT_PART_COUNTS.damageProfile),
     brokenSide:R()<0.5?-1:1,
     pitch:0,roll:0,yaw:0
-  };
+  },seed,0);
 }
 
 function scoutWeakpointLocal(d){
@@ -39699,6 +40394,8 @@ function cineMusicEl(){const src=CINE_MUSIC.src;if(!src)return null;if(CMUS.el&&
  const el=new Audio();el.preload='auto';el.volume=0;el.addEventListener('error',()=>{CMUS.failed=src;});el.src=src;CMUS.el=el;CMUS.src=src;CMUS.v=0;CMUS.on=false;return el;}
 // called inside the New Game / replay click, so phones that only allow sound started by a tap let it play later
 function cineMusicPrime(){if(!S.sound||!CINE_MUSIC.src||CMUS.failed===CINE_MUSIC.src)return;if(OPEN.mode==='skip'||(OPEN.mode==='movie'&&openingHasMovie()))return;const el=cineMusicEl();if(!el||!el.paused)return;el.muted=true;const p=el.play();if(p&&p.then)p.then(()=>{if(!CMUS.on)el.pause();el.muted=false;}).catch(()=>{el.muted=false;});else el.muted=false;}
+// The track ends with the last scene, on the frame the player gets control. No fade runs on into play.
+function cineMusicStop(){const el=CMUS.el;CMUS.on=false;CMUS.v=0;CMUS.blocked=false;if(!el)return;try{el.volume=0;el.pause();}catch(_){}}
 function cineMusicTick(){const now=performance.now(),dt=CMUS.last?Math.min(0.5,(now-CMUS.last)/1000):0.1;CMUS.last=now;
  const want=CINE.active&&S.sound&&!document.hidden&&!!CINE_MUSIC.src&&CMUS.failed!==CINE_MUSIC.src;if(!want&&!CMUS.el)return;
  const el=want?cineMusicEl():CMUS.el;if(!el)return;const pos=CINE_MUSIC.from+CINE.t;
@@ -39706,7 +40403,8 @@ function cineMusicTick(){const now=performance.now(),dt=CMUS.last?Math.min(0.5,(
   if(!CMUS.on||el.paused){if(!CMUS.on){CMUS.v=0;}try{el.currentTime=pos;}catch(_){}el.muted=false;if(!CMUS.blocked){const p=el.play();if(p&&p.catch)p.catch(e=>{if(e&&e.name==='NotAllowedError')CMUS.blocked=true;});}CMUS.on=true;}
   else if(jumped){try{el.currentTime=pos;}catch(_){}}
   const fi=CINE_MUSIC.fi>0?CINE_MUSIC.vol*dt/CINE_MUSIC.fi:1;CMUS.v=Math.min(CINE_MUSIC.vol,CMUS.v+fi);if(CMUS.v>CINE_MUSIC.vol)CMUS.v=CINE_MUSIC.vol;}
- else{CMUS.on=false;const fo=CINE_MUSIC.fo>0?CINE_MUSIC.vol*dt/CINE_MUSIC.fo:1;CMUS.v=Math.max(0,CMUS.v-fo);if(CMUS.v<=0.001&&!el.paused)el.pause();}
+ else if(!CINE.active){if(CMUS.on||(!el.paused&&!el.muted))cineMusicStop();return;}
+ else{CMUS.on=false;CMUS.v=Math.max(0,CMUS.v-CINE_MUSIC.vol*dt/.3);if(CMUS.v<=0.001&&!el.paused)el.pause();}   // sound off or tab hidden mid-scene
  try{el.volume=clamp(CMUS.v,0,1);}catch(_){}CMUS.lastT=CINE.t;}
 for(const ev of ['pointerdown','keydown','touchend'])document.addEventListener(ev,()=>{if(CMUS.blocked){CMUS.blocked=false;cineMusicTick();}},true);
 setInterval(cineMusicTick,100);
@@ -39788,19 +40486,22 @@ function initCineDesigns(){
      hullPal:[72,80,94],trimPal:[224,52,62],accentPal:[40,44,54],coreCol:[255,74,64],
      len:14.2,wid:5.8,hgt:2.9,wingSpan:6.6,
      hullClass:4,noseStyle:1,cockpitStyle:2,wingStyle:1,wingtipStyle:2,
-     engineStyle:1,engineCount:4,dorsalStyle:2,ventralStyle:3,sidePods:1,damageProfile:0,brokenSide:1},
+     engineStyle:1,engineCount:4,dorsalStyle:2,ventralStyle:3,sidePods:1,damageProfile:0,brokenSide:1,
+     v:{hull:8,nose:2,cock:2,wing:1,tip:2,eng:1,dors:2,pod:1,vent:4,liv:0,num:1,tone:0.86,block:1}},
     // Vanguard Interceptor FVI-21 "Razor Wing" (port)
     {archIdx:4,className:'Vanguard Interceptor',faction:'federation',shipName:'FVI-21 "Razor Wing"',
      hullPal:[78,82,94],trimPal:[232,68,54],accentPal:[44,46,56],coreCol:[255,86,62],
      len:11.6,wid:4.4,hgt:2.2,wingSpan:5.6,
      hullClass:4,noseStyle:0,cockpitStyle:0,wingStyle:3,wingtipStyle:2,
-     engineStyle:0,engineCount:3,dorsalStyle:6,ventralStyle:3,sidePods:1,damageProfile:0,brokenSide:1},
+     engineStyle:0,engineCount:3,dorsalStyle:6,ventralStyle:3,sidePods:1,damageProfile:0,brokenSide:1,
+     v:{hull:12,nose:0,cock:0,wing:3,tip:2,eng:0,dors:9,pod:7,vent:4,liv:1,num:2,tone:0.86,block:1}},
     // Vanguard Interceptor FVI-22 "Red Halberd" (starboard)
     {archIdx:4,className:'Vanguard Interceptor',faction:'federation',shipName:'FVI-22 "Red Halberd"',
      hullPal:[66,74,88],trimPal:[218,48,74],accentPal:[38,42,52],coreCol:[255,64,74],
      len:11.8,wid:4.5,hgt:2.2,wingSpan:5.8,
      hullClass:0,noseStyle:1,cockpitStyle:0,wingStyle:1,wingtipStyle:2,
-     engineStyle:2,engineCount:2,dorsalStyle:6,ventralStyle:3,sidePods:1,damageProfile:0,brokenSide:1}
+     engineStyle:2,engineCount:2,dorsalStyle:6,ventralStyle:3,sidePods:1,damageProfile:0,brokenSide:1,
+     v:{hull:10,nose:9,cock:7,wing:12,tip:0,eng:2,dors:6,pod:6,vent:1,liv:2,num:0,tone:0.86,block:1}}
   ];
 }
 
@@ -39846,10 +40547,13 @@ function emitDreadnought(F,sky=255){
 
   // engine bank
   for(const e of [[0,-1.5,6.2],[-17,-2.5,4.6],[17,-2.5,4.6],[-29.5,-3.6,3.0],[29.5,-3.6,3.0],[-8.5,5.6,2.6],[8.5,5.6,2.6]]){
-    emitLathe(F,e[0],e[1],92,[[-3,e[2]*0.8,e[2]*0.8,190],[2.5,e[2],e[2],236],[8,e[2]*1.18,e[2]*1.18,214]],14,'z',SMAT.THRUST,metal,sky);
-    emitEllipsoid(F,e[0],e[1],96.5,e[2]*0.9,e[2]*0.9,1.8,12,5,SMAT.CORE,eng,255,255,sky,255);
+    const r=e[2];
+    emitLathe(F,e[0],e[1],92,[[-3,r*0.86,r*0.86,190],[0.5,r*1.02,r*1.02,240],[3,r*1.06,r*1.06,248],[3.6,r*0.98,r*0.98,170]],14,'z',SMAT.PLATE,hull2,sky,0,false,false);
+    emitLathe(F,e[0],e[1],95.4,[[0,r*0.98,r*0.98,190],[5,r*1.12,r*1.12,240],[5.4,r*1.04,r*1.04,250],[0.4,r*0.66,r*0.66,150]],14,'z',SMAT.THRUST,metal,sky,0,false,false);
+    emitLathe(F,e[0],e[1],96.2,[[0,r*0.74,r*0.74,255],[0.7,r*0.40,r*0.40,255],[2.2,0.05,0.05,255]],12,'z',SMAT.CORE,eng,sky,255,true,false);
   }
 
+  let rc=0;const RQ=()=>{const v=R();return rc++%6===2&&v>=0.87&&v<0.94?v*0.55:v;};   // no aerials on the flanks or belly
   // flanks: a machinery trench where the tiers meet, window rows, a lit hangar slot to port; then belly and deck shoulders
   for(let i=0;i<5;i++){
     const z0=LZ[i],z1=LZ[i+1],zc=(z0+z1)*0.5,hz=(z1-z0)*0.5,w=wL(zc),tm=tL(zc);
@@ -39859,21 +40563,30 @@ function emitDreadnought(F,sky=255){
       if(hangar){emitGBox(G,0,-tm*0.30,0,0.25,1.5,9.5,SMAT.HEAT,dark,150,220,sky,0,1,true);emitGBox(G,-0.14,-tm*0.30,0,0.2,0.7,8.6,SMAT.CORE,[255,170,80],255,255,sky,150);}
       else{emitGBox(G,0,-tm*0.10,0,0.12,0.42,hz-2.2,SMAT.WINDOWS,win,205,246,sky,225,1,true);
         if(i>1)emitGBox(G,0,-tm*0.50,0,0.12,0.42,hz-4.5,SMAT.WINDOWS,win,205,246,sky,225,1,true);}
-      emitGreebles(childFrame(F,s*(w+0.1),-3,zc,0,s*sW,-s*HP),R,tm*0.82,hz*0.94,18,pal,sky,4.0,null,240);
+      rc=0;emitGreebles(childFrame(F,s*(w+0.1),-3,zc,0,s*sW,-s*HP),RQ,tm*0.74,hz*0.94,14,pal,sky,3.0,null,240);
     }
-    emitGreebles(childFrame(F,0,-3-tm,zc,Math.PI+sL,0,0),R,w*0.8,hz*0.94,16,pal,sky,4.0,null,0);
+    rc=0;emitGreebles(childFrame(F,0,-3-tm,zc,Math.PI+sL,0,0),RQ,w*0.72,hz*0.94,9,pal,sky,4.0,null,0);
     const wu=zc>-58?wU(zc):0,hx=(w-wu)*0.5-1.0;
-    if(hx>1.2)for(const s of [-1,1])emitGreebles(childFrame(F,s*(w+wu)*0.5,lowTop(zc),zc,-sL,0,0),R,hx,hz*0.94,12,pal,sky,4.0,null,240);
+    if(hx>1.2)for(const s of [-1,1])emitGreebles(childFrame(F,s*(w+wu)*0.5,lowTop(zc),zc,-sL,0,0),R,hx,hz*0.94,9,pal,sky,4.0,null,240);
   }
   // upper tier: deck greebles, twin-barrel turrets down both edges, a red band across the bow
   for(let i=0;i<4;i++){const zc=(UZ[i]+UZ[i+1])*0.5;
-    emitGreebles(childFrame(F,0,upTop(zc),zc,-sU,0,0),R,wU(zc)*0.86,17,30,pal,sky,4.0,(x,z)=>!(zc+z>24&&zc+z<80&&Math.abs(x)<14),240);}
+    emitGreebles(childFrame(F,0,upTop(zc),zc,-sU,0,0),R,wU(zc)*0.86,17,26,pal,sky,4.0,(x,z)=>!(zc+z>24&&zc+z<80&&Math.abs(x)<14),240);}
   for(const s of [-1,1])for(const tz of [-34,-6,22,80]){
     const x=s*(wU(tz)-2.6),y=upTop(tz);
     emitLathe(F,x,y,tz,[[0,2.2,2.2,190],[1.3,1.9,1.9,240]],10,'y',SMAT.METAL,acc,sky);
     emitChamferBox(F,x,y+2.2,tz,1.5,2.0,1.1,1.5,1.9,0.3,SMAT.PLATE,hull,195,250,sky);
     for(const b of [-0.55,0.55])emitLathe(F,x+b,y+2.3,tz-4.5,[[-3.2,0.20,0.20,245],[2.7,0.30,0.30,215]],8,'z',SMAT.METAL,dark,sky);
   }
+  // broadside casemates on the lower shoulder, red war stripes, tail fins, sensor spires and a lit spinal trench
+  for(const s of [-1,1]){
+    for(const z of [-4,64]){const x=s*(wL(z)-3.0),y=lowTop(z)-tL(z)*0.16;const G=childFrame(F,x,y,z,0,-s*0.55,0);emitLoft(G,[[-4.6,0.9,0.6,0.6],[-3.0,1.7,1.3,1.2],[3.2,1.9,1.4,1.2],[4.6,1.1,0.7,0.7]],SH_PROF.slab,SMAT.HEAT,hull2,sky,{cap0:[SMAT.HEAT,dark],cap1:true,paint:i=>i===0?[SMAT.PAINT,red]:null});emitBarrel(G,0,0,-4.2,5.2,0.42,metal,sky,[255,80,60]);}
+    emitGBox(childFrame(F,s*(wU(32)-4),upTop(32)+0.05,32,-sU,0,0),0,0,0,1.1,0.10,8,SMAT.PAINT,red,200,250,sky,0,1,true);
+    emitWing(F,[{p:[s*15,upTop(80)-0.5,66],c:24,t:1.0},{p:[s*18,upTop(80)+7,76],c:16,t:0.7},{p:[s*21.5,upTop(80)+15,86],c:9,t:0.35}],{hull:hull2,under:hull2,edge:metal,flap:acc},sky,{paint:(j,e)=>j===1&&e===1?[SMAT.PAINT,red]:null});
+    emitGBox(F,s*21.5,upTop(80)+15.3,90,0.35,0.35,1.4,SMAT.CORE,[255,70,60],255,255,sky,240);
+    emitGBox(F,s*1.9,upTop(-6)+0.05,-6,0.7,0.5,14,SMAT.PLATE,hull,190,248,sky,0,0.8,true);
+  }
+  emitGBox(F,0,upTop(-6)-0.05,-6,1.3,0.16,13.6,SMAT.CORE,[255,120,70],235,250,sky,150,1,true);
   emitGBox(F,0,upTop(-48)+0.04,-48,4.8,0.12,3,SMAT.PAINT,red,200,250,sky,0,1,true);
   CBTILE=T0;
 }
@@ -41101,6 +41814,7 @@ function finishIntroCutscene(skipped=false){
   if(!CINE.active)return;
   if(!CINE.replay)newGameClock();
   CINE.active=false;
+  cineMusicStop();
   cineStopAudio();
   introSeen=true;
   if(!CINE.track)findIntroCrashSpot();
@@ -50063,7 +50777,6 @@ function openingLeftUI(L){L.appendChild(stEl('h4','','Opening cutscene'));
   {k:'from',label:'Track from (m:ss)',type:'text',get:()=>mmss(CINE_MUSIC.from),set:(o,v)=>{const s=parseT(v);if(s==null){stToast('Use m:ss, like 0:21');cutLeftUI();return;}CINE_MUSIC.from=s;mch();cutLeftUI();}},
   {k:'vol',label:'Volume',type:'range',min:0,max:1,step:0.01,fmt:v=>Math.round(v*100)+'%',def:0.5,get:()=>CINE_MUSIC.vol,set:(o,v)=>{CINE_MUSIC.vol=+v;mch();}},
   {k:'fi',label:'Fade in (s)',type:'range',min:0,max:5,step:0.1,dp:1,def:0.4,get:()=>CINE_MUSIC.fi,set:(o,v)=>{CINE_MUSIC.fi=+v;mch();}},
-  {k:'fo',label:'Fade out (s)',type:'range',min:0,max:10,step:0.1,dp:1,def:2.5,get:()=>CINE_MUSIC.fo,set:(o,v)=>{CINE_MUSIC.fo=+v;mch();}},
   {note:CINE_MUSIC.src?(CMUS.failed===CINE_MUSIC.src?'That link would not play here. Check it opens in a browser tab on its own.':`Plays ${mmss(CINE_MUSIC.from)}–${mmss(CINE_MUSIC.from+CINE_DUR)} of the track under the built-in opening, then fades out as play begins. Follows the Sound setting.`):'No music: the built-in opening plays its own sounds only.'}],CINE_MUSIC,()=>{});
  const rm=stEl('div','stRow');for(const [lab,fn,cls] of [['Default track',()=>{Object.assign(CINE_MUSIC,CINE_MUSIC_DEF);CMUS.failed='';mch();cutLeftUI();}],['No music',()=>{CINE_MUSIC.src='';mch();cutLeftUI();},'dang']]){const b=stEl('button','sb'+(cls?' '+cls:''),lab);b.type='button';b.addEventListener('click',fn);rm.appendChild(b);}L.appendChild(rm);
  L.appendChild(stEl('h4','','Text'));
