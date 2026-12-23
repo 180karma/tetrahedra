@@ -478,6 +478,15 @@ button.primary.sm{min-height:38px;padding:0 20px;font-size:14px;border-radius:11
 .sealFoot{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-top:12px;flex-wrap:wrap}
 .sealNote{font-size:12.5px;color:#cdbf9f}.sealNote b{color:#ff9478}
 @media(max-width:680px){.sealOpts{grid-template-columns:1fr}.sealOpt{min-height:0;flex-direction:row;align-items:center}}
+/* treasure maps */
+.tmapBar{display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:10px;flex-wrap:wrap}.tmapBar .tmapGo{width:auto;min-height:38px;padding:0 18px;font-size:13px}
+.tmap{position:relative;display:grid;grid-template-columns:minmax(0,1.9fr) minmax(210px,1fr);gap:22px;padding:38px 42px;filter:drop-shadow(0 14px 26px rgba(0,0,0,.55))}
+.tmapPaper{position:absolute;inset:0;width:100%;height:100%}
+.tmapDraw{position:relative;aspect-ratio:840/640;display:grid;place-items:center;color:#5a3a1c}.tmapDraw canvas{width:100%;height:auto;display:block;mix-blend-mode:multiply}.tmapDraw i{opacity:.65}
+.tmapNote{position:relative;align-self:center;color:#43280f;font-family:"Segoe Print","Bradley Hand","Snell Roundhand","Apple Chancery","URW Chancery L","Comic Neue",cursive;transform:rotate(-.7deg)}
+.tmapNote h3{margin:0 0 10px;font:inherit;font-weight:700;font-size:23px;line-height:1.2;color:#7d1d10}.tmapNote p{margin:0 0 9px;font-size:16px;line-height:1.45}.tmapNote .tmapSign{margin-top:14px;color:#7d1d10;font-weight:700}
+.mapSlip{display:grid;gap:4px;text-align:left;padding:14px 16px;border-radius:5px;border:1px solid #8a6230;background:radial-gradient(circle at 30% 20%,#ecd8a8,#cfb079);color:#43280f;cursor:pointer;height:auto;white-space:normal}.mapSlip:hover{filter:brightness(1.07)}.mapSlip b{font-size:15px;color:#7d1d10}.mapSlip span{font-weight:700;font-size:13px}.mapSlip small{font-size:12px;color:#5a3a1c}
+@media(max-width:760px){.tmap{grid-template-columns:1fr;padding:28px 24px;gap:14px}}
 /* the rules of the trial, shown before the stone */
 .trialBrief{max-width:760px;margin:4px auto;padding:22px 24px;border-radius:18px;background:linear-gradient(155deg,rgba(24,20,38,.92),rgba(10,15,20,.94));border:1px solid rgba(240,202,114,.45)}
 .trialSigil{font-family:Georgia,serif;letter-spacing:.3em;color:#f0ca72;text-align:center;margin-bottom:12px;font-size:14px;opacity:.9}
@@ -8194,7 +8203,7 @@ void main(){
     baseCol*=1.-.10*wet;
   }
   // Cargo aperture. Intersect a view ray with the recessed liner and floor.
-  if(uShip==1 && abs(vMat.x*255.-253.)<.25 && abs(vMat.y*255.-2.)<.25){
+  if((uShip==1||uRuinStone==2) && abs(vMat.x*255.-253.)<.25 && abs(vMat.y*255.-2.)<.25){
     vec2 opening=vec2(1.02,.68);
     vec2 p=((fract(vUV*4.)-.036)/.928-.5)*opening;
     vec3 U=normalize(T),W=normalize(B);
@@ -8214,6 +8223,7 @@ void main(){
     n=floorHit?N:normalize(.32*N-(hit.x<hit.y?U*sign(slope.x):W*sign(slope.y)));
     ao=floorHit?.38+.32*smoothstep(0.,.12,edge):.84-.92*depth;
     rough=.87;metal=.08;
+    if(uRuinStone==2){baseCol*=vec3(1.75,1.12,.66);metal=0.;}   // a chest is lined with old wood
   }
   vec3 L=normalize(uSunDir),H=normalize(V+L);
   float ndlRaw=dot(n,L);
@@ -13444,10 +13454,443 @@ function stepSfx(id,t,depth=0,speed=0){if(!stepBus){stepBus=AC.createGain();step
 // test hook: render one footstep offline (swaps the audio context for an offline one meanwhile)
 async function stepRender(id,sec=0.35,depth=0,speed=0){const sr=44100,kA=AC,kN=noiseBuf,kB=stepBus;try{AC=new OfflineAudioContext(1,Math.floor(sr*sec),sr);noiseBuf=AC.createBuffer(1,sr*0.4,sr);const c=noiseBuf.getChannelData(0);for(let i=0;i<c.length;i++)c[i]=Math.random()*2-1;stepBus=null;stepSfx(id,0.01,depth,speed);return (await AC.startRendering()).getChannelData(0);}finally{AC=kA;noiseBuf=kN;stepBus=kB;}}
 const uwTag=new Set(['dig','place','break','build','craft','discover','grapple']);
+// ================= animal sound: wings and voices =================
+// The synth of the project's own tool, sfx-forge.html (defaultParams and synthesize, unchanged but for their names).
+function forgeDefaults(){
+return {
+wave:0,
+attack:0, sustain:0.3, punch:0, decay:0.4, volume:0.5,
+freq:0.3, freqLimit:0, slide:0, dslide:0, vibDepth:0, vibSpeed:0,
+arpMod:0, arpSpeed:0,
+duty:0, dutySweep:0, repeatSpeed:0,
+phaOffset:0, phaSweep:0,
+lpf:1, lpfSweep:0, lpfReso:0, hpf:0, hpfSweep:0,
+sub:0, crush:0, drive:0,
+echoTime:0, echoFeedback:0, echoMix:0,
+fmRatio:0.3, fmDepth:0.3
+};
+}
+function forgeSynth(p, noiseSeed){
+var rng = mulberry32((noiseSeed >>> 0) || 1);
+var fperiod, fmaxperiod, fslide, fdslide, squareDuty, squareSlide, arpMod, arpTime, arpLimit;
+function resetOsc(){
+fperiod = 100 / (p.freq * p.freq + 0.001);
+fmaxperiod = 100 / (p.freqLimit * p.freqLimit + 0.001);
+fslide = 1 - Math.pow(p.slide, 3) * 0.01;
+fdslide = -Math.pow(p.dslide, 3) * 0.000001;
+squareDuty = 0.5 - p.duty * 0.5;
+squareSlide = -p.dutySweep * 0.00005;
+arpMod = p.arpMod >= 0 ? 1 - Math.pow(p.arpMod, 2) * 0.9
+: 1 + Math.pow(p.arpMod, 2) * 10;
+arpTime = 0;
+arpLimit = p.arpSpeed === 1 ? 0 : Math.floor(Math.pow(1 - p.arpSpeed, 2) * 20000 + 32);
+}
+resetOsc();
+var envLen = [
+Math.floor(p.attack * p.attack * 100000),
+Math.floor(p.sustain * p.sustain * 100000),
+Math.floor(p.decay * p.decay * 100000)
+];
+if (envLen[0] + envLen[1] + envLen[2] < 300) envLen[2] = 300;
+var phase = 0, envStage = 0, envTime = 0;
+var fltp = 0, fltdp = 0;
+var fltw = Math.pow(p.lpf, 3) * 0.1;
+var fltwd = 1 + p.lpfSweep * 0.0001;
+var fltdmp = 5 / (1 + Math.pow(p.lpfReso, 2) * 20) * (0.01 + fltw);
+if (fltdmp > 0.8) fltdmp = 0.8;
+var fltphp = 0;
+var flthp = Math.pow(p.hpf, 2) * 0.1;
+var flthpd = 1 + p.hpfSweep * 0.0003;
+var vibPhase = 0;
+var vibSpeed = Math.pow(p.vibSpeed, 2) * 0.01;
+var vibAmp = p.vibDepth * 0.5;
+var fphase = Math.pow(p.phaOffset, 2) * 1020 * (p.phaOffset < 0 ? -1 : 1);
+var fdphase = Math.pow(p.phaSweep, 2) * (p.phaSweep < 0 ? -1 : 1);
+var phaserBuf = new Float32Array(1024);
+var ipp = 0;
+var noiseBuf = new Float32Array(32);
+var pb0 = 0, pb1 = 0, pb2 = 0;
+function refillNoise(){
+for (var i = 0; i < 32; i++){
+if (p.wave === 5){
+var w = rng() * 2 - 1;
+pb0 = 0.99765 * pb0 + w * 0.0990460;
+pb1 = 0.96300 * pb1 + w * 0.2965164;
+pb2 = 0.57000 * pb2 + w * 1.0526913;
+noiseBuf[i] = (pb0 + pb1 + pb2 + w * 0.1848) * 0.22;
+} else {
+noiseBuf[i] = rng() * 2 - 1;
+}
+}
+}
+refillNoise();
+var repTime = 0;
+var repLimit = p.repeatSpeed === 0 ? 0 : Math.floor(Math.pow(1 - p.repeatSpeed, 2) * 20000 + 32);
+var subPhase = 0;
+var crushLen = p.crush > 0 ? Math.floor(1 + p.crush * p.crush * 60) : 0;
+var crushLevels = p.crush > 0 ? Math.pow(2, Math.max(2, 10 - p.crush * 8)) : 0;
+var crushHold = 0, crushVal = 0;
+var echoSamples = Math.floor(p.echoTime * p.echoTime * 0.6 * 44100);
+var echoOn = echoSamples > 32 && p.echoMix > 0;
+var echoBuf = echoOn ? new Float32Array(echoSamples) : null;
+var echoPos = 0;
+var baseLen = envLen[0] + envLen[1] + envLen[2];
+var tail = echoOn ? Math.floor(echoSamples * (2 + p.echoFeedback * 6)) : 0;
+var total = Math.min(baseLen + tail + 64, 44100 * 8);
+var out = new Float32Array(total);
+var finished = false;
+for (var i = 0; i < total; i++){
+var sampleOut = 0;
+if (!finished){
+if (repLimit > 0){
+repTime++;
+if (repTime >= repLimit){ repTime = 0; resetOsc(); }
+}
+if (arpLimit > 0){
+arpTime++;
+if (arpTime >= arpLimit){ arpLimit = 0; fperiod *= arpMod; }
+}
+fslide += fdslide;
+fperiod *= fslide;
+if (fperiod > fmaxperiod){
+fperiod = fmaxperiod;
+if (p.freqLimit > 0) finished = true;
+}
+var rfperiod = fperiod;
+if (vibAmp > 0){
+vibPhase += vibSpeed;
+rfperiod = fperiod * (1 + Math.sin(vibPhase) * vibAmp);
+}
+var per = Math.floor(rfperiod);
+if (per < 8) per = 8;
+squareDuty += squareSlide;
+if (squareDuty < 0) squareDuty = 0;
+if (squareDuty > 0.5) squareDuty = 0.5;
+envTime++;
+if (envStage < 3 && envTime > envLen[envStage]){
+envTime = 0;
+envStage++;
+if (envStage === 3) finished = true;
+}
+var envVol = 0;
+if (envStage === 0) envVol = envLen[0] > 0 ? envTime / envLen[0] : 1;
+else if (envStage === 1) envVol = 1 + (envLen[1] > 0 ? (1 - envTime / envLen[1]) : 0) * 2 * p.punch;
+else if (envStage === 2) envVol = envLen[2] > 0 ? 1 - envTime / envLen[2] : 0;
+fphase += fdphase;
+var iphase = Math.abs(Math.floor(fphase));
+if (iphase > 1023) iphase = 1023;
+if (flthpd !== 1){
+flthp *= flthpd;
+if (flthp < 0.00001) flthp = 0.00001;
+if (flthp > 0.1) flthp = 0.1;
+}
+var ssample = 0;
+for (var si = 0; si < 8; si++){
+var sample = 0;
+phase++;
+if (phase >= per){
+phase %= per;
+if (p.wave === 4 || p.wave === 5) refillNoise();
+}
+var fp = phase / per;
+switch (p.wave){
+case 0: sample = fp < squareDuty ? 0.5 : -0.5; break;
+case 1: sample = 1 - fp * 2; break;
+case 2: sample = Math.sin(fp * 6.283185307); break;
+case 3: sample = fp < 0.5 ? fp * 4 - 1 : 3 - fp * 4; break;
+case 4:
+case 5: sample = noiseBuf[Math.floor(fp * 32) & 31]; break;
+case 6:
+sample = (Math.sin(fp * 6.283185307)
++ 0.55 * Math.sin(fp * 6.283185307 * 2.7565)
++ 0.35 * Math.sin(fp * 6.283185307 * 5.4039)) * 0.55;
+break;
+case 7:
+var ratio = 0.25 + p.fmRatio * p.fmRatio * 7.75;
+sample = Math.sin(fp * 6.283185307 + p.fmDepth * 6 * Math.sin(fp * 6.283185307 * ratio));
+break;
+}
+var pp = fltp;
+fltw *= fltwd;
+if (fltw < 0) fltw = 0;
+if (fltw > 0.1) fltw = 0.1;
+if (p.lpf !== 1){
+fltdp += (sample - fltp) * fltw;
+fltdp -= fltdp * fltdmp;
+fltp += fltdp;
+} else {
+fltp = sample;
+fltdp = 0;
+}
+fltphp += fltp - pp;
+fltphp -= fltphp * flthp;
+sample = fltphp;
+phaserBuf[ipp & 1023] = sample;
+sample += phaserBuf[(ipp - iphase + 1024) & 1023];
+ipp = (ipp + 1) & 1023;
+ssample += sample * envVol;
+}
+ssample = ssample / 8 * p.volume;
+if (p.sub > 0){
+subPhase += (8 / per) * Math.PI;
+ssample += Math.sin(subPhase) * p.sub * envVol * 0.6;
+}
+if (crushLen > 0){
+if (crushHold <= 0){
+crushVal = Math.round(ssample * crushLevels) / crushLevels;
+crushHold = crushLen;
+}
+crushHold--;
+ssample = crushVal;
+}
+if (p.drive > 0){
+ssample = Math.tanh(ssample * (1 + p.drive * 12));
+}
+sampleOut = ssample;
+}
+if (echoOn){
+var e = echoBuf[echoPos];
+echoBuf[echoPos] = sampleOut + e * p.echoFeedback;
+sampleOut = sampleOut + e * p.echoMix;
+echoPos = (echoPos + 1) % echoSamples;
+}
+if (sampleOut > 0.85 || sampleOut < -0.85){
+sampleOut = Math.tanh(sampleOut * 1.1) * 0.95;
+}
+out[i] = sampleOut;
+}
+var last = total - 1;
+while (last > 300 && Math.abs(out[last]) < 0.0002) last--;
+var trimmed = out.subarray(0, Math.min(total, last + 400));
+var data = new Float32Array(trimmed.length);
+data.set(trimmed);
+return { data: data, sr: 44100, env: envLen };
+}
+const pinkBufs=new WeakMap();
+function pinkNoise(){
+  let b=pinkBufs.get(AC);if(b)return b;const n=Math.floor(AC.sampleRate*3.7);b=AC.createBuffer(1,n,AC.sampleRate);const d=b.getChannelData(0);
+  let a0=0,a1=0,a2=0,a3=0,a4=0,a5=0,a6=0;
+  for(let i=0;i<n;i++){const w=Math.random()*2-1;a0=.99886*a0+w*.0555179;a1=.99332*a1+w*.0750759;a2=.969*a2+w*.153852;a3=.8665*a3+w*.3104856;a4=.55*a4+w*.5329522;a5=-.7616*a5-w*.016898;d[i]=(a0+a1+a2+a3+a4+a5+a6+w*.5362)*.11;a6=w*.115926;}
+  // the two ends are blended, so that a loop of it has no click
+  const x=Math.floor(AC.sampleRate*.06);for(let i=0;i<x;i++){const k=i/x;d[i]=d[i]*Math.sqrt(k)+d[n-x+i]*Math.sqrt(1-k);}
+  b.loopLen=(n-x)/AC.sampleRate;pinkBufs.set(AC,b);return b;
+}
+const FAUNA={bus:null,ac:null,glide:new Map(),bank:new Map(),queue:[],voices:[],last:0,warm:0};
+function faunaBus(){
+  if(FAUNA.ac===AC&&FAUNA.bus)return FAUNA.bus;
+  const g=AC.createGain(),c=AC.createDynamicsCompressor();c.threshold.value=-14;c.ratio.value=5;c.attack.value=.004;c.release.value=.18;g.connect(c);c.connect(AC.destination);
+  FAUNA.ac=AC;FAUNA.bus=g;FAUNA.glide.clear();return g;
+}
+// How something at x,y,z is heard: louder near by and silent at `far`, duller with distance, and to the side that it is on.
+function heardAt(x,y,z,ref,far){
+  const dx=x-P.x,dy=y-P.y-1,dz=z-P.z,d=Math.hypot(dx,dy,dz);if(d>=far)return null;
+  const edge=1-d/far,h=Math.hypot(dx,dz);
+  return {d,vol:ref/(ref+Math.max(0,d-1.5))*edge*edge*(3-2*edge),cut:Math.max(420,17000*Math.exp(-d/42))*(headWater?.09:1),pan:h<.5?0:clamp((dx*Math.cos(P.yaw)-dz*Math.sin(P.yaw))/h,-1,1)*.75*smooth(.5,5,h)};
+}
+// gain -> distance filter -> side -> bus
+function faunaOut(q,extra=1){
+  const g=AC.createGain(),lp=AC.createBiquadFilter();g.gain.value=q.vol*extra;lp.type='lowpass';lp.frequency.value=Math.min(q.cut,AC.sampleRate*.45);lp.Q.value=.4;g.connect(lp);
+  const pan=AC.createStereoPanner?AC.createStereoPanner():null;if(pan){pan.pan.value=q.pan;lp.connect(pan);pan.connect(faunaBus());}else lp.connect(faunaBus());
+  return {in:g,g,lp,pan};
+}
+// What a wing sounds like follows from what it is made of and how long it is.
+// f: the middle of the whoosh, q: how narrow, low: weight under it, air: hiss over it, snap: the crack of a taut skin, buzz: flutter
+const WING_VOICE=[
+  {f:430,q:.55,low:.55,air:.34,snap:0,rustle:4,buzz:0,vol:1},        // feathers: broad and airy, with a rustle of vanes
+  {f:560,q:.8,low:.4,air:.12,snap:.5,rustle:0,buzz:0,vol:.9},        // thin skin: drier, and it claps
+  {f:270,q:.6,low:1,air:.1,snap:.65,rustle:0,buzz:0,vol:1.25},       // dragon skin: heavy, slow, a leathery crack
+  {f:980,q:.9,low:.12,air:.22,snap:0,rustle:0,buzz:1,vol:.55}        // an insect's: a soft fast flutter
+];
+const WING_KEPT=new WeakMap(),VOX_KEPT=new WeakMap();   // by species object: a species made from another copies its fields
+function wingVoice(t){
+  let W=WING_KEPT.get(t);if(W)return W;const span=2*(t.body?.span||.8)*t.s,k=clamp(Math.pow(span/2.2,-.42),.62,1.8),kind=t.wing?t.wing.skin:t.form==='Moth'?3:t.form==='Drake'?2:0,h=n=>((Math.imul((t.id|0)+n*977,2654435761)>>>0)%1000)/1000;
+  W={...WING_VOICE[kind],kind,span,k,own:.88+.24*h(1),heavy:clamp((span-.8)/5,0,1),wide:clamp(t.wing?.chord||1,.6,1.5)};WING_KEPT.set(t,W);return W;
+}
+// One downstroke. dur: how long it takes; power: how hard it is.
+function flapSound(t,out,dur,power,at=AC.currentTime){
+  const w=wingVoice(t),R=Math.random,vk=(.82+.36*R())*power*w.vol*(.55+.75*w.heavy),fk=w.k*w.own*(.88+.24*R()),D=dur*(.92+.16*R()),pink=pinkNoise(),end=at+D*1.35;
+  const env=(g,v,peak,len)=>{g.gain.setValueAtTime(.0001,at);g.gain.exponentialRampToValueAtTime(Math.max(.0002,v),at+peak);g.gain.exponentialRampToValueAtTime(.0001,at+len);};
+  const noise=(type,f0,f1,f2,q,v,peak,len,start=0)=>{
+    const s=AC.createBufferSource(),b=AC.createBiquadFilter(),g=AC.createGain();s.buffer=pink;s.loop=true;s.playbackRate.value=.86+.3*R();b.type=type;b.Q.value=q;
+    b.frequency.setValueAtTime(f0,at);b.frequency.exponentialRampToValueAtTime(f1,at+peak);b.frequency.exponentialRampToValueAtTime(f2,at+len);
+    env(g,v,peak,len);s.connect(b);b.connect(g);s.start(at+start,R()*3);s.stop(end+.05);return g;};
+  // the low end of it all is lifted a little round 50 Hz
+  const sum=AC.createGain(),low=AC.createBiquadFilter();low.type='peaking';low.frequency.value=50;low.Q.value=.7;low.gain.value=3+2*w.heavy;sum.connect(low);low.connect(out);
+  // the push of air: pink noise that opens as the wing gathers speed and closes at the bottom of the stroke
+  const pk=D*(.36+.12*R()),f=w.f*fk;let body=noise('bandpass',f*.6,f*1.5,f*.55,w.q,2.7*vk*w.wide,pk,D*1.2);
+  if(w.buzz){const am=AC.createGain(),o=AC.createOscillator(),a=AC.createGain();am.gain.value=.55;o.frequency.setValueAtTime(34+16*R(),at);o.frequency.linearRampToValueAtTime(24+10*R(),end);a.gain.value=.45;o.connect(a);a.connect(am.gain);o.start(at);o.stop(end);body.connect(am);body=am;}
+  body.connect(sum);
+  // the weight under it
+  noise('lowpass',120,95,55,.7,(.42+.2*w.heavy)*vk*w.low,pk*.9,D*1.1).connect(sum);
+  if(w.heavy>.12){const o=AC.createOscillator(),g=AC.createGain();o.frequency.setValueAtTime((62+8*R()),at);o.frequency.exponentialRampToValueAtTime(43+5*R(),at+D);env(g,.075*vk*w.low*w.heavy,pk*.8,D);o.connect(g);g.connect(sum);o.start(at);o.stop(end);}
+  // hiss off the edge of it
+  noise('highpass',2100,2600+900*R(),1500,.4,.95*vk*w.air,pk*1.1,D*.95).connect(sum);
+  for(let i=0;i<w.rustle;i++){const a=at+D*(.08+.6*R()),s=AC.createBufferSource(),b=AC.createBiquadFilter(),g=AC.createGain();s.buffer=pink;b.type='bandpass';b.Q.value=1.6;b.frequency.value=(1700+2600*R())*Math.sqrt(w.k);
+    g.gain.setValueAtTime(.0001,a);g.gain.exponentialRampToValueAtTime(.34*vk*(.3+.7*R()),a+.006);g.gain.exponentialRampToValueAtTime(.0001,a+.03+.04*R());s.connect(b);b.connect(g);g.connect(sum);s.start(a,R()*3,.1);}
+  if(w.snap){const a=at+D*(.5+.14*R()),s=AC.createBufferSource(),b=AC.createBiquadFilter(),g=AC.createGain(),fq=(w.kind===2?620:1150)*w.k*(.85+.3*R());s.buffer=pink;b.type='bandpass';b.Q.value=1.1;b.frequency.setValueAtTime(fq*1.5,a);b.frequency.exponentialRampToValueAtTime(fq*.6,a+.08);
+    g.gain.setValueAtTime(.0001,a);g.gain.exponentialRampToValueAtTime(1.5*vk*w.snap*(.6+.5*R()),a+.007);g.gain.exponentialRampToValueAtTime(.0001,a+.09+.05*R());s.connect(b);b.connect(g);g.connect(sum);s.start(a,R()*3,.2);}
+}
+// The wind over a held wing: one looped voice for each glider, never still. Three slow waves of unrelated length and a random
+// walk move its pitch and level.
+function glideSound(a,t,q,amount,speed){
+  let v=FAUNA.glide.get(a);const w=wingVoice(t),now=AC.currentTime;
+  if(!v){
+    if(!q||amount<.03||FAUNA.glide.size>=4)return;
+    const out=faunaOut({vol:0,cut:q.cut,pan:q.pan}),s=AC.createBufferSource(),b=AC.createBiquadFilter(),b2=AC.createBiquadFilter(),g2=AC.createGain(),pink=pinkNoise();
+    s.buffer=pink;s.loop=true;s.loopEnd=pink.loopLen;b.type='bandpass';b.Q.value=.6+.2*w.q;b2.type='bandpass';b2.Q.value=1.7;g2.gain.value=.3;s.connect(b);b.connect(out.in);s.connect(b2);b2.connect(g2);g2.connect(out.in);s.start(now,Math.random()*3);
+    v={out,s,b,b2,g2,p:Math.random()*60,walk:0,dead:0};FAUNA.glide.set(a,v);
+  }
+  v.seen=performance.now();v.walk=clamp(v.walk*.985+(Math.random()-.5)*.09,-.35,.35);
+  const T=now+v.p,wave=.5*Math.sin(T*.83)+.3*Math.sin(T*1.91+2)+.2*Math.sin(T*.31+4),sp=clamp(speed/22,0,1),f=(190+470*sp)*w.k*w.own*(w.kind===3?1.5:1);
+  const vol=q?q.vol*amount*(.25+.75*sp)*.62*(.7+.5*w.heavy)*(1+.26*wave+v.walk*.5):0;
+  v.out.g.gain.setTargetAtTime(Math.max(0,vol),now,.16);v.b.frequency.setTargetAtTime(f*(1+.2*wave+.4*v.walk),now,.12);v.b2.frequency.setTargetAtTime(f*(3.1+.7*Math.sin(T*.57+1)+v.walk),now,.2);v.g2.gain.setTargetAtTime(.18+.3*sp+.1*Math.sin(T*1.27),now,.2);
+  v.s.playbackRate.setTargetAtTime(.94+.08*Math.sin(T*.23)+.12*sp,now,.3);
+  if(q){v.out.lp.frequency.setTargetAtTime(Math.min(q.cut,AC.sampleRate*.45),now,.1);v.out.pan?.pan.setTargetAtTime(clamp(q.pan+.08*Math.sin(T*.7),-1,1),now,.1);}
+  if(vol<=.0005){if(!v.dead)v.dead=now+1;else if(now>v.dead){v.s.stop();FAUNA.glide.delete(a);}}else v.dead=0;
+}
+
+// ---- voices. Each call is two or three layers from the forge laid over each other, made for the species and kept; two takes of
+// each. A species has its own pitch and mix, an animal its own pitch within that, and every call bends, shakes and lasts differently.
+const vHz=h=>Math.sqrt(Math.max(.0002,h/3528-.001)),vSec=s=>Math.sqrt(Math.max(0,s)/2.268);
+// a layer: [wave, Hz at the start, Hz at the end, attack, hold, fade (s), level, more]. Waves: 0 square 1 saw 2 sine 3 triangle 4 noise 5 pink 7 FM
+const VOX={
+  roar:{form:[420,1150],far:85,vol:1,
+    attack:[[1,92,58,.10,.42,.55,.62,{vibDepth:.34,vibSpeed:.62,drive:.34,sub:.16,lpf:.76}],[5,120,70,.06,.45,.62,.8,{vibDepth:.4,vibSpeed:.7,drive:.3,lpf:.7}],[7,150,84,.12,.3,.5,.4,{fmRatio:.31,fmDepth:.62,vibDepth:.2,vibSpeed:.55}]],
+    hurt:[[1,150,74,.02,.14,.34,.6,{vibDepth:.3,vibSpeed:.66,drive:.34,sub:.25,lpf:.76}],[5,190,95,.01,.12,.36,.75,{vibDepth:.35,vibSpeed:.72,drive:.25,lpf:.74}]]},
+  snarl:{form:[720,1900],far:60,vol:.8,
+    attack:[[1,190,120,.05,.2,.3,.5,{vibDepth:.42,vibSpeed:.72,drive:.3,lpf:.8}],[5,300,190,.03,.24,.32,.75,{vibDepth:.45,vibSpeed:.78,drive:.2,hpf:.08}]],
+    hurt:[[3,520,300,.01,.07,.2,.55,{vibDepth:.12,vibSpeed:.5,drive:.25}],[5,420,240,.008,.06,.18,.5,{vibDepth:.3,vibSpeed:.75}]]},
+  screech:{form:[1900,3300],far:90,vol:.62,
+    attack:[[7,1250,820,.03,.26,.34,.5,{fmRatio:.42,fmDepth:.42,vibDepth:.07,vibSpeed:.52}],[1,1180,760,.04,.22,.34,.3,{vibDepth:.1,vibSpeed:.72,drive:.2,hpf:.2}],[4,900,620,.02,.2,.3,.34,{hpf:.25,vibDepth:.2,vibSpeed:.8}]],
+    hurt:[[7,1650,900,.01,.06,.2,.5,{fmRatio:.38,fmDepth:.5,vibDepth:.1,vibSpeed:.66}],[4,1200,700,.006,.05,.16,.36,{hpf:.25}]]},
+  grunt:{form:[340,900],far:50,vol:.85,
+    attack:[[1,112,82,.03,.14,.22,.62,{vibDepth:.2,vibSpeed:.55,drive:.3,sub:.4,lpf:.66}],[5,150,100,.02,.16,.26,.62,{vibDepth:.25,vibSpeed:.6,lpf:.6}]],
+    hurt:[[1,175,96,.012,.08,.2,.6,{vibDepth:.2,vibSpeed:.6,drive:.3,sub:.3,lpf:.72}],[5,230,130,.01,.08,.2,.5,{vibDepth:.25,vibSpeed:.66,lpf:.68}]]},
+  bellow:{form:[380,980],far:75,vol:.95,
+    attack:[[1,104,132,.09,.34,.34,.6,{vibDepth:.1,vibSpeed:.42,drive:.3,sub:.4,lpf:.7}],[5,150,120,.06,.3,.42,.5,{vibDepth:.3,vibSpeed:.62,lpf:.62}],[3,210,262,.1,.28,.3,.26,{vibDepth:.08,vibSpeed:.42}]],
+    hurt:[[1,170,104,.03,.14,.32,.6,{vibDepth:.16,vibSpeed:.5,drive:.3,sub:.3,lpf:.74}],[5,210,130,.02,.12,.3,.5,{vibDepth:.3,vibSpeed:.62}]]},
+  trumpet:{form:[800,2100],far:95,vol:.75,
+    attack:[[1,290,430,.08,.42,.34,.5,{vibDepth:.06,vibSpeed:.5,drive:.42,hpf:.08}],[0,292,436,.1,.36,.3,.25,{duty:.5,vibDepth:.09,vibSpeed:.68,drive:.2}],[5,480,560,.05,.4,.36,.4,{vibDepth:.3,vibSpeed:.76}]],
+    hurt:[[1,430,250,.03,.12,.3,.5,{vibDepth:.1,vibSpeed:.6,drive:.4}],[5,560,330,.02,.1,.28,.4,{vibDepth:.3,vibSpeed:.7}]]},
+  hoot:{form:[520,1300],far:65,vol:.9,
+    attack:[[3,170,300,.05,.16,.2,.6,{drive:.3,sub:.3,repeatSpeed:.18}],[1,172,290,.04,.18,.24,.4,{vibDepth:.25,vibSpeed:.62,drive:.3,repeatSpeed:.18}],[5,260,320,.03,.2,.26,.4,{repeatSpeed:.18}]],
+    hurt:[[3,460,240,.01,.08,.22,.6,{drive:.3,vibDepth:.1,vibSpeed:.5}],[5,380,220,.01,.07,.2,.4,{}]]},
+  yelp:{form:[1300,2700],far:42,vol:.55,
+    attack:[[3,620,470,.012,.06,.13,.5,{drive:.25,vibDepth:.1,vibSpeed:.6}],[5,560,380,.01,.07,.14,.5,{vibDepth:.3,vibSpeed:.78}]],
+    hurt:[[3,1150,640,.008,.05,.15,.6,{drive:.2,vibDepth:.07,vibSpeed:.6}],[7,1180,660,.01,.04,.14,.3,{fmRatio:.4,fmDepth:.25}]]},
+  hiss:{form:[2600,5200],far:42,vol:.6,
+    attack:[[4,1500,1150,.07,.3,.42,.6,{hpf:.35,vibDepth:.12,vibSpeed:.66}],[5,700,500,.05,.24,.4,.45,{hpf:.2,vibDepth:.3,vibSpeed:.8}]],
+    hurt:[[4,1900,1200,.008,.09,.22,.65,{hpf:.32}],[5,820,460,.006,.06,.2,.4,{vibDepth:.3,vibSpeed:.8}]]},
+  chitter:{form:[1700,3900],far:42,vol:.55,
+    attack:[[0,420,520,.01,.22,.16,.4,{duty:.7,repeatSpeed:.62,vibDepth:.2,vibSpeed:.7,hpf:.15}],[4,1300,1500,.01,.22,.18,.5,{repeatSpeed:.62,hpf:.3}],[7,760,900,.01,.2,.16,.25,{fmRatio:.62,fmDepth:.5,repeatSpeed:.62}]],
+    hurt:[[7,1300,760,.006,.07,.14,.45,{fmRatio:.58,fmDepth:.5,repeatSpeed:.7}],[4,1700,1000,.004,.06,.14,.5,{hpf:.3,repeatSpeed:.7}]]},
+  gurgle:{form:[360,1000],far:45,vol:.8,
+    attack:[[7,150,96,.05,.24,.3,.55,{fmRatio:.18,fmDepth:.7,vibDepth:.35,vibSpeed:.4,sub:.25}],[5,170,120,.03,.24,.34,.5,{vibDepth:.45,vibSpeed:.45,lpf:.6}]],
+    hurt:[[7,300,150,.012,.09,.24,.55,{fmRatio:.2,fmDepth:.6,vibDepth:.25,vibSpeed:.46}],[5,260,150,.01,.08,.22,.45,{vibDepth:.4,vibSpeed:.5}]]},
+  moan:{form:[260,700],far:140,vol:1.15,
+    attack:[[2,72,48,.25,.7,.9,.7,{vibDepth:.06,vibSpeed:.24,sub:.3}],[7,116,66,.2,.6,.95,.45,{fmRatio:.26,fmDepth:.5,vibDepth:.16,vibSpeed:.3}],[5,90,60,.14,.7,.9,.7,{vibDepth:.4,vibSpeed:.55,drive:.3,lpf:.6}]],
+    hurt:[[1,120,62,.05,.24,.6,.5,{vibDepth:.22,vibSpeed:.5,drive:.34,sub:.35,lpf:.66}],[5,140,80,.03,.24,.6,.6,{vibDepth:.4,vibSpeed:.6,drive:.2}]]}
+};
+function voiceKind(t){
+  let k=VOX_KEPT.get(t);if(k)return k;const f=t.form||'',m=t.anatomy||{},kit=[...(t.kit||[]),...(t.parts||[])].join(' '),has=re=>re.test(f)||re.test(kit)||re.test(t.name||'');
+  if(t.leviathan)k='moan';
+  else if(f==='Moth'||f==='Mantid'||f==='Dune crab'||t.wing?.skin===3)k='chitter';
+  else if(m.snake||/snake/i.test(f))k='hiss';
+  else if(t.medium==='ocean'||m.worm||m.undulate)k=t.snout==='Fangs'&&t.size>=2?'roar':'gurgle';
+  else if(t.dragon)k=t.size>=1?'roar':'screech';
+  else if(t.medium==='air')k='screech';
+  else if(/raptor/i.test(f))k='screech';
+  else if(/Tyranno|Allo|Carno|Spino/i.test(f))k='roar';
+  else if(f==='Mammoth'||t.snout==='Trunk'||has(/Duck bill|Helmet crest/))k='trumpet';
+  else if(m.ape)k='hoot';
+  else if(t.snout==='Fangs'||/Prowler/.test(f)||t.diet==='Meat')k=t.size>=2?'roar':'snarl';
+  else if(t.size===0||/hare|fox/i.test(f))k='yelp';
+  else if(t.genes?.hide==='scale'&&t.size<2)k='hiss';
+  else k=t.size>=2?'bellow':'grunt';
+  VOX_KEPT.set(t,k);return k;
+}
+const voicePitch=t=>clamp(Math.pow(t.s/1.15,-.5),.45,1.75)*(.86+.28*((Math.imul((t.id|0)+31,2654435761)>>>0)%997)/997);
+// The buffer of a call, or null while the forge is still at it. One layer is made each frame, so that nothing stutters.
+function voiceTake(t,what,take){
+  const key=t.id+'/'+what+'/'+take,b=FAUNA.bank.get(key);if(b){FAUNA.bank.delete(key);FAUNA.bank.set(key,b);return b;}
+  if(!FAUNA.queue.some(q=>q.key===key))FAUNA.queue.push({key,t,what,take,parts:[]});return null;
+}
+function forgeStep(){
+  const q=FAUNA.queue[0];if(!q)return;
+  const v=VOX[voiceKind(q.t)],L=v[q.what],i=q.parts.length,R=mulberry32((Math.imul(q.t.id|0,73856093)^(q.take*7919+(q.what==='hurt'?131:17)+i*101))>>>0),pk=voicePitch(q.t);
+  const [wave,h0,h1,at,su,de,lv,more]=L[i],j=(a,b)=>a+(b-a)*R(),st=j(.85,1.18)*clamp(Math.pow(q.t.s,.18),.8,1.35),a=h0*pk*j(.94,1.06),b=h1*pk*j(.88,1.1),T=(at+su+de)*st;
+  const p={...forgeDefaults(),wave,freq:vHz(a),attack:vSec(at*st),sustain:vSec(su*st),decay:vSec(de*st),volume:.5,slide:Math.cbrt(clamp(Math.log(b/a)/(441*T),-1,1)),...more};
+  for(const k of ['vibDepth','vibSpeed','fmRatio','fmDepth','drive'])if(more[k])p[k]=clamp(more[k]*j(.86,1.16),0,1);
+  q.parts.push([forgeSynth(p,(R()*4294967296)>>>0).data,lv*j(.8,1.2),Math.floor(j(0,.03)*44100)]);
+  if(q.parts.length<L.length)return;
+  FAUNA.queue.shift();const n=Math.max(...q.parts.map(([d,,o])=>d.length+o)),mix=new Float32Array(n);
+  for(const [d,g,o] of q.parts){let e=0;for(let i=0;i<d.length;i++)e+=d[i]*d[i];const k=g*.22/Math.sqrt(e/d.length+1e-9);for(let i=0;i<d.length;i++)mix[i+o]+=d[i]*k;}
+  let top=0;for(let i=0;i<n;i++)top=Math.max(top,Math.abs(mix[i]));for(let i=0;i<n;i++)mix[i]*=.9/(top||1);
+  const buf=AC.createBuffer(1,n,44100);buf.copyToChannel(mix,0);FAUNA.bank.set(q.key,buf);while(FAUNA.bank.size>72)FAUNA.bank.delete(FAUNA.bank.keys().next().value);
+}
+function voicePlay(buf,t,q,what,own=1,at=AC.currentTime){
+  const v=VOX[voiceKind(t)],R=Math.random,dead=what==='death',rate=own*(.9+.2*R())*(dead?.86:1),len=buf.duration/rate*(dead?1.3:1)+.05,out=faunaOut(q,v.vol*clamp(.42+.3*t.s,.45,1.15)*(.8+.3*R())*.5);
+  const s=AC.createBufferSource(),r=s.playbackRate;s.buffer=buf;
+  // the pitch bends along a line of its own each time, with a waver that is never at the same speed
+  const n=10,c=new Float32Array(n),w=5+9*R(),ph=R()*6.28,arch=.03+.09*R(),dp=.015+.035*R();for(let i=0;i<n;i++){const u=i/(n-1);c[i]=rate*(1-arch*.5+arch*Math.sin(Math.PI*Math.min(1,u*(1.1+.5*ph/6.28)))+dp*Math.sin(ph+u*w)-(dead?.42*u*u:0));}
+  try{r.setValueCurveAtTime(c,at,len);}catch(_){r.value=rate;}
+  const k=clamp(Math.pow(t.s,-.22),.6,1.35),f1=AC.createBiquadFilter(),f2=AC.createBiquadFilter(),open=.8+.35*R();
+  f1.type=f2.type='peaking';f1.Q.value=1.3;f2.Q.value=1.6;f1.gain.value=7+4*R();f2.gain.value=4+4*R();
+  // the mouth opens and shuts
+  for(const [f,h] of [[f1,v.form[0]],[f2,v.form[1]]]){f.frequency.setValueAtTime(h*k*.72*open,at);f.frequency.linearRampToValueAtTime(h*k*1.18*open,at+len*(.25+.2*R()));f.frequency.linearRampToValueAtTime(h*k*.75*open,at+len);}
+  const am=AC.createGain(),o=AC.createOscillator(),d=AC.createGain();am.gain.value=.86;o.frequency.setValueAtTime(17+16*R(),at);o.frequency.linearRampToValueAtTime(11+12*R(),at+len);d.gain.value=.06+.13*R();o.connect(d);d.connect(am.gain);
+  s.connect(f1);f1.connect(f2);f2.connect(am);am.connect(out.in);s.start(at);o.start(at);s.stop(at+len+.1);o.stop(at+len+.1);
+  FAUNA.voices.push(at+len);
+}
+// An animal gives voice when it attacks and when it is hurt, and at no other time.
+function animalVoice(a,t,what){
+  if(!AC||!S.sound||AC.state!=='running'||FAUNA.mute)return;
+  const now=wild.time,wait=what==='attack'?1.3:what==='death'?0:.6;if(now-(a.saidAt??-9)<wait||what==='attack'&&Math.random()<.18)return;
+  try{
+    const v=VOX[voiceKind(t)],far=v.far*clamp(.75+.25*t.s,.75,1.5),q=heardAt(a.x,a.y+t.s*t.body.height,a.z,5+3.2*t.s,far);if(!q)return;
+    const T=AC.currentTime;FAUNA.voices=FAUNA.voices.filter(e=>e>T);if(FAUNA.voices.length>=(what==='death'?9:6))return;
+    a.saidAt=now;const take=(FAUNA.turn=(FAUNA.turn|0)+1)&1,kind=what==='attack'?'attack':'hurt',buf=voiceTake(t,kind,take)||FAUNA.bank.get(t.id+'/'+kind+'/'+(take^1));
+    const own=.94+.12*((xmur3('voice|'+a.id)()>>>0)%1000)/1000;
+    if(buf)voicePlay(buf,t,q,what,own);else FAUNA.late={a,t,what,kind,take,own,until:performance.now()+320};
+  }catch(_){}
+}
+function stepFaunaSound(dt,time){
+  if(!AC||!S.sound||AC.state!=='running'||FAUNA.test)return;
+  try{
+    const bus=faunaBus(),now=performance.now();if(now-FAUNA.last>300){bus.gain.cancelScheduledValues(AC.currentTime);bus.gain.setTargetAtTime(1,AC.currentTime,.08);}FAUNA.last=now;
+    forgeStep();
+    const L=FAUNA.late;if(L){const b=FAUNA.bank.get(L.t.id+'/'+L.kind+'/'+L.take);if(b){FAUNA.late=null;const v=VOX[voiceKind(L.t)],q=heardAt(L.a.x,L.a.y+L.t.s*L.t.body.height,L.a.z,5+3.2*L.t.s,v.far*clamp(.75+.25*L.t.s,.75,1.5));if(q)voicePlay(b,L.t,q,L.what,L.own);}else if(now>L.until)FAUNA.late=null;}
+    // have the voices of the nearest animals ready before they are needed
+    if((FAUNA.warm-=dt)<=0&&FAUNA.queue.length<2){FAUNA.warm=.4;let best=null,bd=48;for(const a of wild.animals){if(a.stored||a.mode==='Dead')continue;const d=Math.hypot(a.x-P.x,a.z-P.z)-(a.aggro||a.fightUntil>wild.time?30:0);if(d>=bd)continue;const t=wildType(a.type),miss=['hurt/0','attack/0','attack/1','hurt/1'].find(k=>!FAUNA.bank.has(t.id+'/'+k));if(miss){bd=d;best=[t,...miss.split('/')];}}if(best)voiceTake(best[0],best[1],+best[2]);}
+    let left=4;
+    for(const a of wild.animals){
+      const t=wildType(a.type),riding=a===wildRide,glider=a===wildGlider;let glide=0,speed=0;
+      const up=t.medium==='air'&&!a.stored&&!a.sleep&&a.mode!=='Dead'&&!(a.held>wild.time)&&(riding?!P.ground&&!P.water:glider?!P.ground&&!P.water&&P.vy<-.4:!a.landed&&!a.perched);
+      if(!up){a._down=null;if(FAUNA.glide.has(a))glideSound(a,t,null,0,0);continue;}
+      const w=wingVoice(t),q=riding||glider?{d:0,vol:1,cut:headWater?1200:17000,pan:0}:heardAt(a.x,a.y,a.z,3.5+4*w.heavy+t.s,24+30*w.heavy+8*t.s);
+      if(!q){a._down=null;if(FAUNA.glide.has(a))glideSound(a,t,null,0,0);continue;}
+      const big=t.size>=1,rate=big?(t.form==='Moth'?13:t.size>=2?5.25:6.9):t.form==='Moth'?15:8;
+      if(riding){glide=clamp(Math.max(a.glide||0,a.dive||0),0,1);speed=Math.hypot(P.vx,P.vy,P.vz);}
+      else if(glider){glide=.75;speed=9+Math.hypot(P.vx,P.vy,P.vz);}
+      else{const v=a._sp??(a._sp=[a.x,a.y,a.z,0]),m=Math.hypot(a.x-v[0],a.y-v[1],a.z-v[2])/Math.max(dt,.001);v[0]=a.x;v[1]=a.y;v[2]=a.z;v[3]+=(Math.min(m,30)-v[3])*(1-Math.exp(-dt*4));speed=v[3];glide=big?clamp(-(a.ridePitch||0)*1.4,0,.8)+(speed>1?.12:0):0;}
+      if(glide>.03||FAUNA.glide.has(a))glideSound(a,t,q,glide,speed);
+      // the wing itself says when it goes down; one that is out of sight is beaten here
+      if(big&&time-(a.wingTime??-9)>.2){a.wingPhase=((a.wingPhase??a.type)+dt*rate*(1-.94*(riding?a.glide||0:0)))%(2*Math.PI);}
+      const ph=big?a.wingPhase??0:time*rate+a.type,down=Math.cos(ph-.3)<0,was=a._down;a._down=down;
+      if(!down||was!==false||left<=0||glide>.7||big&&(a.fold||0)>.5||glider)continue;
+      left--;const effort=riding?clamp(.75+.05*Math.max(0,P.vy)+.012*speed,.6,1.25):clamp(.62+.03*speed+(a.striking?.3:0),.5,1.15);
+      flapSound(t,faunaOut(q,.42*(riding?.85:1)).in,Math.PI/rate,effort*(1-glide*.8));
+    }
+    for(const [a] of FAUNA.glide)if(performance.now()-(FAUNA.glide.get(a).seen||0)>400)glideSound(a,wildType(a.type),null,0,0);
+  }catch(err){if(!FAUNA.warned){FAUNA.warned=1;console.warn('animal sound',err);}}
+}
+// menus stop the game's clock: the wind must not go on without it
+setInterval(()=>{if(FAUNA.bus&&FAUNA.ac===AC&&!FAUNA.test&&performance.now()-FAUNA.last>350)FAUNA.bus.gain.setTargetAtTime(0,AC.currentTime,.09);},200);
+// test hook: play something into an offline context
+async function faunaRender(sec,fn){const kA=AC,k={...FAUNA};try{AC=new OfflineAudioContext(2,Math.floor(44100*sec),44100);FAUNA.glide=new Map();FAUNA.voices=[];FAUNA.bus=null;FAUNA.test=1;await fn(AC);const b=await AC.startRendering();return [b.getChannelData(0),b.getChannelData(1)];}finally{AC=kA;FAUNA.test=0;Object.assign(FAUNA,{bus:k.bus,ac:k.ac,glide:k.glide,voices:k.voices});}}
 function sfx(kind,id){if(!AC||!S.sound||AC.state!=='running')return;try{const t=AC.currentTime;
 if(kind==='step'){stepSfx(id,t);return;}
 if(kind==='rustle'){const src=AC.createBufferSource();src.buffer=noiseBuf;const bp=AC.createBiquadFilter();bp.type='bandpass';bp.frequency.setValueAtTime(2600+Math.random()*900,t);bp.Q.value=0.9;const g=AC.createGain();g.gain.setValueAtTime(0.0001,t);g.gain.exponentialRampToValueAtTime(0.05,t+0.02);g.gain.exponentialRampToValueAtTime(0.0001,t+0.16+Math.random()*0.08);src.connect(bp);bp.connect(g);g.connect(AC.destination);src.start(t,Math.random()*0.2,0.3);return;}
-if(kind==='wingflap'){const src=AC.createBufferSource();src.buffer=noiseBuf;const bp=AC.createBiquadFilter();bp.type='bandpass';const f0=260-id*40;bp.frequency.setValueAtTime(f0*1.6,t);bp.frequency.exponentialRampToValueAtTime(f0*0.7,t+0.17);bp.Q.value=0.7;const g=AC.createGain();g.gain.setValueAtTime(0.0001,t);g.gain.exponentialRampToValueAtTime(0.055-id*0.008,t+0.02);g.gain.exponentialRampToValueAtTime(0.0001,t+0.2);src.connect(bp);bp.connect(g);g.connect(AC.destination);src.start(t,0,0.28);return;}
 if(uwTag.has(kind)&&typeof headWater!=='undefined'&&headWater){for(let i=0;i<3;i++){const dl=Math.random()*0.1,o=AC.createOscillator(),og=AC.createGain();o.type='sine';const f0=460+Math.random()*640;o.frequency.setValueAtTime(f0,t+dl);o.frequency.exponentialRampToValueAtTime(f0*(1.7+Math.random()*0.6),t+dl+0.065);og.gain.setValueAtTime(0.0001,t+dl);og.gain.exponentialRampToValueAtTime(0.028,t+dl+0.008);og.gain.exponentialRampToValueAtTime(0.0001,t+dl+0.085);o.connect(og);og.connect(AC.destination);o.start(t+dl);o.stop(t+dl+0.1);}}
 const hard=id===M_STONE||id===M_MARBLE||id===M_OBSIDIAN||id===M_COAL||id===M_GOLD||id===M_SANDSTONE||id===M_CLAY||id===M_GRAVEL||(id>=M_TERRA_O&&id<=M_TERRA_B),ting=id===IT_CRYSTAL||id===M_ICE||id===IT_LAMP,wood=id===-1;
 if(kind==='splash'){const src=AC.createBufferSource();src.buffer=noiseBuf;const lp=AC.createBiquadFilter();lp.type='lowpass';lp.frequency.setValueAtTime(2400,t);lp.frequency.exponentialRampToValueAtTime(300,t+0.45);const g=AC.createGain();g.gain.setValueAtTime(0.0001,t);g.gain.exponentialRampToValueAtTime(0.3,t+0.02);g.gain.exponentialRampToValueAtTime(0.0001,t+0.5);src.connect(lp);lp.connect(g);g.connect(AC.destination);src.start(t,Math.random()*0.1,0.55);return;}
@@ -19479,7 +19922,7 @@ const LORE={
   unread:0,
   logFilter:'all',
   lastCraftBanner:null,
-  eggs:[],gateBack:{},vaults:{},
+  eggs:[],gateBack:{},vaults:{},maps:[],
   sealed:{},logPlans:{},   // logs not opened yet, and the plans each log holds
   fmcs:[],
   fmcIntroSeen:false,
@@ -22909,7 +23352,10 @@ function vaultInteract(){
       if(v.egg&&!q.egg)see(v.pos,2.4,'Collect','ancient egg',()=>takeVaultEgg(v),'#ffd27a','EGG');
     }
   }
-  for(const q of CHESTS.near)if(!lootOpened(q))see(q.p,2.4,'Open','ancient chest',()=>openRareChest(q),'#ffd27a','CHEST');
+  for(const q of CHESTS.near){
+    if(!lootOpened(q))see(q.p,2.4,'Open','ancient chest',()=>openRareChest(q),'#ffd27a','CHEST');
+    else if(q.r)see(q.p,2.4,'Unfold','treasure map',()=>{const m=takeChestMap(q);if(m)openTreasureMap(m);else toast('The chest is empty');},'#ffd27a','MAP');
+  }
   return best;
 }
 const popBits=n=>{let c=0;for(;n;n&=n-1)c++;return c;};
@@ -22963,13 +23409,18 @@ function vaultSign(f,k,s,col,emi){
   else if(k===2){for(let i=0;i<10;i++){const a=i/10*Math.PI*2;bar(Math.cos(a)*.34*s,Math.sin(a)*.34*s,.065*s,.125*s,a);}bar(0,0,.08*s,.08*s,.785);}
   else for(const y of [-.24,0,.24])for(const q of [-1,0,1])bar(q*.26*s,y*s,.16*s,.055*s,q&1?.5:-.5);
 }
+const CHEST_CARDS=[];
+// The card keeps its own mark through the dressing of the stone
+function markChestCards(){for(const a of CHEST_CARDS)for(let i=a;i<a+168;i+=28){CBu[i+26]=253;CBu[i+27]=2;}CHEST_CARDS.length=0;}
 // A stone chest bound in gold. l: how far the lid stands open.
 function emitAncientChest(f,st,gold,glow,bare,l,opened){
   const M=CMAT,block=(f,x,y,z,hx,hy,hz,col,t=1,b=.05)=>emitChamferBox(f,x,y,z,hx,hz,hx*t,hz*t,hy*2,b,M.ARMOR,col,185,250,255);
     block(f,0,.08,0,.78,.1,.56,st.base);block(f,0,.42,0,.62,.27,.42,st.stone,1.06);
-    bare(()=>{for(const x of [-.5,0,.5])emitChamferBox(f,x,.43,0,.055,.455,.055,.475,.6,.015,M.ARMOR,gold,210,255,255);emitChamferBox(f,0,.68,0,.68,.47,.68,.47,.07,.02,M.ARMOR,gold,220,255,255);
-      if(l>.02)emitGBox(f,0,.6,0,.54,.05,.34,M.ARMOR,[255,206,110],240,255,255,Math.round(210*(opened?Math.max(.25,1-.6*l):1)));});
+    // the opening: the same card as on a storage box, a recess that the shader marches into, inside a gold rim
+    CHEST_CARDS.push(cbo);for(const [u,v] of [[0,0],[1,0],[1,1],[0,0],[1,1],[0,1]])emitV(f,(u-.5)*1.02,.7,(.5-v)*.68,0,1,0,M.METAL,u,v,[74,52,34],255,255,0,253,2);
+    bare(()=>{for(const x of [-.5,0,.5])for(const q of [-1,1])emitChamferBox(f,x,.43,q*.435,.055,.03,.055,.04,.56,.012,M.ARMOR,gold,210,255,255);for(const q of [-1,1]){emitChamferBox(f,q*.595,.69,0,.09,.475,.09,.475,.075,.015,M.ARMOR,gold,220,255,255);emitChamferBox(f,0,.69,q*.405,.52,.07,.52,.07,.075,.015,M.ARMOR,gold,220,255,255);}});
     const lid=childFrame(f,0,.72,-.42,-1.85*(1-(1-l)**3));
+    block(lid,0,.035,.42,.66,.03,.46,st.stone,1,.015);
     for(let k=0;k<5;k++){const a=(k-2)*.42;block(childFrame(lid,0,.06+.24*Math.cos(a),.42+.4*Math.sin(a),a),0,0,0,.64,.06,.1,k&1?st.trim:st.stone,1,.02);}
     bare(()=>{for(const x of [-.5,.5])for(let k=0;k<5;k++){const a=(k-2)*.42;emitChamferBox(childFrame(lid,x,.07+.25*Math.cos(a),.42+.42*Math.sin(a),a),0,0,0,.055,.11,.055,.11,.14,.01,M.ARMOR,gold,220,255,255);}
       emitChamferBox(lid,0,.02,.87,.11,.03,.09,.03,.22,.02,M.ARMOR,gold,230,255,255);emitGBox(lid,0,.03,.905,.04,.05,.01,M.ARMOR,glow,240,255,255,l?0:200);});
@@ -22977,17 +23428,151 @@ function emitAncientChest(f,st,gold,glow,bare,l,opened){
 // ---- Chests out in the open: in ordinary temple rooms and in ruins. They hold only the rare elements that upgrades are made of.
 const CHESTS={near:[],mesh:null,n:0,sig:'',solids:[],tick:0};
 const CHEST_RARE=[[E_TI,5],[E_PLS,5],[E_BIO,3],[E_SEED,1],[E_NUT,1]];
+// ---- Treasure maps. The chest of a ruin keeps one: the nearest temple that no map in the archive shows yet.
+function chestMap(q){return q.r&&LORE.maps.find(m=>m.src===q.r.id+'#'+q.bit)||null;}
+function takeChestMap(q){
+  let m=chestMap(q);if(m)return m;const have=new Set(LORE.maps.map(m=>m.k));let I=null;
+  for(const range of [3000,7000,14000,28000,50000]){I=templeRegionsNear(q.r.x,q.r.z,range).find(t=>!have.has(t.key)&&t.dist>150);if(I)break;}
+  if(!I)return null;
+  m={k:I.key,src:q.r.id+'#'+q.bit,from:q.r.name,fx:Math.round(q.r.x),fz:Math.round(q.r.z),read:0,found:0};LORE.maps.push(m);LORE.unread++;updateLoreBadge();saveDirty=true;
+  showLogCard('map','TREASURE MAP',mapName(m),'From '+q.r.name+' · '+(touchMode?'tap to unfold it':'E or Archive to unfold it'),()=>openTreasureMap(m));
+  return m;
+}
+function openTreasureMap(m){m.read=1;saveDirty=true;portalSound('note',1);openLore('maps',m.k);}
+const mapSite=m=>{const [a,b]=m.k.split(',').map(Number);return templeCellInfo(a,b);};
+const TEMPLE_WORDS=[
+  [['Prasat','Banteay','Wat'],['Sorya','Chan Reach','Neak','Vihear Tonle','Apsara','Phnom Meas','Kulen','Boeung Mealea','Srah Chhuk','Tevoda','Angkor Kdei','Romdoul']],
+  [['Mandir of','Vimana of','Mahal of'],['the Lotus Court','Surya','the Nine Lamps','Varuna','the White Elephant','Chandra','the Banyan Gate','Agni','the Seven Rivers','Garuda','the Silver Bell','the Monsoon King']],
+  [['Teocalli of','House of','Teopan of'],['the Obsidian Wind','Tonatiuh','the Fifth Sun','the Smoking Mirror','the Maize Lords','Citlali','the Turquoise Snake','Ehecatl','the Black Sun','the Eagle Knights','Xochitl','the Flint Year']],
+  [['Temple of','Kuh of','House of'],['the Vision Serpent','the Jaguar Throne','Kinich','the Long Count','the Ceiba Root','Ixchel','the Red Macaw','the Water Lily Lord','Chaac','the Night Paddlers','the Jade Mask','the Quetzal Feather']],
+  [['Wasi of','Huaca of','Inti Wasi of'],['the Condor Stair','Pacha','the Sun Rope','the Cloud Terraces','Killa','the High Spring','the Puma Stone','Illapa','the Last Terrace','the Star Llama','the Snow Road','Mama Qocha']]];
+function templeName(I){const [a,b]=TEMPLE_WORDS[I.arch]||TEMPLE_WORDS[0],h=k=>((Math.imul(I.seed+k*7919,2654435761)>>>0)>>>8);return a[h(1)%a.length]+' '+b[h(2)%b.length];}
+// two temples of one name are told apart by a number
+function mapName(m){const I=mapSite(m);if(!I)return 'A lost temple';const n=templeName(I);let k=0;for(const q of LORE.maps){if(q===m)break;const J=mapSite(q);if(J&&templeName(J)===n)k++;}return n+['',' II',' III',' IV',' V'][Math.min(k,4)];}
+// what is written on the map: only things that are true of the place
+function templeNote(I,m){
+  const h=k=>((Math.imul(I.seed+k*104729,2654435761)>>>0)>>>9),pick=(k,...L)=>L[h(k)%L.length],dx=I.cx-m.fx,dz=I.cz-m.fz,d=Math.hypot(dx,dz),L=[];
+  L.push(pick(1,'From the ruin where this lay hidden, go '+dirWord(dx,dz)+' for '+fmtDist(d)+'.','I walked '+fmtDist(d)+' '+dirWord(dx,dz)+' from the old stones before I saw it.','Leave the ruin and keep '+dirWord(dx,dz)+'. It lies '+fmtDist(d)+' away.'));
+  L.push([pick(2,'Its towers rise in tiers like lotus buds, and stone faces watch the stairs.','Galleries run round it in squares, one inside another.'),pick(2,'Carved piers stand so close that the halls seem grown and not built.','Every wall is cut with flowers, elephants and dancers.'),pick(2,'Broad steps climb it on every side, and serpents guard the rails.','It is all steps and flat terraces, made to be seen from far off.'),pick(2,'Its stairs are steep enough to climb with both hands.','High combs of stone stand on its roofs.'),pick(2,'It sits on a mountain top, and the terraces go down from it like ripples.','They built it on a summit. One long trail winds up to the gate.')][I.arch]);
+  L.push([pick(3,'Grass grows between the paving stones.','The meadows round it are quiet.'),pick(3,'Snow lies on the roofs the whole year.','Bring heat with you. The cold there does not lift.'),pick(3,'Sand has reached the lower steps.','There is little shade before the gate, so carry water.'),pick(3,'The jungle has its roots in every wall.','You will hear the water and the leaves before you see stone.')][I.clime]);
+  L.push(I.tiny?pick(4,'It is a small place, no more than a few rooms, but it was kept with care.','A pilgrim could walk round it in the time it takes to boil water.'):pick(4,'It is vast. Mark your way, or the halls will keep you.','I counted its outer walls: '+I.sides+' sides, and more rooms than I had days.'));
+  L.push(pick(5,'East of its walls stands a ring of stone. It sleeps until it is given three eggs.','The ring of stone on the east side waits for three eggs.'));
+  return L;
+}
+const PAPER_HAND='"Segoe Print","Bradley Hand","Snell Roundhand","Apple Chancery","URW Chancery L","Comic Neue",cursive',PAPER_MAPS=new Map();
+let paperSheet=null,paperJob=0;
+// one sheet of old paper with a torn, browned edge, folds, stains and fibres
+function paperCanvas(){
+  if(paperSheet)return paperSheet;const W=1100,H=760,c=document.createElement('canvas');c.width=W;c.height=H;const x=c.getContext('2d'),R=mulberry32(90210),im=x.createImageData(W,H),D=im.data;
+  for(let j=0,i=0;j<H;j++)for(let u=0;u<W;u++,i+=4){
+    const e=Math.min(u,j,W-1-u,H-1-j),n=noise2(u*.006+3,j*.006-8)*.55+noise2(u*.021-4,j*.021+9)*.28+noise2(u*.09,j*.11)*.14,g=(R()-.5)*13+noise2(u*.35,j*.05)*5;
+    const torn=5+6*noise2(u*.035+40,j*.035)+3.2*noise2(u*.16,j*.16+70),br=1-smooth(0,95,e+22*n),b=1-.5*br*br-.16*Math.max(0,1-Math.abs(e-torn)/7);
+    // folds: two down and one across, a dark line with a worn bright side
+    let f=0;for(const [p,q] of [[u,W/3],[u,W*2/3],[j,H/2]]){const d=p-q+1.6*noise2(u*.02,j*.02+q);f+=-.13*Math.exp(-d*d/3)+.08*Math.exp(-(d-4)*(d-4)/18);}
+    const v=b*(1+.13*n+f);D[i]=clamp(231*v+g,0,255);D[i+1]=clamp(208*v-6*br+g,0,255);D[i+2]=clamp(160*v-22*br+g*.8,0,255);D[i+3]=255*smooth(torn-1,torn+1,e);
+  }
+  x.putImageData(im,0,0);x.globalCompositeOperation='source-atop';
+  for(let i=0;i<260;i++){const a=R()*W,b=R()*H,l=6+R()*22,t=R()*6.28;x.strokeStyle=R()<.5?'rgba(120,84,40,.12)':'rgba(255,244,214,.16)';x.lineWidth=.6;x.beginPath();x.moveTo(a,b);x.quadraticCurveTo(a+Math.cos(t)*l*.5+4*R(),b+Math.sin(t)*l*.5,a+Math.cos(t)*l,b+Math.sin(t)*l);x.stroke();}
+  for(const [a,b,r] of [[W*.86,H*.2,74],[W*.12,H*.83,52]]){const g=x.createRadialGradient(a,b,r*.6,a,b,r);g.addColorStop(0,'rgba(120,76,30,.05)');g.addColorStop(.84,'rgba(112,68,26,.10)');g.addColorStop(.95,'rgba(96,56,20,.24)');g.addColorStop(1,'rgba(96,56,20,0)');x.fillStyle=g;x.beginPath();x.arc(a,b,r,0,7);x.fill();}
+  return paperSheet=c;
+}
+// The land is read from the same ground as the world map and then drawn by hand: washes, a coast with ripples, hills and trees in ink.
+function drawTreasure(m,I,done){
+  if(PAPER_MAPS.has(m.k)){done(PAPER_MAPS.get(m.k));return;}
+  const W=840,H=640,GS=5,gw=W/GS+3,gh=H/GS+3,dx=I.cx-m.fx,dz=I.cz-m.fz,scale=Math.max(1500,Math.abs(dx)*1.45+420,(Math.abs(dz)*1.6+460)*W/H)/W,cx=(I.cx+m.fx)/2,cz=(I.cz+m.fz)/2,job=++paperJob;
+  const wet=new Float32Array(gw*gh),hh=new Float32Array(gw*gh),bio=new Uint8Array(gw*gh);let row=0;
+  const X=wx=>W/2+(wx-cx)/scale,Y=wz=>H/2+(wz-cz)/scale;
+  const read=()=>{
+    if(job!==paperJob)return;const t0=performance.now();
+    while(row<gh&&performance.now()-t0<14){for(let i=0;i<gw;i++){const wx=cx+((i-1)*GS-W/2)*scale,wz=cz+((row-1)*GS-H/2)*scale,K=climAt(wx,wz),h=K.h,b=biomeAt(wx,wz,h),k=row*gw+i;hh[k]=h;bio[k]=b;wet[k]=h<K.wl-.12&&K.berg<=.3||b===BIO_RIVER&&h<K.wl+.25||K.riv>.4&&h<K.wl+1.2?1:0;}row++;}
+    if(row<gh)requestAnimationFrame(read);else{const c=ink();PAPER_MAPS.set(m.k,c);while(PAPER_MAPS.size>8)PAPER_MAPS.delete(PAPER_MAPS.keys().next().value);if(job===paperJob)done(c);}
+  };
+  const ink=()=>{
+    const c=document.createElement('canvas');c.width=W*1.5;c.height=H*1.5;const x=c.getContext('2d');x.scale(1.5,1.5);x.lineCap=x.lineJoin='round';
+    const R=mulberry32(I.seed>>>0),INK='rgba(66,40,20,',wob=(a,b,s=1.5)=>[a+s*noise2(a*.05+7,b*.05),b+s*noise2(a*.05,b*.05+31)];
+    const blur=(A,n)=>{let B=A;for(;n--;){const C=new Float32Array(B.length);for(let j=0;j<gh;j++)for(let i=0;i<gw;i++){let s=0,q=0;for(let v=-1;v<=1;v++)for(let u=-1;u<=1;u++){const a=i+u,b=j+v;if(a<0||b<0||a>=gw||b>=gh)continue;const w=(u?1:2)*(v?1:2);s+=B[b*gw+a]*w;q+=w;}C[j*gw+i]=s/q;}B=C;}return B;};
+    const fine=scale>4,sea=(()=>{const A=blur(wet,fine?3:1);if(!fine)return A;
+      // on a map of wide country the mapmaker leaves out the ponds
+      const seen=new Uint8Array(gw*gh);for(let k=0;k<A.length;k++){if(seen[k]||A[k]<=.5)continue;const L=[k];seen[k]=1;for(let q=0;q<L.length;q++){const i=L[q]%gw;for(const [j,ok] of [[L[q]-1,i>0],[L[q]+1,i<gw-1],[L[q]-gw,L[q]>=gw],[L[q]+gw,L[q]<gw*(gh-1)]])if(ok&&!seen[j]&&A[j]>.5){seen[j]=1;L.push(j);}}if(L.length<150)for(const j of L)A[j]=Math.min(A[j],.3);}return blur(A,1);})(),land=blur(hh,2);
+    // washes, taken from the colours of the world map and browned
+    const s=document.createElement('canvas');s.width=gw;s.height=gh;const sx=s.getContext('2d'),im=sx.createImageData(gw,gh);
+    for(let k=0;k<gw*gh;k++){const w=sea[k]>.5,b=MAP_BIOCOL[bio[k]]||[120,130,90],g=(b[0]+b[1]+b[2])/3,i=k%gw,sl=i?land[k]-land[k-1]:0;const v=w?[86,122,124]:b.map((v,q)=>(v*.45+g*.2)+[62,44,18][q]);im.data.set([v[0],v[1],v[2],w?96:clamp(62+sl*9/scale*4,26,120)],k*4);}
+    sx.putImageData(im,0,0);x.imageSmoothingEnabled=true;x.imageSmoothingQuality='high';x.drawImage(s,-GS*1.5,-GS*1.5,gw*GS,gh*GS);
+    // lines of equal value through a grid
+    const lines=(A,lv,style,width,s=1.5)=>{x.strokeStyle=style;x.lineWidth=width;x.beginPath();for(let j=0;j<gh-1;j++)for(let i=0;i<gw-1;i++){
+      const a=A[j*gw+i]-lv,b=A[j*gw+i+1]-lv,d=A[(j+1)*gw+i]-lv,e=A[(j+1)*gw+i+1]-lv;if(a>0===b>0&&a>0===d>0&&a>0===e>0)continue;const p=[],px=(i-1)*GS,py=(j-1)*GS;
+      if(a>0!==b>0)p.push([px+GS*a/(a-b),py]);if(b>0!==e>0)p.push([px+GS,py+GS*b/(b-e)]);if(d>0!==e>0)p.push([px+GS*d/(d-e),py+GS]);if(a>0!==d>0)p.push([px,py+GS*a/(a-d)]);
+      for(let q=0;q+1<p.length;q+=2){x.moveTo(...wob(...p[q],s));x.lineTo(...wob(...p[q+1],s));}}x.stroke();};
+    // how far each spot of water is from the shore, for the ripples
+    const far=new Float32Array(gw*gh);for(let k=0;k<far.length;k++)far[k]=sea[k]>.5?99:0;
+    for(let j=1;j<gh;j++)for(let i=1;i<gw-1;i++){const k=j*gw+i;far[k]=Math.min(far[k],far[k-1]+1,far[k-gw]+1,far[k-gw-1]+1.41,far[k-gw+1]+1.41);}
+    for(let j=gh-2;j>=0;j--)for(let i=gw-2;i>0;i--){const k=j*gw+i;far[k]=Math.min(far[k],far[k+1]+1,far[k+gw]+1,far[k+gw+1]+1.41,far[k+gw-1]+1.41);}
+    const F=blur(far,1);for(const [l,a] of [[2.1,.42],[3.7,.27],[5.6,.15]])lines(F,l,INK+a+')',.8,2.2);
+    for(let l=SEA+22;l<SEA+240;l+=24)lines(land,l,'rgba(120,78,38,.26)',.7);
+    lines(sea,.5,INK+(fine?'.6)':'.9)'),fine?1.3:1.9);if(!fine)lines(sea,.62,INK+'.35)',.8,2.4);
+    // the paper is rubbed clean round the two places that matter
+    const rub=(a,b,q,w)=>{x.save();x.globalCompositeOperation='destination-out';x.translate(a,b);x.scale(w,1);const g=x.createRadialGradient(0,0,q*.35,0,0,q);g.addColorStop(0,'rgba(0,0,0,.92)');g.addColorStop(1,'rgba(0,0,0,0)');x.fillStyle=g;x.beginPath();x.arc(0,0,q,0,7);x.fill();x.restore();};rub(X(I.cx),Y(I.cz),64,1.7);rub(X(m.fx),Y(m.fz)+8,38,1.7);
+    const tx=X(I.cx),ty=Y(I.cz),rx=X(m.fx),ry=Y(m.fz),clear=(a,b,r)=>Math.hypot(a-tx,b-ty)>r+34&&Math.hypot(a-rx,b-ry)>r+22&&!(a>W-150&&b>H-150)&&!(a<215&&b>H-62);
+    const at=(a,b)=>clamp(Math.round(b/GS)+1,0,gh-1)*gw+clamp(Math.round(a/GS)+1,0,gw-1);
+    const line=(a,...p)=>{x.strokeStyle=INK+a+')';x.beginPath();p.forEach((q,i)=>i?x.lineTo(...q):x.moveTo(...q));x.stroke();};
+    const wood=new Set([BIO_FOREST,BIO_JUNGLE,BIO_DARK,BIO_CHERRY,BIO_BIRCH,BIO_OLDGROWTH,BIO_BAMBOO,BIO_RAINFOREST,BIO_REDWOOD,BIO_MANGROVE,BIO_AUTUMN]),pine=new Set([BIO_TAIGA,BIO_SNOW,BIO_REDWOOD]),dry=new Set([BIO_DESERT,BIO_RED_DUNES,BIO_SALT_FLATS,BIO_BEACH]),bog=new Set([BIO_SWAMP,BIO_BIOLUME_FEN,BIO_MANGROVE]),big=[];
+    for(let gy=14;gy<H;gy+=23)for(let gx=14;gx<W;gx+=25){
+      const a=gx+(R()-.5)*18,b=gy+(R()-.5)*15,k=at(a,b),r=R();if(!clear(a,b,12))continue;x.lineWidth=1.1;
+      if(sea[k]>.12){if(sea[k]>.97&&F[k]>8&&r<.13){x.strokeStyle=INK+'.4)';x.beginPath();x.moveTo(a-9,b);x.quadraticCurveTo(a-5,b-5,a,b);x.quadraticCurveTo(a+5,b-5,a+9,b);x.stroke();}continue;}
+      const h=land[k]-SEA,sl=Math.hypot(land[k+1]-land[k-1]||0,(land[k+gw]??land[k])-(land[k-gw]??land[k]))/(2*GS*scale);
+      if(h>40||sl>.42&&h>18){if(r<.62)big.push([b,a,clamp(9+h*.13+r*5,10,24)]);}
+      else if(pine.has(bio[k])){if(r<.6){const s=5+3*r;line(.75,[a,b+s],[a,b-s]);for(const q of [-.5,.1,.7])line(.75,[a-s*.35*(q+1.3),b+s*q+2],[a,b+s*(q-.35)],[a+s*.35*(q+1.3),b+s*q+2]);}}
+      else if(wood.has(bio[k])){if(r<.72){const s=4.4+3*r;x.fillStyle='rgba(98,92,44,.25)';x.beginPath();x.arc(a,b-s*.5,s,0,7);x.fill();x.strokeStyle=INK+'.75)';x.beginPath();for(let q=0;q<5;q++){const t=q/5*6.28+r;x.moveTo(a+Math.cos(t)*s,b-s*.5+Math.sin(t)*s);x.quadraticCurveTo(a+Math.cos(t+.63)*s*1.5,b-s*.5+Math.sin(t+.63)*s*1.5,a+Math.cos(t+1.256)*s,b-s*.5+Math.sin(t+1.256)*s);}x.stroke();line(.75,[a,b+s*.6],[a,b+s*1.5]);}}
+      else if(bog.has(bio[k])||r<.2&&!dry.has(bio[k])){for(const q of [-3,0,3])line(.55,[a+q*.5,b+3],[a+q,b-4+Math.abs(q)*.5]);if(bog.has(bio[k]))line(.4,[a-7,b+4],[a+7,b+4]);}
+      else if(dry.has(bio[k])){x.fillStyle=INK+'.45)';for(let q=0;q<4;q++){x.beginPath();x.arc(a+(R()-.5)*20,b+(R()-.5)*16,.8,0,7);x.fill();}}
+    }
+    big.sort((a,b)=>a[0]-b[0]);
+    for(const [b,a,s] of big){const p=[a+(R()-.5)*s*.3,b-s],l=[a-s*.85,b+s*.35],r=[a+s*.85,b+s*.35],n=[a+s*.32,b-s*.28];x.fillStyle='rgba(224,200,152,.94)';x.beginPath();x.moveTo(...l);x.lineTo(...p);x.lineTo(...n);x.lineTo(...r);x.closePath();x.fill();x.lineWidth=1.5;line(.88,l,[a-s*.4,b-s*.3],p,n,r);x.lineWidth=.8;for(let q=1;q<5;q++)line(.5,[p[0]+(r[0]-p[0])*q/5,p[1]+(r[1]-p[1])*q/5],[p[0]+(r[0]-p[0])*q/5-s*.22,p[1]+(r[1]-p[1])*q/5+s*.26]);}
+    // the way there: dashes that wander a little
+    { const n=70,L=Math.hypot(tx-rx,ty-ry)||1,nx=-(ty-ry)/L,ny=(tx-rx)/L,am=Math.min(34,L*.13)*(R()<.5?-1:1);x.setLineDash([9,8]);x.strokeStyle='rgba(134,34,22,.86)';x.lineWidth=2.5;x.beginPath();let on=false;for(let i=0;i<=n;i++){const u=i/n,d=u*L;if(d<17||d>L-24)continue;const o=am*Math.sin(u*Math.PI)*Math.sin(u*5.3+1)+4*noise2(u*7,I.seed%97);const q=[rx+(tx-rx)*u+nx*o,ry+(ty-ry)*u+ny*o];if(on)x.lineTo(...q);else{x.moveTo(...q);on=true;}}x.stroke();x.setLineDash([]); }
+    const say=(t,a,b,size,col='rgba(58,32,14,.95)',al='center',it='')=>{x.font=it+' '+size+'px '+PAPER_HAND;x.textAlign=al;x.textBaseline='middle';x.lineWidth=5;x.strokeStyle='rgba(229,206,158,.85)';x.strokeText(t,a,b);x.fillStyle=col;x.fillText(t,a,b);};
+    // the ruin it was found in: three broken columns
+    x.lineWidth=2;for(const [q,h] of [[-8,11],[0,17],[8,7]]){line(.92,[rx+q-2.4,ry+7],[rx+q-2.4,ry+7-h],[rx+q+2.4,ry+5-h],[rx+q+2.4,ry+7]);}line(.92,[rx-14,ry+8],[rx+14,ry+8]);
+    say(m.from.replace(/\s*\(.*\)$/,''),clamp(rx,95,W-95),ry+(ry>H-60?-26:26),20);
+    // the temple, in outline, and the cross on it
+    x.lineWidth=1.6;const up=ty>74?-1:1,py=ty+up*40+(up>0?14:0);for(let q=0;q<4;q++){const w=21-q*5,a=py-q*6;x.fillStyle='rgba(229,206,158,.95)';x.fillRect(tx-w,a-6,w*2,6);line(.92,[tx-w,a],[tx-w,a-6],[tx+w,a-6],[tx+w,a],[tx-w,a]);}line(.92,[tx-3,py],[tx-3,py-6],[tx+3,py-6],[tx+3,py]);
+    for(const [a,b,w] of [[-1,1,9],[1,-1,8]]){x.lineWidth=w;x.strokeStyle='rgba(158,28,18,.92)';x.beginPath();x.moveTo(tx-20,ty-18*a+(R()-.5)*3);x.quadraticCurveTo(tx+(R()-.5)*5,ty+(R()-.5)*5,tx+20+R()*3,ty+18*a);x.stroke();}
+    say(mapName(m),clamp(tx,165,W-165),up<0?ty+38:ty-36,25,'rgba(128,24,14,.96)','center','bold');
+    // compass and scale
+    { const a=W-72,b=H-78;x.lineWidth=1.3;x.strokeStyle=INK+'.8)';for(const r of [40,36]){x.beginPath();x.arc(a,b,r,0,7);x.stroke();}for(let i=0;i<8;i++){const t=i*Math.PI/4,l=i&1?24:47,px=Math.sin(t),py_=-Math.cos(t),n=[a+Math.sin(t+.39)*9,b-Math.cos(t+.39)*9],o=[a+Math.sin(t-.39)*9,b-Math.cos(t-.39)*9];x.fillStyle=INK+'.85)';x.beginPath();x.moveTo(a,b);x.lineTo(...n);x.lineTo(a+px*l,b+py_*l);x.fill();line(.85,[a,b],o,[a+px*l,b+py_*l],n);}say('N',a,b-58,19); }
+    { let len=100;for(const v of [100,200,250,500,1000,2000,5000,10000])if(v/scale<150)len=v;const a=30,b=H-28,l=len/scale;x.lineWidth=1.4;for(let i=0;i<4;i++){x.fillStyle=i&1?'rgba(229,206,158,.9)':INK+'.85)';x.fillRect(a+l*i/4,b,l/4,6);x.strokeStyle=INK+'.85)';x.strokeRect(a+l*i/4,b,l/4,6);}say(fmtDist(len),a+l+8,b+3,15,undefined,'left'); }
+    x.strokeStyle=INK+'.75)';x.lineWidth=2;x.strokeRect(5,5,W-10,H-10);x.lineWidth=.8;x.strokeRect(10,10,W-20,H-20);
+    return c;
+  };
+  requestAnimationFrame(read);
+}
+function renderTreasureMaps(body,banner){
+  const m=LORE.maps.find(m=>m.k===loreSel),I=m&&mapSite(m);
+  if(!m||!I){
+    body.innerHTML=banner+`<h3 style="margin:2px 0 8px;font-size:15px">Treasure Maps (${LORE.maps.length})</h3>`+(LORE.maps.length?`<div class="craftGrid">${LORE.maps.slice().reverse().map(m=>{const I=mapSite(m);if(!I)return '';const d=Math.hypot(I.cx-P.x,I.cz-P.z);
+      return `<button type="button" class="mapSlip" data-map-k="${m.k}"><b>${escHTML(mapName(m))}</b><span>${m.found?'Reached':fmtDist(d)+' '+dirWord(I.cx-P.x,I.cz-P.z)}</span><small>From ${escHTML(m.from)}${m.read?'':' · not read yet'}</small></button>`;}).join('')}</div>`
+      :`<div class="bkEmpty" style="padding:18px"><b>No treasure maps yet</b>The chests in ancient ruins hold maps. Each one marks a temple that none of your other maps show.</div>`);
+    for(const b of body.querySelectorAll('[data-map-k]'))b.onclick=()=>openTreasureMap(LORE.maps.find(m=>m.k===b.dataset.mapK));return;
+  }
+  body.innerHTML=banner+`<div class="tmapBar"><button type="button" class="ghost sm" data-map-back>← All treasure maps</button><button type="button" class="trialGo tmapGo">Set waypoint to the temple</button></div>`
+    +`<div class="tmap"><div class="tmapDraw" role="img" aria-label="Hand-drawn map. A red cross marks ${escHTML(mapName(m))}."><i>The ink comes up slowly…</i></div><div class="tmapNote"><h3>${escHTML(mapName(m))}</h3>${templeNote(I,m).map(l=>`<p>${escHTML(l)}</p>`).join('')}<p class="tmapSign">${m.found?'You have stood there.':'X marks the place.'}</p></div></div>`;
+  const sheet=body.querySelector('.tmap'),pc=paperCanvas(),bg=document.createElement('canvas');bg.width=pc.width;bg.height=pc.height;bg.getContext('2d').drawImage(pc,0,0);bg.className='tmapPaper';bg.setAttribute('aria-hidden','true');sheet.prepend(bg);
+  body.querySelector('[data-map-back]').onclick=()=>{loreSel=null;renderLore();};
+  body.querySelector('.tmapGo').onclick=()=>{const p=templePortal(I);setWaypoint(p.x,p.z);toast('Waypoint · '+mapName(m));closeLore(true);};
+  const box=body.querySelector('.tmapDraw');drawTreasure(m,I,c=>{if(!box.isConnected)return;box.textContent='';const v=document.createElement('canvas');v.width=c.width;v.height=c.height;v.getContext('2d').drawImage(c,0,0);box.append(v);});
+}
 const lootOpened=q=>q.r?!!((q.r.ch|0)>>q.bit&1):!!LORE.vaults[q.key]?.ch;
 function openRareChest(q){
   if(lootOpened(q))return;if(q.r)q.r.ch=(q.r.ch|0)|1<<q.bit;else vaultState(q).ch=1;saveDirty=true;portalSound('chest');
   const R=mulberry32(q.seed>>>0),pool=CHEST_RARE.map(x=>x.slice()),got=[],kinds=2+(R()<.45?1:0);
   for(let k=0;k<kinds;k++){let w=R()*pool.reduce((a,x)=>a+x[1],0),i=0;while(i<pool.length-1&&(w-=pool[i][1])>0)i++;const [e]=pool.splice(i,1)[0],n=e===E_SEED?1:2+Math.floor(R()*3);addElem(e,n);got.push('+'+n+' '+ei(e));}
-  burst(q.p[0],q.p[1]+.8,q.p[2],[255,214,120],18,true);addXP(30,'Ancient chest opened');toast(got.join(' · '));
+  burst(q.p[0],q.p[1]+.8,q.p[2],[255,214,120],18,true);addXP(30,'Ancient chest opened');if(q.r&&takeChestMap(q))got.unshift('Treasure map');toast(got.join(' · '));
 }
 function stepChests(dt){
   CHESTS.tick-=dt;
   if(CHESTS.tick<=0){
-    CHESTS.tick=.4;const L=[],T=VAULT.T,near=q=>Math.hypot(q.p[0]-P.x,q.p[2]-P.z)<58;
+    CHESTS.tick=.4;for(const m of LORE.maps)if(!m.found){const I=mapSite(m);if(I&&Math.hypot(P.x-I.cx,P.z-I.cz)<I.polyR+45){m.found=1;saveDirty=true;toast('You have reached '+templeName(I)+' · the map was true');}}
+    const L=[],T=VAULT.T,near=q=>Math.hypot(q.p[0]-P.x,q.p[2]-P.z)<58;
     if(T?.loot)for(const q of T.loot)if(near(q)){q.st||=RUIN_STYLE_MAP[PORTAL_STYLE[T.arch||0]]||RUIN_STYLES[0];q.glow||=PORTAL_GLOW[T.arch||0].map(v=>v*255|0);L.push(q);}
     for(const r of RUINS)if(r.loot&&Math.hypot(r.x-P.x,r.z-P.z)<95)for(const q of r.loot)if(near(q))L.push(q);
     for(const q of L)if(q.lid==null)q.lid=lootOpened(q)?1:0;CHESTS.near=L;
@@ -22998,6 +23583,7 @@ function stepChests(dt){
   const keep=[cbo,cbRep,cbLocal],old=[...CBORG],org=CHESTS.near[0].p,plain=[],bare=d=>{const a=cbo;d();plain.push([a,cbo]);};cbo=0;cbRep=0;cbLocal=0;[CBORG[0],CBORG[1],CBORG[2]]=org;
   for(const q of CHESTS.near){const a=cbo;emitAncientChest({p:q.p,R:m3Y(q.yaw)},q.st,[232,182,84],q.glow,bare,q.lid,lootOpened(q));markRuinStone(a,q.st);CHESTS.solids.push({x:q.p[0],y:q.p[1],z:q.p[2],yaw:q.yaw,boxes:[{cx:0,cy:.5,cz:0,hx:.72,hy:.5,hz:.52}]});}
   for(const [a,b] of plain)for(let i=a;i<b;i+=28)CBu[i+27]=255;
+  markChestCards();
   CHESTS.mesh??=makeCharMesh();streamUpload(CHESTS.mesh,CBu.subarray(0,cbo));CHESTS.n=cbo/28;CHESTS.mesh.org=[...org];[cbo,cbRep,cbLocal]=keep;[CBORG[0],CBORG[1],CBORG[2]]=old;
 }
 function buildVaults(){
@@ -23073,7 +23659,7 @@ function buildVaults(){
     block(f,0,.16,0,.42,.2,.42,st.base);block(f,0,.52,0,.27,.2,.27,st.stone);bare(()=>{emitChamferBox(g,0,0,0,.15,.05,.09,.04,.44,.02,M.ARMOR,[255,206,104],235,255,255,150);emitGBox(g,0,.02,0,.05,.13,.056,M.ARMOR,glow,240,255,255,235);});
     solids.push({x:p[0],y:p[1],z:p[2],yaw:0,boxes:[{cx:0,cy:.36,cz:0,hx:.4,hy:.36,hz:.4}]});lamps.push([p[0],p[1]+1.3,p[2],.8]);
   }
-  markRuinStone(0,st);for(const [a,b] of plain)for(let i=a;i<b;i+=28)CBu[i+27]=255;
+  markRuinStone(0,st);for(const [a,b] of plain)for(let i=a;i<b;i+=28)CBu[i+27]=255;markChestCards();
   VAULT.mesh??=makeCharMesh();streamUpload(VAULT.mesh,CBu.subarray(0,cbo));VAULT.n=cbo/28;VAULT.mesh.org=[...org];VAULT.solids=solids;VAULT.lamps=lamps;
   [cbo,cbRep,cbLocal]=keep;[CBORG[0],CBORG[1],CBORG[2]]=old;
 }
@@ -30760,7 +31346,7 @@ function exportLore(){
       id:r.id,seed:r.seed,styleId:r.styleId,x:r.x,y:r.y,z:r.z,yaw:r.yaw,
       writingId:r.writingId,discovered:r.discovered,scanned:r.scanned,pendant:r.pendant,mentionedBy:r.mentionedBy,eggTaken:!!r.eggTaken,chamberOpen:!!r.chamberOpen
     })),
-    gateBack:{...LORE.gateBack},vaults:Object.fromEntries(Object.entries(LORE.vaults).slice(-400)),eggs:LORE.eggs.slice(0,600).map(e=>({seed:e.seed>>>0,...(e.writingId?{writingId:e.writingId,ruinName:e.ruinName||''}:{}),...(e.placed?{placed:e.placed,slot:e.slot}:{}),ruinId:e.ruinId||'',name:e.name,x:+(+e.x||0).toFixed(1),z:+(+e.z||0).toFixed(1)})),
+    maps:LORE.maps.slice(-300).map(m=>({...m})),gateBack:{...LORE.gateBack},vaults:Object.fromEntries(Object.entries(LORE.vaults).slice(-400)),eggs:LORE.eggs.slice(0,600).map(e=>({seed:e.seed>>>0,...(e.writingId?{writingId:e.writingId,ruinName:e.ruinName||''}:{}),...(e.placed?{placed:e.placed,slot:e.slot}:{}),ruinId:e.ruinId||'',name:e.name,x:+(+e.x||0).toFixed(1),z:+(+e.z||0).toFixed(1)})),
     fmcs:LORE.fmcs.slice(-80).map(f=>({id:f.id,code:f.code,soldierName:f.soldierName,gender:f.gender,unit:f.unit,recipient:f.recipient,tone:f.tone,toneLabel:f.toneLabel,title:f.title,transcript:f.transcript,x:f.x,z:f.z,relayed:!!f.relayed,recipe:String(f.recipe||''),relayedAt:f.relayedAt||0,logId:f.logId||null})),
     fmcIntroSeen:!!LORE.fmcIntroSeen,
     downed:ENEMIES.filter(e=>e.neutralised&&!e.dead).slice(0,24).map(e=>({
@@ -30784,7 +31370,7 @@ function exportLore(){
 }
 function importLore(o){
   restoreFormulas(o?.bps);
-  LORE.sealed={};LORE.logPlans={};heldUnlocks.length=0;LORE.logs.length=0;LORE.bps.length=0;LORE.bps.push(...starterCraftPlans);LORE.writings.length=0;LORE.ruinLinks={};LORE.customProcLogs.length=0;LORE.elem=defaultElem();LORE.eggs.length=0;LORE.gateBack={};LORE.vaults={};for(const T of TEMPLE_BIOME.loaded.values())T.vaults=null;VAULT.sig='';VAULT.list=[];PORTAL.sig='';PORTAL.tick=0;LORE.fmcs.length=0;LORE.fmcIntroSeen=false;LORE.clearedSectors.length=0;LORE.clearedBiomes.length=0;pendingFmcDispatch=null;fmcJustSentId=null;fmcFirstIntroId=null;
+  LORE.sealed={};LORE.logPlans={};heldUnlocks.length=0;LORE.logs.length=0;LORE.bps.length=0;LORE.bps.push(...starterCraftPlans);LORE.writings.length=0;LORE.ruinLinks={};LORE.customProcLogs.length=0;LORE.elem=defaultElem();LORE.eggs.length=0;LORE.gateBack={};LORE.vaults={};LORE.maps=[];PAPER_MAPS.clear();for(const T of TEMPLE_BIOME.loaded.values())T.vaults=null;VAULT.sig='';VAULT.list=[];PORTAL.sig='';PORTAL.tick=0;LORE.fmcs.length=0;LORE.fmcIntroSeen=false;LORE.clearedSectors.length=0;LORE.clearedBiomes.length=0;pendingFmcDispatch=null;fmcJustSentId=null;fmcFirstIntroId=null;
   LORE.quickSlots=WEAPONS.map(w=>w.id);
   if(Array.isArray(o?.quickSlots)&&o.quickSlots.length===9&&new Set(o.quickSlots).size===9&&o.quickSlots.every(id=>WEAPONS.some(w=>w.id===id)))LORE.quickSlots=o.quickSlots.slice();
   LORE.throwType=o?.throwType||'grenade';
@@ -30828,6 +31414,7 @@ function importLore(o){
       }
     }
     if(o.vaults&&typeof o.vaults==='object')for(const k in o.vaults){const q=o.vaults[k];if(/^-?\d+,-?\d+#\d+$/.test(k)&&q)LORE.vaults[k]={s:q.s?1:0,ch:q.ch&15,egg:q.egg?1:0,sh:q.sh&15,n:q.n&7,v:Array.isArray(q.v)?q.v.map(x=>x&3).slice(0,8):null};}
+    if(Array.isArray(o.maps))for(const m of o.maps)if(m&&/^-?\d+,-?\d+$/.test(m.k)&&!LORE.maps.some(q=>q.k===m.k))LORE.maps.push({k:m.k,src:String(m.src||'').slice(0,80),from:String(m.from||'an old ruin').slice(0,80),fx:+m.fx||0,fz:+m.fz||0,read:m.read?1:0,found:m.found?1:0});
     if(o.gateBack&&typeof o.gateBack==='object')for(const k in o.gateBack)if(/^-?\d+,-?\d+$/.test(k)&&/^-?\d+,-?\d+$/.test(o.gateBack[k]))LORE.gateBack[k]=o.gateBack[k];
     if(Array.isArray(o.eggs)){
       for(const e of o.eggs){
@@ -34153,7 +34740,7 @@ function startAttack(a,t,target=null,dmg=0,opts={}){
     const able=t.medium==='air'&&a.landed&&!a.flying?moves.filter(m=>m!=='Talon dive'):moves,list=able.length>1?able.filter(m=>m!==a.attackMove):able;
     name=list[Math.floor(Math.random()*list.length)]||'Bite';
   }
-  a.attackMove=name;a.attackSide=(a.attackSide||1)*-1;a.attackAt=wild.time;
+  a.attackMove=name;a.attackSide=(a.attackSide||1)*-1;a.attackAt=wild.time;animalVoice(a,t,'attack');
   if(target)Object.defineProperty(a,'blow',{value:{target,dmg,at:wild.time+attackSpan(a,t)*ATTACKS[name].hit,reach:opts.reach||0,mount:!!opts.mount},writable:true,configurable:true,enumerable:false});
   return name;
 }
@@ -35135,6 +35722,7 @@ function wildDamage(a,n,melee=false,hit=null,player=melee){
     wild.cool[a.id]=wild.time+600;
     if(t.leviathan)wild.cool.leviathan=wild.time+600;
   }
+  animalVoice(a,t,a.mode==='Dead'?'death':'hurt');
   wildBleed(a,t,hit);saveDirty=true;
 }
 function coreHeight(t){return t.body.height+t.body.depth+.2;}
@@ -37974,11 +38562,6 @@ function emitWildAnimal(a,t,time,dist,count,mint,ivory,peripheral=false,level=nu
     const hit=down||onShoulder?null:attackPose(a,t,wild.time);
     const wind=hit?hit.wind:0,strike=hit?hit.strike:0,bite=hit?hit.jaw:0;
     a.striking=!!hit;
-    if(flyer&&!down&&!walking&&dist<34){
-      const up=Math.sin(phase)>0;
-      if(up&&!a._wingUp)sfx('wingflap',Math.min(2,t.size|0));
-      a._wingUp=up;
-    }
     const jawAngle=.74*bite,jc=Math.cos(jawAngle),js=Math.sin(jawAngle);
     const digging=!down&&(a.tunnel||a.digUntil>wild.time);
     // A leap in four parts: legs gather, push the chest up, tuck at the top, and reach down before the body sinks into the landing.
@@ -44999,7 +45582,7 @@ function runUpgradeRecipe(id,tier){
 }
 
 let loreNavOpen=false;
-const LORE_TAB_LABELS={core:'Identity Core',logs:'Log Books',fmc:'FMC Chips',ruins:'Ancient Ruins',eggs:'Artifact Eggs',bps:'Blueprints',distress:'Distress Band',elem:'Elements'};
+const LORE_TAB_LABELS={core:'Identity Core',logs:'Log Books',fmc:'FMC Chips',ruins:'Ancient Ruins',maps:'Treasure Maps',eggs:'Artifact Eggs',bps:'Blueprints',distress:'Distress Band',elem:'Elements'};
 function syncLoreNavBtn(){
   const btn=$('bLoreNav');if(!btn)return;
   btn.classList.toggle('on',loreNavOpen);
@@ -45084,6 +45667,7 @@ function renderLore(){
     ['logs','Log Books',`${foundLogs}/${totLogs}`],
     ['fmc','FMC Chips',`${fmcTot}`],
     ['ruins','Ancient Ruins & Writings',`${foundWrit}/${totWrit}`],
+    ['maps','Treasure Maps',`${LORE.maps.length}`],
     ['eggs','Artifact Eggs',`${LORE.eggs.length}`],
     ['bps','Blueprints & Crafts',`${foundBps}/${totBps}`],
     ['distress','Distress Band',`${Object.keys(DISTRESS.done).length}/${DISTRESS_PROFILES.length}`],
@@ -45284,6 +45868,7 @@ function renderLore(){
     body.innerHTML=banner+`<h3 style="margin:2px 0 8px;font-size:15px">Located Crashed Spacecrafts</h3>`+craftHTML+`<h3 style="margin:16px 0 8px;font-size:15px">Spacecraft Blueprints</h3>`+bpHTML;
     return;
   }
+  if(loreTab==='maps'){renderTreasureMaps(body,banner);return;}
   if(loreTab==='eggs'){
     const patName={bands:'Banded',spots:'Spotted',spiral:'Spiral',chevron:'Chevron',lattice:'Lattice',cracked:'Cracked'};
     const eggHTML=LORE.eggs.length
@@ -56550,7 +57135,7 @@ updateWreckGround();
 stepPlayer(dt);wildStep(dt);stepFlocks(dt);stepCombat(dt,(now-time0)/1000);stepDistressWorld(dt,(now-time0)/1000);stepBushRustle(dt);updateBuildPreview();updateNearInteract();}
 else if((!everPlayed||startOpen)&&P.ready){attractYaw+=dt*0.045;camY=P.y+EYE+(S.cam3p?0:10);}
 if(STUDIO.open&&P.ready&&terrainLinked){try{studioTick(dt,(now-time0)/1000);}catch(err){if(!STUDIO.warned){STUDIO.warned=1;console.warn('studio',err);}}}
-if(P.ready&&terrainLinked){stepAbilities(dt);stepCharacterAnim(dt,(now-time0)/1000);updateCamera(dt);stepStageRig(dt);stepPortalGlow(dt);stepThreats(dt);if(playing)stepVaults(dt);if(PCINE.on)portalCineCam();}
+if(P.ready&&terrainLinked){stepAbilities(dt);stepCharacterAnim(dt,(now-time0)/1000);updateCamera(dt);stepStageRig(dt);stepPortalGlow(dt);stepThreats(dt);if(playing){stepVaults(dt);stepFaunaSound(dt,(now-time0)/1000);}if(PCINE.on)portalCineCam();}
 if(playing&&terrainLinked&&(keys.Comma||keys.Period)){dayT=(dayT+(keys.Period?1:-1)*dt*0.06+1)%1;saveDirty=true;timeEl.value=dayT;$('oTime').textContent=clock(dayT);}
 if(S.cycle&&everPlayed&&playing&&terrainLinked){const isDay=dayT>=0.25&&dayT<0.75;dayT=(dayT+dt*(isDay?0.75:1.5)/(60*(S.dayLen||30)))%1;}if(playing&&terrainLinked){worldT+=dt;regrowTick(dt);}
 if(fqN>0)floodStep(Math.ceil(700*dt));
