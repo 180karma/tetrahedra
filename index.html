@@ -54745,13 +54745,14 @@ function setBootLoadVisible(on){
 }
 // Gameplay music. Open-world and temple songs: one at a time, played once to its end and never twice running. The first
 // comes ten minutes into play and fades in over two minutes; after each there are ten minutes of quiet.
-// Battle music keeps its own rules: it starts within seconds of a fight, whatever the quiet, and a calm song gives way to
-// it. One battle song follows another for as long as the fight goes on, then it fades out, and the quiet takes up again.
-const GAME_MUSIC={vol:0.2,first:600,rest:600,fadeIn:120,fadeOut:10,battleIn:2.5,battleOut:5,battleHold:6,overworld:[
+// Battle music keeps its own rules (Joe's): as soon as an enemy has spotted the player, whatever the quiet, the calm song goes
+// silent over two seconds and a battle song fades in over five. It loops for as long as the fight lasts, comes back up if the fight
+// picks up again while it fades, and after the fight it fades out over ten seconds. Ten minutes of quiet follow.
+const GAME_MUSIC={vol:0.2,first:600,rest:600,fadeIn:120,fadeOut:10,calmOut:2,battleIn:5,battleOut:10,battleHold:1.5,battleRetry:20,overworld:[
  'https://storage.googleapis.com/wellness_app_storage/Audio/Music/Tet%20music/Overworld/Dry%20Earth%20Acoustics%20%28choir%29.mp3','https://storage.googleapis.com/wellness_app_storage/Audio/Music/Tet%20music/Overworld/Dry%20Earth%20Acoustics%20calm.mp3','https://storage.googleapis.com/wellness_app_storage/Audio/Music/Tet%20music/Overworld/Dry%20Earth%20Acoustics.mp3','https://storage.googleapis.com/wellness_app_storage/Audio/Music/Tet%20music/Overworld/Hollow%20Culm%20Pulse.mp3','https://storage.googleapis.com/wellness_app_storage/Audio/Music/Tet%20music/Overworld/Hollow%20tension.mp3'],
  temple:['https://storage.googleapis.com/wellness_app_storage/Audio/Music/Tet%20music/Overworld/Dry%20Room%20temple%202.mp3','https://storage.googleapis.com/wellness_app_storage/Audio/Music/Tet%20music/Overworld/Dry%20Room%20temple.mp3','https://storage.googleapis.com/wellness_app_storage/Audio/Music/Tet%20music/Overworld/Hollow%20Bamboo%20Drone%20temple.mp3','https://storage.googleapis.com/wellness_app_storage/Audio/Music/Tet%20music/Overworld/Stone%20Room%20Chant%20temple.mp3'],
  battle:['https://storage.googleapis.com/wellness_app_storage/Audio/Music/Tet%20music/Battle/Ancestral%20Charge.mp3','https://storage.googleapis.com/wellness_app_storage/Audio/Music/Tet%20music/Battle/Hollow%20Culm%20Pulse%20battle.mp3','https://storage.googleapis.com/wellness_app_storage/Audio/Music/Tet%20music/Battle/Hollow%20Culm%20Pulse.mp3','https://storage.googleapis.com/wellness_app_storage/Audio/Music/Tet%20music/Battle/battal%20tesn.mp3']};
-const GMUS={cur:null,group:'',wait:GAME_MUSIC.first,t:0,out:false,blocked:false,lastUrl:'',left:{},bat:null,bt:0};
+const GMUS={cur:null,group:'',wait:GAME_MUSIC.first,t:0,out:false,blocked:false,lastUrl:'',left:{},bat:null,bt:0,bcool:0};
 function gameMusicState(){
  let temple=false;try{const q=typeof templeSiteAt==='function'?templeSiteAt(P.x,P.z):null;temple=!!(q&&Math.hypot(P.x-q.cx,P.z-q.cz)<(q.R||q.r||0)*.5);}catch(_){}
  return temple?['temple',GAME_MUSIC.temple]:['overworld',GAME_MUSIC.overworld];
@@ -54760,9 +54761,9 @@ function gameMusicPick(group,list){let L=GMUS.left[group];if(!L||!L.length)L=GMU
 function gameMusicPlay(url,onEnd){const n=new Audio(url);n.preload='auto';n.loop=false;n.volume=0;n.addEventListener('ended',()=>onEnd(n));n.addEventListener('error',()=>onEnd(n));n.play().then(()=>{GMUS.blocked=false;}).catch(()=>{GMUS.blocked=true;});return n;}
 function gameMusicStop(m){try{m.pause();m.removeAttribute('src');m.load();}catch(_){}}
 function gameMusicEnd(m){if(GMUS.cur!==m)return;gameMusicStop(m);GMUS.cur=null;GMUS.wait=GAME_MUSIC.rest;}
-function battleMusicEnd(m){if(GMUS.bat!==m)return;gameMusicStop(m);GMUS.bat=null;}
+function battleMusicEnd(m){if(GMUS.bat!==m)return;gameMusicStop(m);GMUS.bat=null;GMUS.bcool=GAME_MUSIC.battleRetry;}   // a battle song loops: it only ends if it fails to load
 // A fight: something on the threat ring (a trooper, drone or gunship after the player, or an animal attacking), held a few seconds.
-function gameMusicFight(dt){const now=THREAT.list.length>0;GMUS.bt=now?GAME_MUSIC.battleHold:Math.max(0,GMUS.bt-dt);return GMUS.bt>0;}
+function gameMusicFight(dt){GMUS.bcool=Math.max(0,GMUS.bcool-dt);const now=THREAT.list.length>0||ENEMIES.some(e=>e.aggro&&!e.dead&&!e.neutralised&&e.hp>0);GMUS.bt=now?GAME_MUSIC.battleHold:Math.max(0,GMUS.bt-dt);return GMUS.bt>0;}
 function gameMusicTick(dt){
  dt=Math.min(.5,Math.max(0,dt));
  // Quiet in menus, the studio, cutscenes, with sound off or in a hidden tab: fade out and hold the place. The clocks stop too.
@@ -54770,12 +54771,12 @@ function gameMusicTick(dt){
  for(const m of [GMUS.cur,GMUS.bat])if(m&&m.paused&&!m.ended&&!GMUS.blocked)m.play().catch(()=>{GMUS.blocked=true;});
  const ease=(m,want,secs)=>{m.volume=clamp(m.volume+clamp(want-m.volume,-GAME_MUSIC.vol*dt/secs,GAME_MUSIC.vol*dt/secs),0,1);},left=m=>{const d=m.duration;return isFinite(d)&&d>0?d-m.currentTime:1e9;};
  if(gameMusicFight(dt)){
-  if(!GMUS.bat)GMUS.bat=gameMusicPlay(gameMusicPick('battle',GAME_MUSIC.battle),battleMusicEnd);
-  ease(GMUS.bat,GAME_MUSIC.vol*Math.min(1,left(GMUS.bat)/3),GAME_MUSIC.battleIn);
-  if(GMUS.cur){ease(GMUS.cur,0,3);if(GMUS.cur.volume<=.001)gameMusicEnd(GMUS.cur);}
+  if(GMUS.cur){ease(GMUS.cur,0,GAME_MUSIC.calmOut);if(GMUS.cur.volume<=.001)gameMusicEnd(GMUS.cur);return;}   // silence first
+  if(!GMUS.bat){if(GMUS.bcool>0)return;GMUS.bat=gameMusicPlay(gameMusicPick('battle',GAME_MUSIC.battle),battleMusicEnd);GMUS.bat.loop=true;}
+  if(GMUS.bat.readyState>=2&&!GMUS.bat.paused||GMUS.bat.volume>0)ease(GMUS.bat,GAME_MUSIC.vol,GAME_MUSIC.battleIn);   // the fade starts once the song is playing
   return;
  }
- if(GMUS.bat){const b=GMUS.bat;b.volume=Math.max(0,b.volume-GAME_MUSIC.vol*dt/GAME_MUSIC.battleOut);if(b.volume<=.001){battleMusicEnd(b);GMUS.wait=Math.max(GMUS.wait,45);}return;}
+ if(GMUS.bat){const b=GMUS.bat;b.volume=Math.max(0,b.volume-GAME_MUSIC.vol*dt/GAME_MUSIC.battleOut);if(b.volume<=.001){gameMusicStop(b);GMUS.bat=null;GMUS.wait=Math.max(GMUS.wait,GAME_MUSIC.rest);}return;}
  const m=GMUS.cur;
  if(!m){
   if((GMUS.wait-=dt)>0)return;
