@@ -13704,12 +13704,15 @@ function faunaBus(){
   const g=AC.createGain(),c=AC.createDynamicsCompressor();c.threshold.value=-14;c.ratio.value=5;c.attack.value=.004;c.release.value=.18;g.connect(c);c.connect(AC.destination);
   FAUNA.ac=AC;FAUNA.bus=g;FAUNA.glide.clear();return g;
 }
-// How something at x,y,z is heard: louder near by and silent at `far`, duller with distance, and to the side that it is on.
+// How something at x,y,z is heard: full beside the player, then steadily quieter and duller all the way out to `far`, where it is
+// silent. The filter closes over the reach of the sound itself, so a small animal is muffled within a few steps.
 function heardAt(x,y,z,ref,far){
   const dx=x-P.x,dy=y-P.y-1,dz=z-P.z,d=Math.hypot(dx,dy,dz);if(d>=far)return null;
-  const edge=1-d/far,h=Math.hypot(dx,dz);
-  return {d,vol:ref/(ref+Math.max(0,d-1.5))*edge*edge*(3-2*edge),cut:Math.max(420,17000*Math.exp(-d/42))*(headWater?.09:1),pan:h<.5?0:clamp((dx*Math.cos(P.yaw)-dz*Math.sin(P.yaw))/h,-1,1)*.75*smooth(.5,5,h)};
+  const u=Math.max(0,d-1-ref*.4)/Math.max(.1,far-1-ref*.4),edge=1-u,h=Math.hypot(dx,dz);
+  return {d,vol:ref/(ref+u*far)*edge*edge,cut:Math.max(260,17000*Math.exp(-4.2*u))*(headWater?.09:1),pan:h<.5?0:clamp((dx*Math.cos(P.yaw)-dz*Math.sin(P.yaw))/h,-1,1)*.75*smooth(.5,5,h)};
 }
+// a call carries 13 to 50 m or so, by kind and size
+const voiceHeard=(a,t)=>heardAt(a.x,a.y+t.s*t.body.height,a.z,2.4+1.4*t.s,VOX[voiceKind(t)].far*.4*clamp(.75+.25*t.s,.75,1.3));
 // gain -> distance filter -> side -> bus
 function faunaOut(q,extra=1){
   const g=AC.createGain(),lp=AC.createBiquadFilter();g.gain.value=q.vol*extra;lp.type='lowpass';lp.frequency.value=Math.min(q.cut,AC.sampleRate*.45);lp.Q.value=.4;g.connect(lp);
@@ -13870,7 +13873,7 @@ function animalVoice(a,t,what){
   if(!AC||!S.sound||AC.state!=='running'||FAUNA.mute)return;
   const now=wild.time,wait=what==='attack'?1.3:what==='death'?0:.6;if(now-(a.saidAt??-9)<wait||what==='attack'&&Math.random()<.18)return;
   try{
-    const v=VOX[voiceKind(t)],far=v.far*clamp(.75+.25*t.s,.75,1.5),q=heardAt(a.x,a.y+t.s*t.body.height,a.z,5+3.2*t.s,far);if(!q)return;
+    const q=voiceHeard(a,t);if(!q)return;
     const T=AC.currentTime;FAUNA.voices=FAUNA.voices.filter(e=>e>T);if(FAUNA.voices.length>=(what==='death'?9:6))return;
     a.saidAt=now;const take=(FAUNA.turn=(FAUNA.turn|0)+1)&1,kind=what==='attack'?'attack':'hurt',buf=voiceTake(t,kind,take)||FAUNA.bank.get(t.id+'/'+kind+'/'+(take^1));
     const own=.94+.12*((xmur3('voice|'+a.id)()>>>0)%1000)/1000;
@@ -13882,7 +13885,7 @@ function stepFaunaSound(dt,time){
   try{
     const bus=faunaBus(),now=performance.now();if(now-FAUNA.last>300){bus.gain.cancelScheduledValues(AC.currentTime);bus.gain.setTargetAtTime(1,AC.currentTime,.08);}FAUNA.last=now;
     forgeStep();
-    const L=FAUNA.late;if(L){const b=FAUNA.bank.get(L.t.id+'/'+L.kind+'/'+L.take);if(b){FAUNA.late=null;const v=VOX[voiceKind(L.t)],q=heardAt(L.a.x,L.a.y+L.t.s*L.t.body.height,L.a.z,5+3.2*L.t.s,v.far*clamp(.75+.25*L.t.s,.75,1.5));if(q)voicePlay(b,L.t,q,L.what,L.own);}else if(now>L.until)FAUNA.late=null;}
+    const L=FAUNA.late;if(L){const b=FAUNA.bank.get(L.t.id+'/'+L.kind+'/'+L.take);if(b){FAUNA.late=null;const q=voiceHeard(L.a,L.t);if(q)voicePlay(b,L.t,q,L.what,L.own);}else if(now>L.until)FAUNA.late=null;}
     // have the voices of the nearest animals ready before they are needed
     if((FAUNA.warm-=dt)<=0&&FAUNA.queue.length<2){FAUNA.warm=.4;let best=null,bd=48;for(const a of wild.animals){if(a.stored||a.mode==='Dead')continue;const d=Math.hypot(a.x-P.x,a.z-P.z)-(a.aggro||a.fightUntil>wild.time?30:0);if(d>=bd)continue;const t=wildType(a.type),miss=['hurt/0','attack/0','attack/1','hurt/1'].find(k=>!FAUNA.bank.has(t.id+'/'+k));if(miss){bd=d;best=[t,...miss.split('/')];}}if(best)voiceTake(best[0],best[1],+best[2]);}
     let left=4;
@@ -13890,7 +13893,7 @@ function stepFaunaSound(dt,time){
       const t=wildType(a.type),riding=a===wildRide,glider=a===wildGlider;let glide=0,speed=0;
       const up=t.medium==='air'&&!a.stored&&!a.sleep&&a.mode!=='Dead'&&!(a.held>wild.time)&&(riding?!P.ground&&!P.water:glider?!P.ground&&!P.water&&P.vy<-.4:!a.landed&&!a.perched);
       if(!up){a._down=null;if(FAUNA.glide.has(a))glideSound(a,t,null,0,0);continue;}
-      const w=wingVoice(t),q=riding||glider?{d:0,vol:1,cut:headWater?1200:17000,pan:0}:heardAt(a.x,a.y,a.z,3.5+4*w.heavy+t.s,24+30*w.heavy+8*t.s);
+      const w=wingVoice(t),q=riding||glider?{d:0,vol:1,cut:headWater?1200:17000,pan:0}:heardAt(a.x,a.y,a.z,1.8+2*w.heavy+.5*t.s,10+12*w.heavy+3*t.s);
       if(!q){a._down=null;if(FAUNA.glide.has(a))glideSound(a,t,null,0,0);continue;}
       const big=t.size>=1,rate=big?(t.form==='Moth'?13:t.size>=2?5.25:6.9):t.form==='Moth'?15:8;
       if(riding){glide=clamp(Math.max(a.glide||0,a.dive||0),0,1);speed=Math.hypot(P.vx,P.vy,P.vz);}
