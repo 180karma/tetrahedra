@@ -2217,7 +2217,16 @@ function portalPad(I,dx,dz){
   return smooth(w+16,w,d);
 }
 // True under a temple's plinth or its four entry stairs, where no plant, tree or rock may grow
-function underTemple(x,z,pad=1.2,y=-1e9){const I=templeSiteAt(x,z);if(I&&y<=I.baseY+4&&(portalPad(I,x-I.cx,z-I.cz)>.97||Math.hypot(x-I.cx-templeWall(I)-PORTAL_OUT,z-I.cz)<15))return true;if(!I||y>I.baseY+4)return false;const dx=x-I.cx,dz=z-I.cz,d=Math.hypot(dx,dz);if(d>I.polyR+36+pad)return false;
+// Ground that a ruin's foundations, stair and standing pieces cover: no tree, shrub, plant, vine or rock is made there.
+// Shapes are filed by 16 m chunk. A rect is turned by the ruin's yaw (c, s); a disc has r.
+const RUIN_FOOT=new Map();let RUIN_FLORA_OFF=false;
+function underRuin(x,z,pad=0){
+  if(RUIN_FLORA_OFF)return false;const L=RUIN_FOOT.get(Math.floor(x/16)*65536+Math.floor(z/16));if(!L)return false;
+  for(const q of L){const dx=x-q.x,dz=z-q.z;if(q.r){if(dx*dx+dz*dz<(q.r+pad)*(q.r+pad))return true;}else if(Math.abs(dx*q.c-dz*q.s)<q.hx+pad&&Math.abs(dx*q.s+dz*q.c)<q.hz+pad)return true;}
+  return false;
+}
+function underTemple(x,z,pad=1.2,y=-1e9){return underTemple0(x,z,pad,y)||RUIN_FOOT.size>0&&underRuin(x,z,pad);}
+function underTemple0(x,z,pad=1.2,y=-1e9){const I=templeSiteAt(x,z);if(I&&y<=I.baseY+4&&(portalPad(I,x-I.cx,z-I.cz)>.97||Math.hypot(x-I.cx-templeWall(I)-PORTAL_OUT,z-I.cz)<15))return true;if(!I||y>I.baseY+4)return false;const dx=x-I.cx,dz=z-I.cz,d=Math.hypot(dx,dz);if(d>I.polyR+36+pad)return false;
   const ap=I.polyR*Math.cos(Math.PI/I.sides)*1.045+pad;let inside=true;for(let k=0;k<I.sides;k++){const a=2*Math.PI*k/I.sides;if(dx*Math.cos(a)+dz*Math.sin(a)>ap){inside=false;break;}}
   return inside||Math.min(Math.abs(dx),Math.abs(dz))<12.5+pad&&d>I.polyR*.6;}
 // The biome whose plants, trees and weather a temple's land takes
@@ -2957,7 +2966,7 @@ return out;}
 const GIANTC=new Map();
 function giantCell(gx,gz){const key=gx*100003+gz;let L=GIANTC.get(key);if(L)return L;L=[];
 const G=44,x=gx*G+6+hash3(gx,701,gz)*(G-12),z=gz*G+6+hash3(gx,703,gz)*(G-12),h=terrainAt(x,z),mt=lastMM,wl=CL.wl,dpk=CL.dp>0.6&&h<SEA-24;
-if((h>wl+2||dpk)&&mt>0.28&&!underTemple(x,z,14)&&!inTunnel(x,z,4)){const s3=3,hx=terrainAt(x+s3,z)-terrainAt(x-s3,z),hz=terrainAt(x,z+s3)-terrainAt(x,z-s3),sl=Math.hypot(hx,hz)/(2*s3);
+if((h>wl+2||dpk)&&mt>0.28&&!underTemple0(x,z,14)&&!inTunnel(x,z,4)){const s3=3,hx=terrainAt(x+s3,z)-terrainAt(x-s3,z),hz=terrainAt(x,z+s3)-terrainAt(x,z-s3),sl=Math.hypot(hx,hz)/(2*s3);
 const p=clamp((mt-0.28)*1.7+sl*0.45,0,0.9);if(sl>0.18&&hash3(gx,705,gz)<p){let lo=h,hi=h;for(let k=0;k<8;k++){const a=k*0.785;for(const d of [30,60]){const t=terrainAt(x+Math.cos(a)*d,z+Math.sin(a)*d);lo=Math.min(lo,t);hi=Math.max(hi,t);}}
 // the mountain's size: from the low ground round it up to the higher of here and the slope above
 const relief=Math.max(h,hi*0.6+h*0.4)-lo,R=clamp(relief*0.21*(0.75+0.55*hash3(gx,707,gz)),4,28);if(relief>8&&(!dpk||h+R*1.5<SEA-4)&&!inTunnel(x,z,R*1.3)){const bio=bioV(x,z,h),n=[-hx/(2*s3),1,-hz/(2*s3)],nl=Math.hypot(...n);
@@ -7589,26 +7598,30 @@ float animalMarking(float s,vec2 uv,float seed){
   return m*(1.-smoothstep(e*.6,e*2.2,px));
 }
 // Multi-scale procedural bump heightfield for ancient ruins (ashlar mortar grooves, chiseled bevels, weathered pitting & carved glyphs)
+// Integer hashes: steady at any distance from the world's origin, where a sine hash breaks into stripes.
+float hI2(vec2 p){uvec2 q=uvec2(ivec2(floor(p)));uint n=q.x*0x8da6b343u^q.y*0xd8163841u;n^=n>>15;n*=0x2c1b3c6du;n^=n>>12;n*=0x297a2d39u;n^=n>>15;return float(n)*2.3283064e-10;}
+float nI2(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);return mix(mix(hI2(i),hI2(i+vec2(1.,0.)),f.x),mix(hI2(i+vec2(0.,1.)),hI2(i+vec2(1.,1.)),f.x),f.y);}
+float hI3(vec3 p){uvec3 q=uvec3(ivec3(floor(p)));uint n=q.x*0x8da6b343u^q.y*0xd8163841u^q.z*0xcb1ab31fu;n^=n>>15;n*=0x2c1b3c6du;n^=n>>12;n*=0x297a2d39u;n^=n>>15;return float(n)*2.3283064e-10;}
 float ruinBumpH(vec2 sp,float isGlyph){
   // The same relief drives the normal, parallax and colour passes.
   int style=int(floor(vMat.y*255.+.5))-1;
-  if(style==1)sp*=vec2(1.7,2.3);
+  if(style==1)sp*=vec2(1.2,1.25);
   if(style==2)sp*=vec2(.66,.58);
-  if(style==3)sp*=vec2(1.28,1.85);
+  if(style==3)sp*=vec2(1.1,1.2);
   if(style==4)sp=vec2(sp.x+.45*sp.y,sp.x-.45*sp.y);
-  if(style==5)sp+=.12*vec2(rN2(sp*2.),rN2(sp*2.+9.));
+  if(style==5)sp+=.12*vec2(nI2(sp*2.),nI2(sp*2.+9.));
   if(style==6)sp*=vec2(.85,1.22);
-  if(style==7)sp+=.29*vec2(rN2(sp*1.4),rN2(sp.yx*1.6));
-  if(style==8)sp*=vec2(.44,2.6);
-  if(style==9)sp*=vec2(1.55,2.75);
+  if(style==7)sp+=.29*vec2(nI2(sp*1.4),nI2(sp.yx*1.6));
+  if(style==8)sp*=vec2(.7,1.1);
+  if(style==9)sp*=vec2(1.2,1.25);
   float row=floor(sp.y),st=mod(row,2.0)*0.5;
   vec2 cp=vec2(sp.x+st,sp.y),f=fract(cp),id=floor(cp);
-  float hB=rH2(id);
+  float hB=hI2(id);
   float ed=min(min(f.x,1.0-f.x),min(f.y,1.0-f.y));
   float mort=smoothstep(0.015,0.075,ed);
   float bev=smoothstep(0.05,0.16,ed);
-  float pit=rN2(sp*7.5+hB*13.0)*0.58+rN2(sp*19.5-hB*7.0)*0.42;
-  float crack=smoothstep(0.04,0.12,abs(rN2(sp*3.2+vec2(2.7,5.1))-0.5));
+  float pit=nI2(sp*7.5+hB*13.0)*0.58+nI2(sp*19.5-hB*7.0)*0.42;
+  float crack=smoothstep(0.04,0.12,abs(nI2(sp*3.2+vec2(2.7,5.1))-0.5));
   float h=mort*0.56+bev*0.18+hB*0.10+(pit-0.5)*0.28-(1.0-crack)*0.22;
   vec2 q=abs(f-.5);
   if(style==0)h-=.14*smoothstep(.82,.99,cos(25.13*f.x))*bev;
@@ -7630,8 +7643,8 @@ float ruinBumpH(vec2 sp,float isGlyph){
   return h;
 }
 // Standing stone of the ruins. Solid 3D noise, so it has no tiles, no seams and never comes round again.
-float rN3(vec3 p){vec3 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);float k=i.z*37.7;vec2 a=i.xy+vec2(k,k*.61),b=a+vec2(37.7,22.997);
-  return mix(mix(mix(rH2(a),rH2(a+vec2(1.,0.)),f.x),mix(rH2(a+vec2(0.,1.)),rH2(a+vec2(1.,1.)),f.x),f.y),mix(mix(rH2(b),rH2(b+vec2(1.,0.)),f.x),mix(rH2(b+vec2(0.,1.)),rH2(b+vec2(1.,1.)),f.x),f.y),f.z);}
+float rN3(vec3 p){vec3 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);
+  return mix(mix(mix(hI3(i),hI3(i+vec3(1.,0.,0.)),f.x),mix(hI3(i+vec3(0.,1.,0.)),hI3(i+vec3(1.,1.,0.)),f.x),f.y),mix(mix(hI3(i+vec3(0.,0.,1.)),hI3(i+vec3(1.,0.,1.)),f.x),mix(hI3(i+vec3(0.,1.,1.)),hI3(i+vec3(1.,1.,1.)),f.x),f.y),f.z);}
 // bedding, grain, chips, cracks: how much of each belongs to the stone of the style
 vec4 ruinGrain(int st){return st==0?vec4(.10,.5,.5,.55):st==1?vec4(.12,1.1,.8,.5):st==2?vec4(.55,.7,.5,.3):st==3?vec4(.28,1.2,1.1,.5):st==4?vec4(.12,.45,.4,.8):st==5?vec4(.42,.9,.9,.4):st==6?vec4(.18,1.2,1.,.4):st==7?vec4(.06,.7,.5,.6):st==8?vec4(.05,.8,.8,.9):vec4(.22,.9,.9,.5);}
 float ruinRock(vec3 p,vec4 g,float fine){
@@ -7644,10 +7657,10 @@ float ruinRock(vec3 p,vec4 g,float fine){
 }
 // Masonry laid by hand: every course has its own height, every block its own length. Returns joint depth and the block's number.
 vec2 ruinCourses(vec2 q,float id){
-  float y=q.y*1.45+.34*sin(q.y*1.9+id*9.)+.17*sin(q.y*4.3),row=floor(y),fy=fract(y),r=rH2(vec2(row,id*61.+3.));
+  float y=q.y*1.45+.34*sin(q.y*1.9+id*9.)+.17*sin(q.y*4.3),row=floor(y),fy=fract(y),r=hI2(vec2(row,id*61.+3.));
   float x=q.x*(.42+.42*r)+r*37.+.27*sin(q.x*1.7+row*2.3),col=floor(x),fx=fract(x);
-  float wob=.02*(rN2(q*5.)-.5),e=min(min(fx,1.-fx)/(.42+.42*r),min(fy,1.-fy)/1.45)+wob;
-  return vec2(smoothstep(.008,.05,e),rH2(vec2(col+row*17.,row+id*29.)));
+  float wob=.02*(nI2(q*5.)-.5),e=min(min(fx,1.-fx)/(.42+.42*r),min(fy,1.-fy)/1.45)+wob;
+  return vec2(smoothstep(.008,.05,e),hI2(vec2(col+row*17.,row+id*29.)));
 }
 // The portals' own stone: one weathered block at a time, with chips, pores, hairline cracks and carved key-fret signs.
 // x is height, y how deep in a carving. carve: 0 a few worn signs, 1 a full band of them.
@@ -7875,11 +7888,11 @@ void main(){
   int rCode=int(floor(vMat.y*255.+.5));
   if(uRuinStone==1&&vMat.y<.99&&rCode>20){
     int kind=(rCode-1)/20,style=rCode-1-kind*20;float id=vMat.x;vec4 g=ruinGrain(style);
-    vec3 w=mod(vW,vec3(1024.,512.,1024.)),off=vec3(id*91.,id*37.,id*53.);float fine=1.-smoothstep(9.,34.,dist),rf=1.-smoothstep(40.,130.,dist);
-    vec2 jt=vec2(1.,id);vec3 tu=vec3(0.),tv=vec3(0.);vec2 q=vec2(0.);bool laid=kind>1&&abs(N.y)<.7;
+    vec3 w=mod(vW,4096.),off=vec3(id*7.31,id*3.77,id*5.53);float fine=1.-smoothstep(9.,34.,dist),rf=1.-smoothstep(40.,130.,dist);
+    vec2 jt=vec2(1.,id);vec3 tu=vec3(0.),tv=vec3(0.);vec2 q=vec2(0.);bool laid=kind==2&&abs(N.y)<.7;   // round towers are dressed as single stones: courses laid by the normal would stretch round them
     if(laid){
       if(kind==2)tu=normalize(vec3(N.z,0.,-N.x));else tu=abs(N.x)>abs(N.z)?vec3(0.,0.,1.):vec3(1.,0.,0.);
-      tv=vec3(0.,1.,0.);q=vec2(dot(mod(vW,32.)-16.,tu),w.y);   // measured from close by, so rounding in the normal cannot shake it
+      tv=vec3(0.,1.,0.);q=vec2(dot(w,tu),w.y);
       jt=ruinCourses(q,id);off+=jt.y*vec3(23.,11.,31.);
     }
     vec3 p=w+off;float e=mix(.012,.05,smoothstep(6.,40.,dist)),h=ruinRock(p,g,fine);
@@ -7925,8 +7938,8 @@ void main(){
     if(isGl<0.5){
       float row=floor(sp.y),bx=floor(sp.x+mod(row,2.0)*0.5);
       vec2 f=fract(vec2(sp.x+mod(row,2.0)*0.5,sp.y));
-      float hBlk=rH2(vec2(bx,row));
-      float gr=rN2(sp*14.0+hBlk*7.0);
+      float hBlk=hI2(vec2(bx,row));
+      float gr=nI2(sp*14.0+hBlk*7.0);
       float mortar=smoothstep(.06,.68,hC);
       float moss=smoothstep(0.66,0.92,hBlk)*smoothstep(0.25,0.85,N.y+0.25)*0.24;
       baseCol=vCol*(0.82+0.28*hBlk)*(0.88+0.22*gr)*mix(0.50,1.0,mortar);
@@ -11479,7 +11492,7 @@ function triggerScan(extraRadius=0){
   if(decodedRuin){
     GUN.setBeam(3,decodedRuin.monX,decodedRuin.monY+1.4,decodedRuin.monZ,0.55);
     scanRuinMonument(decodedRuin);
-    SCAN.lastSummary=`Scanner · Ancient ${decodedRuin.monument==='tomb'?'Tomb':'Pillar'} inscription decoded!`;
+    SCAN.lastSummary=`Scanner · Ruin inscription decoded!`;
     showScanHud(SCAN.lastSummary);
     return true;
   }
@@ -21465,11 +21478,10 @@ function findDryRuinSpot(ox,oz,minR,maxR,seedBase){
     if(h<SEA+2.6)continue;
     const bio=biomeAt(x,z,h);
     if(bio===BIO_OCEAN||bio===BIO_DEEP_OCEAN||bio===BIO_WARM_OCEAN||bio===BIO_LUKE_OCEAN||bio===BIO_COLD_OCEAN||bio===BIO_FROZEN_OCEAN||bio===BIO_RIVER)continue;
-    let maxDiff=0;
-    for(let k=0;k<8;k++){
-      const a=k*Math.PI/4;
-      maxDiff=Math.max(maxDiff,Math.abs(terrainAt(x+Math.cos(a)*9,z+Math.sin(a)*9)-h),Math.abs(terrainAt(x+Math.cos(a)*21,z+Math.sin(a)*21)-h)*.5);
-    }
+    let lo=h,hi=h,far=0;
+    for(let j=-2;j<=2;j++)for(let i=-2;i<=2;i++){const t=terrainAt(x+i*4.7,z+j*4.7);lo=Math.min(lo,t);hi=Math.max(hi,t);}
+    for(let k=0;k<8;k++){const a=k*Math.PI/4,t=terrainAt(x+Math.cos(a)*13.5,z+Math.sin(a)*13.5);lo=Math.min(lo,t);hi=Math.max(hi,t);far=Math.max(far,Math.abs(terrainAt(x+Math.cos(a)*21,z+Math.sin(a)*21)-h));}
+    const maxDiff=Math.max(hi-lo,far*.5);
     const score=-maxDiff*2.4-Math.abs(dist-(minR+maxR)*0.5)*0.004;
     if(score>bestScore){bestScore=score;best={x:Math.round(x*10)/10,z:Math.round(z*10)/10,h};}
     if(maxDiff<2.2)break;
@@ -21479,22 +21491,22 @@ function findDryRuinSpot(ox,oz,minR,maxR,seedBase){
 
 // Terrace height follows the high ground under the court, so a hillside doesn't bury the monument.
 // The plinth still drops 1.55 m and fills the downhill side.
-function ruinSiteY(x,z){
-  let hi=-1e9,surf=false;
-  for(let dz=-1;dz<=1;dz++)for(let dx=-1;dx<=1;dx++){
-    const sx=x+dx*3.4,sz=z+dz*3.4,h=surfaceY(sx,sz);
-    if(h>0)surf=true;
-    const t=h>0?h:terrainAt(sx,sz);
-    if(t>hi)hi=t;
-  }
-  return {y:hi,settled:surf};
+// The court's ground, sampled on an n x n grid E either side of the centre in the ruin's own frame.
+function ruinGround(x,z,yaw,E,n){const c=Math.cos(yaw),s=Math.sin(yaw),h=[];let live=0;
+  for(let j=0;j<n;j++)for(let i=0;i<n;i++){const u=(i/(n-1)*2-1)*E,v=(j/(n-1)*2-1)*E,wx=x+u*c+v*s,wz=z-u*s+v*c,g=surfaceY(wx,wz);if(g>0)live++;h.push(g>0?g:terrainAt(wx,wz));}
+  return {h,live};}
+// The court stands on the highest ground of its whole footprint, so no hill comes up through it;
+// the foundation then goes down past the lowest ground. settled: the chunks under it were there to be read.
+function ruinSiteY(x,z,yaw=0){
+  const G=ruinGround(x,z,yaw,9.4,9);
+  return {y:Math.max(...G.h),lo:Math.min(...G.h),settled:G.live>=G.h.length*.9};
 }
 function createRuinAt(x,z,seed,styleId,writingId,discovered=false,mentionedBy=null){
   const st=RUIN_STYLE_MAP[styleId]||RUIN_STYLES[Math.abs(seed)%RUIN_STYLES.length];
   const R=mulberry32((seed^0x9e3779b9)>>>0);
   const yaw=R()*Math.PI*2;
   const plan=genRuinPlan(seed,st);
-  const site=ruinSiteY(x,z);
+  const site=ruinSiteY(x,z,yaw);
   const y=site.settled?site.y:Math.max(SEA+2.0,site.y);
   const wObj=ANCIENT_WRITINGS.find(w=>w.id===writingId)||ANCIENT_WRITINGS[Math.abs(seed)%ANCIENT_WRITINGS.length];
   const monument=st.monument||wObj.monument||'pillar';
@@ -21517,6 +21529,21 @@ function createRuinAt(x,z,seed,styleId,writingId,discovered=false,mentionedBy=nu
 }
 
 // One sector of the world: rolls for a ruin and places it. Always gives the same answer for a seed.
+function addRuinFoot(q){const R=(q.r||Math.hypot(q.hx,q.hz))+4;
+  for(let cz=Math.floor((q.z-R)/16);cz<=Math.floor((q.z+R)/16);cz++)for(let cx=Math.floor((q.x-R)/16);cx<=Math.floor((q.x+R)/16);cx++){const k=cx*65536+cz;let L=RUIN_FOOT.get(k);if(!L)RUIN_FOOT.set(k,L=[]);L.push(q);}}
+// Files a ruin's ground once, then has the chunks and far tiles under it make their plants again.
+function footRuin(r){
+  if(r._foot)return;r._foot=1;const c=Math.cos(r.yaw),s_=Math.sin(r.yaw),E=r.plan.NX*r.plan.CW*.5+1.52;
+  addRuinFoot({x:r.x,z:r.z,c,s:s_,hx:E+2.4,hz:E+2.4});addRuinFoot({x:r.x+s_*(E+6),z:r.z+c*(E+6),c,s:s_,hx:2.3,hz:6.5});   // terrace and stair
+  ruinPlan(r);for(const q of r._pre.L)addRuinFoot({x:q.x,z:q.z,r:q.k==='slab'?.95:q.k==='brazier'||q.k==='column'?.85:Math.max(1,q.rad)});
+  for(let cz=Math.floor((r.z-48)/16);cz<=Math.floor((r.z+48)/16);cz++)for(let cx=Math.floor((r.x-48)/16);cx<=Math.floor((r.x+48)/16);cx++){
+    const k=ck(cx,cz),ch=chunks.get(k);if(typeof tmpChunks!=='undefined')tmpChunks.delete(k);
+    if(ch){if(ch.surf)buildProps(ch);if(ch.meshed)ch.dirty=true;}
+    for(const sp of [1,2,4]){const TS=TN*sp,tl=tiles.get('c'+sp+'|'+Math.floor(cx*16/TS)*TS+'|'+Math.floor(cz*16/TS)*TS);if(tl)tl.stale=true;}
+  }
+}
+// The plan of what stands round a ruin. Made with no ruin ground filed, so it is the same every time it is made.
+function ruinPlan(r){if(!r._pre){RUIN_FLORA_OFF=true;try{r._pre=planPrecinct(r);}finally{RUIN_FLORA_OFF=false;}}return r._pre;}
 function genRuinSector(rx,rz,sp0=findSpawn()){
   RUIN_SECTORS.set(rx+','+rz,true);
   const roll=hash3(rx*31+(SEEDN&4095),1481,rz*37-((SEEDN>>12)&4095));
@@ -21548,6 +21575,7 @@ function stepRuinScout(dt){
 }
 function ensureRuinSectors(){
   if(!P.ready)return;
+  for(const r of RUINS)if(!r._foot&&Math.hypot(r.x-P.x,r.z-P.z)<900)footRuin(r);
   const prx=Math.floor(P.x/RSEC),prz=Math.floor(P.z/RSEC);
   const sp0=findSpawn();
   for(let dz=-1;dz<=1;dz++)for(let dx=-1;dx<=1;dx++){
@@ -21559,8 +21587,8 @@ function ensureRuinSectors(){
     if(r.settled)continue;
     if(Math.hypot(r.x-P.x,r.z-P.z)>190)continue;
     if(surfaceY(r.x,r.z)<=0)continue;
-    const sy=ruinSiteY(r.x,r.z).y;
-    if(sy>0){r.y=+sy.toFixed(2);r.monY=+(sy+0.28).toFixed(2);r.settled=true;ruinDirty=true;}
+    const S_=ruinSiteY(r.x,r.z,r.yaw);if(!S_.settled)continue;
+    r.y=+S_.y.toFixed(2);r.monY=+(S_.y+0.28).toFixed(2);r.settled=true;ruinDirty=true;
   }
 }
 
@@ -21691,7 +21719,7 @@ function scanRuinMonument(r){
   burst(r.monX,r.monY+1.9,r.monZ,[162,126,255],14,true);
   sfx('discover',0);
 
-  showLogCard('ruin',`Ancient ${r.monument==='tomb'?'Tomb':'Pillar'} Decoded · ${w.theme}`,w.title,`${r.name} · ${w.subtitle}`,()=>{openLore('ruins',w.id);});
+  showLogCard('ruin',`Ruin Inscription Decoded · ${w.theme}`,w.title,`${r.name} · ${w.subtitle}`,()=>{openLore('ruins',w.id);});
   readingRuin=r;
   openLore('ruins',w.id);
   $('loreBody').scrollTop=0;
@@ -21943,6 +21971,9 @@ function emitVault(F,r,st,open,selected=-1,pull=0){
   block(0,.54,0,1.68,.19,1.08,st.base,.94);
   block(0,1.58,-.68,1.41,.92,.18,st.base);
   block(0,2.52,0,1.56,.14,.91,st.trim);
+  { const gc=r.scanned?[146,188,255]:[255,216,108],ge=r.scanned?145:245;   // the inscription, round the head of the chamber
+    for(const zz of [-.925,.925])emitChamferBox(F,0,2.52,zz,1.3,.008,1.3,.008,.15,.004,M.CORE,gc,255,255,255,ge);
+    for(const xx of [-1.575,1.575])emitChamferBox(F,xx,2.52,0,.008,.74,.008,.74,.15,.004,M.CORE,gc,255,255,255,ge); }
   for(const side of [-1,1]){
     block(side*1.12,1.56,0,.35,.86,.76,st.wall);
     block(side*1.2,1.55,.81,.15,.84,.13,st.stone,.8);
@@ -22048,12 +22079,15 @@ function planPrecinct(r){
   return {a,L};
 }
 function buildPrecinct(r,st,bare,k){
-  const M=CMAT,plan=r._pre||=planPrecinct(r),sky=255,H=Math.min(4.4,st.H),glow=[255,214,120];r.fires=[];r.loot=[];let loose=false;
+  const M=CMAT,plan=ruinPlan(r),sky=255,H=Math.min(4.4,st.H),glow=[255,214,120];r.fires=[];r.loot=[];let loose=false;
   for(const q of plan.L){
     const g0=(x,z)=>{const h=groundSmooth(x,z);if(h>0)return h;loose=true;return terrainAt(x,z);};
-    let y=g0(q.x,q.z),lo=y;if(q.rad>1.5){for(let i=0;i<8;i++){const a=i*.7854,h=g0(q.x+Math.cos(a)*q.rad*.8,q.z+Math.sin(a)*q.rad*.8);y=Math.max(y,Math.min(h,lo+1.2));}lo=y;}
+    let y=g0(q.x,q.z),lo=y;if(q.rad<=1.5&&q.k!=='slab')for(let i=0;i<6;i++){const a=i*1.047;y=Math.min(y,g0(q.x+Math.cos(a)*q.rad*.6,q.z+Math.sin(a)*q.rad*.6));}   // small pieces sink into a slope
+    if(q.rad>1.5){for(let i=0;i<8;i++){const a=i*.7854,h=g0(q.x+Math.cos(a)*q.rad*.8,q.z+Math.sin(a)*q.rad*.8);y=Math.max(y,Math.min(h,lo+1.2));}lo=y;}
     const R=mulberry32(q.seed),F={p:[q.x,y,q.z],R:m3Y(q.yaw)},b=[],col=(c,m=1)=>c.map(v=>Math.min(255,v*m));
-    const box=(x,y,z,hx,hy,hz,c,solid=true,t=1,f=F)=>{RBT=y<0&&hy<1.01&&hx>.68;emitChamferBox(f,x,y,z,hx,hz,hx*t,hz*t,hy*2,Math.min(.06,hx*.3,hy*.3,hz*.3),M.ARMOR,c,172,248,sky);RBT=false;if(solid&&f===F)b.push({cx:x,cy:y,cz:z,hx,hy,hz});};
+    const box=(x,y,z,hx,hy,hz,c,solid=true,t=1,f=F)=>{RBT=y<0&&hy<1.01&&hx>.68;
+      if(f===F&&y-hy<.1){let lo_=0;for(const [a,b_] of [[-1,-1],[1,-1],[-1,1],[1,1],[0,0]]){const W=xformPt(F,x+a*hx,0,z+b_*hz);lo_=Math.min(lo_,g0(W[0],W[2])-F.p[1]);}const bot=Math.min(y-hy,lo_-.45),tp=y+hy;y=(tp+bot)/2;hy=(tp-bot)/2;}   // down into the ground
+     emitChamferBox(f,x,y,z,hx,hz,hx*t,hz*t,hy*2,Math.min(.06,hx*.3,hy*.3,hz*.3),M.ARMOR,c,172,248,sky);RBT=false;if(solid&&f===F)b.push({cx:x,cy:y,cz:z,hx,hy,hz});};
     const wall=(x0,z0,x1,z1,t,h0,h1,gap=null)=>{const n=Math.max(1,Math.round(Math.hypot(x1-x0,z1-z0)/.95)),along=Math.abs(x1-x0)>Math.abs(z1-z0);
       for(let i=0;i<n;i++){const u=(i+.5)/n,x=x0+(x1-x0)*u,z=z0+(z1-z0)*u,l=Math.hypot(x1-x0,z1-z0)/n/2+.01;if(gap&&Math.abs(u-gap[0])<gap[1])continue;
         const h=Math.max(.35,Math.round((h0+(h1-h0)*u-R()*.9)/.34)*.34);box(x,(h-2.2)/2,z,along?l:t,(h+2.2)/2,along?t:l,col(st.wall,.94+.1*R()));if(R()<.35)box(x,h+.1,z,(along?l:t)*.86,.11,(along?t:l)*.86,st.trim);}};
@@ -22108,14 +22142,27 @@ function buildRuinMesh(){
     const halfX=NX*CW*0.5,halfZ=NZ*CW*0.5;
     // Buried plinth (solid, so a slope doesn't let you walk through the stone under the terrace)
     // then three shallow courses you can walk up onto the court
-    emitChamferBox(F,0,-1.55,0,halfX+1.52,halfZ+1.52,halfX+1.32,halfZ+1.32,3.10,0.12,M.ARMOR,st.base,165,232,sky);
-    r.boxes.push({cx:0,cy:-1.55,cz:0,hx:halfX+1.48,hy:1.55,hz:halfZ+1.48});
+    const E0=halfX+1.52,GR=ruinGround(r.x,r.z,r.yaw,E0+2.4,9),low=Math.min(...GR.h)-r.y,D=Math.max(3.1,1.3-low);
+    emitChamferBox(F,0,-D/2,0,E0,E0,E0-.2,E0-.2,D,0.12,M.ARMOR,st.base,165,232,sky);
+    r.boxes.push({cx:0,cy:-D/2,cz:0,hx:E0-.04,hy:D/2,hz:E0-.04});
+    // Where the ground falls away the foundation steps out in courses, each a little wider, down past the lowest ground
+    let reach=E0;
+    for(let k=1;k<7;k++){const top=-1.6-1.05*(k-1);if(top<low-.15)break;const e=E0+.62*k;reach=e;
+      emitChamferBox(F,0,(top-D)/2,0,e,e,e-.08,e-.08,D+top,.07,M.ARMOR,k&1?st.stone:st.base,165,232,sky);r.boxes.push({cx:0,cy:(top-D)/2,cz:0,hx:e,hy:(D+top)/2,hz:e});}
+    // and a stair comes down from the front of the court to the ground
+    { const g=zz=>{const W=xformPt(F,0,0,zz);let h=surfaceY(W[0],W[2]);if(!(h>0))h=terrainAt(W[0],W[2]);return h-r.y;};
+      for(let i=1;i<60;i++){const z0=E0+(i-1)*.36,z1=z0+.36,top=-.2*i;if(top<Math.max(g(z1),g(z1-.36))-.04)break;
+        emitChamferBox(F,0,(top-D)/2,(z0+z1)/2,1.65,.18,1.65,.18,D+top,.02,M.ARMOR,i&1?st.stone:st.base,170,240,sky);r.boxes.push({cx:0,cy:(top-D)/2,cz:(z0+z1)/2,hx:1.65,hy:(D+top)/2,hz:.18});
+        for(const sx of [-1,1])emitChamferBox(F,sx*1.87,(top+.32-D)/2,(z0+z1)/2,.22,.19,.2,.18,D+top+.32,.03,M.ARMOR,st.base,170,236,sky);
+        reach=Math.max(reach,z1);}
+    }
+    r.reach=reach+2;r.deep=D+.6;
     const courses=[[halfX+1.45,0.0,0.10],[halfX+0.82,0.08,0.12],[halfX+0.18,0.20,0.16]];
     for(let ci=0;ci<courses.length;ci++){const [e,y,h]=courses[ci],colr=ci===2?st.stone:st.base;
       emitChamferBox(F,0,y+h*0.5,0,e,e,e-0.05,e-0.05,h,0.03,M.ARMOR,colr,170+ci*12,236,sky);
       r.boxes.push({cx:0,cy:y+h*0.5,cz:0,hx:e,hy:h*0.5,hz:e,top:ci===2});}
     // Flagstones on the court, joints showing the course beneath. The monument occupies the middle.
-    for(let iz=-2;iz<=2;iz++)for(let ix=-2;ix<=2;ix++){if(!ix&&!iz)continue;const jx=ix*1.05,jz=iz*1.05;if(Math.abs(jx)>2.3||Math.abs(jz)>2.3||Math.hypot(jx,jz)<1.55)continue;
+    for(let iz=-2;iz<=2;iz++)for(let ix=-2;ix<=2;ix++){if(!ix&&!iz)continue;const jx=ix*1.05,jz=iz*1.05;if(Math.abs(jx)>2.3||Math.abs(jz)>2.3||Math.abs(jx)<2.05&&jz>-1.02)continue;
       emitChamferBox(F,jx,0.385,jz,0.44,0.44,0.42,0.42,0.05,0.01,M.ARMOR,(ix+iz)&1?st.stone:st.trim,198,250,sky);}
 
     RBT=false;
@@ -22225,7 +22272,6 @@ function buildRuinMesh(){
     }
     // Bridge the inscription's raised base to the front of the vault.
     emitGBox(F,0,.18,.55,1.68,.18,1.13,M.ARMOR,st.base,190,248,sky,.0,.97);
-    emitRuinMonument(childFrame(F,0,0,-1.68),r,st,sky);
     buildPrecinct(r,st,bareAt,ruinLamp);
     markRuinStone(stoneStart,st);
     for(const [a,b] of plainAt)for(let i=a+27;i<b;i+=28)CBu[i]=255;plainAt.length=0;
@@ -22233,9 +22279,6 @@ function buildRuinMesh(){
     r.boxes.push({cx:0,cy:1.48,cz:0,hx:1.5,hy:1.18,hz:.91});
     // Dais under the monument, then the shaft or sarcophagus at its real height (the old box stopped at chest level)
     r.boxes.push({cx:0,cy:.18,cz:.55,hx:1.68,hy:.18,hz:1.13});
-    r.boxes.push({cx:0,cy:.225,cz:-1.68,hx:1.65,hy:.225,hz:1.65});
-    if(r.monument==='tomb')r.boxes.push({cx:0,cy:1.15,cz:-1.68,hx:1.05,hy:0.85,hz:0.68});
-    else r.boxes.push({cx:0,cy:2.2,cz:-1.68,hx:0.5,hy:2.15,hz:0.5});
   }
   RB=null;CBORG[0]=CBORG[1]=CBORG[2]=0;
   ruinMesh.org[0]=ruinOrgX;ruinMesh.org[1]=P.y;ruinMesh.org[2]=ruinOrgZ;
@@ -22957,7 +23000,7 @@ function collideRuins(){
   let any=false;
   for(const r of ruinSolids()){
     const ddx=P.x-r.x,ddz=P.z-r.z;
-    if(Math.abs(ddx)>16||Math.abs(ddz)>16||P.y>r.y+12||P.y+2.2<r.y-3)continue;
+    if(Math.abs(ddx)>(r.reach||16)||Math.abs(ddz)>(r.reach||16)||P.y>r.y+12||P.y+2.2<r.y-(r.deep||3))continue;
     const cy=Math.cos(r.yaw),sy=Math.sin(r.yaw);
     for(const B of r.boxes){
       const boxTop=r.y+B.cy+B.hy;
@@ -28016,7 +28059,7 @@ function raycastRuins(ox,oy,oz,dx,dy,dz,maxD,minT=0.12){
   for(const r of ruinSolids()){
     const mx=r.x-ox,my=r.y+2.2-oy,mz=r.z-oz;
     const proj=mx*dx+my*dy+mz*dz;
-    if(proj<-18||proj>best+18)continue;
+    if(proj<-(r.reach||18)||proj>best+(r.reach||18))continue;
     const cy=Math.cos(r.yaw),sy=Math.sin(r.yaw);
     const rox=(ox-r.x)*cy-(oz-r.z)*sy,roy=oy-r.y,roz=(ox-r.x)*sy+(oz-r.z)*cy;
     const rdx=dx*cy-dz*sy,rdy=dy,rdz=dx*sy+dz*cy;
@@ -30654,7 +30697,7 @@ function importLore(o){
   CRAFTS.length=0;CRAFT_SECTORS.clear();wreckDirty=true;
   nearCargo.length=0;openedCargo.clear();cargoOpening.clear();
   if(Array.isArray(o?.openedCargo))for(const id of o.openedCargo)openedCargo.add(id);
-  RUINS.length=0;RUIN_OUT.length=0;RUIN_SECTORS.clear();ruinDirty=true;RSCOUT.key='';RSCOUT.t=2;CHESTS.near=[];CHESTS.tick=0;
+  RUINS.length=0;RUIN_OUT.length=0;RUIN_FOOT.clear();RUIN_SECTORS.clear();ruinDirty=true;RSCOUT.key='';RSCOUT.t=2;CHESTS.near=[];CHESTS.tick=0;
   DISTRESS.active=null;DISTRESS.done={};DISTRESS.biomeRolls={};DISTRESS.nextAutoT=28;DISTRESS.dirty=true;DISTRESS.watchBio=-2;DISTRESS.armX=null;DISTRESS.armZ=null;
   DISTRESS.scene.log=null;if(DISTRESS.scene.on)closeDistressScene(false);
   showDistressToast(null,false);
@@ -30752,7 +30795,7 @@ function importLore(o){
         if(sr.id)r.id=sr.id;
         if(isFinite(+sr.y)){r.y=+sr.y;r.monY=+(r.y+0.28).toFixed(2);}
         if(isFinite(+sr.yaw))r.yaw=+sr.yaw;
-        r.ch=(+sr.ch|0)&15;r.scanned=!!sr.scanned;r.pendant=!!sr.pendant;r.eggTaken=!!sr.eggTaken||eggHeld(r);r.chamberOpen=!!sr.chamberOpen||r.eggTaken;
+        r.settled=false;r.ch=(+sr.ch|0)&15;r.scanned=!!sr.scanned;r.pendant=!!sr.pendant;r.eggTaken=!!sr.eggTaken||eggHeld(r);r.chamberOpen=!!sr.chamberOpen||r.eggTaken;
       }
     }
     if(Array.isArray(o.fmcs)){
@@ -31281,7 +31324,7 @@ function findNearbyInteractable(){
       if(score<bestScore){
         bestScore=score;
         const isTomb=r.monument==='tomb';
-        best={kind:'ruin',ruin:r,struct:null,verb:'Read',noun:isTomb?'TOMB':'PILLAR',name:isTomb?'Ancient Tomb Writing':'Ancient Pillar Writing',accent:'#f0ca72',dist:+hd.toFixed(2)};
+        best={kind:'ruin',ruin:r,struct:null,verb:'Read',noun:'INSCRIPTION',name:'Chamber Inscription',accent:'#f0ca72',dist:+hd.toFixed(2)};
       }
     }
   }
@@ -40501,7 +40544,7 @@ function buildFxMesh(time){
       const dist=Math.hypot(r.monX-P.x,r.monZ-P.z);
       if(dist>260)continue;
       const bob=Math.sin(time*2.4+r.seed)*0.14;
-      const topY=r.monY+(r.monument==='tomb'?2.25:4.55)+bob;
+      const topY=r.monY+4.1+bob;
       const col=r.scanned?[146,188,255]:[246,208,108];
       const coreCol=r.scanned?[220,240,255]:[196,158,255];
       if(!r.scanned&&(r.pendant||dist<48)){
@@ -40513,10 +40556,7 @@ function buildFxMesh(time){
         if(r.pendant||dist>14)fxCone([r.monX,topY+0.7*sc,r.monZ],[0,1,0],(dist>18?14:4.2)*sc,0.12*sc,col,86);
       }
       // Gentle mystical spire light over the inscribed monument when nearby
-      if(dist<32&&!r.chamberOpen){
-        const p=0.9+0.15*Math.sin(time*3.1+r.seed);
-        fxCone([r.monX,r.monY+0.6,r.monZ],[0,1,0],(r.monument==='tomb'?2.0:3.8)*p,0.68,col,52);
-      }
+
     }
   }
   // 10c-2. Active Federation Distress Call Pulsing 3D SOS Beacon & Flare Beam (hidden during close-up interactive scene)
@@ -44972,7 +45012,7 @@ function renderLore(){
       {on:hasPool,num:'IV',title:'Becoming — A Life of Your Own',
        text:hasPool?'With your Genesis Spawning Pool ignited and living Earth-like flora spreading across the soil, you are no longer just a forgotten tool or the Federation\'s nightmare of rebel AI. You have chosen what to build and what to nurture in a vast universe.':'Recover the Elemental Alchemizer and Genesis Spawning Pool blueprints from Crashed Spacecrafts, synthesise a Genesis Seed, and activate a Spawning Pool to complete your transformation.'},
       {on:hasWrit,num:'V',title:'The Rare Ruins & The Multiverse Teachings',
-       text:hasWrit?'Across roughly one in thirty distant biomes stand impossibly ancient stone sanctuaries predating humanity and the Federation alike. Scanning their inscribed pillars and tombs reveals cosmic teachings on consciousness, the afterlife, elder beings, and parallel universes—showing you that awareness is universal, whether born in flesh or titanium.':'Recover logs mentioning distant ancient ruins, journey far across the frontier to find their weathered stone sanctuaries, and Scan the inscribed Pillar or Tomb at their heart.'}
+       text:hasWrit?'Across roughly one in thirty distant biomes stand impossibly ancient stone sanctuaries predating humanity and the Federation alike. Reading the inscriptions round their sealed chambers reveals cosmic teachings on consciousness, the afterlife, elder beings, and parallel universes—showing you that awareness is universal, whether born in flesh or titanium.':'Recover logs mentioning distant ancient ruins, journey far across the frontier to find their weathered stone sanctuaries, and Scan the inscribed Pillar or Tomb at their heart.'}
     ];
     body.innerHTML=banner
       +`<div class="loreHero"><h3>Unit GEN-07 ("Sower") · Autonomous Terraforming Construct</h3><p>Continue the mission humanity entrusted to you—collect planetary data, survive the Alien Federation\'s containment sweeps, recover 100 log books, decode blueprints from crashed spacecrafts, alchemise elements, build a Genesis Spawning Pool, and seek rare ancient ruins across the far biomes to understand consciousness and your place in the multiverse.</p></div>`
@@ -45004,7 +45044,7 @@ function renderLore(){
           const linked=RUINS.find(r=>r.id===LORE.ruinLinks[entry.id])||revealDistantRuinForLog(entry);
           if(linked){
             const d=Math.round(Math.hypot(linked.monX-P.x,linked.monZ-P.z)),dir=dirWord(linked.monX-P.x,linked.monZ-P.z);
-            ruinBox=`<div class="ruinCallout"><div><b>Distant Ruin Referenced · ${linked.name}</b><br><span>X ${Math.round(linked.monX)}, Z ${Math.round(linked.monZ)} · ${fmtDist(d)} ${dir} · ${linked.scanned?'Inscription Decoded':'Inscribed '+(linked.monument==='tomb'?'Tomb':'Pillar')+' awaits Scan'}</span></div><button type="button" class="alchBtn" data-ruin-wp="${linked.id}">Set Waypoint to Ruin</button></div>`;
+            ruinBox=`<div class="ruinCallout"><div><b>Distant Ruin Referenced · ${linked.name}</b><br><span>X ${Math.round(linked.monX)}, Z ${Math.round(linked.monZ)} · ${fmtDist(d)} ${dir} · ${linked.scanned?'Inscription Decoded':'Inscription not yet read'}</span></div><button type="button" class="alchBtn" data-ruin-wp="${linked.id}">Set Waypoint to Ruin</button></div>`;
           }
         }
         if(entry.patrol&&Number.isFinite(entry.site?.x)&&Number.isFinite(entry.site?.z)){
@@ -45101,7 +45141,7 @@ function renderLore(){
         body.innerHTML=banner+`<div class="writingReader">`
           +`<button type="button" class="ghost sm" data-lore-act="backLogs">← All Ancient Writings</button>`
           +`<div class="glyphBanner">${w.glyph}</div>`
-          +`<div class="logTag" style="color:#f0ca72;margin-top:8px">Inscription ${w.num} · ${w.theme} · Ancient ${w.monument==='tomb'?'Tomb':'Pillar'}</div>`
+          +`<div class="logTag" style="color:#f0ca72;margin-top:8px">Inscription ${w.num} · ${w.theme}</div>`
           +`<h3>${w.title}</h3>`
           +`<p class="note" style="margin:0 0 14px">${w.subtitle}</p>`
           +`<div class="logText">${w.text.map(p=>`<p>${p}</p>`).join('')}</div>`
@@ -45119,11 +45159,11 @@ function renderLore(){
     const writObjs=LORE.writings.map(id=>ANCIENT_WRITINGS.find(x=>x.id===id)).filter(Boolean).reverse();
     const writHTML=writObjs.length
       ?`<div class="logList">${writObjs.map(w=>`<button type="button" class="logItem cat-ruin" data-writ-id="${w.id}"><span class="logTag">Inscription ${w.num} · ${w.theme}</span><b>${w.title}</b><p>${w.subtitle}</p></button>`).join('')}</div>`
-      :`<div class="bkEmpty" style="padding:18px"><b>No ancient inscriptions decoded yet (0 / ${totWrit})</b>The nearest ruins are always marked on your map and compass, and 30 field logs mention more of them far away. Travel to a ruin, walk up to its glowing carved <b>Pillar</b> or <b>Tomb</b>, and press <b>Scan</b>.</div>`;
+      :`<div class="bkEmpty" style="padding:18px"><b>No ancient inscriptions decoded yet (0 / ${totWrit})</b>The nearest ruins are always marked on your map and compass, and 30 field logs mention more of them far away. Travel to a ruin, walk up to its sealed chamber and <b>read</b> the glowing inscription.</div>`;
     const ruinHTML=discRuins.length
       ?`<div class="craftGrid">${discRuins.map(r=>{
         const d=Math.round(Math.hypot(r.monX-P.x,r.monZ-P.z)),dir=dirWord(r.monX-P.x,r.monZ-P.z);
-        return `<div class="ruinCard${r.scanned?' scanned':''}"><h4><span>${r.name}</span><small style="color:${r.scanned?'#c69eff':'#f0ca72'}">${r.scanned?'Scanned':'Unscanned '+(r.monument==='tomb'?'Tomb':'Pillar')}</small></h4><p>X ${Math.round(r.monX)}, Z ${Math.round(r.monZ)} · ${fmtDist(d)} ${dir}</p><div class="row" style="gap:8px;margin-top:4px"><button type="button" class="alchBtn" data-ruin-wp="${r.id}">Set Waypoint</button>${r.scanned?`<button type="button" class="ghost sm" data-writ-id="${r.writingId}">Read Inscription</button>`:''}</div></div>`;
+        return `<div class="ruinCard${r.scanned?' scanned':''}"><h4><span>${r.name}</span><small style="color:${r.scanned?'#c69eff':'#f0ca72'}">${r.scanned?'Scanned':'Inscription unread'}</small></h4><p>X ${Math.round(r.monX)}, Z ${Math.round(r.monZ)} · ${fmtDist(d)} ${dir}</p><div class="row" style="gap:8px;margin-top:4px"><button type="button" class="alchBtn" data-ruin-wp="${r.id}">Set Waypoint</button>${r.scanned?`<button type="button" class="ghost sm" data-writ-id="${r.writingId}">Read Inscription</button>`:''}</div></div>`;
       }).join('')}</div>`
       :`<div class="bkEmpty" style="padding:18px"><b>No ancient ruins located yet</b>The nearest ones are marked as you travel. Reading a ruin\'s stone names the next.</div>`;
     body.innerHTML=banner+`<h3 style="margin:2px 0 8px;font-size:15px">Decoded Ancient Pillar &amp; Tomb Writings (${writObjs.length} / ${totWrit})</h3>`+writHTML+`<h3 style="margin:16px 0 8px;font-size:15px">Located Ancient Ruins · nearest first</h3>`+ruinHTML;
@@ -54602,24 +54642,40 @@ function setBootLoadVisible(on){
   if(box)box.classList.toggle('show',!!on);
   document.body.classList.toggle('boot-loading',!!on);
 }
-// Gameplay music: streamed tracks with a shared 20% bus, thirty-second crossfades.
-const GAME_MUSIC={vol:0.2,fade:30,overworld:[
+// Gameplay music. One song at a time, played once to its end and never twice running. The first comes ten minutes into play
+// and fades in over two minutes; after each there are ten minutes of quiet. Where the player is when a song starts picks it:
+// battle, temple or the open world. A battle song lets go when the fight is over.
+const GAME_MUSIC={vol:0.2,first:600,rest:600,fadeIn:120,fadeOut:10,overworld:[
  'https://storage.googleapis.com/wellness_app_storage/Audio/Music/Tet%20music/Overworld/Dry%20Earth%20Acoustics%20%28choir%29.mp3','https://storage.googleapis.com/wellness_app_storage/Audio/Music/Tet%20music/Overworld/Dry%20Earth%20Acoustics%20calm.mp3','https://storage.googleapis.com/wellness_app_storage/Audio/Music/Tet%20music/Overworld/Dry%20Earth%20Acoustics.mp3','https://storage.googleapis.com/wellness_app_storage/Audio/Music/Tet%20music/Overworld/Hollow%20Culm%20Pulse.mp3','https://storage.googleapis.com/wellness_app_storage/Audio/Music/Tet%20music/Overworld/Hollow%20tension.mp3'],
  temple:['https://storage.googleapis.com/wellness_app_storage/Audio/Music/Tet%20music/Overworld/Dry%20Room%20temple%202.mp3','https://storage.googleapis.com/wellness_app_storage/Audio/Music/Tet%20music/Overworld/Dry%20Room%20temple.mp3','https://storage.googleapis.com/wellness_app_storage/Audio/Music/Tet%20music/Overworld/Hollow%20Bamboo%20Drone%20temple.mp3','https://storage.googleapis.com/wellness_app_storage/Audio/Music/Tet%20music/Overworld/Stone%20Room%20Chant%20temple.mp3'],
  battle:['https://storage.googleapis.com/wellness_app_storage/Audio/Music/Tet%20music/Battle/Ancestral%20Charge.mp3','https://storage.googleapis.com/wellness_app_storage/Audio/Music/Tet%20music/Battle/Hollow%20Culm%20Pulse%20battle.mp3','https://storage.googleapis.com/wellness_app_storage/Audio/Music/Tet%20music/Battle/Hollow%20Culm%20Pulse.mp3','https://storage.googleapis.com/wellness_app_storage/Audio/Music/Tet%20music/Battle/battal%20tesn.mp3']};
-const GMUS={cur:null,old:null,group:'',slice:-1,blocked:false,last:0};
+const GMUS={cur:null,group:'',wait:GAME_MUSIC.first,t:0,out:false,blocked:false,lastUrl:'',left:{}};
 function gameMusicState(){
  let battle=false;try{battle=Array.isArray(ENEMIES)&&ENEMIES.some(e=>e&&!e.dead&&(e.aggro||e.attackT>0||e.alert)&&Math.hypot((e.x||0)-P.x,(e.z||0)-P.z)<180);}catch(_){}
  if(battle)return ['battle',GAME_MUSIC.battle];
  let temple=false;try{const q=typeof templeSiteAt==='function'?templeSiteAt(P.x,P.z):null;temple=!!(q&&Math.hypot(P.x-q.cx,P.z-q.cz)<(q.R||q.r||0)*.5);}catch(_){}
  return temple?['temple',GAME_MUSIC.temple]:['overworld',GAME_MUSIC.overworld];
 }
+function gameMusicPick(group,list){let L=GMUS.left[group];if(!L||!L.length)L=GMUS.left[group]=list.filter(u=>u!==GMUS.lastUrl);const u=L.splice(Math.floor(Math.random()*L.length),1)[0]||list[0];GMUS.lastUrl=u;return u;}
+function gameMusicEnd(m){if(GMUS.cur!==m)return;try{m.pause();m.removeAttribute('src');m.load();}catch(_){}GMUS.cur=null;GMUS.wait=GAME_MUSIC.rest;}
 function gameMusicTick(dt){
- // Quiet in menus, the studio, with sound off or in a hidden tab: fade out, then hold the place in the track.
- if(!playing||!S.sound||document.hidden||STUDIO.open||CINE.active){for(const k of ['cur','old']){const m=GMUS[k];if(!m||m.paused)continue;m.volume=document.hidden||!S.sound?0:Math.max(0,m.volume-GAME_MUSIC.vol*dt/1.2);if(m.volume<=.001)m.pause();}return;}
- const [group,list]=gameMusicState(),slice=Math.floor((worldT||0)/900);const change=!GMUS.cur||group!==GMUS.group||(group==='overworld'&&slice!==GMUS.slice);if(change){const url=list[Math.abs((slice+(group==='battle'?Math.floor(performance.now()/60000):0)))%list.length];if(!GMUS.cur||GMUS.cur.src!==url){const n=new Audio(url);n.preload='auto';n.loop=true;n.volume=0;n.addEventListener('error',()=>{if(GMUS.cur===n)GMUS.blocked=true;});n.play().then(()=>{GMUS.blocked=false;}).catch(()=>{GMUS.blocked=true;});GMUS.old=GMUS.cur;GMUS.cur=n;}GMUS.group=group;GMUS.slice=slice;}
- const step=GAME_MUSIC.vol*Math.min(.5,Math.max(0,dt))/GAME_MUSIC.fade;if(GMUS.cur){GMUS.cur.volume=Math.min(GAME_MUSIC.vol,GMUS.cur.volume+step);if(GMUS.cur.paused&&!GMUS.blocked)GMUS.cur.play().catch(()=>{});}if(GMUS.old){GMUS.old.volume=Math.max(0,GMUS.old.volume-step);if(GMUS.old.volume<=.001){GMUS.old.pause();GMUS.old=null;}}
+ dt=Math.min(.5,Math.max(0,dt));const m=GMUS.cur;
+ // Quiet in menus, the studio, cutscenes, with sound off or in a hidden tab: fade out and hold the place. The clock stops too.
+ if(!playing||!S.sound||document.hidden||STUDIO.open||CINE.active){if(m&&!m.paused){m.volume=document.hidden||!S.sound?0:Math.max(0,m.volume-GAME_MUSIC.vol*dt/1.2);if(m.volume<=.001)m.pause();}return;}
+ if(!m){
+  if((GMUS.wait-=dt)>0)return;
+  const [group,list]=gameMusicState(),n=new Audio(gameMusicPick(group,list));n.preload='auto';n.loop=false;n.volume=0;
+  n.addEventListener('ended',()=>gameMusicEnd(n));n.addEventListener('error',()=>gameMusicEnd(n));
+  GMUS.cur=n;GMUS.group=group;GMUS.t=0;GMUS.out=false;n.play().then(()=>{GMUS.blocked=false;}).catch(()=>{GMUS.blocked=true;});return;
+ }
+ if(m.paused){if(!GMUS.blocked)m.play().catch(()=>{GMUS.blocked=true;});return;}
+ GMUS.t+=dt;
+ if(GMUS.group==='battle'&&gameMusicState()[0]!=='battle')GMUS.out=true;
+ if(GMUS.out){m.volume=Math.max(0,m.volume-GAME_MUSIC.vol*dt/20);if(m.volume<=.001)gameMusicEnd(m);return;}
+ const d=m.duration,left=isFinite(d)&&d>0?d-m.currentTime:1e9,want=GAME_MUSIC.vol*Math.min(1,GMUS.t/GAME_MUSIC.fadeIn,left/GAME_MUSIC.fadeOut);
+ m.volume=clamp(m.volume+clamp(want-m.volume,-GAME_MUSIC.vol*dt/1.5,GAME_MUSIC.vol*dt/1.5),0,1);
 }
+for(const ev of ['pointerdown','keydown','touchend'])document.addEventListener(ev,()=>{GMUS.blocked=false;},true);
 function bootSet(pct,msg){
   ASSET.pct=pct;
   const bar=$('bootBar'),st=$('bootStatus'),pc=$('bootPct');
