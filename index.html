@@ -14159,7 +14159,7 @@ function childFrame(F,ox,oy,oz,rx=0,ry=0,rz=0){
 function wrapAng(a){while(a>Math.PI)a-=Math.PI*2;while(a<-Math.PI)a+=Math.PI*2;return a;}
 const WHT=[255,255,255];
 // Fast local-to-world PBR vertex emitter (zero intermediate allocations)
-let RB=null,RBT=false;   // starts of the pieces of a ruin while it is built, and whether they are foundation
+let RB=null,RBT=false,RUIN_LITE=false;   // starts of the pieces of a ruin while it is built, and whether they are foundation
 function emitV(F,lx,ly,lz,lnx,lny,lnz,mat,u,v,col,ao,sky,emi=0,rB=128,mB=128){
   if(limbMode===2){boneTouch(F);return;}
   if(limbMode===1){
@@ -14241,6 +14241,7 @@ function cutWithMat(spec,fn){
   try{fn();}finally{cutForceMat=pf;cutGrab=pg;}
 }
 function emitChamferBox(F,cx,cy,cz,bx,bz,tx,tz,h,bev,mat,col=WHT,aoBot=205,aoTop=250,sky=255,emi=0,rB=128,mB=128){if(RB)RB.push([cbo,RBT?1:0,'C']);
+  if(RUIN_LITE&&!cutGrab&&limbMode!==2){emitTaperBox(F,cx,cy,cz,bx,bz,tx,tz,h,mat,col,aoBot,aoTop,sky,emi);return;}
   if(cutGrab){cutGrabEmit(emitChamferBox,arguments,mat,col,emi);return;}
   if(limbMode===2){boneTouch(F);return;}
   const b=Math.min(bev,Math.min(bx,bz,tx,tz)*0.44,h*0.36);
@@ -14491,6 +14492,21 @@ function emitPbrRing(F,cz,rad,rx,rz,segs,rot,mat,col=WHT,ao=240,sky=255,emi=0){
 // ---- ship hull detail: plain boxes, scattered greebles, asteroids, missiles ----
 // A plain six-face box (36 vertices, against 192 for a chamfered one), each face one atlas tile; the top can taper.
 // tile=true repeats the atlas tile over long faces instead, as the hull plating does.
+// A block whose top may be narrower than its foot, each way on its own: six faces, twelve triangles.
+function emitTaperBox(F,cx,cy,cz,bx,bz,tx,tz,h,mat,col,aoLo,aoHi,sky,emi){
+  const y0=cy-h*.5,y1=cy+h*.5;cbRep=0;
+  const q=(ax,ay,az,qx,qy,qz,ex,ey,ez,fx,fy,fz,nx,ny,nz,a0,a1)=>{
+    const side=ny===0;
+    emitV(F,ax,ay,az,nx,ny,nz,mat,0.04,0.04,col,a0,sky,emi);if(side)emitV(F,ex,ey,ez,nx,ny,nz,mat,0.96,0.96,col,a1,sky,emi);emitV(F,qx,qy,qz,nx,ny,nz,mat,0.96,0.04,col,a0,sky,emi);if(!side)emitV(F,ex,ey,ez,nx,ny,nz,mat,0.96,0.96,col,a1,sky,emi);
+    emitV(F,ax,ay,az,nx,ny,nz,mat,0.04,0.04,col,a0,sky,emi);if(side)emitV(F,fx,fy,fz,nx,ny,nz,mat,0.04,0.96,col,a1,sky,emi);emitV(F,ex,ey,ez,nx,ny,nz,mat,0.96,0.96,col,a1,sky,emi);if(!side)emitV(F,fx,fy,fz,nx,ny,nz,mat,0.04,0.96,col,a1,sky,emi);
+  };
+  q(cx+bx,y0,cz-bz,cx+bx,y0,cz+bz,cx+tx,y1,cz+tz,cx+tx,y1,cz-tz,1,0,0,aoLo,aoHi);
+  q(cx-bx,y0,cz+bz,cx-bx,y0,cz-bz,cx-tx,y1,cz-tz,cx-tx,y1,cz+tz,-1,0,0,aoLo,aoHi);
+  q(cx+bx,y0,cz+bz,cx-bx,y0,cz+bz,cx-tx,y1,cz+tz,cx+tx,y1,cz+tz,0,0,1,aoLo,aoHi);
+  q(cx-bx,y0,cz-bz,cx+bx,y0,cz-bz,cx+tx,y1,cz-tz,cx-tx,y1,cz-tz,0,0,-1,aoLo,aoHi);
+  q(cx-tx,y1,cz+tz,cx+tx,y1,cz+tz,cx+tx,y1,cz-tz,cx-tx,y1,cz-tz,0,1,0,aoHi,aoHi);
+  q(cx-bx,y0,cz-bz,cx+bx,y0,cz-bz,cx+bx,y0,cz+bz,cx-bx,y0,cz+bz,0,-1,0,aoLo,aoLo);
+}
 function emitGBox(F,cx,cy,cz,sx,sy,sz,mat,col=WHT,aoLo=165,aoHi=245,sky=255,emi=0,taper=1,tile=false){if(RB)RB.push([cbo,RBT?1:0,'G']);
   const tx=sx*taper,tz=sz*taper,y0=cy-sy,y1=cy+sy,TL=tile?CBTILE:0;
   const q=(ax,ay,az,bx,by,bz,ex,ey,ez,fx,fy,fz,nx,ny,nz,a0,a1,ru,rv)=>{
@@ -21810,18 +21826,19 @@ function emitRuinColumn(F,order,x,y0,z,h,rad,col,trim,sky){
   const M=CMAT;
   if(order==='doric'){
     const cap=Math.min(0.42,h*0.25),sh=Math.max(0.25,h-cap);
-    emitLathe(F,x,y0,z,[[0,rad*1.04,rad*1.04,190],[sh,rad*0.92,rad*0.92,238]],10,'y',M.ARMOR,col,sky);
-    if(sh>1.15)for(let fi=0;fi<6;fi++){const a=fi/6*Math.PI*2+0.35;const ff=childFrame(F,x+Math.cos(a)*rad*1.03,y0+sh*0.5,z+Math.sin(a)*rad*1.03,0,a,0);
+    const sg=RUIN_LITE?7:10,nf=RUIN_LITE?4:6;
+    emitLathe(F,x,y0,z,[[0,rad*1.04,rad*1.04,190],[sh,rad*0.92,rad*0.92,238]],sg,'y',M.ARMOR,col,sky);
+    if(sh>1.15)for(let fi=0;fi<nf;fi++){const a=fi/nf*Math.PI*2+0.35;const ff=childFrame(F,x+Math.cos(a)*rad*1.03,y0+sh*0.5,z+Math.sin(a)*rad*1.03,0,a,0);
       emitChamferBox(ff,0,0,0,0.03,0.05,0.022,0.04,sh*0.88,0.004,M.ARMOR,col,214,255,sky);}
     if(h>2.2){
-      emitLathe(F,x,y0+sh,z,[[0,rad*0.94,rad*0.94,215],[cap*0.65,rad*1.36,rad*1.36,248]],10,'y',M.ARMOR,col,sky);
+      emitLathe(F,x,y0+sh,z,[[0,rad*0.94,rad*0.94,215],[cap*0.65,rad*1.36,rad*1.36,248]],sg,'y',M.ARMOR,col,sky);
       emitChamferBox(F,x,y0+h-cap*0.18,z,rad*1.42,rad*1.42,rad*1.42,rad*1.42,cap*0.36,0.03,M.ARMOR,col,215,252,sky);
     }
   }else if(order==='papyrus'){
     const R=rad*1.2;
-    emitLathe(F,x,y0,z,[[0,R*1.15,R*1.15,185],[0.25,R*1.05,R*1.05,210],[h*0.75,R*0.86,R*0.86,238],[Math.max(h*0.78,h-0.45),R*1.22,R*1.22,250],[h,R*0.76,R*0.76,245]],10,'y',M.ARMOR,col,sky);
+    emitLathe(F,x,y0,z,[[0,R*1.15,R*1.15,185],[0.25,R*1.05,R*1.05,210],[h*0.75,R*0.86,R*0.86,238],[Math.max(h*0.78,h-0.45),R*1.22,R*1.22,250],[h,R*0.76,R*0.76,245]],RUIN_LITE?7:10,'y',M.ARMOR,col,sky);
   }else if(order==='persian'){
-    emitLathe(F,x,y0,z,[[0,rad*1.65,rad*1.65,185],[0.55,rad*1.15,rad*1.15,220],[Math.max(0.65,h-0.6),rad*0.92,rad*0.92,240]],10,'y',M.ARMOR,col,sky);
+    emitLathe(F,x,y0,z,[[0,rad*1.65,rad*1.65,185],[0.55,rad*1.15,rad*1.15,220],[Math.max(0.65,h-0.6),rad*0.92,rad*0.92,240]],RUIN_LITE?7:10,'y',M.ARMOR,col,sky);
     if(h>2.5){
       emitChamferBox(F,x,y0+h-0.32,z,rad*1.65,rad*0.78,rad*1.55,rad*0.72,0.58,0.06,M.TRIM,trim,210,252,sky);
     }
@@ -21833,11 +21850,11 @@ function emitRuinColumn(F,order,x,y0,z,h,rad,col,trim,sky){
 function emitRuinTower(F,st,cx,cz,Ht,half,boxes,sky){
   const M=CMAT,k=st.tower,wall=st.wall,base=st.base,stone=st.stone,trim=st.trim;
   if(k==='tholos'){
-    for(let i=0;i<3;i++)emitLathe(F,cx,i*0.24,cz,[[0,half+0.35-i*0.25,half+0.35-i*0.25,190],[0.24,half+0.35-i*0.25,half+0.35-i*0.25,240]],14,'y',M.ARMOR,stone,sky);
+    for(let i=0;i<2;i++)emitLathe(F,cx,i*0.36,cz,[[0,half+0.35-i*0.4,half+0.35-i*0.4,190],[0.36,half+0.35-i*0.4,half+0.35-i*0.4,240]],10,'y',M.ARMOR,stone,sky);
     const y0=0.72,hc=Math.min(Ht-0.9,4.6),rc=half-0.38;
-    for(let i=0;i<8;i++){const a=i/8*Math.PI*2;emitRuinColumn(F,'doric',cx+Math.cos(a)*rc,y0,cz+Math.sin(a)*rc,i===2||i===5?hc*0.55:hc,0.22,stone,trim,sky);}
-    emitLathe(F,cx,y0,cz,[[0,half*0.5,half*0.5,190],[hc*0.85,half*0.5,half*0.5,240]],12,'y',M.ARMOR,wall,sky);
-    emitLathe(F,cx,y0+hc,cz,[[0,rc+0.34,rc+0.34,210],[0.45,rc+0.34,rc+0.34,248]],14,'y',M.TRIM,trim,sky);
+    for(let i=0;i<6;i++){const a=i/6*Math.PI*2;emitRuinColumn(F,'doric',cx+Math.cos(a)*rc,y0,cz+Math.sin(a)*rc,i===2?hc*0.55:hc,0.22,stone,trim,sky);}
+    emitLathe(F,cx,y0,cz,[[0,half*0.5,half*0.5,190],[hc*0.85,half*0.5,half*0.5,240]],8,'y',M.ARMOR,wall,sky);
+    emitLathe(F,cx,y0+hc,cz,[[0,rc+0.34,rc+0.34,210],[0.45,rc+0.34,rc+0.34,248]],10,'y',M.TRIM,trim,sky);
     boxes.push({cx,cy:Ht*0.45,cz,hx:half*0.85,hy:Ht*0.45,hz:half*0.85});
   }else if(k==='pylon'){
     emitChamferBox(F,cx,Ht*0.46,cz,half,half*0.72,half*0.84,half*0.60,Ht*0.92,0.12,M.ARMOR,wall,185,250,sky);
@@ -21875,20 +21892,20 @@ function emitRuinTower(F,st,cx,cz,Ht,half,boxes,sky){
     }
     emitChamferBox(F,cx,y+0.7,cz,half*0.32,half*0.32,half*0.28,half*0.28,1.4,0.06,M.TRIM,stone,200,252,sky);
   }else if(k==='torreon'){
-    emitLathe(F,cx,0,cz,[[0,half*0.95,half*0.95,185],[Ht-0.3,half*0.90,half*0.90,242],[Ht,half*0.96,half*0.96,252]],14,'y',M.ARMOR,wall,sky);
+    emitLathe(F,cx,0,cz,[[0,half*0.95,half*0.95,185],[Ht-0.3,half*0.90,half*0.90,242],[Ht,half*0.96,half*0.96,252]],10,'y',M.ARMOR,wall,sky);
     boxes.push({cx,cy:Ht*0.5,cz,hx:half*0.9,hy:Ht*0.5,hz:half*0.9});
   }else if(k==='conical'){
-    emitLathe(F,cx,0,cz,[[0,half*0.92,half*0.92,185],[Ht*0.5,half*0.74,half*0.74,225],[Ht,half*0.48,half*0.48,250]],14,'y',M.ARMOR,wall,sky);
+    emitLathe(F,cx,0,cz,[[0,half*0.92,half*0.92,185],[Ht*0.5,half*0.74,half*0.74,225],[Ht,half*0.48,half*0.48,250]],10,'y',M.ARMOR,wall,sky);
     boxes.push({cx,cy:Ht*0.5,cz,hx:half*0.82,hy:Ht*0.5,hz:half*0.82});
   }else if(k==='cribtower'){
     // Nan Madol crib-laid hexagonal basalt bastion with coral rubble core
-    const courses=Math.max(4,Math.floor(Ht/0.46));
+    const courses=Math.max(3,Math.floor(Ht/0.8));
     for(let c=0;c<courses;c++){
-      const yy=c*0.46+0.23,len=half*2.05;
+      const yy=c*0.8+0.4,len=half*2.05;
       if(c%2===0){
-        for(const sz of [-half+0.26,half-0.26])emitChamferBox(F,cx,yy,cz+sz,len*0.5,0.22,len*0.5,0.22,0.40,0.07,M.CARBON,wall,175,238,sky);
+        for(const sz of [-half+0.3,half-0.3])emitChamferBox(F,cx,yy,cz+sz,len*0.5,0.3,len*0.5,0.3,0.74,0.07,M.CARBON,wall,175,238,sky);
       }else{
-        for(const sx of [-half+0.26,half-0.26])emitChamferBox(F,cx+sx,yy,cz,0.22,len*0.5,0.22,len*0.5,0.40,0.07,M.CARBON,wall,175,238,sky);
+        for(const sx of [-half+0.3,half-0.3])emitChamferBox(F,cx+sx,yy,cz,0.3,len*0.5,0.3,len*0.5,0.74,0.07,M.CARBON,wall,175,238,sky);
       }
     }
     emitChamferBox(F,cx,Ht*0.22,cz,half-0.45,half-0.45,half-0.45,half-0.45,Ht*0.44,0.08,M.ARMOR,base,195,245,sky);
@@ -22100,13 +22117,13 @@ const RUIN_ART={
   greekruin:[0,['gazebo','obelisk','arch','sunwheel','mural','fountain'],['statue','urn','column','bench','lion']],
   romanruin:[0,['arch','fountain','gazebo','obelisk','altar','mural'],['statue','urn','column','bench','lion']],
   egyptruin:[1,['obelisk','colossus','head','altar','trilithon','obelisk'],['lion','stele','urn','statue','column']],
-  sumer:[2,['ziggurat','altar','sunwheel','totem','well','idol'],['lion','stele','urn','statue','brazier']],
+  sumer:[2,['ziggurat','altar','sunwheel','well','idol'],['lion','stele','urn','statue','brazier']],
   persepolis:[1,['chhatri','stambha','elephant','nandi','arch','lotus'],['lion','stele','lantern','column','urn']],
   angkor:[0,['head','shrine','gazebo','lotus','idol','head'],['lion','lantern','statue','stele','urn']],
-  tikal:[3,['stela','ballring','ziggurat','serpent','altar','stela'],['tzompantli','stele','urn','brazier','totem']],
+  tikal:[3,['stela','ballring','ziggurat','serpent','altar','stela'],['stele','urn','brazier','altar']],
   inca:[4,['intihuatana','trapgate','niches','huaca','sunwheel','trapgate'],['stela','urn','stele','boulder','column']],
-  nanmadol:[4,['trilithon','circle','idol','totem','huaca','well'],['stele','boulder','urn','totem','column']],
-  zimbabwe:[4,['circle','stela','huaca','totem','trilithon','niches'],['stele','boulder','urn','column','totem']]
+  nanmadol:[4,['trilithon','circle','idol','huaca','well'],['stele','boulder','urn','column']],
+  zimbabwe:[4,['circle','stela','huaca','trilithon','niches'],['stele','boulder','urn','column']]
 };
 const ART_CACHE=new Map();
 // a temple piece: its triangles, the boxes it is solid in, and where it burns
@@ -22143,15 +22160,15 @@ function planPrecinct(r){
   const free=(x,z,rad)=>!L.some(q=>Math.hypot(q.x-x,q.z-z)<q.rad+rad)&&!trees.some(t=>Math.hypot(t.x+.5-x,t.z+.5-z)<rad+.9)&&Math.abs(terrainAt(x,z)-r.y)<5.5&&terrainAt(x,z)>SEA+.5;
   const add=(k,lx,lz,yaw,rad,more={})=>{const [x,z]=at(lx,lz);if(!free(x,z,rad))return false;L.push({k,x,z,yaw:r.yaw+yaw,rad,seed:R()*4294967296>>>0,...more});return true;};
   // the way to the gate
-  const z0=hz+2.6;for(let i=0;i<5;i++)for(const q of [-1,1]){const lz=z0+i*3.7;if(i===4)continue;const t=(i+(q>0))%3;add(t===0?'brazier':t===1?'column':'art',q*2.9,lz,q>0?-Math.PI/2:Math.PI/2,.8,{type:small[(i+(q>0?2:0))%small.length]});}
-  add('gateway',0,z0+14.6,0,2.6);for(let i=0;i<7;i++)L.push({k:'slab',...(([x,z])=>({x,z}))(at((R()-.5)*.7,z0-.4+i*2)),yaw:r.yaw+(R()-.5)*.3,rad:0,seed:R()*4294967296>>>0});
+  const z0=hz+2.6;for(let i=0;i<2;i++)for(const q of [-1,1]){const lz=z0+2+i*6.5;const t=(i+(q>0))%3;add(t===0?'brazier':t===1?'column':'art',q*2.9,lz,q>0?-Math.PI/2:Math.PI/2,.8,{type:small[(i+(q>0?2:0))%small.length]});}
+  add('gateway',0,z0+14.6,0,2.6);for(let i=0;i<4;i++)L.push({k:'slab',...(([x,z])=>({x,z}))(at((R()-.5)*.7,z0-.4+i*3.6)),yaw:r.yaw+(R()-.5)*.3,rad:0,seed:R()*4294967296>>>0});
   // round the court
-  const turn=R()*6.283,ring=['shrine','hall','art','colonnade','art','cache','wall','art','fallen','art','wall','brazier','brazier'];let k=0;
+  const turn=R()*6.283,ring=['shrine','hall','art','colonnade','cache','art','fallen','wall','brazier'];let k=(R()*big.length)|0;
   ring.forEach((kind,i)=>{for(let t=0;t<14;t++){
     const rad={shrine:3.9,hall:4.2,colonnade:4.6,wall:3.4,fallen:3,cache:2.3,art:2.5,brazier:.8}[kind],ang=turn+(i+(t>6?R()*ring.length:R()*.6))*6.283/ring.length,d=15.2+rad*.5+R()*(kind==='brazier'?4:11),lx=Math.sin(ang)*d,lz=Math.cos(ang)*d;
     if(lz>0&&Math.abs(lx)<4.4+rad)continue;                              // keep the way clear
     if(add(kind,lx,lz,Math.atan2(-lx,-lz)+(R()-.5)*.5,rad,kind==='art'?{type:big[k%big.length]}:{})){if(kind==='art')k++;break;}}});
-  for(let i=0;i<9;i++){const ang=R()*6.283,d=14.5+R()*15,lx=Math.sin(ang)*d,lz=Math.cos(ang)*d;if(lz>0&&Math.abs(lx)<4)continue;add('art',lx,lz,R()*6.283,1,{type:i%3===2?'rubble':small[Math.floor(R()*small.length)],lean:R()<.4?.16:.03});}
+  for(let i=0;i<4;i++){const ang=R()*6.283,d=14.5+R()*15,lx=Math.sin(ang)*d,lz=Math.cos(ang)*d;if(lz>0&&Math.abs(lx)<4)continue;add('art',lx,lz,R()*6.283,1,{type:i&1?'rubble':small[Math.floor(R()*small.length)],lean:R()<.4?.16:.03});}
   // chests: often in the shrine, sometimes under the lean-to
   L.forEach(q=>{if(q.k==='shrine')q.chest=R()<.75?0:-1;if(q.k==='cache')q.chest=R()<.5?1:-1;});
   return {a,L};
@@ -22166,23 +22183,23 @@ function buildPrecinct(r,st,bare,k){
     const box=(x,y,z,hx,hy,hz,c,solid=true,t=1,f=F)=>{RBT=y<0&&hy<1.01&&hx>.68;
       if(f===F&&y-hy<.1){let lo_=0;for(const [a,b_] of [[-1,-1],[1,-1],[-1,1],[1,1],[0,0]]){const W=xformPt(F,x+a*hx,0,z+b_*hz);lo_=Math.min(lo_,g0(W[0],W[2])-F.p[1]);}const bot=Math.min(y-hy,lo_-.45),tp=y+hy;y=(tp+bot)/2;hy=(tp-bot)/2;}   // down into the ground
      emitChamferBox(f,x,y,z,hx,hz,hx*t,hz*t,hy*2,Math.min(.06,hx*.3,hy*.3,hz*.3),M.ARMOR,c,172,248,sky);RBT=false;if(solid&&f===F)b.push({cx:x,cy:y,cz:z,hx,hy,hz});};
-    const wall=(x0,z0,x1,z1,t,h0,h1,gap=null)=>{const n=Math.max(1,Math.round(Math.hypot(x1-x0,z1-z0)/.95)),along=Math.abs(x1-x0)>Math.abs(z1-z0);
+    const wall=(x0,z0,x1,z1,t,h0,h1,gap=null)=>{const n=Math.max(1,Math.round(Math.hypot(x1-x0,z1-z0)/1.5)),along=Math.abs(x1-x0)>Math.abs(z1-z0);
       for(let i=0;i<n;i++){const u=(i+.5)/n,x=x0+(x1-x0)*u,z=z0+(z1-z0)*u,l=Math.hypot(x1-x0,z1-z0)/n/2+.01;if(gap&&Math.abs(u-gap[0])<gap[1])continue;
-        const h=Math.max(.35,Math.round((h0+(h1-h0)*u-R()*.9)/.34)*.34);box(x,(h-2.2)/2,z,along?l:t,(h+2.2)/2,along?t:l,col(st.wall,.94+.1*R()));if(R()<.35)box(x,h+.1,z,(along?l:t)*.86,.11,(along?t:l)*.86,st.trim);}};
-    const debris=(n,rad)=>{for(let i=0;i<n;i++){const a=R()*6.283,d=rad*(.5+.6*R()),x=Math.cos(a)*d,z=Math.sin(a)*d,h=.13+.2*R(),W=xformPt(F,x,0,z),gy=g0(W[0],W[2])-y;emitChamferBox(childFrame(F,x,gy+h*.55,z,(R()-.5)*.6,R()*6.28,(R()-.5)*.6),0,0,0,h*1.5,h,h*1.45,h*.95,h*1.7,.04,M.ARMOR,R()<.5?st.stone:st.wall,178,242,sky);if(h>.22)b.push({cx:x,cy:gy+h*.5,cz:z,hx:h*1.2,hy:h*.8,hz:h*1.2});}};
-    const drums=(x,z,ang,n)=>{for(let i=0;i<n;i++){const d=i*.98+(i>1?.25:0),X=x+Math.sin(ang)*d,Z=z+Math.cos(ang)*d,W=xformPt(F,X,0,Z),gy=g0(W[0],W[2])-y,f=childFrame(F,X,gy+.3,Z,Math.PI/2,ang+(R()-.5)*.16,0);emitLathe(f,0,-.44,0,[[0,.36,.36,190],[.04,.38,.38,225],[.84,.37,.37,235],[.88,.35,.35,200]],11,'y',M.ARMOR,st.stone,sky);b.push({cx:X,cy:gy+.32,cz:Z,hx:.42,hy:.34,hz:.42});}};
+        const h=Math.max(.35,Math.round((h0+(h1-h0)*u-R()*.9)/.34)*.34);box(x,(h-2.2)/2,z,along?l:t,(h+2.2)/2,along?t:l,col(st.wall,.94+.1*R()));if(R()<.2)box(x,h+.1,z,(along?l:t)*.86,.11,(along?t:l)*.86,st.trim);}};
+    const debris=(n,rad)=>{n=Math.ceil(n*.4);for(let i=0;i<n;i++){const a=R()*6.283,d=rad*(.5+.6*R()),x=Math.cos(a)*d,z=Math.sin(a)*d,h=.13+.2*R(),W=xformPt(F,x,0,z),gy=g0(W[0],W[2])-y;emitChamferBox(childFrame(F,x,gy+h*.55,z,(R()-.5)*.6,R()*6.28,(R()-.5)*.6),0,0,0,h*1.5,h,h*1.45,h*.95,h*1.7,.04,M.ARMOR,R()<.5?st.stone:st.wall,178,242,sky);if(h>.22)b.push({cx:x,cy:gy+h*.5,cz:z,hx:h*1.2,hy:h*.8,hz:h*1.2});}};
+    const drums=(x,z,ang,n)=>{for(let i=0;i<n;i++){const d=i*.98+(i>1?.25:0),X=x+Math.sin(ang)*d,Z=z+Math.cos(ang)*d,W=xformPt(F,X,0,Z),gy=g0(W[0],W[2])-y,f=childFrame(F,X,gy+.3,Z,Math.PI/2,ang+(R()-.5)*.16,0);emitLathe(f,0,-.44,0,[[0,.37,.37,190],[.86,.37,.37,235]],7,'y',M.ARMOR,st.stone,sky);b.push({cx:X,cy:gy+.32,cz:Z,hx:.42,hy:.34,hz:.42});}};
     if(q.k==='slab'){RBT=true;const h=g0(q.x,q.z);for(const e of [-1,1]){const W=xformPt(F,e*.8,0,0);emitChamferBox(childFrame(F,e*.8+(R()-.5)*.16,g0(W[0],W[2])-h-.02,(R()-.5)*.3,(R()-.5)*.05,(R()-.5)*.24,(R()-.5)*.05),0,0,0,.72,.82,.69,.79,.16,.03,M.ARMOR,R()<.5?st.stone:st.base,190,248,sky);}RBT=false;}
     else if(q.k==='column'){const h=R()<.4?H:1+R()*2.2;box(0,-.5,0,.55,.62,.55,st.base);emitRuinColumn(F,st.order,0,.12,0,h,.3,st.stone,st.trim,sky);b.push({cx:0,cy:h/2+.12,cz:0,hx:.33,hy:h/2,hz:.33});if(h<2)drums(.9,.4,R()*6.28,1+(R()*2|0));}
-    else if(q.k==='brazier'){emitLathe(F,0,-.3,0,[[0,.5,.5,180],[.42,.46,.46,215],[.5,.2,.2,220],[1.15,.16,.16,235],[1.32,.42,.42,245],[1.52,.56,.56,255],[1.52,.47,.47,220],[1.42,.38,.38,150],[1.42,0,0,140]],12,'y',M.ARMOR,st.stone,sky);b.push({cx:0,cy:.6,cz:0,hx:.42,hy:.62,hz:.42});
-      bare(()=>{emitEllipsoid(F,0,1.13,0,.38,.09,.38,9,4,M.ARMOR,k>.02?[255,120,44]:[40,36,34],230,255,sky,Math.round(170*k));if(k>.02)for(let i=0;i<4;i++)emitEllipsoid(F,Math.cos(i*1.7)*.13*(i?1:0),1.36+.07*(i&1),Math.sin(i*1.7)*.13*(i?1:0),.12,(i?.2:.34)*(.5+.5*k),.12,6,5,M.ARMOR,i?[255,150,58]:[255,206,110],245,255,sky,Math.round(240*k));});r.fires.push([q.x,y+1.6,q.z]);}
-    else if(q.k==='gateway'){const h1=3.5;for(const e of [-1,1]){const h=e<0?h1:h1*.72;for(let i=0;i<Math.round(h/.5);i++)box(e*1.95+(R()-.5)*.06,.25+i*.5-(i?0:.6),0,.56-(i?0:-.12),.25+(i?0:.6),.66-(i?0:-.12),i&1?st.stone:col(st.wall));wall(e*2.6,0,e*4.6,0,.4,2.2,.7);}
-      for(let i=0;i<7;i++){const a=Math.PI-(i+.5)*.27;if(a<1.35)break;emitChamferBox(childFrame(F,Math.cos(a)*1.95,h1+Math.sin(a)*1.95,0,0,0,a-Math.PI/2),0,0,0,.27,.6,.32,.6,.62,.04,M.ARMOR,i&1?st.trim:st.stone,190,250,sky);}
+    else if(q.k==='brazier'){emitLathe(F,0,-.3,0,[[0,.5,.5,180],[.42,.46,.46,215],[.5,.2,.2,220],[1.15,.16,.16,235],[1.32,.42,.42,245],[1.52,.56,.56,255],[1.52,.47,.47,220],[1.42,.38,.38,150],[1.42,0,0,140]],8,'y',M.ARMOR,st.stone,sky);b.push({cx:0,cy:.6,cz:0,hx:.42,hy:.62,hz:.42});
+      bare(()=>{emitEllipsoid(F,0,1.13,0,.38,.09,.38,7,3,M.ARMOR,k>.02?[255,120,44]:[40,36,34],230,255,sky,Math.round(170*k));if(k>.02)for(let i=0;i<3;i++)emitEllipsoid(F,Math.cos(i*2.1)*.13*(i?1:0),1.36+.07*(i&1),Math.sin(i*2.1)*.13*(i?1:0),.12,(i?.2:.34)*(.5+.5*k),.12,5,4,M.ARMOR,i?[255,150,58]:[255,206,110],245,255,sky,Math.round(240*k));});r.fires.push([q.x,y+1.6,q.z]);}
+    else if(q.k==='gateway'){const h1=3.5;for(const e of [-1,1]){const h=e<0?h1:h1*.72;for(let i=0;i<Math.round(h/.85);i++)box(e*1.95+(R()-.5)*.06,.425+i*.85-(i?0:.6),0,.56-(i?0:-.12),.425+(i?0:.6),.66-(i?0:-.12),i&1?st.stone:col(st.wall));wall(e*2.6,0,e*4.6,0,.4,2.2,.7);}
+      for(let i=0;i<4;i++){const a=Math.PI-(i+.5)*.44;if(a<1.35)break;emitChamferBox(childFrame(F,Math.cos(a)*1.95,h1+Math.sin(a)*1.95,0,0,0,a-Math.PI/2),0,0,0,.43,.6,.5,.6,.62,.04,M.ARMOR,i&1?st.trim:st.stone,190,250,sky);}
       debris(7,2.6);}
-    else if(q.k==='colonnade'){box(0,-.75,0,4.5,1,.75,st.base);const hs=[];for(let i=0;i<5;i++){const x=-3.8+i*1.9,h=R()<.55?H:.8+R()*2;hs.push(h);emitRuinColumn(F,st.order,x,.25,0,h,.3,st.stone,st.trim,sky);b.push({cx:x,cy:.25+h/2,cz:0,hx:.33,hy:h/2,hz:.33});}
-      for(let i=0;i<4;i++)if(hs[i]===H&&hs[i+1]===H)box(-2.85+i*1.9,.25+H+.24,0,.99,.24,.42,st.trim);drums(-2.5+R()*3,1.7,R()*2-1,3);debris(4,3.6);}
+    else if(q.k==='colonnade'){box(0,-.75,0,4.5,1,.75,st.base);const hs=[];for(let i=0;i<4;i++){const x=-3.6+i*2.4,h=R()<.55?H:.8+R()*2;hs.push(h);emitRuinColumn(F,st.order,x,.25,0,h,.3,st.stone,st.trim,sky);b.push({cx:x,cy:.25+h/2,cz:0,hx:.33,hy:h/2,hz:.33});}
+      for(let i=0;i<3;i++)if(hs[i]===H&&hs[i+1]===H)box(-2.4+i*2.4,.25+H+.24,0,1.22,.24,.42,st.trim);drums(-2.5+R()*3,1.7,R()*2-1,2);debris(4,3.6);}
     else if(q.k==='wall'){const w=2.8;wall(-w,0,w,0,.38,3.4,1.1,R()<.6?[.45,.13]:null);wall(w*-1,.4,-w,2.6,.38,2.8,.6);debris(6,2.6);}
-    else if(q.k==='fallen'){box(0,-.35,0,.75,.55,.75,st.base);emitRuinColumn(F,st.order,0,.2,0,.95,.36,st.stone,st.trim,sky);b.push({cx:0,cy:.65,cz:0,hx:.4,hy:.5,hz:.4});drums(.2,1.3,.15,4);emitChamferBox(childFrame(F,1,.3,5.2,.5,.6,.3),0,0,0,.6,.6,.45,.45,.42,.05,M.ARMOR,st.trim,190,250,sky);debris(3,2.4);}
-    else if(q.k==='hall'){for(let x=-2;x<=2;x++)for(let z=-1;z<=1;z++)if(R()<.72)box(x*1.42,-.4+R()*.03,z*1.42,.69,.5,.69,(x+z)&1?st.stone:st.base);
+    else if(q.k==='fallen'){box(0,-.35,0,.75,.55,.75,st.base);emitRuinColumn(F,st.order,0,.2,0,.95,.36,st.stone,st.trim,sky);b.push({cx:0,cy:.65,cz:0,hx:.4,hy:.5,hz:.4});drums(.2,1.3,.15,3);emitChamferBox(childFrame(F,1,.3,5.2,.5,.6,.3),0,0,0,.6,.6,.45,.45,.42,.05,M.ARMOR,st.trim,190,250,sky);debris(3,2.4);}
+    else if(q.k==='hall'){for(let x=-1;x<=1;x++)for(const z of [-1,1])if(R()<.72)box(x*2.13,-.4+R()*.03,z*1.07,1.04,.5,1.03,(x+z)&1?st.stone:st.base);
       wall(-3.6,-2.2,3.6,-2.2,.4,3.6,1.8,R()<.5?[.3,.09]:null);wall(-3.6,-1.8,-3.6,2.2,.4,3.5,1);wall(3.6,-1.8,3.6,1.2,.4,1.9,.6);for(const x of [-1.8,1.8]){const h=1+R()*2.4;emitRuinColumn(F,st.order,x,.1,1.6,h,.28,st.stone,st.trim,sky);b.push({cx:x,cy:h/2+.1,cz:1.6,hx:.32,hy:h/2,hz:.32});}debris(7,3.4);}
     else if(q.k==='shrine'){                                              // a roofless cell on a stepped base, open to the court
       box(0,-.85,0,3.1,1,3.1,st.base);box(0,-.7,0,2.8,1,2.8,st.stone);box(0,-.55,-.1,2.55,1,2.5,st.base);const f=.45,h=3.1;
@@ -22212,7 +22229,7 @@ function buildRuinMesh(){
   for(const r of RUINS){
     if(Math.hypot(r.x-P.x,r.z-P.z)>260)continue;
     const st=RUIN_STYLE_MAP[r.styleId]||RUIN_STYLES[0];
-    const stoneStart=cbo,plan=r.plan,{NX,NZ,CW,H,cells}=plan;
+    const stoneStart=cbo,plan=r.plan,{NX,NZ,CW,H,cells}=plan;RUIN_LITE=true;
     const {env,rQ,cfg}=makeRuinEnv(st,plan,r.seed);
     const rng=mulberry32((r.seed^0x2c1b3c6d)>>>0);
     const F={p:[r.x,r.y,r.z],R:m3Y(r.yaw)};
@@ -22231,7 +22248,7 @@ function buildRuinMesh(){
     { const g=zz=>{const W=xformPt(F,0,0,zz);let h=surfaceY(W[0],W[2]);if(!(h>0))h=terrainAt(W[0],W[2]);return h-r.y;};
       for(let i=1;i<60;i++){const z0=E0+(i-1)*.36,z1=z0+.36,top=-.2*i;if(top<Math.max(g(z1),g(z1-.36))-.04)break;
         emitChamferBox(F,0,(top-D)/2,(z0+z1)/2,1.65,.18,1.65,.18,D+top,.02,M.ARMOR,i&1?st.stone:st.base,170,240,sky);r.boxes.push({cx:0,cy:(top-D)/2,cz:(z0+z1)/2,hx:1.65,hy:(D+top)/2,hz:.18});
-        for(const sx of [-1,1])emitChamferBox(F,sx*1.87,(top+.32-D)/2,(z0+z1)/2,.22,.19,.2,.18,D+top+.32,.03,M.ARMOR,st.base,170,236,sky);
+        if(i&1)for(const sx of [-1,1])emitChamferBox(F,sx*1.87,(top+.32-D)/2,z1,.22,.37,.2,.36,D+top+.32,.03,M.ARMOR,st.base,170,236,sky);
         reach=Math.max(reach,z1);}
     }
     r.reach=reach+2;r.deep=D+.6;
@@ -22240,7 +22257,7 @@ function buildRuinMesh(){
       emitChamferBox(F,0,y+h*0.5,0,e,e,e-0.05,e-0.05,h,0.03,M.ARMOR,colr,170+ci*12,236,sky);
       r.boxes.push({cx:0,cy:y+h*0.5,cz:0,hx:e,hy:h*0.5,hz:e,top:ci===2});}
     // Flagstones on the court, joints showing the course beneath. The monument occupies the middle.
-    for(let iz=-2;iz<=2;iz++)for(let ix=-2;ix<=2;ix++){if(!ix&&!iz)continue;const jx=ix*1.05,jz=iz*1.05;if(Math.abs(jx)>2.3||Math.abs(jz)>2.3||Math.abs(jx)<2.05&&jz>-1.02)continue;
+    for(let iz=-2;iz<=2;iz++)for(let ix=-2;ix<=2;ix++){if(!ix&&!iz||(ix+iz)&1)continue;const jx=ix*1.05,jz=iz*1.05;if(Math.abs(jx)>2.3||Math.abs(jz)>2.3||Math.abs(jx)<2.05&&jz>-1.02)continue;
       emitChamferBox(F,jx,0.385,jz,0.44,0.44,0.42,0.42,0.05,0.01,M.ARMOR,(ix+iz)&1?st.stone:st.trim,198,250,sky);}
 
     RBT=false;
@@ -22250,7 +22267,7 @@ function buildRuinMesh(){
       const ux=dx/L,uz=dz/L,ang=Math.atan2(dx,dz);
       let u=0;
       while(u<L-0.08){
-        const sw=Math.min(L-u,cfg.seg[0]+rng()*(cfg.seg[1]-cfg.seg[0]));
+        const sw=Math.min(L-u,(cfg.seg[0]+rng()*(cfg.seg[1]-cfg.seg[0]))*1.7);
         const uMid=u+sw*0.5;
         if(hasDoor&&Math.abs(uMid-L*0.5)<1.05){u+=sw;continue;}
         const wx=x0+ux*uMid,wz=z0+uz*uMid;
@@ -22267,13 +22284,13 @@ function buildRuinMesh(){
         r.boxes.push({cx:wx,cy:0.22+wh*0.5,cz:wz,hx,hy:wh*0.5,hz});
         // Qasr Forge ruinDebris: tumbled cut blocks, basalt logs or eroded mounds where wall height was lost
         const lost=H-wh;
-        if(lost>0.75&&rng()<0.42*cfg.debris){
+        if(lost>0.75&&rng()<0.28*cfg.debris){
           const side=rng()<0.5?-1:1,off=th*0.5+0.45+rng()*0.95;
           const bx=wx-uz*side*off,bz=wz+ux*side*off;
           if(Math.hypot(bx,bz)>2.5){
             const dF=childFrame(F,bx,0.24,bz,(rng()-0.5)*0.35,rng()*6.28,(rng()-0.5)*0.35);
             if(cfg.rubble==='mound'){
-              emitEllipsoid(dF,0,0.12,0,0.65,0.28,0.52,7,4,M.ARMOR,st.wall,175,232,sky);
+              emitEllipsoid(dF,0,0.12,0,0.65,0.28,0.52,6,3,M.ARMOR,st.wall,175,232,sky);
             }else if(cfg.rubble==='log'){
               emitChamferBox(dF,0,0.15,0,0.15,0.85,0.15,0.85,0.28,0.06,M.CARBON,st.wall,170,230,sky);
             }else{
@@ -22320,7 +22337,7 @@ function buildRuinMesh(){
           if(ch<H-0.6&&cfg.drum>0&&rng()<0.65){
             const ox=px+(rng()-0.5)*1.4,oz=pz+(rng()-0.5)*1.4;
             const drF=childFrame(F,ox,0.52,oz,0,rng()*6.28,Math.PI*0.5);
-            emitLathe(drF,0,-0.45,0,[[0,0.29,0.29,185],[0.9,0.29,0.29,235]],9,'y',M.ARMOR,st.stone,sky);
+            emitLathe(drF,0,-0.45,0,[[0,0.29,0.29,185],[0.9,0.29,0.29,235]],7,'y',M.ARMOR,st.stone,sky);
             r.boxes.push({cx:ox,cy:0.46,cz:oz,hx:0.62,hy:0.32,hz:0.62});
           }
         }
@@ -22353,12 +22370,13 @@ function buildRuinMesh(){
     buildPrecinct(r,st,bareAt,ruinLamp);
     markRuinStone(stoneStart,st);
     for(const [a,b] of plainAt)for(let i=a+27;i<b;i+=28)CBu[i]=255;plainAt.length=0;
+    RUIN_LITE=false;
     if(vaultShot?.r!==r)emitVault(F,r,st,r.chamberOpen||eggHeld(r)?1:0);
     r.boxes.push({cx:0,cy:1.48,cz:0,hx:1.5,hy:1.18,hz:.91});
     // Dais under the monument, then the shaft or sarcophagus at its real height (the old box stopped at chest level)
     r.boxes.push({cx:0,cy:.18,cz:.55,hx:1.68,hy:.18,hz:1.13});
   }
-  RB=null;CBORG[0]=CBORG[1]=CBORG[2]=0;
+  RB=null;RUIN_LITE=false;CBORG[0]=CBORG[1]=CBORG[2]=0;
   ruinMesh.org[0]=ruinOrgX;ruinMesh.org[1]=P.y;ruinMesh.org[2]=ruinOrgZ;
   gl.bindBuffer(gl.ARRAY_BUFFER,ruinMesh.vbo);
   gl.bufferData(gl.ARRAY_BUFFER,CBu.subarray(0,cbo),gl.STATIC_DRAW);
