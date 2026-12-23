@@ -19310,6 +19310,7 @@ const LORE={
   logFilter:'all',
   lastCraftBanner:null,
   eggs:[],gateBack:{},vaults:{},
+  sealed:{},logPlans:{},   // logs not opened yet, and the plans each log holds
   fmcs:[],
   fmcIntroSeen:false,
   clearedSectors:[],
@@ -19406,6 +19407,20 @@ function unlockLog(id,quiet){
   }
   return entry;
 }
+// A ship's plans are written in its log. They stay sealed, and unannounced, until that log is opened.
+const planSealed=id=>{for(const k in LORE.sealed)if(LORE.sealed[k].includes(id))return true;return false;};
+function grantPlan(id,logId){
+  if(!logId)return unlockBlueprint(id,true);
+  (LORE.sealed[logId]??=[]).push(id);(LORE.logPlans[logId]??=[]).push(id);saveDirty=true;
+  return BLUEPRINTS.find(b=>b.id===id);
+}
+function openSealed(logId){
+  const ids=LORE.sealed[logId];if(!ids)return;
+  delete LORE.sealed[logId];saveDirty=true;
+  for(const id of ids)unlockBlueprint(id,true);
+}
+const nextSealedLog=()=>LORE.logs.findLast(id=>LORE.sealed[id]);
+const heldUnlocks=[];
 function unlockBlueprint(id,quiet){
   const bp=BLUEPRINTS.find(x=>x.id===id);
   if(!bp)return null;
@@ -19431,7 +19446,7 @@ function unlockBlueprint(id,quiet){
 // Supplies and final-message chips are independent of the discovery roll.
 const starterCraftPlans=['ammo_laser','supply_batteryPack','supply_repairKit'];
 const starterPlans=['supply_batteryPack','supply_repairKit','mix_distill'];
-function nextStarter(){return starterPlans.find(id=>!hasBlueprint(id));}
+function nextStarter(){return starterPlans.find(id=>!hasBlueprint(id)&&!planSealed(id));}
 function salvageRoll(rng){
   const r=rng();
   // 54% supplies only, 16% log only, 12% plan only, 18% both.
@@ -19477,10 +19492,10 @@ function restoreFormulas(ids){
     }
   }
 }
-function relayRecipe(){
+function relayRecipe(logId){
   const starter=nextStarter();
-  if(starter)return unlockBlueprint(starter,true);
-  const pool=ALCH_RECIPES.filter(r=>!recipeKnown(r));
+  if(starter)return grantPlan(starter,logId);
+  const pool=ALCH_RECIPES.filter(r=>!recipeKnown(r)&&!planSealed('mix_'+r.id));
   let recipe=pool[Math.floor(Math.random()*pool.length)];
   if(!recipe){
     const used=new Set(ALCH_RECIPES.map(productMask));
@@ -19493,16 +19508,16 @@ function relayRecipe(){
       }
     }
   }
-  return recipe&&unlockBlueprint('mix_'+recipe.id,true);
+  return recipe&&grantPlan('mix_'+recipe.id,logId);
 }
-function rescueDiscovery(){return recoverPlan()||relayRecipe();}
+function rescueDiscovery(logId){return recoverPlan(Math.random,false,logId)||relayRecipe(logId);}
 
-function recoverPlan(rng=Math.random,structuresOnly=false){
+function recoverPlan(rng=Math.random,structuresOnly=false,logId=null){
   const starter=!structuresOnly&&nextStarter();
-  if(starter)return unlockBlueprint(starter,true);
-  const pool=BLUEPRINTS.filter(b=>(!structuresOnly||b.cat==='structure')&&!hasBlueprint(b.id)&&(!b.requires||hasBlueprint(b.requires)));
+  if(starter)return grantPlan(starter,logId);
+  const pool=BLUEPRINTS.filter(b=>(!structuresOnly||b.cat==='structure')&&!hasBlueprint(b.id)&&!planSealed(b.id)&&(!b.requires||hasBlueprint(b.requires)));
   const plan=pool.find(b=>b.id==='bp_foundation')||pool[Math.floor(rng()*pool.length)];
-  return plan&&unlockBlueprint(plan.id,true);
+  return plan&&grantPlan(plan.id,logId);
 }
 // Once every written log has been found, new ones are composed.
 function freshLog(){
@@ -19510,9 +19525,20 @@ function freshLog(){
   const log=PROC_LOG.generate({gender:Math.random()<.5?'female':'male',theme:'non_spiritual'});if(!log)return null;
   LOG_ENTRIES.push(log);LORE.customProcLogs.push(log);return unlockLog(log.id,true);
 }
-function archiveFragment(){
-  const entry=LOG_ENTRIES.find(l=>!l.procedural&&!LORE.logs.includes(l.id)&&!l.id.startsWith('dc_'));
+function archiveFragment(want){
+  const free=l=>!l.procedural&&!LORE.logs.includes(l.id)&&!l.id.startsWith('dc_');
+  const entry=want&&LOG_ENTRIES.find(l=>free(l)&&want(l))||LOG_ENTRIES.find(free);
   return entry&&unlockLog(entry.id,true);
+}
+// Every ship keeps a log: human hulls hold Project Cradle and GEN records, Federation hulls hold black boxes and sealed orders.
+function shipLog(faction,name){
+  const human=faction==='human';
+  const log=archiveFragment(human?l=>l.cat==='human'||l.cat==='gen'||l.source==='craft'&&l.cat!=='machine':l=>l.cat==='machine'||l.cat==='rumor')||freshLog();
+  if(log)return log;
+  const n=LORE.logs.length+1,own={id:'ship_'+seedStr+'_'+n+'_'+Math.round(worldT),procedural:true,cat:human?'human':'machine',source:'craft',code:(human?'HULL':'FSV')+' // BOX '+n,
+    title:'Last Entry of '+name,author:'Automated Flight Recorder',role:name,date:'Recovered on site',gender:'neutral',excerpt:'A flight recorder, still warm.',
+    body:['The recorder holds one entry. All stations answered, then the ground came up. Whoever finds this may have what is left in the hold.']};
+  LOG_ENTRIES.push(own);LORE.customProcLogs.push(own);return unlockLog(own.id,true);
 }
 
 // ---- Procedurally Designed Crashed Spacecrafts (14+ Independent Randomized Structural Modules) ----
@@ -21145,10 +21171,6 @@ function searchCargo(box){
     const repair=R()<.5;
     addItem(repair?'repairKit':'batteryPack',1);
     note+=repair?' · +1 Repair Kit':' · +1 Battery Pack';
-  }
-  if(R()<.38){
-    const plan=recoverPlan(R,true);
-    if(plan)note+=' · Blueprint · '+plan.name;
   }
   cargoOpening.set(box.id,performance.now());
   openedCargo.add(box.id);wreckDirty=saveDirty=true;
@@ -28102,9 +28124,6 @@ function searchDeadEnemy(e){
     const rw=unlockedWpns[Math.floor(lR()*unlockedWpns.length)]||WEAPONS[0];
     const ammoGain=Math.max(2,Math.round(rw.ammoCraftQty*(isSc?0.6:0.35)));
     addAmmo(rw.ammoId,ammoGain);lootNotes.push(`+${ammoGain} ${rw.ammoName}`);
-    // Downed gunships carry structure blueprints nearly as often as wrecks do; drones now and then.
-    if(lR()<(isSc?.85:.3)){const plan=recoverPlan(lR,true);if(plan)lootNotes.push('Blueprint · '+plan.name);}
-    if(isSc&&lR()<.35){const plan=recoverPlan(lR);if(plan)lootNotes.push('Blueprint · '+plan.name);}
     const craft=revealNextSpacecraft(e.x,e.z);
     // On log rolls, half of drone records are procedural world history.
     let foundLog=null;
@@ -28119,7 +28138,12 @@ function searchDeadEnemy(e){
         lootNotes.push('World Lore Log');
       }
     }
-    if(discovery.log&&!foundLog){
+    if(isSc){
+      // Gunships always keep a log, and most logs hold plans. Drones carry none.
+      foundLog=shipLog('federation','Federation Scout Ship');LORE.sealed[foundLog.id]??=[];
+      if(lR()<.88)recoverPlan(lR,true,foundLog.id);
+      if(lR()<.4)recoverPlan(lR,false,foundLog.id);
+    }else if(discovery.log&&!foundLog){
       const macLog=LOG_ENTRIES.find(x=>x.source==='drone'&&!x.procedural&&!LORE.logs.includes(x.id));
       foundLog=macLog?unlockLog(macLog.id,true):archiveFragment()||freshLog();
     }
@@ -28128,7 +28152,10 @@ function searchDeadEnemy(e){
     sfx('discover',0);
     addXP(isSc?90:50,isSc?'Scout Ship Salvaged':'Drone Salvaged');
     const lootStr=lootNotes.join(' · ');
-    if(craft){
+    if(isSc){
+      if(craft)LORE.lastCraftBanner={name:craft.name,className:craft.className,x:Math.round(craft.coreX),z:Math.round(craft.coreZ),dist:Math.round(Math.hypot(craft.x-P.x,craft.z-P.z)),dir:dirWord(craft.x-P.x,craft.z-P.z)};
+      showShipLog(foundLog,lootStr+(craft?' · Wreck located: '+craft.name:''));
+    }else if(craft){
       const d=Math.round(Math.hypot(craft.x-P.x,craft.z-P.z));
       const dir=dirWord(craft.x-P.x,craft.z-P.z);
       LORE.lastCraftBanner={name:craft.name,className:craft.className,x:Math.round(craft.coreX),z:Math.round(craft.coreZ),dist:d,dir};
@@ -28204,18 +28231,21 @@ function searchDeadEnemy(e){
   return true;
 }
 
+// The card names the log and never what is in it.
+function showShipLog(log,sub){
+  showLogCard('craft','Ship log recovered · Unopened',log.title,sub+' · '+(touchMode?'Tap':'Press J')+' to open the log',()=>openLore('logs',log.id));
+  toast('Ship log recovered · Open it to see what it holds');
+}
 function searchCrashedCraft(c){
   if(!c||c.looted)return false;
   c.looted=true;c.discovered=true;c.scanned=false;
   wreckDirty=true;saveDirty=true;mmLastWp='!';
-  // A wreck always keeps a log, nearly always a structure blueprint, and often a second plan of any kind.
-  const plans=[Math.random()<.9?recoverPlan(Math.random,true):null,Math.random()<.5?recoverPlan():null].filter(Boolean),plan=plans[0]||null;
-  const discovery={log:true},gainedBps=plans.map(p=>p.name);
-  let log=null;
-  if(discovery.log){
-    const nextLogId=CRAFT_LORE_ORDER.find(id=>!LORE.logs.includes(id));
-    log=nextLogId?unlockLog(nextLogId,true):archiveFragment()||freshLog();
-  }
+  // A wreck always keeps a log. Nearly always it holds a structure blueprint, and often a second plan of any kind.
+  const human=(c.faction||c.design?.faction)!=='federation',nextLogId=human&&CRAFT_LORE_ORDER.find(id=>id!=='mac_02'&&!LORE.logs.includes(id));
+  const log=nextLogId?unlockLog(nextLogId,true):shipLog(human?'human':'federation',c.name);
+  LORE.sealed[log.id]??=[];
+  if(Math.random()<.92)recoverPlan(Math.random,true,log.id);
+  if(Math.random()<.6)recoverPlan(Math.random,false,log.id);
   // Grant salvage element cache + consumables from spacecraft hold
   addElem(E_FE,4);addElem(E_CU,4);addElem(E_C,3);addElem(E_H2O,3);addElem(E_N,2);addElem(E_P,2);addElem(E_S,3);addElem(E_CA,3);addElem(E_TI,2);
   addItem('repairKit',1);addItem('batteryPack',1);
@@ -28223,11 +28253,8 @@ function searchCrashedCraft(c){
   sfx('discover',0);
   addXP(120,`Hull searched: ${c.name}`);
 
-  const bpLine=gainedBps.length?`Blueprints: ${gainedBps.join(', ')}`:'Rare Element & Supply Cache recovered';
-  LORE.lastCraftBanner={name:c.name,className:`Hull searched · ${bpLine}`,x:Math.round(c.coreX),z:Math.round(c.coreZ),dist:0,dir:'here'};
-  const tab=plan?.cat==='structure'||plan?.cat==='weapon'?'blueprints':'crafting';
-  showLogCard('bp','Spacecraft salvage',c.name,log?bpLine+' · Log recovered · '+log.title:bpLine,()=>log?openLore('logs',log.id):openInv(tab));
-  if(plan)openInv(tab);
+  LORE.lastCraftBanner={name:c.name,className:'Hull searched',x:Math.round(c.coreX),z:Math.round(c.coreZ),dist:0,dir:'here'};
+  showShipLog(log,c.name+' · Element and supply cache recovered');
   updateNearInteract();
   return true;
 }
@@ -28883,11 +28910,10 @@ function resolveDistressEncounter(outcome){
   if(outcome==='helped'){
     addElem(E_FE,3);addElem(E_CU,2);addElem(E_TI,2);addElem(E_C,2);
     addItem('repairKit',1);addItem('batteryPack',1);
-    const bpUnlock=[];
-    const reward=rescueDiscovery();if(reward)bpUnlock.push(reward.name);
+    LORE.sealed[entry.id]??=[];rescueDiscovery(entry.id);
     addXP(140,`Secret Rescue: ${d.profile.name}`);
     addKarma(25,`Rescued ${d.profile.shortName}`);
-    showLogCard('',`${d.profile.code} · Secret Pact Recorded`,entry.title,`${d.profile.shortName} escaped · +25 Karma${bpUnlock.length?' · Blueprints: '+bpUnlock.join(', '):''} · Press J`,()=>{openLore('logs',entry.id);});
+    showLogCard('',`${d.profile.code} · Secret Pact Recorded`,entry.title,`${d.profile.shortName} escaped · +25 Karma · Press J to open the log`,()=>{openLore('logs',entry.id);});
   }else if(outcome==='refused'){
     addKarma(-20,`Refused to help ${d.profile.shortName}`);
     showLogCard('ruin',`${d.profile.code} · Distress Call Refused`,entry.title,`-20 Karma · Left ${d.profile.shortName} trapped in the wreck · Press J to read`,()=>{openLore('logs',entry.id);});
@@ -30180,11 +30206,11 @@ function buildDistressMeshes(time){
 
 function exportLore(){
   return {
-    logs:LORE.logs.slice(),
+    logs:LORE.logs.slice(),sealed:{...LORE.sealed},logPlans:{...LORE.logPlans},
     researchVersion:2,bps:LORE.bps.slice(),
     writings:LORE.writings.slice(),
     ruinLinks:{...LORE.ruinLinks},
-    customProcLogs:LORE.customProcLogs.slice(-40),
+    customProcLogs:LORE.customProcLogs.filter((l,i,all)=>i>=all.length-40||LORE.sealed[l.id]),
     elem:LORE.elem.slice(),
     upgrades:{...LORE.upgrades},
     terraformCount:LORE.terraformCount,
@@ -30222,7 +30248,7 @@ function exportLore(){
 }
 function importLore(o){
   restoreFormulas(o?.bps);
-  LORE.logs.length=0;LORE.bps.length=0;LORE.bps.push(...starterCraftPlans);LORE.writings.length=0;LORE.ruinLinks={};LORE.customProcLogs.length=0;LORE.elem=defaultElem();LORE.eggs.length=0;LORE.gateBack={};LORE.vaults={};for(const T of TEMPLE_BIOME.loaded.values())T.vaults=null;VAULT.sig='';VAULT.list=[];PORTAL.sig='';PORTAL.tick=0;LORE.fmcs.length=0;LORE.fmcIntroSeen=false;LORE.clearedSectors.length=0;LORE.clearedBiomes.length=0;pendingFmcDispatch=null;fmcJustSentId=null;fmcFirstIntroId=null;
+  LORE.sealed={};LORE.logPlans={};heldUnlocks.length=0;LORE.logs.length=0;LORE.bps.length=0;LORE.bps.push(...starterCraftPlans);LORE.writings.length=0;LORE.ruinLinks={};LORE.customProcLogs.length=0;LORE.elem=defaultElem();LORE.eggs.length=0;LORE.gateBack={};LORE.vaults={};for(const T of TEMPLE_BIOME.loaded.values())T.vaults=null;VAULT.sig='';VAULT.list=[];PORTAL.sig='';PORTAL.tick=0;LORE.fmcs.length=0;LORE.fmcIntroSeen=false;LORE.clearedSectors.length=0;LORE.clearedBiomes.length=0;pendingFmcDispatch=null;fmcJustSentId=null;fmcFirstIntroId=null;
   LORE.quickSlots=WEAPONS.map(w=>w.id);
   if(Array.isArray(o?.quickSlots)&&o.quickSlots.length===9&&new Set(o.quickSlots).size===9&&o.quickSlots.every(id=>WEAPONS.some(w=>w.id===id)))LORE.quickSlots=o.quickSlots.slice();
   LORE.throwType=o?.throwType||'grenade';
@@ -30289,6 +30315,10 @@ function importLore(o){
     }
     if(Array.isArray(o.logs))for(const id of o.logs)if(typeof id==='string'&&!LORE.logs.includes(id))LORE.logs.push(id);
     if(Array.isArray(o.bps))for(const id of o.bps)if(typeof id==='string'&&!LORE.bps.includes(id))LORE.bps.push(id);
+    const planMap=q=>{const r={};if(q&&typeof q==='object')for(const k in q)if(LORE.logs.includes(k)&&Array.isArray(q[k]))r[k]=q[k].filter(x=>typeof x==='string');return r;};
+    LORE.sealed=planMap(o.sealed);LORE.logPlans=planMap(o.logPlans);
+    // A composed log can drop out of an old save. Its plans are handed over rather than lost.
+    for(const k in LORE.sealed)if(!LOG_ENTRIES.some(l=>l.id===k)){for(const id of LORE.sealed[k])if(!LORE.bps.includes(id))LORE.bps.push(id);delete LORE.sealed[k];}
     if(!o.researchVersion&&Array.isArray(o.bps)){
       const oldRank=progInfo().rank;
       for(let n=1;n<=4;n++)if(oldRank>=2*n&&!hasBlueprint('drive_'+n))LORE.bps.push('drive_'+n);
@@ -32978,6 +33008,9 @@ function wildAdapt(t){
   }
   t.speed*=run?1.38:worm?.44:pillar?.77:dig?.84:jump?1.12:1;
   t.wing=wingGenes(t);if(t.wing)b.span*=t.wing.span;
+  // Dragons and wyverns: a bigger animal on bigger wings, with a long neck and tail for the jointed spine to work.
+  t.dragon=t.medium==='air'&&t.size>=1&&(t.form==='Drake'||t.wing?.skin===2);
+  if(t.dragon){t.s*=1.15;b.span*=1.18;b.len*=1.12;b.rise=b.rise*1.35+.18;b.tail=b.tail*1.25+.25;}
 }
 function wildTraits(t){
   const m=t.anatomy;
@@ -35927,10 +35960,11 @@ function wildModel(t,detail,perched=false){
   section(Y,Z+.32*R,R,crown,c,0,N*.15);
   for(let i=skullStart;i<vertices.length;i++)vertices[i].skull=true;
   if(flyer){
-    for(let i=1;i<=5;i++){
-      const u=i/6,neck=R*(.76-.27*Math.sin(Math.PI*u));
+    const rings=t.dragon&&detail!=='far'?11:5;
+    for(let i=1;i<=rings;i++){
+      const u=i/(rings+1),neck=R*(.76-.27*Math.sin(Math.PI*u));
       section(Y-N*.57*u+.075*Math.sin(u*Math.PI),Z+.32*R+u*(-L-.08-N*.24-Z-.32*R),
-        neck,neck*1.13,i<3?soft:c,0,N*.14);
+        neck,neck*1.13,u<.45?soft:c,0,N*.14);
     }
   }else section(H+N*.81,Z+.68*R,R*.67,R*.69,c,0,N*.21);
   section(H+N*.43,-L-.08-N*.24,Math.max(.59*R,.53*W),D*.67,t.mane?dark:c,0,N*.22);
@@ -35991,7 +36025,7 @@ function wildModel(t,detail,perched=false){
   joint=3;
   const fluffy=fox||t.tail==='Plume',prehensile=t.tail==='Grasping tail'&&!fox;
   const tailAt=u=>[H+(longLandTail(t)?tailRest(t,u):m.roo?-.38*u+.09*u*u:m.worm||m.snake?-.085*u:m.ape?-.21*u:f==='Marsh hopper'?-.11*u:air?-.18*u:sea?.08*Math.sin(u*5):hare?.36*u:prehensile?u*u*.93:fox?.43*u:.15*Math.sin(6*u)),L+T*u];
-  const segments=perched?PERCH_LINKS:flyer?(detail?16:8):t.leviathan?[18,12,8,4][lod]:t.parts?(detail?12:6):detail?8:4;
+  const segments=perched?PERCH_LINKS:flyer?(t.dragon?(detail?26:18):detail?16:8):t.leviathan?[18,12,8,4][lod]:t.parts?(detail?12:6):detail?8:4;
   for(let i=1;i<=segments;i++){
     const u=i/segments,[y,z]=tailAt(u);weight=u;
     const r=terrestrial?W*((bip||m.roo?.61:.48)*(1-u)**(m.roo||t.parts?1.25:stocky||m.run?4.8:2.45)
@@ -37024,6 +37058,30 @@ function flightRig(a,t,phase,fold,wind,strike){
   }
   return {wing,axis,air,glide,beating:air*(1-glide)};
 }
+// The spine of a dragon: ten joints in the neck and eight in the trunk, each carried by the one before it, so a bend adds up along
+// the body. It is anchored between the wings. A wave runs from there to the head and to the tail, late by its distance; the neck
+// curves into a turn first, and the head stays steadier than the neck that holds it.
+const SPINE_NECK=10,SPINE_BODY=8,SPINE_TAIL=18;
+function dragonSpine(a,t,time,rig,wind,strike,moving){
+  const b=t.body,L=b.len,neckLen=.32+.41*b.rise,n=SPINE_NECK+SPINE_BODY,at=SPINE_NECK+3,air=rig.air,fold=1-air;
+  const turn=clamp(a.turnBend||0,-1,1),look=a.look||0,dive=a===wildRide?a.dive||0:0,phi=a.wingPhase,k=a.type%7,J=[];
+  const zAt=j=>j<SPINE_NECK?-L-neckLen*(1-j/SPINE_NECK):-L+2*L*(j-SPINE_NECK)/SPINE_BODY,za=zAt(at);
+  for(let j=0;j<=n;j++){
+    const z=zAt(j),d=(z-za)/L,h=clamp((-L-z)/neckLen,0,1),rear=Math.max(0,d),sway=Math.sin(Math.PI*h);
+    const calm=1-.8*h*h,wave=Math.min(1,Math.abs(d)*1.5);
+    let pitch=rig.beating*.23*wave*calm*Math.sin(phi-.7-Math.abs(d)*1.25)+air*.10*wave*calm*Math.sin(time*1.25+k-d*1.5)
+      +rig.beating*.29*sway*Math.sin(phi-1.5)+(1-dive)*(.20*sway-.16*h)*(.6+.4*fold)
+      +fold*(.05*sway*Math.sin(time*.95+k)+.02*wave*Math.sin(time*1.9+k))+h*(.14*wind-.24*strike);
+    let yaw=air*(.17*wave*calm*Math.sin(time*1.5+k-d*1.7)+.16*sway*Math.sin(time*.85+k*2))
+      +fold*(.10*sway*Math.sin(time*.6+k)+(moving?.09*wave*calm*Math.sin(time*4.2-d*1.6):0))
+      +h*(.70*look+.52*turn)+.22*turn*sway-.34*rear*turn;
+    J.push({z,p:pitch,q:yaw,c:Math.cos(pitch),s:Math.sin(pitch),cy:Math.cos(yaw),sy:Math.sin(yaw),X:0,Y:b.height,Z:z});
+  }
+  const step=(from,to)=>{const A=J[from],B=J[to],l=B.z-A.z,p=(A.p+B.p)/2,q=(A.q+B.q)/2;B.X=A.X+l*Math.cos(p)*Math.sin(q);B.Y=A.Y-l*Math.sin(p);B.Z=A.Z+l*Math.cos(p)*Math.cos(q);};
+  for(let j=at;j<n;j++)step(j,j+1);
+  for(let j=at;j>0;j--)step(j,j-1);
+  J.neckLen=neckLen;return J;
+}
 // Separate screen-space thresholds prevent flicker during camera pans.
 const peripheralWildlife=new WeakSet();
 function wildPeripheral(a,t,vp){
@@ -37381,17 +37439,20 @@ function emitWildAnimal(a,t,time,dist,count,mint,ivory,peripheral=false,level=nu
       a.fold=(a.fold??+walking)+(+walking-(a.fold??+walking))*(1-Math.exp(-dt*7));
       a.wingPhase=((a.wingPhase??a.type)+dt*(t.form==='Moth'?13:t.size>=2?5.25:6.9)*(1-a.fold)*(1-.94*(a===wildRide?a.glide||0:0)))%(2*Math.PI);
       rig=flightRig(a,t,a.wingPhase,a.fold,wind,strike);
+      if(t.dragon)rig.spine=dragonSpine(a,t,time,rig,wind,strike,!!a.moving);
     }
     const dynamicTail=longLandTail(t)&&!a.perched;
     const chain=dynamicTail?landTailPose(a,t,Y,roll,drive,phase,down):(t.parts||rig)&&!down?[[0,0,0]]:null;
-    const links=dynamicTail?8:rig?10:6;
+    const links=dynamicTail?8:rig?.spine?SPINE_TAIL:rig?10:6;
     if(chain&&!dynamicTail)for(let j=1;j<=links;j++){
-      const yaw=rig?.11*Math.sin(time*2.1-j*.46+a.type)-.52*(a.turnBend||0)*j/links:
+      const q=j/links,yaw=rig?.spine?(.05+.34*q)*Math.sin(time*1.5+a.type%7-1.2-q*3.4)*(.45+.55*rig.air)-(.20+.42*q)*(a.turnBend||0):
+        rig?.11*Math.sin(time*2.1-j*.46+a.type)-.52*(a.turnBend||0)*j/links:
         .18*Math.sin(time*2.9-j*.58+a.type)+drive*.23*Math.sin(phase-j*.47)-turn*.7*j/6;
-      const pitch=rig?.12*Math.sin(a.wingPhase-.39*j)*(1-a.fold)+.11*a.fold-.22*tilt:
+      const pitch=rig?.spine?(.06+.26*q)*Math.sin(a.wingPhase-2.1-q*3)*rig.beating+.08*q*Math.sin(time*1.25-q*2.6)+.10*a.fold-.22*tilt:
+        rig?.12*Math.sin(a.wingPhase-.39*j)*(1-a.fold)+.11*a.fold-.22*tilt:
         .085*Math.cos(time*2.2-j*.54)+drive*.12*Math.cos(phase-j*.41);
       const last=chain[j-1],l=body.tail/links;
-      chain.push([last[0]+l*Math.sin(yaw)*Math.cos(pitch),last[1]+l*Math.sin(pitch),last[2]+l*(Math.cos(yaw)*Math.cos(pitch)-1)]);
+      chain.push([last[0]+l*Math.sin(yaw)*Math.cos(pitch),last[1]+l*Math.sin(pitch),last[2]+l*(Math.cos(yaw)*Math.cos(pitch)-1),yaw,pitch]);
     }
     // Rotate the arm cross sections perpendicular to the reach, even for horizontal grabs.
     const wrists=grab?[-1,1].map(side=>{
@@ -37476,6 +37537,14 @@ function emitWildAnimal(a,t,time,dist,count,mint,ivory,peripheral=false,level=nu
       }else if(joint===3&&!m.undulate){
         if(chain){
           const u=w*links,i=Math.min(links-1,Math.floor(u)),a=chain[i],b=chain[i+1],v=u-i;
+          if(rig?.spine){
+            // turn each slice, and the fan at the tip, with its link
+            const g=v-.5,near=g<0?a:chain[Math.min(links,i+2)],m1=Math.abs(g),yaw=(b[3]*(1-m1)+(near[3]??b[3])*m1),pt=(b[4]*(1-m1)+(near[4]??b[4])*m1);
+            const c=Math.cos(pt),sn=Math.sin(pt),cy=Math.cos(yaw),sy=Math.sin(yaw),yc=body.height-.18*w,zc=body.len+body.tail*w;
+            const dy=y-yc,dz=z-zc,z1=dz*c-dy*sn,n1=nz*c-ny*sn,px=x,n0=nx;
+            x=px*cy+z1*sy;y=yc+dy*c+dz*sn;z=zc+z1*cy-px*sy;
+            nx=n0*cy+n1*sy;ny=ny*c+nz*sn;nz=n1*cy-n0*sy;
+          }
           x+=a[0]+(b[0]-a[0])*v;y+=a[1]+(b[1]-a[1])*v;z+=a[2]+(b[2]-a[2])*v;
           if(dynamicTail){
             const yaw=a[3]+(b[3]-a[3])*v,pitch=a[4]+(b[4]-a[4])*v;
@@ -37638,7 +37707,16 @@ function emitWildAnimal(a,t,time,dist,count,mint,ivory,peripheral=false,level=nu
         }
       }
       if(rig&&joint===3&&v.card)x*=1-.53*a.fold;
-      if(spine||rig){
+      if(rig?.spine){
+        const S=rig.spine,bindZ=joint===2?-.35*body.len:v.z;
+        const u=clamp(bindZ<-body.len?SPINE_NECK*(1+(bindZ+body.len)/S.neckLen):SPINE_NECK+SPINE_BODY*(bindZ/body.len+1)/2,0,SPINE_NECK+SPINE_BODY-1e-5),i=u|0;
+        const X=x,Y=y,Z=z,NX=nx,NY=ny,NZ=nz,leg=joint&&channel!==3&&channel!==2?1-w*.98:1;
+        for(let k=0;k<2;k++){
+          const j=S[i+k],f=(k?u-i:1-u+i)*leg,dy=Y-body.height,dz=Z-j.z,z1=dy*j.s+dz*j.c,n1=NY*j.s+NZ*j.c;
+          x+=(j.X+X*j.cy+z1*j.sy-X)*f;y+=(j.Y+dy*j.c-dz*j.s-Y)*f;z+=(j.Z+z1*j.cy-X*j.sy-Z)*f;
+          nx+=(NX*j.cy+n1*j.sy-NX)*f;ny+=(NY*j.c-NZ*j.s-NY)*f;nz+=(n1*j.cy-NX*j.sy-NZ)*f;
+        }
+      }else if(spine||rig){
         const axial=rig?rig.axis:spine;
         const bindZ=rig&&joint===2?-.35*body.len:v.z;
         const u=rig?clamp(bindZ<-body.len?4+4*(bindZ+body.len)/(.32+.41*body.rise):
@@ -43499,6 +43577,7 @@ function recipeLabel(r,label){return recipeKnown(r)?label:'Locked · Rank '+reci
 const unlockQueue=[];
 let unlockFrame=0;
 function showUnlock(item){
+  if(loreOpen){heldUnlocks.push(item);return;}
   unlockQueue.push(item);
   if(!unlockFrame)unlockFrame=requestAnimationFrame(nextUnlock);
 }
@@ -44374,6 +44453,8 @@ function openLore(tab,logId){
   closeLoreNav();
   if(tab)loreTab=tab;
   loreSel=logId||null;
+  // Opened with no page in mind, the archive goes to a log that has not been read yet.
+  if(!tab&&nextSealedLog()){loreTab='logs';loreSel=nextSealedLog();}
   LORE.unread=0;updateLoreBadge();
   for(const k in keys)keys[k]=false;hold.l=hold.r=false;
   $('loreModal').classList.add('show');
@@ -44390,6 +44471,7 @@ function closeLore(relock){
   $('loreModal').classList.remove('show');
   updateMinimapVis();
   if(pendingFmcDispatch)dispatchPendingFmcResponse();
+  for(const item of heldUnlocks.splice(0))showUnlock(item);
   if(relock&&playing&&!touchMode)lockPointer();
 }
 function escHTML(s){return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');}
@@ -44486,6 +44568,9 @@ function renderLore(){
     if(loreSel){
       const entry=LORE.logs.includes(loreSel)&&LOG_ENTRIES.find(x=>x.id===loreSel);
       if(entry){
+        openSealed(entry.id);
+        const plans=(LORE.logPlans[entry.id]||[]).map(id=>BLUEPRINTS.find(b=>b.id===id)).filter(Boolean);
+        const planBox=plans.length?`<div class="ruinCallout"><div><b>${plans.length>1?'Blueprints':'Blueprint'} found in this log</b><br><span>${plans.map(b=>escHTML(b.name)).join(' · ')}</span></div></div>`:'';
         const catLbl={federation:'Federation Field Journal',life:'Everyday Life & Relationships',human:'Project Cradle · Human Archive',machine:'Machine / Ship Black-Box',self:'Unit GEN-07 · Self-Reflection',gen:'GEN-Series Sibling Log',rumor:'Rumor & Forbidden Lore',ruin:'Ancient Ruin Sighting Log',teachings:'Ruins Teachings & Deep Thought'}[entry.cat]||'Log Book';
         const isFedDoc=entry.id&&(entry.id.startsWith('fed_mon_')||entry.id==='mac_08');
         const gMeta=isFedDoc?'Classified Record':entry.gender==='female'?'Female':entry.gender==='male'?'Male':'Synthetic';
@@ -44517,6 +44602,7 @@ function renderLore(){
           +pPills
           +`<div class="logMeta"><span><b>Author:</b> ${escHTML(entry.author)} (${gMeta})</span><span><b>Role:</b> ${escHTML(entry.role)}</span><span><b>Recorded:</b> ${escHTML(entry.date)}</span></div>`
           +`<div class="logText">${formatLogBodyHTML(entry.body)}</div>`
+          +planBox
           +ruinBox
           +fmcBox
           +`</div>`;
@@ -44546,7 +44632,7 @@ function renderLore(){
     const shown=flt==='all'?unlocked:flt==='life'?unlocked.filter(e=>e.cat==='life'||e.cat==='federation'):flt==='female'?unlocked.filter(e=>e.gender==='female'):flt==='male'?unlocked.filter(e=>e.gender==='male'):flt==='teachings'?unlocked.filter(e=>e.ruinTeaching):flt==='proc'?unlocked.filter(e=>e.procedural):flt==='ruin'?unlocked.filter(e=>e.ruinRef):flt==='rumor'?unlocked.filter(e=>e.cat==='rumor'||e.theme==='rumors'):unlocked.filter(e=>e.cat===flt);
     body.innerHTML=banner
       +`<div class="logFilterRow">${filters.map(([k,l,n])=>`<button type="button" class="logFilterBtn${flt===k?' on':''}" data-log-flt="${k}">${l} (${n})</button>`).join('')}</div>`
-      +(shown.length?`<div class="logList">${shown.map(e=>`<button type="button" class="logItem cat-${e.cat}" data-log-id="${e.id}"><span class="logTag">${e.code} · ${e.author}</span><b>${e.title}</b><p>${e.excerpt}</p></button>`).join('')}</div>`:`<div class="bkEmpty" style="padding:20px">No logs in this category yet.</div>`);
+      +(shown.length?`<div class="logList">${shown.map(e=>`<button type="button" class="logItem cat-${e.cat}" data-log-id="${e.id}"><span class="logTag">${LORE.sealed[e.id]?'<i style="font-style:normal;color:#ffc857">● Unopened · </i>':''}${e.code} · ${e.author}</span><b>${e.title}</b><p>${e.excerpt}</p></button>`).join('')}</div>`:`<div class="bkEmpty" style="padding:20px">No logs in this category yet.</div>`);
     return;
   }
   if(loreTab==='fmc'){
@@ -55970,7 +56056,7 @@ const tutKey=(key,touch)=>touchMode?'**'+touch+'**':'**['+key+']**';
 function tutorialWatch(){
   const n=NEAR_INTERACT;
   if(n){
-    if(n.kind==='craft'||n.kind==='corpse'&&n.enemy?.kind==='scout')TutorialManager.trigger('search_ship','Searchable wreck','Press '+tutKey('E','Search')+' to **search** ships for logs, blueprints and rare parts.');
+    if(n.kind==='craft'||n.kind==='corpse'&&n.enemy?.kind==='scout')TutorialManager.trigger('search_ship','Searchable wreck','Press '+tutKey('E','Search')+' to **search** ships. Then **open** the log you find: it holds the blueprints.');
     else if(n.kind==='ruin')TutorialManager.trigger('ruins','Ancient ruin','**Read** the inscription with '+tutKey('E','Read')+', then **pull** the right lever to free its egg.');
     else if(n.kind==='portal')TutorialManager.trigger('portal','Sleeping portal','**Collect** three ruin eggs and **place** them here with '+tutKey('E','Place')+' to open it.');
     else if(n.kind==='vault')TutorialManager.trigger('vault','Sealed room',n.noun==='SHARD'?'**Take** every key shard hidden in this temple, then **set** them in the engraved seal.':'**Study** the seal with '+tutKey('E','Study')+', then **solve** its stones to reach the chests behind.');
