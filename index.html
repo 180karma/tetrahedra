@@ -9481,7 +9481,16 @@ function groundDustCol(mat){
   if(mat===M_CLAY)return [184,104,76];
   return [175,165,148];
 }
+// What lies on the stone of a snowbound temple under a foot, or null where there is no such temple. The temple is a mesh over the
+// land, so the ground's own material says nothing about it. Its rooms are dry; everything in the open is under snow.
+const TEMPLE_SNOW={mat:M_SNOW,soft:1},TEMPLE_DRY={mat:M_STONE,soft:0};
+function templeGroundAt(x,y,z){
+  if(typeof TEMPLE_BIOME==='undefined'||!TEMPLE_BIOME.loaded.size)return null;
+  for(const T of TEMPLE_BIOME.loaded.values())if(T.ready&&T.clime===1&&Math.hypot(x-T.ox,z-T.oz)<T.R*1.55){const h=raycastTemples(x,y+.6,z,0,-1,0,1.7,.02);return h&&h.temple.clime===1&&h.ny>.4?h.room?TEMPLE_DRY:TEMPLE_SNOW:null;}
+  return null;
+}
 function softMatAt(x,y,z){
+  const tg=templeGroundAt(x,y,z);if(tg)return tg;
   const softOf=k=>k===M_SNOW?1.0:k===M_MUD?0.90:(k===M_SAND||k===M_REDSAND)?0.78:(k===M_DIRT||k===M_PODZOL||k===M_LITTER||k===M_CLAY)?0.45:0;
   // Pick the actual top surface voxel (closest solid voxel to density=0, highest Y) rather than deepest high-density stone underneath.
   const bx=Math.floor(x),by=Math.floor(y),bz=Math.floor(z);
@@ -11138,7 +11147,7 @@ function startRagdoll(impactVy){
   RAGDOLL.prevVx=P.vx;RAGDOLL.prevVy=P.vy;RAGDOLL.prevVz=P.vz;
   resetFallState();
   GUN.useT=0;hold.l=hold.r=false;JET.active=false;JET.seaGlide=false;CLIMB.jumpArmed=false;
-  const mBelow=matNear(P.x,P.y-0.3,P.z);
+  const mBelow=templeGroundAt(P.x,P.y,P.z)?.mat||matNear(P.x,P.y-0.3,P.z);
   sfx('step',mBelow);
   burst(P.x,P.y+0.25,P.z,[178,168,152],Math.min(18,Math.round(8+E*6)),false);
   // Hull damage only after a long drop. ~20 units is a cliff; jumps and ledges stay under it.
@@ -15425,7 +15434,7 @@ function stepCharacterAnim(dt,time){
   if(!CHAR.wasGround&&P.ground&&!P.water&&!P.fly&&CHAR.prevVy<-2.6){
     CHAR.landSquash=clamp(-CHAR.prevVy/14,0.16,1.0);
     if(CHAR.landSquash>0.35&&playing&&!(P.waterDepth>.03)){
-      const mBelow=matNear(P.x,P.y-0.3,P.z);
+      const mBelow=templeGroundAt(P.x,P.y,P.z)?.mat||matNear(P.x,P.y-0.3,P.z);
       sfx('step',mBelow);
       burst(P.x,P.y+0.10,P.z,groundDustCol(mBelow),Math.min(7,Math.round(CHAR.landSquash*6)),false);
     }
@@ -25682,6 +25691,19 @@ const TEMPLE_BIOME = (() => {
   uniform vec2 uFog, uRain;
   uniform int uArch;                                  // whose stone: 0 Khmer 1 Indian 2 Aztec 3 Maya 4 Inca
   uniform vec4 uClime;                                // moss, snow, blown sand, seed
+  uniform highp sampler2D uTrail; uniform vec4 uTrailC;   // the map of footprints that the terrain reads: centre, width in metres, texels
+  float trailTop(vec2 xz) { return (textureLod(uTrail, xz / uTrailC.z, 0.0).r - 128.0 / 255.0) * 2.0; }
+  float trailHere(vec3 w) {
+    vec2 b = abs(w.xz - uTrailC.xy) / (uTrailC.z * 0.5); float m = max(b.x, b.y); if (m >= 0.99) return 0.0;
+    // each texel says how high its print lies; blended between four, so that the mark of a print has no jagged border
+    vec2 q = w.xz / uTrailC.z * uTrailC.w - 0.5, i = floor(q), f = q - i; float k = 0.0;
+    for (int n = 0; n < 4; n++) {
+      vec2 o = vec2(n & 1, n >> 1); float a = texelFetch(uTrail, ivec2(mod(i + o, uTrailC.w)), 0).a; if (a <= 0.002) continue;
+      float dy = abs(fract((w.y - (a * 255.0 - 1.0) / 254.0 * 64.0) / 64.0 + 0.5) - 0.5) * 64.0;
+      k += (o.x > 0.5 ? f.x : 1.0 - f.x) * (o.y > 0.5 ? f.y : 1.0 - f.y) * (1.0 - smoothstep(1.2, 1.9, dy));
+    }
+    return k * (1.0 - smoothstep(0.84, 0.99, m));
+  }
   uniform float uUnder, uFar, uCut, uMaxD;
   ${FOGFN}
   uniform float uCell, uRelief, uTexel, uTime, uBaseTop;
@@ -26126,6 +26148,20 @@ const TEMPLE_BIOME = (() => {
         if (!insideRoom && uClime.y > 0.0) {
           float s = uClime.y * smoothstep(0.30, 0.62, up + (fbm2(uv * 4.0) - 0.5) * 0.45 + low * 0.10) + uClime.y * 0.5 * smoothstep(0.62, 0.85, n2 + low * 0.35) * (1.0 - up);
           s = clamp(s, 0.0, 1.0); vec4 sd = textureGrad(uDet, vec3(uv * K, ${TX.SNOW}.0), tgx, tgy); alb = mix(alb, vec3(0.56, 0.61, 0.68) * toned(${TX.SNOW}, uv * K, tgx, tgy) * mix(1.0, sd.a, 0.4), s); h0 = mix(h0, 1.0, s); N = normalize(mix(N, normalize(vN) * sign(dot(vN, Ng)), s * 0.7) + (Tt * (sd.r * 2.0 - 1.0) + Bt * (sd.g * 2.0 - 1.0)) * s * detK * 0.9);
+          // footprints pressed into it, as in the snow of the open land
+          if (uTrailC.w > 0.5 && Ng.y > 0.6 && s > 0.05 && camDist < 40.0) {
+            vec3 wp = vW + uOrg; vec2 lean = V.xz / (max(V.y, 0.0) + 0.25); float tm = max(trailHere(wp), trailHere(wp - vec3(lean.x, 0.0, lean.y) * 0.08)) * s;
+            if (tm > 0.002) {
+              float tD = 0.125 * (1.0 - smoothstep(14.0, 28.0, camDist)); vec2 q = wp.xz;
+              for (int i = 0; i < 4; i++) q = wp.xz + lean * trailTop(q) * tD * tm;
+              tm = trailHere(vec3(q.x, wp.y, q.y)) * s;
+              vec4 t0 = textureLod(uTrail, q / uTrailC.z, 0.0); float dH = (t0.r - 128.0 / 255.0) * 2.0 * tm, cav = clamp(-dH, 0.0, 1.0), rim = clamp(dH, 0.0, 1.0), comp = t0.g * tm, e = uTrailC.z / uTrailC.w;
+              vec2 g = vec2(trailTop(q + vec2(e, 0.0)) - trailTop(q - vec2(e, 0.0)), trailTop(q + vec2(0.0, e)) - trailTop(q - vec2(0.0, e))) / (2.0 * e) * tm;
+              vec2 sl = clamp(g * 0.167, vec2(-1.65), vec2(1.65)); N = normalize(mix(N, Ng, clamp(comp * 0.9, 0.0, 0.85))); N = normalize(N - vec3(sl.x, 0.0, sl.y));
+              alb *= clamp(1.0 - cav * 0.5 - clamp(length(g) * 0.08, 0.0, 1.0) * 0.18 + rim * 0.12, 0.42, 1.12);
+              alb = mix(alb, alb * vec3(0.82, 0.90, 1.0), clamp(comp * 0.58 + cav * 0.34, 0.0, 0.82));
+            }
+          }
         }
         if (!insideRoom && uClime.z > 0.0) {
           float s = smoothstep(0.42, 0.78, low * 0.62 + up * 0.42 + vnoise(vW.xz * 0.23) * 0.42 - 0.12 + (n2 - 0.5) * 0.3) * uClime.z;
@@ -26205,7 +26241,7 @@ const TEMPLE_BIOME = (() => {
     return p;
   }
   function getU(p, names) { const o = {}; for (const n of names) o[n] = gl.getUniformLocation(p, n); return o; }
-  const TU_NAMES = ['uLampK', 'uLights', 'uLCol', 'uNL', 'uLampSrc', 'uVP', 'uLightVP', 'uCamPos', 'uSun', 'uSunCol', 'uSkyCol', 'uGndCol', 'uFogCol', 'uFog', 'uFogK', 'uFogG', 'uFogS', 'uFogP', 'uUnder', 'uCam', 'uSunDir', 'uOrg', 'uClime', 'uFar', 'uCut', 'uMaxD', 'uStip', 'uTex', 'uDet', 'uArch', 'uRain', 'uTime', 'uBaseTop', 'uCell', 'uRelief', 'uTexel', 'uLOD', 'uFlags', 'uShadowOn', 'uShadow', 'gridWalk', 'roomData'];
+  const TU_NAMES = ['uLampK', 'uLights', 'uLCol', 'uNL', 'uLampSrc', 'uVP', 'uLightVP', 'uCamPos', 'uSun', 'uSunCol', 'uSkyCol', 'uGndCol', 'uFogCol', 'uFog', 'uFogK', 'uFogG', 'uFogS', 'uFogP', 'uUnder', 'uCam', 'uSunDir', 'uOrg', 'uClime', 'uTrail', 'uTrailC', 'uFar', 'uCut', 'uMaxD', 'uStip', 'uTex', 'uDet', 'uArch', 'uRain', 'uTime', 'uBaseTop', 'uCell', 'uRelief', 'uTexel', 'uLOD', 'uFlags', 'uShadowOn', 'uShadow', 'gridWalk', 'roomData'];
   function ensureShaders() {
     if (tProg) return;
     tProg = makeProg(tVS, tFS);
@@ -27830,7 +27866,7 @@ const TEMPLE_BIOME = (() => {
     if (!u.room) u.room = roomMesh(u.c);
     if (!u.triGrid) {
       const a = u.c.roomTri, b = u.keepTri, solid = new Float32Array(a.length + b.length); solid.set(a); solid.set(b, a.length);
-      u.triGrid = buildTriGrid(u.extTri, solid, 1.5);
+      u.triGrid = buildTriGrid(u.extTri, solid, 1.5); u.triGrid.lined = u.c.court ? 0 : a.length / 9;   // how many of these are the lining of a closed room
       const gb = u.triGrid.bounds, ub = u.bounds;
       if (ub && gb && isFinite(gb[0])) {
         if (gb[0] < ub[0]) ub[0] = gb[0];
@@ -28000,6 +28036,7 @@ const TEMPLE_BIOME = (() => {
   function bindTempleFrame(prog, U, shadowOn, fogNear, fogFar, tNow, isFar) {
     gl.useProgram(prog);
     gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, shadowTex); gl.uniform1i(U.uShadow, 1); gl.uniform1i(U.uTex, 4); gl.uniform1i(U.uDet, 12);
+    gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, trailTex); gl.uniform1i(U.uTrail, 0); gl.uniform4f(U.uTrailC, TRAIL.cx / TRAIL_PPM, TRAIL.cz / TRAIL_PPM, TRAIL_W, S.foot && TRAIL.active && !isFar ? TRAIL_N : 0); gl.activeTexture(gl.TEXTURE1);
     gl.uniform3fv(U.uSun, L.light);
     gl.uniform3fv(U.uSunDir, L.light);
     gl.uniform3fv(U.uSunCol, L.sunCol);
@@ -28729,7 +28766,7 @@ const TEMPLE_BIOME = (() => {
           const nl = Math.hypot(nx, ny, nz) || 1;
           nx /= nl; ny /= nl; nz /= nl;
           if (nx * dx + ny * dy + nz * dz > 0) { nx = -nx; ny = -ny; nz = -nz; }
-          best = t; out.t = t; out.nx = nx; out.ny = ny; out.nz = nz; found = true;
+          best = t; out.t = t; out.nx = nx; out.ny = ny; out.nz = nz; out.room = isRoom && idx < grid.lined; found = true;
         }
       }
       if (tMaxX < tMaxY) {
@@ -28761,7 +28798,7 @@ const TEMPLE_BIOME = (() => {
           x: ox + dx * _rh.t + _rh.nx * COLL_SKIN,
           y: oy + dy * _rh.t + _rh.ny * COLL_SKIN,
           z: oz + dz * _rh.t + _rh.nz * COLL_SKIN,
-          nx: _rh.nx, ny: _rh.ny, nz: _rh.nz, temple: T
+          nx: _rh.nx, ny: _rh.ny, nz: _rh.nz, temple: T, room: !!_rh.room
         };
       };
       // 1. Exact base plinth, stairs & aprons
@@ -56664,6 +56701,11 @@ const buried=()=>warpBlocked(P.x,P.y,P.z)||!!rockSolid(P.x,P.y+0.55,P.z,null,tru
 if(buried()){let saved=false;for(let dy=0.4;dy<=6&&!saved;dy+=0.4){P.x=spot[0];P.y=spot[1]+dy;P.z=spot[2];P.vx=P.vy=P.vz=0;if(!buried())saved=true;}
 if(!saved){[P.x,P.y,P.z,P.vx,P.vy,P.vz]=prev;toast('That spot is solid rock');return;}}
 camY=P.y+EYE;saveDirty=true;}
+// Alt+L shows or hides the dev tools, whatever screen is open. It is caught before anything else sees the key.
+addEventListener('keydown',e=>{
+  if(!e.altKey||e.ctrlKey||e.metaKey||e.code!=='KeyL')return;e.preventDefault();e.stopImmediatePropagation();if(e.repeat)return;
+  const d=$('devTools'),on=d.classList.toggle('dev-unlocked');d.open=on;toast(on?'Dev tools unlocked · open Settings':'Dev tools hidden');$('toast').style.zIndex=9999;setTimeout(()=>{$('toast').style.zIndex='';},2000);   // seen over menus too
+},true);
 addEventListener('keydown',e=>{if(e.target&&e.target.tagName==='INPUT')return;
 if((HOST.map||HOST.lore)&&!e.repeat&&['KeyI','KeyF','KeyJ','KeyM','Escape'].includes(e.code)){e.preventDefault();if(e.code==='Escape'&&HOST.lore&&loreSel){loreSel=null;renderLore();return;}closeInv(true);return;}
 if(mapOpen){if(e.code==='KeyM'||e.code==='Escape'){e.preventDefault();closeMap(true);}else if(e.code==='Equal'||e.code==='NumpadAdd'){e.preventDefault();mapZoomAt(0.65);}else if(e.code==='Minus'||e.code==='NumpadSubtract'){e.preventDefault();mapZoomAt(1.54);}else if(e.code==='KeyC'){e.preventDefault();mapCX=P.x;mapCZ=P.z;mapHasCursor=false;}else if(e.code==='Enter'&&waypoint){e.preventDefault();teleportToWaypoint();}else if((e.code==='Backspace'||e.code==='Delete')&&waypoint){e.preventDefault();clearWaypoint();}return;}
