@@ -54541,6 +54541,24 @@ function setBootLoadVisible(on){
   if(box)box.classList.toggle('show',!!on);
   document.body.classList.toggle('boot-loading',!!on);
 }
+// Gameplay music: streamed tracks with a shared 40% bus, four-second crossfades.
+const GAME_MUSIC={vol:0.4,fade:4,overworld:[
+ 'https://storage.googleapis.com/wellness_app_storage/Audio/Music/Tet%20music/Overworld/Dry%20Earth%20Acoustics%20%28choir%29.mp3','https://storage.googleapis.com/wellness_app_storage/Audio/Music/Tet%20music/Overworld/Dry%20Earth%20Acoustics%20calm.mp3','https://storage.googleapis.com/wellness_app_storage/Audio/Music/Tet%20music/Overworld/Dry%20Earth%20Acoustics.mp3','https://storage.googleapis.com/wellness_app_storage/Audio/Music/Tet%20music/Overworld/Hollow%20Culm%20Pulse.mp3','https://storage.googleapis.com/wellness_app_storage/Audio/Music/Tet%20music/Overworld/Hollow%20tension.mp3'],
+ temple:['https://storage.googleapis.com/wellness_app_storage/Audio/Music/Tet%20music/Overworld/Dry%20Room%20temple%202.mp3','https://storage.googleapis.com/wellness_app_storage/Audio/Music/Tet%20music/Overworld/Dry%20Room%20temple.mp3','https://storage.googleapis.com/wellness_app_storage/Audio/Music/Tet%20music/Overworld/Hollow%20Bamboo%20Drone%20temple.mp3','https://storage.googleapis.com/wellness_app_storage/Audio/Music/Tet%20music/Overworld/Stone%20Room%20Chant%20temple.mp3'],
+ battle:['https://storage.googleapis.com/wellness_app_storage/Audio/Music/Tet%20music/Battle/Ancestral%20Charge.mp3','https://storage.googleapis.com/wellness_app_storage/Audio/Music/Tet%20music/Battle/Hollow%20Culm%20Pulse%20battle.mp3','https://storage.googleapis.com/wellness_app_storage/Audio/Music/Tet%20music/Battle/Hollow%20Culm%20Pulse.mp3','https://storage.googleapis.com/wellness_app_storage/Audio/Music/Tet%20music/Battle/battal%20tesn.mp3']};
+const GMUS={cur:null,old:null,group:'',slice:-1,blocked:false,last:0};
+function gameMusicState(){
+ let battle=false;try{battle=Array.isArray(ENEMIES)&&ENEMIES.some(e=>e&&!e.dead&&(e.aggro||e.attackT>0||e.alert)&&Math.hypot((e.x||0)-P.x,(e.z||0)-P.z)<180);}catch(_){}
+ if(battle)return ['battle',GAME_MUSIC.battle];
+ let temple=false;try{const q=typeof templeSiteAt==='function'?templeSiteAt(P.x,P.z):null;temple=!!(q&&Math.hypot(P.x-q.cx,P.z-q.cz)<(q.R||q.r||0)*.5);}catch(_){}
+ return temple?['temple',GAME_MUSIC.temple]:['overworld',GAME_MUSIC.overworld];
+}
+function gameMusicTick(dt){
+ // Quiet in menus, the studio, with sound off or in a hidden tab: fade out, then hold the place in the track.
+ if(!playing||!S.sound||document.hidden||STUDIO.open||CINE.active){for(const k of ['cur','old']){const m=GMUS[k];if(!m||m.paused)continue;m.volume=document.hidden||!S.sound?0:Math.max(0,m.volume-GAME_MUSIC.vol*dt/1.2);if(m.volume<=.001)m.pause();}return;}
+ const [group,list]=gameMusicState(),slice=Math.floor((worldT||0)/900);const change=!GMUS.cur||group!==GMUS.group||(group==='overworld'&&slice!==GMUS.slice);if(change){const url=list[Math.abs((slice+(group==='battle'?Math.floor(performance.now()/60000):0)))%list.length];if(!GMUS.cur||GMUS.cur.src!==url){const n=new Audio(url);n.preload='auto';n.loop=true;n.volume=0;n.addEventListener('error',()=>{if(GMUS.cur===n)GMUS.blocked=true;});n.play().then(()=>{GMUS.blocked=false;}).catch(()=>{GMUS.blocked=true;});GMUS.old=GMUS.cur;GMUS.cur=n;}GMUS.group=group;GMUS.slice=slice;}
+ const step=GAME_MUSIC.vol*Math.min(.5,Math.max(0,dt))/GAME_MUSIC.fade;if(GMUS.cur){GMUS.cur.volume=Math.min(GAME_MUSIC.vol,GMUS.cur.volume+step);if(GMUS.cur.paused&&!GMUS.blocked)GMUS.cur.play().catch(()=>{});}if(GMUS.old){GMUS.old.volume=Math.max(0,GMUS.old.volume-step);if(GMUS.old.volume<=.001){GMUS.old.pause();GMUS.old=null;}}
+}
 function bootSet(pct,msg){
   ASSET.pct=pct;
   const bar=$('bootBar'),st=$('bootStatus'),pc=$('bootPct');
@@ -56259,6 +56277,7 @@ setGunMode('laser',true);updateAmmoUI();updateChip();updateSoil();updateJetUI();
 let lastHW=false,bubT=1,ventT=0;
 let last=performance.now(),fpsAcc=0,fpsN=0,hudT=1,saveT=0;
 function frame(now){requestAnimationFrame(frame);
+gameMusicTick(Math.min(0.5,Math.max(0,(now-last)/1000)));
 if($('petPanel').open){last=now;return;}
 if(gl.isContextLost())return;
 if(invOpen){
