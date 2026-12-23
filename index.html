@@ -8130,6 +8130,7 @@ void main(){
   // keyK is the sun terminator. shd is the shadow map, so a cast shadow still darkens a surface that faces the sun.
   float keyK=clamp(ndlRaw*0.75+0.25,0.0,1.0);
   float shFill=mix(0.32,1.0,shd)*mix(0.48,1.0,keyK);
+  if(uRuinStone==1)shFill=mix(shFill,1.0,0.72);   // open to the sky, so its shaded sides are grey, not black
   shFill=mix(shFill,1.0,uTemple);   // in a temple the fill is the same in and out of the sun, as it is on the stone
   // Cook-Torrance GGX direct sun BRDF
   vec3 F0=mix(vec3(0.04),baseCol,metal);
@@ -9984,6 +9985,7 @@ function localLedges(){
   }
   for(const c of CRAFTS)if(wildDistance(c,P)<24)boxesAt(c,craftBoxes(c));
   for(const r of RUINS)if(wildDistance(r,P)<24)boxesAt(r,r.boxes);
+  for(const r of RUIN_OUT)if(wildDistance(r,P)<24)boxesAt(r,r.boxes);
   for(const e of ENEMIES)if(e.kind==='scout'&&!e.dead&&e.R&&wildDistance(e,P)<32)boxesAt(e,scoutBoxes(e),scoutWorldToLocal);
   if(DISTRESS.active)shapes.push(distressSolidAt);
   for(const [,p] of propsNear(P.x,P.z,12)){
@@ -13645,9 +13647,10 @@ b.o.push(t);if(t.gS&&t.gS.n)b.s.push(t);if(t.gP&&t.gP.n)b.p.push(t);if(t.gC&&t.g
 return lodVisG;}
 
 // ================= lights =================
-const LU=new Float32Array(48),LCu=new Float32Array(36);let nLights=0,lightTick=0;
+const LU=new Float32Array(48),LCu=new Float32Array(36),TFLAG=new Uint8Array(12);   // TFLAG: a temple lamp, which the temple's own shader already knows
+let nLights=0,lightTick=0;
 const VENTS=[];   // vent throats near the player, which send up streams of bubbles
-function gatherLights(){const pcx=Math.floor(P.x/16),pcz=Math.floor(P.z/16),cand=[];
+function gatherLights(){const lampOn=lampNight(),pcx=Math.floor(P.x/16),pcz=Math.floor(P.z/16),cand=[];
 const hideW=STUDIO.open&&(STUDIO.hideWorld||STW.hideAll);
 if(!hideW){
 for(let dz=-2;dz<=2;dz++)for(let dx=-2;dx<=2;dx++){const c=chunks.get(ck(pcx+dx,pcz+dz));if(!c||!c.meshed)continue;const Lt=c.lights;for(let i=0;i<Lt.length;i+=4){const x=Lt[i]-P.x,y=Lt[i+1]-camY,z=Lt[i+2]-P.z,d=x*x+y*y+z*z;if(d<1600)cand.push([d,Lt[i],Lt[i+1],Lt[i+2],Lt[i+3]]);}}
@@ -13666,11 +13669,13 @@ if(typeof TEMPLE_BIOME!=='undefined'&&TEMPLE_BIOME.loaded){
   for(const T of TEMPLE_BIOME.loaded.values()){
     if(!T.ready||Math.hypot(T.ox-P.x,T.oz-P.z)>52+T.R)continue;
     for(const u of T.units||[]){
-      if(!u||!u.c||u.c.court||u.c.atr||!u.c.exits||!u.c.width||Math.hypot(T.ox+u.cx-P.x,T.oz+u.cz-P.z)>34)continue;
-      const crystal=lampIsCrystal(u.c);
-      const c=u.c,x=T.ox+c.wx,fy=T.oy+T.HF+(c.F+.006)*T.csW,y=fy+(clamp(Math.floor((camY-fy)/(.34*T.csW)),0,c.st-1)*.34+.215)*T.csW,z=T.oz+c.wz;
-      const d=(x-P.x)**2+(y-camY)**2+(z-P.z)**2;
-      if(d<1150)cand.push([d*.42,x,y,z,1,crystal?[.28,.78,1,.52]:[1,.36,.12,.46]]);
+      if(lampOn<.01)break;
+      if(!u||!u.c||!u.c.exits||!u.c.width||Math.hypot(T.ox+u.cx-P.x,T.oz+u.cz-P.z)>34)continue;
+      const crystal=lampIsCrystal(u.c),c=u.c,fy=T.oy+T.HF+(c.F+.006)*T.csW,col=crystal?[.40,.84,1,3.4*lampOn]:[1,.56,.24,3.4*lampOn];
+      const spots=c.court?(c.pool?[]:[0,1,2,3].filter(d=>c.exits[0][d]).map(d=>{const [ux,uz]=VDIR[d];return [ux*.33-uz*.155,uz*.33+ux*.155];})):[TEMPLE_BIOME.lampSpot(c)];
+      for(const q of spots){if(!q)continue;
+        const x=T.ox+c.wx+q[0]*T.csW,z=T.oz+c.wz+q[1]*T.csW,y=fy+(c.court?.19:clamp(Math.floor((camY-fy)/(.34*T.csW)),0,c.st-1)*.34+.215)*T.csW,d=(x-P.x)**2+(y-camY)**2+(z-P.z)**2;
+        if(d<1150)cand.push([d*.42,x,y,z,1,col,1]);}
     }
   }
 }
@@ -13705,17 +13710,18 @@ if(typeof MISSILES!=='undefined'&&MISSILES.length){
 }
 }else{VENTS.length=0;}
 if(TFLORA)TEMPLE_BIOME.lights(cand);
+if(lampOn>.01)for(const r of RUINS)if(r.fires&&Math.hypot(r.x-P.x,r.z-P.z)<80)for(const f of r.fires){const d=(f[0]-P.x)**2+(f[1]-camY)**2+(f[2]-P.z)**2;if(d<1600)cand.push([d*.5,f[0],f[1]+.3,f[2],1,[1,.56,.24,2.2*lampOn*(.92+.08*Math.sin(performance.now()*.009+f[0]))]]);}
 for(const [lx,ly,lz,k] of VAULT.lamps){const x=lx-P.x,y=ly-camY,z=lz-P.z,d=x*x+y*y+z*z;if(d<700)cand.push([d*.5,lx,ly,lz,1,[...PORTAL_GLOW[VAULT.T?.arch||0].map(v=>v*.8*k),1.1]]);}
 if(PORTAL.n){const x=PORTAL.x-P.x,y=PORTAL.y+3-camY,z=PORTAL.z-P.z,d=x*x+y*y+z*z;if(d<1600)cand.push([d*.15,PORTAL.x,PORTAL.y+3,PORTAL.z,1,[...PORTAL_GLOW[PORTAL.site.arch].map(v=>v*1.1),1.6]]);}
 if(DISTRESS.scene.on&&DISTRESS.active){const d=DISTRESS.active,sp=distressSoldierWorldPos(d),h=distressHeadWorld(d,sp),K=STAGE.key;
   cand.push([-2,h.x+K[0]*2.3,h.y+K[1]*1.5,h.z+K[2]*2.3,1,[1,.78,.52,.62]],[-1,P.x+K[0]*2.2,P.y+1.6+K[1]*1.4,P.z+K[2]*2.2,1,[1,.80,.58,.4]]);}
 if(STUDIO.open)for(const l of STUDIO.lights){const x=l.x-P.x,y=l.y-camY,z=l.z-P.z;cand.push([(x*x+y*y+z*z)*0.2,l.x,l.y,l.z,1,l.c]);}
-cand.sort((a,b)=>a[0]-b[0]);nLights=Math.min(STUDIO.open?12:11,cand.length);for(let i=0;i<nLights;i++){const c=cand[i],lc=c[5]||LIGHTCOL[c[4]];LU[i*4]=c[1];LU[i*4+1]=c[2];LU[i*4+2]=c[3];LU[i*4+3]=lc[3];LCu[i*3]=lc[0];LCu[i*3+1]=lc[1];LCu[i*3+2]=lc[2];}
+cand.sort((a,b)=>a[0]-b[0]);nLights=Math.min(STUDIO.open?12:11,cand.length);for(let i=0;i<nLights;i++){const c=cand[i],lc=c[5]||LIGHTCOL[c[4]];LU[i*4]=c[1];LU[i*4+1]=c[2];LU[i*4+2]=c[3];LU[i*4+3]=lc[3];LCu[i*3]=lc[0];LCu[i*3+1]=lc[1];LCu[i*3+2]=lc[2];TFLAG[i]=c[6]|0;}
 const depth=colTopAt(Math.floor(P.x),Math.floor(P.z))-camY;
 const hour=(dayT*24)%24;
 // Automatic headlamp schedule. It turns on at 18:00 and switches off at 05:30.
 const nightLamp=(hour>=18||hour<5.5)?1:0;
-const lan=STUDIO.open?0:Math.max(smooth(1,5,depth),headWater?0.35+0.65*(hour>=18||hour<5.5?1:0):0,nightLamp);
+const lan=STUDIO.open?0:Math.max(smooth(1,5,depth),headWater?0.35+0.65*(hour>=18||hour<5.5?1:0):0,nightLamp,(TLIT.i||0)*(1-lampOn)*.8);
 lampI=-1;lampI2=-1;
 if(lan>0.01){
   if(nLights>10)nLights=10;
@@ -21283,9 +21289,9 @@ function buildWreckMesh(){
 }
 
 // ================= Ancient Ruins Engine (ported from Qasr Forge's ruins-only architecture) =================
-// Ultra-rare (1 in 30 biomes) decayed modular sanctuaries with stepped broken walls, broken columns,
+// Decayed (about 1 in 9 biomes) modular sanctuaries with stepped broken walls, broken columns,
 // authentic Qasr Forge ruin towers, tumbled rubble, and a scannable Ancient Inscribed Pillar or Tomb.
-const RUIN_RARITY=1/30;
+const RUIN_RARITY=1/9;
 const RSEC=384; // ~1 biome cell width
 const RUINS=[];
 const RUIN_SECTORS=new Map();
@@ -21416,7 +21422,7 @@ function findDryRuinSpot(ox,oz,minR,maxR,seedBase){
     let maxDiff=0;
     for(let k=0;k<8;k++){
       const a=k*Math.PI/4;
-      maxDiff=Math.max(maxDiff,Math.abs(terrainAt(x+Math.cos(a)*9,z+Math.sin(a)*9)-h));
+      maxDiff=Math.max(maxDiff,Math.abs(terrainAt(x+Math.cos(a)*9,z+Math.sin(a)*9)-h),Math.abs(terrainAt(x+Math.cos(a)*21,z+Math.sin(a)*21)-h)*.5);
     }
     const score=-maxDiff*2.4-Math.abs(dist-(minR+maxR)*0.5)*0.004;
     if(score>bestScore){bestScore=score;best={x:Math.round(x*10)/10,z:Math.round(z*10)/10,h};}
@@ -21464,6 +21470,36 @@ function createRuinAt(x,z,seed,styleId,writingId,discovered=false,mentionedBy=nu
   return ruin;
 }
 
+// One sector of the world: rolls for a ruin and places it. Always gives the same answer for a seed.
+function genRuinSector(rx,rz,sp0=findSpawn()){
+  RUIN_SECTORS.set(rx+','+rz,true);
+  const roll=hash3(rx*31+(SEEDN&4095),1481,rz*37-((SEEDN>>12)&4095));
+  if(roll>=RUIN_RARITY)return null;
+  const cx=(rx+0.2+hash4(rx,rz,29,7)*0.6)*RSEC;
+  const cz=(rz+0.2+hash4(rx,rz,41,13)*0.6)*RSEC;
+  if(Math.hypot(cx-sp0[0],cz-sp0[1])<300)return null;
+  const spot=findDryRuinSpot(cx,cz,0,65,((rx*73856093)^(rz*19349663)^SEEDN^0x4a1f)>>>0);
+  if(!spot)return null;
+  const rSeed=((rx*2654435761)^(rz*2246822519)^SEEDN)>>>0;
+  const st=RUIN_STYLES[rSeed%RUIN_STYLES.length];
+  const wObj=ANCIENT_WRITINGS[(rSeed>>>4)%ANCIENT_WRITINGS.length];
+  return createRuinAt(spot.x,spot.z,rSeed,st.id,wObj.id,false,null);
+}
+// Keeps waypoints to the nearest unfinished ruins on the map, the minimap and the compass bar. It looks through the sectors round
+// the player one at a time, nearest first, until RUIN_MARKS of them are known.
+const RUIN_MARKS=4,RUIN_REACH=8,RUIN_RING=[];
+for(let z=-RUIN_REACH;z<=RUIN_REACH;z++)for(let x=-RUIN_REACH;x<=RUIN_REACH;x++)RUIN_RING.push([x,z,Math.hypot(x,z)]);RUIN_RING.sort((a,b)=>a[2]-b[2]);
+const RSCOUT={t:2,i:0,key:'',first:true};
+function markRuin(r,why){r.discovered=true;r.pendant=true;ruinDirty=true;saveDirty=true;mmLastWp='!';if(why)toast(why+' · '+r.name);return r;}
+function stepRuinScout(dt){
+  if(!P.ready||!playing||CINE.active||(RSCOUT.t-=dt)>0)return;RSCOUT.t=.2;
+  const px=Math.floor(P.x/RSEC),pz=Math.floor(P.z/RSEC),key=px+','+pz;if(key!==RSCOUT.key){RSCOUT.key=key;RSCOUT.i=0;}
+  const dist=r=>Math.hypot(r.x-P.x,r.z-P.z);
+  if(RUINS.filter(r=>r.discovered&&!eggHeld(r)&&dist(r)<RSEC*RUIN_REACH).length>=RUIN_MARKS){RSCOUT.t=2;return;}
+  if(RSCOUT.i>=RUIN_RING.length){RSCOUT.t=4;return;}
+  const [x,z,ring]=RUIN_RING[RSCOUT.i++];if(!RUIN_SECTORS.has((px+x)+','+(pz+z)))genRuinSector(px+x,pz+z);
+  const best=RUINS.filter(r=>!r.discovered&&!eggHeld(r)&&dist(r)<Math.max(.5,ring-.6)*RSEC).sort((a,b)=>dist(a)-dist(b))[0];if(best)markRuin(best,'Ruin marked on your map');
+}
 function ensureRuinSectors(){
   if(!P.ready)return;
   const prx=Math.floor(P.x/RSEC),prz=Math.floor(P.z/RSEC);
@@ -21471,19 +21507,7 @@ function ensureRuinSectors(){
   for(let dz=-1;dz<=1;dz++)for(let dx=-1;dx<=1;dx++){
     const rx=prx+dx,rz=prz+dz,key=rx+','+rz;
     if(RUIN_SECTORS.has(key))continue;
-    RUIN_SECTORS.set(key,true);
-    // Strict 1-in-30 biome rarity!
-    const roll=hash3(rx*31+(SEEDN&4095),1481,rz*37-((SEEDN>>12)&4095));
-    if(roll>=RUIN_RARITY)continue;
-    const cx=(rx+0.2+hash4(rx,rz,29,7)*0.6)*RSEC;
-    const cz=(rz+0.2+hash4(rx,rz,41,13)*0.6)*RSEC;
-    if(Math.hypot(cx-sp0[0],cz-sp0[1])<460)continue;
-    const spot=findDryRuinSpot(cx,cz,0,65,((rx*73856093)^(rz*19349663)^SEEDN^0x4a1f)>>>0);
-    if(!spot)continue;
-    const rSeed=((rx*2654435761)^(rz*2246822519)^SEEDN)>>>0;
-    const st=RUIN_STYLES[rSeed%RUIN_STYLES.length];
-    const wObj=ANCIENT_WRITINGS[(rSeed>>>4)%ANCIENT_WRITINGS.length];
-    createRuinAt(spot.x,spot.z,rSeed,st.id,wObj.id,false,null);
+    genRuinSector(rx,rz,sp0);
   }
   for(const r of RUINS){
     if(r.settled)continue;
@@ -21616,6 +21640,7 @@ function scanRuinMonument(r){
   }else if(!repeated){
     addXP(25,`Re-scanned ${w.title}`);
   }
+  if(!repeated){const next=RUINS.filter(q=>q!==r&&!q.discovered&&!eggHeld(q)).sort((a,b)=>Math.hypot(a.x-r.x,a.z-r.z)-Math.hypot(b.x-r.x,b.z-r.z))[0];if(next)markRuin(next,'The stone names another ruin');}
   burst(r.monX,r.monY+1.6,r.monZ,[245,212,112],24,true);
   burst(r.monX,r.monY+1.9,r.monZ,[162,126,255],14,true);
   sfx('discover',0);
@@ -21811,6 +21836,16 @@ function collectArtifactEgg(r){
   if(loreOpen)renderLore();
   return true;
 }
+// The pedestal an egg is kept on: two steps, a waisted shaft and a dish with a gold rim that the egg's foot sits in.
+// EGG_REST is the height of the dish's floor.
+const EGG_REST=1.27;
+function eggPedestal(F,st,gold,glow,bare,y=0,k=1){
+  const M=CMAT,Y=v=>y+v*k,L=(p,n,c)=>emitLathe(F,0,0,0,p.map(([h,r,a])=>[Y(h),r*k,r*k,a]),n,'y',M.ARMOR,c);
+  emitChamferBox(F,0,Y(.07),0,.92*k,.92*k,.88*k,.88*k,.14*k,.03,M.ARMOR,st.base,185,240,255);emitChamferBox(F,0,Y(.19),0,.70*k,.70*k,.66*k,.66*k,.12*k,.03,M.ARMOR,st.stone,200,250,255);
+  L([[.25,.48,200],[.33,.46,220],[.40,.30,205],[.72,.24,225],[.96,.29,240],[1.06,.44,248],[1.16,.52,255],[1.24,.54,255],[1.24,.44,235],[EGG_REST-.02,.42,225],[EGG_REST-.02,0,225]],16,st.stone);
+  bare(()=>{L([[1.17,.53,230],[1.19,.565,255],[1.245,.565,255],[1.262,.53,240],[1.25,.46,220]],20,gold);L([[.50,.29,230],[.53,.315,255],[.57,.29,230]],16,gold);
+    for(let i=0;i<4;i++){const a=i*Math.PI/2;emitGBox(childFrame(F,Math.sin(a)*.665*k,Y(.19),Math.cos(a)*.665*k,0,a,0),0,0,.012,.05*k,.035*k,.02,M.ARMOR,glow,240,255,255,200);}});
+}
 function emitRuinMonument(F,r,st,sky){
   const M=CMAT,stone=st.stone,base=st.base;
   const glyphCol=r.scanned?[146,188,255]:[255,216,108];
@@ -21849,7 +21884,6 @@ function emitVault(F,r,st,open,selected=-1,pull=0){
   block(0,.54,0,1.68,.19,1.08,st.base,.94);
   block(0,1.58,-.68,1.41,.92,.18,st.base);
   block(0,2.52,0,1.56,.14,.91,st.trim);
-  block(0,.9,0,.54,.17,.47,st.trim,.79);
   for(const side of [-1,1]){
     block(side*1.12,1.56,0,.35,.86,.76,st.wall);
     block(side*1.2,1.55,.81,.15,.84,.13,st.stone,.8);
@@ -21884,16 +21918,121 @@ function emitVault(F,r,st,open,selected=-1,pull=0){
     block(0,.41,0,.224,.10,.09,basalt,1,lever);
     for(let k=0;k<=j;k++)block((k-j/2)*.068,.41,.093,.014,.047,.009,j===selected?[100,255,210]:lit,1,lever,160);
   }
-  markRuinStone(start,st);
+  const goldAt=[];eggPedestal(F,st,[232,182,84],[255,214,120],d=>{const a=cbo;d();goldAt.push([a,cbo]);},.72,.52);
+  markRuinStone(start,st);for(const [a,b] of goldAt)for(let i=a+27;i<b;i+=28)CBu[i]=255;
   if(open>0&&!eggHeld(r)){
     const eggStart=cbo;
-    emitArtifactEgg(F,r._egg||(r._egg=genArtifactEgg(r.seed)),0,1.07,0,255);
+    emitArtifactEgg(F,r._egg||(r._egg=genArtifactEgg(r.seed)),0,.72+EGG_REST*.52,0,255);
     for(let i=eggStart+27;i<cbo;i+=28)CBu[i]=255;
   }
 }
+// ---- The precinct of a ruin: a way of columns and guardians up to the gate, and round the court broken halls, a roofless shrine,
+// toppled columns and pieces from the temples' own workshops. Every piece stands on the ground where it is, so slopes are no trouble.
+const RUIN_ART={
+  greekruin:[0,['gazebo','obelisk','arch','sunwheel','mural','fountain'],['statue','urn','column','bench','lion']],
+  romanruin:[0,['arch','fountain','gazebo','obelisk','altar','mural'],['statue','urn','column','bench','lion']],
+  egyptruin:[1,['obelisk','colossus','head','altar','trilithon','obelisk'],['lion','stele','urn','statue','column']],
+  sumer:[2,['ziggurat','altar','sunwheel','totem','well','idol'],['lion','stele','urn','statue','brazier']],
+  persepolis:[1,['chhatri','stambha','elephant','nandi','arch','lotus'],['lion','stele','lantern','column','urn']],
+  angkor:[0,['head','shrine','gazebo','lotus','idol','head'],['lion','lantern','statue','stele','urn']],
+  tikal:[3,['stela','ballring','ziggurat','serpent','altar','stela'],['tzompantli','stele','urn','brazier','totem']],
+  inca:[4,['intihuatana','trapgate','niches','huaca','sunwheel','trapgate'],['stela','urn','stele','boulder','column']],
+  nanmadol:[4,['trilithon','circle','idol','totem','huaca','well'],['stele','boulder','urn','totem','column']],
+  zimbabwe:[4,['circle','stela','huaca','totem','trilithon','niches'],['stele','boulder','urn','column','totem']]
+};
+const ART_CACHE=new Map();
+// a temple piece: its triangles, the boxes it is solid in, and where it burns
+function ruinArt(type,a,seed){
+  seed&=7;const key=type+a+'/'+seed;let q=ART_CACHE.get(key);if(q)return q;
+  const f=TEMPLE_BIOME.artTris(type,a,seed*7919+3),C=.42,grid=new Map(),fire=[0,0,0,0];
+  const mark=(x,y,z)=>{if(y>3)return;const k=Math.round(x/C)*1000+Math.round(z/C);const h=grid.get(k);if(h==null||y>h)grid.set(k,y);};
+  for(let i=0;i+23<f.length;i+=24){
+    if(Math.floor((f[i+6]%4096)/256)===13)for(let k=0;k<3;k++){fire[0]+=f[i+k*8];fire[1]+=f[i+k*8+1];fire[2]+=f[i+k*8+2];fire[3]++;}
+    const A=[f[i],f[i+1],f[i+2]],B=[f[i+8],f[i+9],f[i+10]],D=[f[i+16],f[i+17],f[i+18]],n=Math.min(8,Math.ceil(Math.max(Math.hypot(A[0]-B[0],A[2]-B[2]),Math.hypot(A[0]-D[0],A[2]-D[2]),Math.hypot(B[0]-D[0],B[2]-D[2]))/C)+1);
+    if(Math.min(A[1],B[1],D[1])>1.9)continue;
+    for(let u=0;u<=n;u++)for(let v=0;u+v<=n;v++){const w=n-u-v;mark((A[0]*u+B[0]*v+D[0]*w)/n,(A[1]*u+B[1]*v+D[1]*w)/n,(A[2]*u+B[2]*v+D[2]*w)/n);}
+  }
+  const boxes=[],cells=[...grid].filter(([,h])=>h>.12).map(([k,h])=>{const x=Math.round(k/1000);return [x,k-x*1000,h];}).sort((a,b)=>a[0]-b[0]||a[1]-b[1]);
+  for(let i=0;i<cells.length;){let j=i;while(j+1<cells.length&&cells[j+1][0]===cells[i][0]&&cells[j+1][1]===cells[j][1]+1&&Math.abs(cells[j+1][2]-cells[i][2])<.5)j++;
+    let h=0;for(let k=i;k<=j;k++)h=Math.max(h,cells[k][2]);boxes.push({cx:cells[i][0]*C,cy:h/2,cz:(cells[i][1]+cells[j][1])/2*C,hx:C*.5,hy:h/2,hz:(cells[j][1]-cells[i][1]+1)*C*.5});i=j+1;}
+  ART_CACHE.set(key,q={f,boxes,fire:fire[3]?[fire[0]/fire[3],fire[1]/fire[3],fire[2]/fire[3]]:null});return q;
+}
+function emitRuinArt(F,q,st,k,bare){
+  const f=q.f,M=CMAT,tone=(c,m)=>c.map(v=>Math.min(255,v*m));
+  const put=(lo,hi)=>{for(let i=lo;i<hi;i+=8){
+    const code=f[i+6]%4096,mat=Math.floor(code/256),pat=Math.floor(code/16)%16,ao=120+130*f[i+7];
+    const col=mat===12?[214,166,82]:mat===13?(k>.02?[255,176,84]:[58,50,44]):mat===10||mat===6?[92,112,58]:mat===15||mat===9?[112,82,54]:mat===14?[150,60,48]:mat===4?[70,120,126]:mat===3?[44,42,40]:mat===1||mat===11?st.base:mat===2?tone(st.wall,.86):pat===1||pat===2||pat===7?tone(st.trim,1.06):st.stone;
+    emitV(F,f[i],f[i+1],f[i+2],f[i+3],f[i+4],f[i+5],M.ARMOR,.5,.5,col,ao,255,mat===13?Math.round(235*k):0);}};
+  let run=0;const plain=i=>{const m=Math.floor((f[i+6]%4096)/256);return m===12||m===13||m===14||m===4;};
+  for(let i=0;i<f.length;i=run){const p=plain(i);run=i;while(run<f.length&&plain(run)===p)run+=24;if(p)bare(()=>put(i,run));else put(i,run);}
+}
+// What stands where. Nothing here may depend on what is loaded, or a chest could change its number: only heights are read later.
+function planPrecinct(r){
+  const R=mulberry32((r.seed^0x6b79)>>>0),[a,big,small]=RUIN_ART[r.styleId]||RUIN_ART.greekruin,L=[],hz=r.plan.NZ*r.plan.CW*.5,c=Math.cos(r.yaw),s=Math.sin(r.yaw);
+  const trees=treesIn(Math.floor(r.x-36),Math.floor(r.z-36),Math.ceil(r.x+36),Math.ceil(r.z+36));
+  const at=(lx,lz)=>[r.x+lx*c+lz*s,r.z-lx*s+lz*c];
+  const free=(x,z,rad)=>!L.some(q=>Math.hypot(q.x-x,q.z-z)<q.rad+rad)&&!trees.some(t=>Math.hypot(t.x+.5-x,t.z+.5-z)<rad+.9)&&Math.abs(terrainAt(x,z)-r.y)<5.5&&terrainAt(x,z)>SEA+.5;
+  const add=(k,lx,lz,yaw,rad,more={})=>{const [x,z]=at(lx,lz);if(!free(x,z,rad))return false;L.push({k,x,z,yaw:r.yaw+yaw,rad,seed:R()*4294967296>>>0,...more});return true;};
+  // the way to the gate
+  const z0=hz+2.6;for(let i=0;i<5;i++)for(const q of [-1,1]){const lz=z0+i*3.7;if(i===4)continue;const t=(i+(q>0))%3;add(t===0?'brazier':t===1?'column':'art',q*2.9,lz,q>0?-Math.PI/2:Math.PI/2,.8,{type:small[(i+(q>0?2:0))%small.length]});}
+  add('gateway',0,z0+14.6,0,2.6);for(let i=0;i<7;i++)L.push({k:'slab',...(([x,z])=>({x,z}))(at((R()-.5)*.7,z0-.4+i*2)),yaw:r.yaw+(R()-.5)*.3,rad:0,seed:R()*4294967296>>>0});
+  // round the court
+  const turn=R()*6.283,ring=['shrine','hall','art','colonnade','art','cache','wall','art','fallen','art','wall','brazier','brazier'];let k=0;
+  ring.forEach((kind,i)=>{for(let t=0;t<14;t++){
+    const rad={shrine:3.9,hall:4.2,colonnade:4.6,wall:3.4,fallen:3,cache:2.3,art:2.5,brazier:.8}[kind],ang=turn+(i+(t>6?R()*ring.length:R()*.6))*6.283/ring.length,d=15.2+rad*.5+R()*(kind==='brazier'?4:11),lx=Math.sin(ang)*d,lz=Math.cos(ang)*d;
+    if(lz>0&&Math.abs(lx)<4.4+rad)continue;                              // keep the way clear
+    if(add(kind,lx,lz,Math.atan2(-lx,-lz)+(R()-.5)*.5,rad,kind==='art'?{type:big[k%big.length]}:{})){if(kind==='art')k++;break;}}});
+  for(let i=0;i<9;i++){const ang=R()*6.283,d=14.5+R()*15,lx=Math.sin(ang)*d,lz=Math.cos(ang)*d;if(lz>0&&Math.abs(lx)<4)continue;add('art',lx,lz,R()*6.283,1,{type:i%3===2?'rubble':small[Math.floor(R()*small.length)],lean:R()<.4?.16:.03});}
+  // chests: often in the shrine, sometimes under the lean-to
+  L.forEach(q=>{if(q.k==='shrine')q.chest=R()<.75?0:-1;if(q.k==='cache')q.chest=R()<.5?1:-1;});
+  return {a,L};
+}
+function buildPrecinct(r,st,bare,k){
+  const M=CMAT,plan=r._pre||=planPrecinct(r),sky=255,H=Math.min(4.4,st.H),glow=[255,214,120];r.fires=[];r.loot=[];let loose=false;
+  for(const q of plan.L){
+    const g0=(x,z)=>{const h=groundSmooth(x,z);if(h>0)return h;loose=true;return terrainAt(x,z);};
+    let y=g0(q.x,q.z),lo=y;if(q.rad>1.5){for(let i=0;i<8;i++){const a=i*.7854,h=g0(q.x+Math.cos(a)*q.rad*.8,q.z+Math.sin(a)*q.rad*.8);y=Math.max(y,Math.min(h,lo+1.2));}lo=y;}
+    const R=mulberry32(q.seed),F={p:[q.x,y,q.z],R:m3Y(q.yaw)},b=[],col=(c,m=1)=>c.map(v=>Math.min(255,v*m));
+    const box=(x,y,z,hx,hy,hz,c,solid=true,t=1,f=F)=>{emitChamferBox(f,x,y,z,hx,hz,hx*t,hz*t,hy*2,Math.min(.06,hx*.3,hy*.3,hz*.3),M.ARMOR,c,172,248,sky);if(solid&&f===F)b.push({cx:x,cy:y,cz:z,hx,hy,hz});};
+    const wall=(x0,z0,x1,z1,t,h0,h1,gap=null)=>{const n=Math.max(1,Math.round(Math.hypot(x1-x0,z1-z0)/.95)),along=Math.abs(x1-x0)>Math.abs(z1-z0);
+      for(let i=0;i<n;i++){const u=(i+.5)/n,x=x0+(x1-x0)*u,z=z0+(z1-z0)*u,l=Math.hypot(x1-x0,z1-z0)/n/2+.01;if(gap&&Math.abs(u-gap[0])<gap[1])continue;
+        const h=Math.max(.35,Math.round((h0+(h1-h0)*u-R()*.9)/.34)*.34);box(x,(h-2.2)/2,z,along?l:t,(h+2.2)/2,along?t:l,col(st.wall,.94+.1*R()));if(R()<.35)box(x,h+.1,z,(along?l:t)*.86,.11,(along?t:l)*.86,st.trim);}};
+    const debris=(n,rad)=>{for(let i=0;i<n;i++){const a=R()*6.283,d=rad*(.5+.6*R()),x=Math.cos(a)*d,z=Math.sin(a)*d,h=.13+.2*R(),W=xformPt(F,x,0,z),gy=g0(W[0],W[2])-y;emitChamferBox(childFrame(F,x,gy+h*.55,z,(R()-.5)*.6,R()*6.28,(R()-.5)*.6),0,0,0,h*1.5,h,h*1.45,h*.95,h*1.7,.04,M.ARMOR,R()<.5?st.stone:st.wall,178,242,sky);if(h>.22)b.push({cx:x,cy:gy+h*.5,cz:z,hx:h*1.2,hy:h*.8,hz:h*1.2});}};
+    const drums=(x,z,ang,n)=>{for(let i=0;i<n;i++){const d=i*.98+(i>1?.25:0),X=x+Math.sin(ang)*d,Z=z+Math.cos(ang)*d,W=xformPt(F,X,0,Z),gy=g0(W[0],W[2])-y,f=childFrame(F,X,gy+.3,Z,Math.PI/2,ang+(R()-.5)*.16,0);emitLathe(f,0,-.44,0,[[0,.36,.36,190],[.04,.38,.38,225],[.84,.37,.37,235],[.88,.35,.35,200]],11,'y',M.ARMOR,st.stone,sky);b.push({cx:X,cy:gy+.32,cz:Z,hx:.42,hy:.34,hz:.42});}};
+    if(q.k==='slab'){const h=g0(q.x,q.z);for(const e of [-1,1]){const W=xformPt(F,e*.8,0,0);emitChamferBox(childFrame(F,e*.8+(R()-.5)*.16,g0(W[0],W[2])-h-.02,(R()-.5)*.3,(R()-.5)*.05,(R()-.5)*.24,(R()-.5)*.05),0,0,0,.72,.82,.69,.79,.16,.03,M.ARMOR,R()<.5?st.stone:st.base,190,248,sky);}}
+    else if(q.k==='column'){const h=R()<.4?H:1+R()*2.2;box(0,-.5,0,.55,.62,.55,st.base);emitRuinColumn(F,st.order,0,.12,0,h,.3,st.stone,st.trim,sky);b.push({cx:0,cy:h/2+.12,cz:0,hx:.33,hy:h/2,hz:.33});if(h<2)drums(.9,.4,R()*6.28,1+(R()*2|0));}
+    else if(q.k==='brazier'){emitLathe(F,0,-.3,0,[[0,.5,.5,180],[.42,.46,.46,215],[.5,.2,.2,220],[1.15,.16,.16,235],[1.32,.42,.42,245],[1.52,.56,.56,255],[1.52,.47,.47,220],[1.42,.38,.38,150],[1.42,0,0,140]],12,'y',M.ARMOR,st.stone,sky);b.push({cx:0,cy:.6,cz:0,hx:.42,hy:.62,hz:.42});
+      bare(()=>{emitEllipsoid(F,0,1.13,0,.38,.09,.38,9,4,M.ARMOR,k>.02?[255,120,44]:[40,36,34],230,255,sky,Math.round(170*k));if(k>.02)for(let i=0;i<4;i++)emitEllipsoid(F,Math.cos(i*1.7)*.13*(i?1:0),1.36+.07*(i&1),Math.sin(i*1.7)*.13*(i?1:0),.12,(i?.2:.34)*(.5+.5*k),.12,6,5,M.ARMOR,i?[255,150,58]:[255,206,110],245,255,sky,Math.round(240*k));});r.fires.push([q.x,y+1.6,q.z]);}
+    else if(q.k==='gateway'){const h1=3.5;for(const e of [-1,1]){const h=e<0?h1:h1*.72;for(let i=0;i<Math.round(h/.5);i++)box(e*1.95+(R()-.5)*.06,.25+i*.5-(i?0:.6),0,.56-(i?0:-.12),.25+(i?0:.6),.66-(i?0:-.12),i&1?st.stone:col(st.wall));wall(e*2.6,0,e*4.6,0,.4,2.2,.7);}
+      for(let i=0;i<7;i++){const a=Math.PI-(i+.5)*.27;if(a<1.35)break;emitChamferBox(childFrame(F,Math.cos(a)*1.95,h1+Math.sin(a)*1.95,0,0,0,a-Math.PI/2),0,0,0,.27,.6,.32,.6,.62,.04,M.ARMOR,i&1?st.trim:st.stone,190,250,sky);}
+      debris(7,2.6);}
+    else if(q.k==='colonnade'){box(0,-.75,0,4.5,1,.75,st.base);const hs=[];for(let i=0;i<5;i++){const x=-3.8+i*1.9,h=R()<.55?H:.8+R()*2;hs.push(h);emitRuinColumn(F,st.order,x,.25,0,h,.3,st.stone,st.trim,sky);b.push({cx:x,cy:.25+h/2,cz:0,hx:.33,hy:h/2,hz:.33});}
+      for(let i=0;i<4;i++)if(hs[i]===H&&hs[i+1]===H)box(-2.85+i*1.9,.25+H+.24,0,.99,.24,.42,st.trim);drums(-2.5+R()*3,1.7,R()*2-1,3);debris(4,3.6);}
+    else if(q.k==='wall'){const w=2.8;wall(-w,0,w,0,.38,3.4,1.1,R()<.6?[.45,.13]:null);wall(w*-1,.4,-w,2.6,.38,2.8,.6);debris(6,2.6);}
+    else if(q.k==='fallen'){box(0,-.35,0,.75,.55,.75,st.base);emitRuinColumn(F,st.order,0,.2,0,.95,.36,st.stone,st.trim,sky);b.push({cx:0,cy:.65,cz:0,hx:.4,hy:.5,hz:.4});drums(.2,1.3,.15,4);emitChamferBox(childFrame(F,1,.3,5.2,.5,.6,.3),0,0,0,.6,.6,.45,.45,.42,.05,M.ARMOR,st.trim,190,250,sky);debris(3,2.4);}
+    else if(q.k==='hall'){for(let x=-2;x<=2;x++)for(let z=-1;z<=1;z++)if(R()<.72)box(x*1.42,-.4+R()*.03,z*1.42,.69,.5,.69,(x+z)&1?st.stone:st.base);
+      wall(-3.6,-2.2,3.6,-2.2,.4,3.6,1.8,R()<.5?[.3,.09]:null);wall(-3.6,-1.8,-3.6,2.2,.4,3.5,1);wall(3.6,-1.8,3.6,1.2,.4,1.9,.6);for(const x of [-1.8,1.8]){const h=1+R()*2.4;emitRuinColumn(F,st.order,x,.1,1.6,h,.28,st.stone,st.trim,sky);b.push({cx:x,cy:h/2+.1,cz:1.6,hx:.32,hy:h/2,hz:.32});}debris(7,3.4);}
+    else if(q.k==='shrine'){                                              // a roofless cell on a stepped base, open to the court
+      box(0,-.85,0,3.1,1,3.1,st.base);box(0,-.7,0,2.8,1,2.8,st.stone);box(0,-.55,-.1,2.55,1,2.5,st.base);const f=.45,h=3.1;
+      const W=(x0,z0,x1,z1,a,c)=>{const n=5,al=Math.abs(x1-x0)>Math.abs(z1-z0);for(let i=0;i<n;i++){const u=(i+.5)/n,hh=Math.max(.7,a+(c-a)*u-R()*.45),l=Math.hypot(x1-x0,z1-z0)/n/2+.01;box(x0+(x1-x0)*u,f+hh/2,z0+(z1-z0)*u,al?l:.32,hh/2,al?.32:l,col(st.wall,.94+.1*R()));}};
+      W(-2.2,-2.2,2.2,-2.2,h,h*.8);W(-2.2,-1.9,-2.2,2,h,h*.7);W(2.2,-1.9,2.2,2,h*.85,1.1);for(const e of [-1,1])box(e*1.55,f+1.25,2,.36,1.25,.36,st.stone);box(-.35,f+2.68,2,1.7,.2,.42,st.trim);
+      box(-1.25,f+h-.1,-1.3,1.35,.14,1.25,st.trim,false,1,childFrame(F,0,0,0,.02,0,.03));emitChamferBox(childFrame(F,1.25,f+.75,-.3,.1,.2,.95),0,0,0,1.0,.9,1,.9,.2,.04,M.ARMOR,st.trim,180,245,sky);b.push({cx:1.5,cy:f+.6,cz:-.3,hx:.45,hy:.6,hz:.8});
+      if(q.chest>=0){const p=xformPt(F,-.7,f,-1.25);r.loot.push({r,bit:q.chest,p,yaw:q.yaw,seed:q.seed,st,glow});}else{const p=ruinArt('urn',plan.a,q.seed);emitRuinArt(childFrame(F,-.7,f,-1.3),p,st,k,bare);}debris(5,3.4);}
+    else if(q.k==='cache'){box(0,-.6,0,1.7,.75,1.4,st.base);for(const e of [-1,1])box(e*1.3,.15+.95,-.75,.26,.95,.3,st.stone,true,.9);emitChamferBox(childFrame(F,0,2.02,-.35,.22,0,.05),0,0,0,1.85,1.05,1.8,1,.26,.05,M.ARMOR,st.trim,185,248,sky);b.push({cx:0,cy:2.05,cz:-.4,hx:1.8,hy:.2,hz:1});box(0,.95,-1.15,1.4,.8,.18,col(st.wall));
+      if(q.chest>=0)r.loot.push({r,bit:q.chest,p:xformPt(F,0,.15,-.3),yaw:q.yaw,seed:q.seed,st,glow});debris(5,2);}
+    else{const art=ruinArt(q.type,plan.a,q.seed),ln=q.lean||.03,f=childFrame(F,0,-.08,0,(R()-.5)*ln,0,(R()-.5)*ln);if(q.rad>1.5)box(0,-.72,0,1.9,.72,1.9,st.base);emitRuinArt(f,art,st,k,bare);b.push(...art.boxes);if(art.fire)r.fires.push(xformPt(f,...art.fire));}
+    if(b.length)RUIN_OUT.push({x:q.x,y,z:q.z,yaw:q.yaw,boxes:b,ruin:r});
+  }
+  r.loose=loose;
+}
+let ruinLamp=-1,ruinTick=0;
 function buildRuinMesh(){
   if(!RUINS.length){ruinMesh.n=0;return;}
+  // the fires fade in six steps; a precinct built before its ground was there is set down again once it is
+  const lampStep=Math.round(lampNight()*6)/6;if(lampStep!==ruinLamp&&RUINS.some(r=>r.fires?.length&&Math.hypot(r.x-P.x,r.z-P.z)<260)||ruinLamp<0){ruinLamp=lampStep;ruinDirty=true;}
+  if(!ruinDirty&&++ruinTick%90===0&&RUINS.some(r=>r.loose&&Math.hypot(r.x-P.x,r.z-P.z)<120))ruinDirty=true;
   if(!ruinDirty&&Math.hypot(P.x-ruinOrgX,P.z-ruinOrgZ)<55)return;
+  ruinLamp=lampStep;RUIN_OUT.length=0;const plainAt=[],bareAt=d=>{const a=cbo;d();plainAt.push([a,cbo]);};
   ruinDirty=false;
   ruinOrgX=P.x;ruinOrgZ=P.z;
   cbo=0;CBORG[0]=P.x;CBORG[1]=P.y;CBORG[2]=P.z;
@@ -22026,7 +22165,9 @@ function buildRuinMesh(){
     // Bridge the inscription's raised base to the front of the vault.
     emitGBox(F,0,.18,.55,1.68,.18,1.13,M.ARMOR,st.base,190,248,sky,.0,.97);
     emitRuinMonument(childFrame(F,0,0,-1.68),r,st,sky);
+    buildPrecinct(r,st,bareAt,ruinLamp);
     markRuinStone(stoneStart,st);
+    for(const [a,b] of plainAt)for(let i=a+27;i<b;i+=28)CBu[i]=255;plainAt.length=0;
     if(vaultShot?.r!==r)emitVault(F,r,st,r.chamberOpen||eggHeld(r)?1:0);
     r.boxes.push({cx:0,cy:1.48,cz:0,hx:1.5,hy:1.18,hz:.91});
     // Dais under the monument, then the shaft or sarcophagus at its real height (the old box stopped at chest level)
@@ -22493,7 +22634,7 @@ const VAULT={T:null,list:[],mesh:null,n:0,sig:'',solids:[],tick:0,time:0,lamps:[
 const VAULT_SIGNS=4,VAULT_RARE=[E_TI,E_PLS,12,13,15],VDIR=[[0,-1],[1,0],[0,1],[-1,0]],CORNER=[[-1,-1],[1,-1],[1,1],[-1,1]];
 const vaultState=v=>LORE.vaults[v.key]||={s:0,ch:0,egg:0,sh:0,n:0,v:null};
 function planVaults(T){
-  const L=T.list,cs=T.csW,out=[];if(L.length<24)return out;
+  const L=T.list,cs=T.csW,out=[];T.loot=[];
   const R=mulberry32((T.seed^0x7a171c)>>>0),site=templeSiteKey(T),shut=new Set(),used=new Set(),pav=c=>c&&c.kind==='pavilion'&&!c.court&&!c.block&&!c.atr&&!c.bridge;
   const paths=i=>{const r=[];L[i].exits.forEach(row=>row.forEach((d,q)=>{if(d&&L[i].nb[q]>=0)r.push(L[i].nb[q]);}));return r;};
   const joined=x=>{const seen=new Set([...shut,x]);let a=0;while(seen.has(a))a++;const st=[a];seen.add(a);while(st.length)for(const j of paths(st.pop()))if(!seen.has(j)){seen.add(j);st.push(j);}return seen.size===L.length;};
@@ -22502,7 +22643,7 @@ function planVaults(T){
   const corners=i=>{const [x,y,z]=at(i),r=[];for(const [a,b] of CORNER){const h=raycastTemples(x,y+1,z,a*Math.SQRT1_2,0,b*Math.SQRT1_2,7,.02),d=Math.min(3.35,(h?h.t:7)-.95);
     if(d<2.1)return null;const p=[x+a*d*Math.SQRT1_2,z+b*d*Math.SQRT1_2],g=raycastTemples(p[0],y+1.4,p[1],0,-1,0,3,.02);if(!g||Math.abs(g.y-y)>.2)return null;r.push([p[0],g.y,p[1]]);}return r;};
   const order=L.map((_,i)=>i);for(let i=order.length-1;i>0;i--){const j=Math.floor(R()*(i+1));[order[i],order[j]]=[order[j],order[i]];}
-  const want=L.length>80?3:2;
+  const want=L.length<24?0:L.length>80?3:2;
   for(const i of order){
     if(out.length>=want)break;const c=L[i];
     if(!pav(c)||used.has(i)||(c.hall??-1)>=0||[0,1,2,3].some(d=>(c.doors>>d&1)&&!c.exits[0][d]||c.nb[d]>=0&&L[c.nb[d]].hall===(d^2))||c.exits.slice(1).some(row=>row.some(Boolean)))continue;
@@ -22510,7 +22651,7 @@ function planVaults(T){
     const front=doors.find(d=>!used.has(c.nb[d])&&pav(L[c.nb[d]])&&Math.abs(c.exits[0][d].rise)<1e-4);if(front==null)continue;
     const inner=corners(i),outer=corners(c.nb[front]);if(!inner||!outer)continue;
     const kind=['shards','totems','fires','song'][(out.length+Math.floor(R()*4))%4===0||!out.length&&R()<.5?0:1+Math.floor(R()*3)];
-    const v={key:site+'#'+i,i,kind,room:c.nb[front],front,doors,pos:at(i),out:at(c.nb[front]),inner,outer,seed:Math.floor(R()*4294967296)>>>0,chests:1+Math.floor(R()*4),egg:R()<.45,drop:0,half:c.width*cs,rises:[0,1,2,3].map(d=>{const q=c.exits[0][d];return q?q.rise*cs*clamp((.47-q.start)/(.5-q.start),0,1):0;}),wins:(c.wins||[]).flatMap((row,l)=>row.map((w,d)=>w===1&&!c.exits[l]?.[d]?[l,d]:null)).filter(Boolean)};
+    const v={key:site+'#'+i,i,kind,room:c.nb[front],front,doors,pos:at(i),out:at(c.nb[front]),inner,outer,seed:Math.floor(R()*4294967296)>>>0,chests:1+Math.floor(R()*4),egg:R()<2,drop:0,half:c.width*cs,rises:[0,1,2,3].map(d=>{const q=c.exits[0][d];return q?q.rise*cs*clamp((.47-q.start)/(.5-q.start),0,1):0;}),wins:(c.wins||[]).flatMap((row,l)=>row.map((w,d)=>w===1&&!c.exits[l]?.[d]?[l,d]:null)).filter(Boolean)};
     shut.add(i);used.add(i);used.add(c.nb[front]);doors.forEach(d=>used.add(c.nb[d]));out.push(v);
   }
   // the hidden shards: rooms far from the seal and from one another
@@ -22528,6 +22669,13 @@ function planVaults(T){
     if(!q.v)q.v=v.kind==='totems'?v.goal.map(g=>(g+1+Math.floor(r()*3))%4):v.kind==='fires'?(()=>{const f=[1,1,1,1];let any=0;for(let i=0;i<4;i++)if(r()<.5||i===3&&!any){any=1;for(const k of [i,(i+1)%4,(i+3)%4])f[k]^=1;}return f;})():[];
     v.turn=[0,0,0,0];v.lid=[0,0,0,0];for(let i=0;i<4;i++)if(q.ch>>i&1)v.lid[i]=1;v.drop=q.s?1:0;
   }
+  // a chest in the corner of some ordinary rooms, about one room in five
+  const most=clamp(Math.round(L.length/14),2,9);
+  for(const i of order){
+    if(T.loot.length>=most)break;if(used.has(i)||shut.has(i)||L[i].court||L[i].atr||!['pavilion','prasat','gopura'].includes(L[i].kind)||hash3(i,T.seed&4095,91)>.42)continue;
+    const k=corners(i);if(!k)continue;const p=k[Math.floor(hash3(i,T.seed&4095,17)*4)],o=at(i);
+    T.loot.push({key:site+'#'+(10000+i),p,yaw:Math.atan2(o[0]-p[0],o[2]-p[2]),seed:Math.floor(hash3(i,T.seed&4095,53)*4294967296)>>>0});
+  }
   return out;
 }
 const templeSiteKey=T=>{for(const [k,q] of TEMPLE_BIOME.loaded)if(q===T)return k;return '';};
@@ -22543,7 +22691,7 @@ function openVault(v){
 }
 // What can be used from where the player stands
 function vaultInteract(){
-  if(!VAULT.list.length||!P.ready)return null;let best=null,bs=1e9;
+  if(!VAULT.list.length&&!CHESTS.near.length||!P.ready)return null;let best=null,bs=1e9;
   const see=(p,reach,verb,name,act,accent='#ffd27a',noun='STONE')=>{const d=Math.hypot(p[0]-P.x,p[2]-P.z);if(d>reach||Math.abs(p[1]-P.y)>2.4)return;const sc=d-1.3*((p[0]-P.x)*-Math.sin(P.yaw)+(p[2]-P.z)*-Math.cos(P.yaw))/Math.max(.2,d);if(sc<bs){bs=sc;best={kind:'vault',struct:null,verb,name,act,accent,noun,dist:+d.toFixed(2)};}};
   for(const v of VAULT.list){
     const q=vaultState(v),face=vaultFace(v);
@@ -22561,6 +22709,7 @@ function vaultInteract(){
       if(v.egg&&!q.egg)see(v.pos,2.4,'Collect','ancient egg',()=>takeVaultEgg(v),'#ffd27a','EGG');
     }
   }
+  for(const q of CHESTS.near)if(!lootOpened(q))see(q.p,2.4,'Open','ancient chest',()=>openRareChest(q),'#ffd27a','CHEST');
   return best;
 }
 const popBits=n=>{let c=0;for(;n;n&=n-1)c++;return c;};
@@ -22604,7 +22753,7 @@ function stepVaults(dt){
     if(q.s&&v.drop<1){v.drop=Math.min(1,v.drop+dt/3.2);if(Math.random()<dt*9){const f=vaultFace(v);burst(f[0]+(Math.random()-.5)*3,f[1]+.2,f[2]+(Math.random()-.5)*3,[186,170,140],4,false);}}
     for(let i=0;i<4;i++){v.turn[i]=Math.max(0,v.turn[i]-dt*1.7);if(q.ch>>i&1)v.lid[i]=Math.min(1,v.lid[i]+dt*1.5);}
   }
-  buildVaults();
+  buildVaults();stepChests(dt);stepRuinScout(dt);
 }
 // flat signs, drawn in the plane of f (x right, y up, z out): cross, triangle, ring, waves
 function vaultSign(f,k,s,col,emi){
@@ -22614,13 +22763,50 @@ function vaultSign(f,k,s,col,emi){
   else if(k===2){for(let i=0;i<10;i++){const a=i/10*Math.PI*2;bar(Math.cos(a)*.34*s,Math.sin(a)*.34*s,.065*s,.125*s,a);}bar(0,0,.08*s,.08*s,.785);}
   else for(const y of [-.24,0,.24])for(const q of [-1,0,1])bar(q*.26*s,y*s,.16*s,.055*s,q&1?.5:-.5);
 }
+// A stone chest bound in gold. l: how far the lid stands open.
+function emitAncientChest(f,st,gold,glow,bare,l,opened){
+  const M=CMAT,block=(f,x,y,z,hx,hy,hz,col,t=1,b=.05)=>emitChamferBox(f,x,y,z,hx,hz,hx*t,hz*t,hy*2,b,M.ARMOR,col,185,250,255);
+    block(f,0,.08,0,.78,.1,.56,st.base);block(f,0,.42,0,.62,.27,.42,st.stone,1.06);
+    bare(()=>{for(const x of [-.5,0,.5])emitChamferBox(f,x,.43,0,.055,.455,.055,.475,.6,.015,M.ARMOR,gold,210,255,255);emitChamferBox(f,0,.68,0,.68,.47,.68,.47,.07,.02,M.ARMOR,gold,220,255,255);
+      if(l>.02)emitGBox(f,0,.6,0,.54,.05,.34,M.ARMOR,[255,206,110],240,255,255,Math.round(210*(opened?Math.max(.25,1-.6*l):1)));});
+    const lid=childFrame(f,0,.72,-.42,-1.85*(1-(1-l)**3));
+    for(let k=0;k<5;k++){const a=(k-2)*.42;block(childFrame(lid,0,.06+.24*Math.cos(a),.42+.4*Math.sin(a),a),0,0,0,.64,.06,.1,k&1?st.trim:st.stone,1,.02);}
+    bare(()=>{for(const x of [-.5,.5])for(let k=0;k<5;k++){const a=(k-2)*.42;emitChamferBox(childFrame(lid,x,.07+.25*Math.cos(a),.42+.42*Math.sin(a),a),0,0,0,.055,.11,.055,.11,.14,.01,M.ARMOR,gold,220,255,255);}
+      emitChamferBox(lid,0,.02,.87,.11,.03,.09,.03,.22,.02,M.ARMOR,gold,230,255,255);emitGBox(lid,0,.03,.905,.04,.05,.01,M.ARMOR,glow,240,255,255,l?0:200);});
+}
+// ---- Chests out in the open: in ordinary temple rooms and in ruins. They hold only the rare elements that upgrades are made of.
+const CHESTS={near:[],mesh:null,n:0,sig:'',solids:[],tick:0};
+const CHEST_RARE=[[E_TI,5],[E_PLS,5],[E_BIO,3],[E_SEED,1],[E_NUT,1]];
+const lootOpened=q=>q.r?!!((q.r.ch|0)>>q.bit&1):!!LORE.vaults[q.key]?.ch;
+function openRareChest(q){
+  if(lootOpened(q))return;if(q.r)q.r.ch=(q.r.ch|0)|1<<q.bit;else vaultState(q).ch=1;saveDirty=true;portalSound('chest');
+  const R=mulberry32(q.seed>>>0),pool=CHEST_RARE.map(x=>x.slice()),got=[],kinds=2+(R()<.45?1:0);
+  for(let k=0;k<kinds;k++){let w=R()*pool.reduce((a,x)=>a+x[1],0),i=0;while(i<pool.length-1&&(w-=pool[i][1])>0)i++;const [e]=pool.splice(i,1)[0],n=e===E_SEED?1:2+Math.floor(R()*3);addElem(e,n);got.push('+'+n+' '+ei(e));}
+  burst(q.p[0],q.p[1]+.8,q.p[2],[255,214,120],18,true);addXP(30,'Ancient chest opened');toast(got.join(' · '));
+}
+function stepChests(dt){
+  CHESTS.tick-=dt;
+  if(CHESTS.tick<=0){
+    CHESTS.tick=.4;const L=[],T=VAULT.T,near=q=>Math.hypot(q.p[0]-P.x,q.p[2]-P.z)<58;
+    if(T?.loot)for(const q of T.loot)if(near(q)){q.st||=RUIN_STYLE_MAP[PORTAL_STYLE[T.arch||0]]||RUIN_STYLES[0];q.glow||=PORTAL_GLOW[T.arch||0].map(v=>v*255|0);L.push(q);}
+    for(const r of RUINS)if(r.loot&&Math.hypot(r.x-P.x,r.z-P.z)<95)for(const q of r.loot)if(near(q))L.push(q);
+    for(const q of L)if(q.lid==null)q.lid=lootOpened(q)?1:0;CHESTS.near=L;
+  }
+  for(const q of CHESTS.near)if(q.lid<1&&lootOpened(q))q.lid=Math.min(1,q.lid+dt*1.5);
+  const sig=CHESTS.near.map(q=>q.p.map(v=>v.toFixed(2))+'/'+q.lid.toFixed(2)).join('|');if(sig===CHESTS.sig)return;CHESTS.sig=sig;CHESTS.solids=[];
+  if(!CHESTS.near.length){CHESTS.n=0;return;}
+  const keep=[cbo,cbRep,cbLocal],old=[...CBORG],org=CHESTS.near[0].p,plain=[],bare=d=>{const a=cbo;d();plain.push([a,cbo]);};cbo=0;cbRep=0;cbLocal=0;[CBORG[0],CBORG[1],CBORG[2]]=org;
+  for(const q of CHESTS.near){const a=cbo;emitAncientChest({p:q.p,R:m3Y(q.yaw)},q.st,[232,182,84],q.glow,bare,q.lid,lootOpened(q));markRuinStone(a,q.st);CHESTS.solids.push({x:q.p[0],y:q.p[1],z:q.p[2],yaw:q.yaw,boxes:[{cx:0,cy:.5,cz:0,hx:.72,hy:.5,hz:.52}]});}
+  for(const [a,b] of plain)for(let i=a;i<b;i+=28)CBu[i+27]=255;
+  CHESTS.mesh??=makeCharMesh();streamUpload(CHESTS.mesh,CBu.subarray(0,cbo));CHESTS.n=cbo/28;CHESTS.mesh.org=[...org];[cbo,cbRep,cbLocal]=keep;[CBORG[0],CBORG[1],CBORG[2]]=old;
+}
 function buildVaults(){
   const near=VAULT.list.filter(v=>Math.hypot(v.pos[0]-P.x,v.pos[2]-P.z)<52),sh=[];
   for(const v of VAULT.list)if(v.kind==='shards'){const q=vaultState(v);v.shards.forEach((p,i)=>{if(!(q.sh>>i&1)&&Math.hypot(p[0]-P.x,p[2]-P.z)<60)sh.push([p,i,v]);});}
   if(!near.length&&!sh.length){VAULT.n=0;VAULT.sig='';VAULT.solids=[];VAULT.lamps=[];return;}
   const beat=v=>{if(v.kind!=='song'||vaultState(v).s)return -1;const t=(VAULT.time-(v.t1||0))%(v.goal.length*.75+1.8),i=Math.floor(t/.75);return i<v.goal.length&&t%.75<.55?i:-1;};
   const spin=sh.length?Math.floor(VAULT.time*24):0;
-  const sig=near.map(v=>{const q=vaultState(v);return v.key+[q.s,q.ch,q.egg,q.sh,q.n,q.v,v.drop.toFixed(2),v.turn.map(x=>x.toFixed(2)),v.lid.map(x=>x.toFixed(2)),beat(v),v.press&&VAULT.time-v.press[1]<.4?v.press[0]:'',v.egg&&!q.egg&&q.s?Math.floor(VAULT.time*24):''].join();}).join('|')+'|'+sh.length+spin;
+  const sig=near.map(v=>{const q=vaultState(v);return v.key+[q.s,q.ch,q.egg,q.sh,q.n,q.v,v.drop.toFixed(2),v.turn.map(x=>x.toFixed(2)),v.lid.map(x=>x.toFixed(2)),beat(v),v.press&&VAULT.time-v.press[1]<.4?v.press[0]:''].join();}).join('|')+'|'+sh.length+spin;
   if(sig===VAULT.sig)return;VAULT.sig=sig;
   const T=VAULT.T,A=T.arch||0,st=RUIN_STYLE_MAP[PORTAL_STYLE[A]]||RUIN_STYLES[0],M=CMAT,glow=PORTAL_GLOW[A].map(v=>v*255|0),cold=[52,54,56],gold=[232,182,84];
   const org=near.length?near[0].pos:sh[0][0],keep=[cbo,cbRep,cbLocal],old=[...CBORG];cbo=0;cbRep=0;cbLocal=0;[CBORG[0],CBORG[1],CBORG[2]]=org;
@@ -22671,19 +22857,13 @@ function buildVaults(){
     if(q.s){
       for(let i=0;i<v.chests;i++){
         const p=v.inner[i],yaw=Math.atan2(v.pos[0]-p[0],v.pos[2]-p[2]),f={p,R:m3Y(yaw)};so.boxes.push({cx:p[0]-so.x,cy:.5,cz:p[2]-so.z,hx:.55,hy:.5,hz:.55});
-        block(f,0,.08,0,.78,.1,.56,st.base);block(f,0,.42,0,.62,.27,.42,st.stone,1.06);
-        bare(()=>{for(const x of [-.5,0,.5])emitChamferBox(f,x,.43,0,.055,.455,.055,.475,.6,.015,M.ARMOR,gold,210,255,255);emitChamferBox(f,0,.68,0,.68,.47,.68,.47,.07,.02,M.ARMOR,gold,220,255,255);
-          if(v.lid[i]>.02)emitGBox(f,0,.6,0,.54,.05,.34,M.ARMOR,[255,206,110],240,255,255,Math.round(210*(q.ch>>i&1?Math.max(.25,1-.6*v.lid[i]):1)));});
-        const l=v.lid[i],lid=childFrame(f,0,.72,-.42,-1.85*(1-(1-l)**3));
-        for(let k=0;k<5;k++){const a=(k-2)*.42;block(childFrame(lid,0,.06+.24*Math.cos(a),.42+.4*Math.sin(a),a),0,0,0,.64,.06,.1,k&1?st.trim:st.stone,1,.02);}
-        bare(()=>{for(const x of [-.5,.5])for(let k=0;k<5;k++){const a=(k-2)*.42;emitChamferBox(childFrame(lid,x,.07+.25*Math.cos(a),.42+.42*Math.sin(a),a),0,0,0,.055,.11,.055,.11,.14,.01,M.ARMOR,gold,220,255,255);}
-          emitChamferBox(lid,0,.02,.87,.11,.03,.09,.03,.22,.02,M.ARMOR,gold,230,255,255);emitGBox(lid,0,.03,.905,.04,.05,.01,M.ARMOR,glow,240,255,255,l?0:200);});
+        emitAncientChest(f,st,gold,glow,bare,v.lid[i],q.ch>>i&1);
         if(!(q.ch>>i&1))lamps.push([p[0],p[1]+1.1,p[2],.6]);
       }
       const f={p:v.pos,R:m3Y(0)};
       if(v.egg){
-        emitLathe(f,0,0,0,[[0,.8,.8,190],[.18,.74,.74,220],[.26,.36,.36,225],[.78,.3,.3,240],[.92,.56,.56,250],[1.02,.6,.6,255]],16,'y',M.ARMOR,st.stone);so.boxes.push({cx:0,cy:.5,cz:0,hx:.5,hy:.52,hz:.5});
-        if(!q.egg)bare(()=>emitArtifactEgg({p:[v.pos[0],v.pos[1]+1.12+.05*Math.sin(VAULT.time*1.6),v.pos[2]],R:m3Y(VAULT.time*.5)},v._egg||=genArtifactEgg((v.seed^0x5e66)>>>0),0,0,0,255));
+        eggPedestal(f,st,gold,glow,bare,0,1);so.boxes.push({cx:0,cy:.12,cz:0,hx:.92,hy:.12,hz:.92},{cx:0,cy:.65,cz:0,hx:.46,hy:.65,hz:.46});
+        if(!q.egg)bare(()=>emitArtifactEgg({p:[v.pos[0],v.pos[1]+EGG_REST,v.pos[2]],R:m3Y(v.seed%628/100)},v._egg||=genArtifactEgg((v.seed^0x5e66)>>>0),0,0,0,255));
       }
       lamps.push([v.pos[0],v.pos[1]+2.8,v.pos[2],1]);
     }
@@ -22702,15 +22882,17 @@ function vaultCorner(v,i){
   const [ux,uz]=VDIR[v.front],want=[[1,-1],[1,1],[-1,1],[-1,-1]][i];      // [toward the seal, to the right]
   let best=0,bd=-1e9;v.outer.forEach((p,k)=>{const x=p[0]-v.out[0],z=p[2]-v.out[2],to=-(x*ux+z*uz),rt=x*uz*1+z*-ux*1,s=to*want[0]+rt*want[1];if(s>bd){bd=s;best=k;}});return best;
 }
-function drawVaults(vp,shadowOn,fogNear,fogFar,time){
-  if(!VAULT.n)return;const cf=gl.isEnabled(gl.CULL_FACE),u=PCHAR.u,o=VAULT.mesh.org;gl.disable(gl.CULL_FACE);
+function drawVaults(vp,shadowOn,fogNear,fogFar,time){for(const V of [VAULT,CHESTS])if(V.n)drawVaultMesh(V,vp,shadowOn,fogNear,fogFar,time);}
+function drawVaultMesh(VAULT,vp,shadowOn,fogNear,fogFar,time){
+  const cf=gl.isEnabled(gl.CULL_FACE),u=PCHAR.u,o=VAULT.mesh.org;gl.disable(gl.CULL_FACE);
   setCharU(vp,shadowOn,fogNear,fogFar,time,1,o);gl.uniformMatrix4fv(u.uVP,false,M4.at(PORTAL_MAT,vp,o));
   gl.uniform1i(u.uRuinStone,2);gl.uniform4f(u.uPortalC,o[0],o[1],o[2],-1);gl.bindVertexArray(VAULT.mesh.vao);gl.drawArrays(gl.TRIANGLES,0,VAULT.n);gl.uniform1i(u.uRuinStone,0);if(cf)gl.enable(gl.CULL_FACE);
 }
 const portalDist=()=>PORTAL.n?Math.hypot(PORTAL.x-camPos[0],PORTAL.z-camPos[2]):1e9;
-const ruinSolids=()=>PORTAL.n||VAULT.solids.length?[...RUINS,...(PORTAL.n?[PORTAL]:[]),...VAULT.solids]:RUINS;
+const RUIN_OUT=[];   // the pieces that stand round each ruin, each with its own frame
+const ruinSolids=()=>{const L=PORTAL.n||VAULT.solids.length||CHESTS.solids.length?[...RUINS,...(PORTAL.n?[PORTAL]:[]),...VAULT.solids,...CHESTS.solids]:RUIN_OUT.length?[...RUINS]:RUINS;for(const q of RUIN_OUT)if(Math.abs(q.x-P.x)<46&&Math.abs(q.z-P.z)<46)L.push(q);return L;};
 function collideRuins(){
-  if(!RUINS.length&&!PORTAL.n&&!VAULT.solids.length)return false;
+  if(!RUINS.length&&!PORTAL.n&&!VAULT.solids.length&&!CHESTS.solids.length)return false;
   let any=false;
   for(const r of ruinSolids()){
     const ddx=P.x-r.x,ddz=P.z-r.z;
@@ -22753,6 +22935,9 @@ function collideRuins(){
 //  TEMPLE BIOME — Angkor-style WFC module structure (ported from cymatics_fixed.html)
 // =====================================================================
 const lampIsCrystal=c=>((c.i*7+c.j*13+c.var)&3)===0;
+// How far the fires and crystals of temples and ruins are lit, from the clock: off by day, fading in over dusk and out over dawn.
+const lampNight=()=>{const h=(dayT*24)%24;return h>12?smooth(17,18.5,h):1-smooth(5,6.5,h);};
+const TEMPLE_LAMP='3.4';   // strength of a temple lamp on the stone round it
 const TEMPLE_AMB='0.7';   // strength of the fill light on temples, and on whoever stands in one
 // How far the player is into a temple (0 to 1, eased), and the light its stone gets from above and below.
 const TLIT={k:0,sky:[0,0,0],gnd:[0,0,0],t:0};
@@ -23951,6 +24136,19 @@ const TEMPLE_BIOME = (() => {
     return true;
   }
 
+  // any free-standing piece in metres, as [x,y,z,nx,ny,nz,code,ao] per corner, for use outside a temple
+  function artTris(type, a, seed, s = 1) {
+    const keep = TEMPLE, mb = new MB(); TEMPLE = { csW: CELL_M, HF: 0, arch: a, clime: 0, list: [] };
+    try { prop(mb, 2, { F: -0.006, wx: 0, wz: 0, var: seed & 15 }, type, 0, 0, seed >>> 0, s, 0); } finally { TEMPLE = keep; }
+    const f = mb.f, o = new Float32Array(mb.n * 8);
+    for (let i = 0; i + 2 < mb.n; i += 3) {
+      const A = i * VSTRIDE, B = A + VSTRIDE, C = B + VSTRIDE, ux = f[B] - f[A], uy = f[B + 1] - f[A + 1], uz = f[B + 2] - f[A + 2], vx = f[C] - f[A], vy = f[C + 1] - f[A + 1], vz = f[C + 2] - f[A + 2];
+      const flip = (uy * vz - uz * vy) * f[A + 3] + (uz * vx - ux * vz) * f[A + 4] + (ux * vy - uy * vx) * f[A + 5] < 0;
+      [A, flip ? C : B, flip ? B : C].forEach((q, k) => { for (let j = 0; j < 8; j++) o[(i + k) * 8 + j] = f[q + j]; });
+    }
+    return o;
+  }
+  artTris.MAT = MAT; artTris.PAT = PAT;
   // ---- free-standing pieces for courts and terraces ----
   function prop(mb, lod, c, type, x, z, seed, s, keep) {
     if (type === 'none' || type === 'bamboo' || type === 'tree') return;
@@ -24581,12 +24779,13 @@ const TEMPLE_BIOME = (() => {
   layout(location = 1) in vec3 aNrm;
   layout(location = 2) in vec2 aMat;
   layout(location = 3) in vec2 aUV;
-  uniform mat4 uVP, uLightVP;
+  uniform mat4 uVP, uLightVP; uniform float uLampK;
   out vec3 vW; out vec3 vN; flat out float vMP; out float vAO; out vec4 vLS; out vec2 vUV;
   void main() {
     vW = aPos; vN = aNrm; vMP = aMat.x; vAO = aMat.y; vUV = aUV;
     vLS = uLightVP * vec4(aPos, 1.0);
     gl_Position = uVP * vec4(aPos, 1.0);
+    float c_ = mod(aMat.x, 4096.0); if (uLampK < 0.02 && floor(c_ / 256.0 + 0.001) == 13.0 && mod(c_, 16.0) < 13.5) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);   // no flame by day
   }`;
 
   const tFSBody = `
@@ -24611,6 +24810,58 @@ const TEMPLE_BIOME = (() => {
   uniform sampler2DShadow uShadow;
   uniform highp sampler2DArray uTex, uDet;            // the terrain's painted textures, and their maps: normal, height, occlusion
   out vec4 fragColor;
+  uniform float uLampK;                               // 0 by day, 1 by night
+  vec3 lampTint(float k) { return k > 1.5 && k < 2.5 ? vec3(0.40, 0.84, 1.0) : vec3(1.0, 0.56, 0.24) * (0.94 + 0.06 * sin(uTime * 7.0) * sin(uTime * 4.3)); }
+  float lampAt(vec3 p, vec3 n, vec3 l, float R, float soft) {         // p and l in modules, R in metres
+    vec3 d = (l - p) * gridWalk.z; float d2 = dot(d, d), r = d2 / (R * R); if (r >= 1.0) return 0.0;
+    return (max(dot(n, d * inversesqrt(d2 + 0.0001)), 0.0) * (1.0 - soft) + soft) * (1.0 - r) * (1.0 - r) / (1.0 + d2 * 0.05);
+  }
+  ivec2 stepOf(int d) { return d == 0 ? ivec2(0, -1) : d == 1 ? ivec2(1, 0) : d == 2 ? ivec2(0, 1) : ivec2(-1, 0); }
+  // Light in a room: its own lamp, its neighbours' lamps through the doorways between them, and daylight through windows and doors.
+  vec3 roomLight(vec3 W, vec3 n, vec3 Ng, bool inside) {
+    vec3 q = W / gridWalk.z, probe = q + Ng * 0.004; vec2 g = probe.xz - gridWalk.xy; ivec2 cell = ivec2(floor(g));
+    if (any(lessThan(cell, ivec2(0))) || any(greaterThanEqual(cell, ivec2(20)))) return vec3(0.0);
+    vec4 room = texelFetch(roomData, cell + ivec2(1), 0), lamp = texelFetch(roomData, cell + ivec2(1, 289), 0);
+    vec2 r = q.xz - gridWalk.xy - vec2(cell) - 0.5; float h = q.y - 0.5; vec3 P = vec3(r.x, h, r.y), sum = vec3(0.0);
+    if (!inside) {                                                     // the posts of this court, and of the courts it borders on
+      for (int k = 0; k < 4; k++) {
+        ivec2 o = ivec2((k & 1) * (r.x > 0.0 ? 1 : -1), (k >> 1) * (r.y > 0.0 ? 1 : -1)), c2 = cell + o; vec4 rm = texelFetch(roomData, c2 + ivec2(1), 0), lp = texelFetch(roomData, c2 + ivec2(1, 289), 0);
+        if (rm.z < 0.5 || lp.x < 3.5 || lp.x > 4.5 || lp.y > 0.5) continue;
+        for (int d = 0; d < 4; d++) { if (texelFetch(roomData, c2 + ivec2(1, 33 + 32 * d), 0).x > 4.0) continue; vec2 u = vec2(stepOf(d)), a = vec2(o) + u * 0.33 + vec2(-u.y, u.x) * 0.155; sum += lampTint(lp.w) * lampAt(P, n, vec3(a.x, rm.x + 0.19, a.y), 13.0, 0.12) * uLampK * 0.9; }
+      }
+      if (lamp.x < 3.5 || lamp.x > 4.5) return sum;
+    }
+    if (room.z < 0.5) return sum;
+    vec3 sky = uSkyCol + uSunCol * 0.10;
+    float lv = clamp(floor((h - room.x + 0.012) / 0.34), 0.0, room.z - 1.0), fl = room.x + lv * 0.34; int li = int(lv);
+    bool hall = lamp.x > 2.5 && lamp.x < 3.5, court = lamp.x > 3.5; vec4 mid = hall ? texelFetch(roomData, cell + ivec2(1, 321), 0) : vec4(0.0);
+    if (uLampK > 0.004) {
+      if (lamp.y < 5.0 && !court) sum += lampTint(lamp.w) * lampAt(P, n, vec3(lamp.y, fl + 0.21, lamp.z), 15.0, 0.10) * uLampK;
+      if (hall) for (int i = 0; i < 4; i++) sum += lampTint(1.0) * lampAt(P, n, vec3(mid.x + (i < 2 ? mid.w : -mid.w), mid.z, mid.y + ((i & 1) == 0 ? mid.w : -mid.w)), 26.0, 0.12) * uLampK * 1.3;
+    }
+    if (hall) sum += sky * lampAt(P, n, vec3(mid.x, mid.z + 0.25, mid.y), 34.0, 0.15) * 3.0;                          // the eye of the vault
+    for (int d = 0; d < 4; d++) {
+      vec4 rises = texelFetch(roomData, cell + ivec2(1, 33 + 32 * d), 0); ivec2 st = stepOf(d); vec2 u = vec2(st), v = vec2(-u.y, u.x);
+      vec4 nb = texelFetch(roomData, cell + st + ivec2(1), 0), nl = texelFetch(roomData, cell + st + ivec2(1, 289), 0); float rise = rises[li]; bool door = rise < 4.0, void_ = nb.z < 0.5 || nl.x > 3.5;
+      if (court) {
+        if (!door) continue;
+      } else if (inside && (door ? void_ : rise < 8.0)) {              // the sky, seen through a window or an outside doorway
+        vec3 o = vec3(u.x * room.y, fl + (door ? 0.14 + rise * 0.5 : 0.17), u.y * room.y), e = P - o; float c = max(-dot(e.xz, u), 0.0) / (length(e) + 0.02);
+        sum += sky * lampAt(P, n, o, 17.0, 0.10) * c * (door ? 3.2 : 2.2);
+      }
+      if (uLampK < 0.004 || void_) continue;
+      bool same = false; if (hall && nl.x > 2.5 && nl.x < 3.5) { vec4 m2 = texelFetch(roomData, cell + st + ivec2(1, 321), 0); same = distance(m2.xy + u, mid.xy) < 0.02; }
+      if (nl.y > 5.0 || !(door || same)) continue;
+      float up = same ? 0.0 : rise, nf = nb.x + clamp(floor((fl + 2.0 * up - nb.x) / 0.34 + 0.5), 0.0, nb.z - 1.0) * 0.34;
+      vec3 l = vec3(u.x + nl.y, nf + 0.21, u.y + nl.z); float vis = 1.0;
+      if (!same) {                                                     // the ray has to pass both door frames
+        float a = dot(P.xz, u), b = dot(l.xz, u), pl = dot(P.xz, v), ll = dot(l.xz, v);
+        for (int k = 0; k < 2; k++) { float s = k == 0 ? (court ? -1.0 : room.y) : 1.0 - nb.y; if (a >= s) continue; float t = (s - a) / max(b - a, 0.01), yy = mix(h, l.y, t) - fl - up * (k == 0 ? 0.4 : 1.3); vis *= smoothstep(0.150, 0.112, abs(mix(pl, ll, t))) * smoothstep(0.305, 0.262, yy); }
+      }
+      if (vis > 0.004) sum += lampTint(nl.w) * lampAt(P, n, l, 17.0, 0.06) * vis * uLampK * 1.25;
+    }
+    return sum;
+  }
   // which of them a temple material is cut from, and how much its colour takes from the picture
   int layOf(int im) { return uArch == 2 && im == 1 ? ${TX.CLAY} : im == 0 || im == 7 || im == 5 ? ${TX.CORAL} : im == 1 ? ${TX.TERRA_R} : im == 2 ? (uArch == 4 ? ${TX.DRYGRASS} : ${TX.SCHIST}) : im == 6 ? (uClime.y > 0.5 ? ${TX.SNOW} : uClime.z > 0.5 ? ${TX.SAND} : ${TX.LUSHGRASS}) : im == 11 ? ${TX.ROCK} : im == 12 ? ${TX.METAL} : im == 9 || im == 15 ? ${TX.OAK} : -1; }
   vec3 toned(int lay, vec2 t, vec2 gx, vec2 gy) { vec3 a = textureLod(uTex, vec3(t, float(lay)), 12.0).rgb; return clamp(textureGrad(uTex, vec3(t, float(lay)), gx, gy).rgb / max(a, vec3(0.04)), 0.25, 2.4); }
@@ -25026,14 +25277,15 @@ const TEMPLE_BIOME = (() => {
       vec3 sunTerm = uSunCol * (1.28 * ndl * sh + 0.30 * wrapNdl * shSoft * (1.0 - inK));
       col = alb * (sunTerm + ((amb * 0.96 + bounce) * aoLift * reliefLit + vec3(1.0, 0.92, 0.78) * camFill * (1.0 - inK) * 0.45) * ${TEMPLE_AMB} * mix(1.0, 0.10, inK));
       if (uNL > 0 && camDist < 70.0) col += alb * templeLamps(vW + uOrg, N) * aoLift * reliefLit * mix(1.0, 1.8, inK);
+      if (camDist < 150.0 && (insideRoom || uLampK > 0.004)) col += alb * roomLight(vW, N, Ng, insideRoom) * aoLift * reliefLit * ${TEMPLE_LAMP} * (1.0 - smoothstep(110.0, 150.0, camDist));
       vec3 Hh = normalize(L + V);
       float drySpec = mix(0.018, 0.085, distSmooth);
       float specPow = mix(mix(14.0, 32.0, distSmooth), 88.0, wetEff);
       float specAmp = mix(drySpec, 0.34, wetEff);
       if (im == 12) col += uSunCol * alb * pow(max(dot(N, Hh), 0.0), 30.0) * 2.2 * sh;
       if (im == 13 && var > 14.5) col = (uSunCol * 0.62 + uSkyCol * 0.9);
-      else if (im == 13 && var > 13.5) col = vec3(0.55, 1.75, 2.3) * (0.92 + 0.08 * sin(uTime * 2.0 + vW.x));
-      else if (im == 13) col = vec3(3.1, 1.55, 0.42) * (0.85 + 0.15 * sin(uTime * 7.0 + vW.x * 3.0 + vW.z * 5.0));
+      else if (im == 13 && var > 13.5) col = mix(col * 0.6 + uSkyCol * vec3(0.05, 0.10, 0.13), vec3(0.55, 1.75, 2.3) * (0.92 + 0.08 * sin(uTime * 2.0 + vW.x)), uLampK);
+      else if (im == 13) col = uLampK * vec3(3.1, 1.55, 0.42) * (0.85 + 0.15 * sin(uTime * 7.0 + vW.x * 3.0 + vW.z * 5.0));
       col += uSunCol * pow(max(dot(N, Hh), 0.0), specPow) * specAmp * (wetEff > 0.01 ? mix(0.35, 1.0, sh) : sh) * max(ndl, wetEff * 0.25);
       if (wetEff > 0.01) {
         float fr = 0.04 + 0.96 * pow(1.0 - max(dot(N, V), 0.0), 4.0);
@@ -25074,7 +25326,7 @@ const TEMPLE_BIOME = (() => {
     return p;
   }
   function getU(p, names) { const o = {}; for (const n of names) o[n] = gl.getUniformLocation(p, n); return o; }
-  const TU_NAMES = ['uLights', 'uLCol', 'uNL', 'uLampSrc', 'uVP', 'uLightVP', 'uCamPos', 'uSun', 'uSunCol', 'uSkyCol', 'uGndCol', 'uFogCol', 'uFog', 'uFogK', 'uFogG', 'uFogS', 'uFogP', 'uUnder', 'uCam', 'uSunDir', 'uOrg', 'uClime', 'uFar', 'uCut', 'uMaxD', 'uStip', 'uTex', 'uDet', 'uArch', 'uRain', 'uTime', 'uBaseTop', 'uCell', 'uRelief', 'uTexel', 'uLOD', 'uFlags', 'uShadowOn', 'uShadow', 'gridWalk', 'roomData'];
+  const TU_NAMES = ['uLampK', 'uLights', 'uLCol', 'uNL', 'uLampSrc', 'uVP', 'uLightVP', 'uCamPos', 'uSun', 'uSunCol', 'uSkyCol', 'uGndCol', 'uFogCol', 'uFog', 'uFogK', 'uFogG', 'uFogS', 'uFogP', 'uUnder', 'uCam', 'uSunDir', 'uOrg', 'uClime', 'uFar', 'uCut', 'uMaxD', 'uStip', 'uTex', 'uDet', 'uArch', 'uRain', 'uTime', 'uBaseTop', 'uCell', 'uRelief', 'uTexel', 'uLOD', 'uFlags', 'uShadowOn', 'uShadow', 'gridWalk', 'roomData'];
   function ensureShaders() {
     if (tProg) return;
     tProg = makeProg(tVS, tFS);
@@ -25781,6 +26033,7 @@ const TEMPLE_BIOME = (() => {
         if (l === c.st - 1) box(E + 0.05, y + T_SH - 0.03, Math.min(-0.5, lo) * (L ? w / 0.5 : 1), w + 0.004, y + T_SH - 0.022, hi, square ? wood : lot);      // coffered ceiling of the aisle
         else if (a < 2) for (let z = lo + 0.07; z < hi; z += 0.14) mb.box(E + 0.05, y + T_SH - 0.034, z - 0.012, w, y + T_SH - 0.022, z + 0.012, fr, true, 16);
       }
+      { const q = lampSpot(c); if (q) { place(1); hangLamp(mb, c, q[0], q[1], y, y + T_SH - 0.022); } }
       if (c.stair && l < c.st - 1) {
         place(1); const turns = 18 * TEMPLE_SCALE, pt = (i, r, Y) => { const q = Math.min(1, i / turns) * 2 * Math.PI; return [0.263 + Math.sin(q) * r, Y, 0.263 - Math.cos(q) * r]; };
         for (let j = 0; j < turns; j++) { const h = y + T_SH * Math.min(1, (j + 1) / turns); mb.quad(pt(j, 0.019, h), pt(j, 0.155, h), pt(j + 1, 0.155, h), pt(j + 1, 0.019, h), pave); mb.quad(pt(j, 0.019, h - 0.023), pt(j, 0.155, h - 0.023), pt(j, 0.155, h), pt(j, 0.019, h), lot); mb.quad(pt(j, 0.155, h - 0.023), pt(j + 1, 0.155, h - 0.023), pt(j + 1, 0.155, h), pt(j, 0.155, h), wall); if (j % 4 === 0) { const [X, , Z] = pt(j + 0.5, 0.149, 0); mb.lathe(X, Z, [[0.005, h], [0.004, h + 0.05], [0.008, h + 0.06]], 5, lot); } }
@@ -25849,6 +26102,23 @@ const TEMPLE_BIOME = (() => {
     if (B.st > 1) atriumStairs(B, mb, K, frame);
     // statues in the aisles, facing the middle
     const S2 = [['statue', 'lion'], ['elephant', 'statue'], ['stele', 'banner'], ['stela', 'urn'], ['urn', 'huaca']][a], e = R0 + 0.16; for (let q = 0; q < 4; q++) { const [x, z] = PLAN_SQ4[q]; put_(S2[q & 1], x * e, z * e, 1, 0, 11 + q); }
+  }
+  // where the aisle lamp of a hall's cell hangs: over the gallery, never over the open middle
+  const lampSpot = c => { if (!c.atr) return [0, 0]; const O = c.out, x = (O[1] ? 1 : 0) - (O[3] ? 1 : 0), z = (O[2] ? 1 : 0) - (O[0] ? 1 : 0); return x || z ? [x * 0.275, z * 0.275] : null; };
+  function hangLamp(mb, c, x, z, y, top) {
+    const cr = lampIsCrystal(c), m = 4096 + mpk(MAT.GOLD, PAT.PLAIN, c.var), h = y + .215, g = 4096 + mpk(MAT.GLOW, PAT.PLAIN, cr ? 14 : 0), k = 1.25;
+    mb.tube([[x, h + .03, z, .0016], [x, top - .03, z, .0016]], 4, m); mb.lathe(x, z, [[.003, h - .03 * k], [.017 * k, h - .018], [.021 * k, h - .008], [.017 * k, h - .006]], 8, m);
+    if (cr) { mb.spike(x, h - .012, z, .011, .056, 0, 0, g); for (let q = 0; q < 4; q++) { const e = q * 1.571 + .5; mb.spike(x + Math.cos(e) * .008, h - .012, z + Math.sin(e) * .008, .007, .034, Math.cos(e) * .012, Math.sin(e) * .012, g); } }
+    else mb.blob(x, h + .004, z, .0125, .017, .0125, 7, 4, g, .1);
+    for (let q = 0; q < 3; q++) { const e = q * 2.094; mb.tube([[x + Math.cos(e) * .019 * k, h - .007, z + Math.sin(e) * .019 * k, .0014], [x, h + .036, z, .0016]], 3, m); }
+  }
+  // courts: beside each doorway a post with a bowl of fire or a cluster of crystal
+  function courtPosts(mb, c, F, column) {
+    if (c.pool) return; const cr = lampIsCrystal(c), t = KEEP, st = t + mpk(MAT.SAND, PAT.LOTUS, c.var), gd = t + mpk(MAT.GOLD, PAT.PLAIN, c.var), g = t + mpk(MAT.GLOW, PAT.PLAIN, cr ? 14 : 0);
+    for (let d = 0; d < 4; d++) { if (!c.exits[0][d]) continue; mb.xf(c.wx, TEMPLE.HF, c.wz, TEMPLE.csW, (d - 1) * Math.PI / 2); const x = .33, z = .155;
+      column(x, z, [[.024, F - .01], [.024, F + .012], [.013, F + .02], [.010, F + .12], [.016, F + .135], [.012, F + .145]], 8, st); mb.lathe(x, z, [[.006, F + .143], [.026, F + .162], [.030, F + .176], [.025, F + .178]], 9, gd);
+      if (cr) for (let q = 0; q < 5; q++) { const e = q * 1.571; mb.spike(x + (q ? Math.cos(e) * .011 : 0), F + .168, z + (q ? Math.sin(e) * .011 : 0), q ? .008 : .011, q ? .036 : .06, q ? Math.cos(e) * .014 : 0, q ? Math.sin(e) * .014 : 0, g); }
+      else mb.blob(x, F + .188, z, .019, .024, .019, 7, 4, g, .25); }
   }
   function roomMesh(c){
     if(c.atr)return atriumRoom(c);
@@ -25938,11 +26208,7 @@ const TEMPLE_BIOME = (() => {
       if(!c.court){
         // Recessed lotus bosses, with a stepped square frame in pavilions.
         const size=tower ? .128 : c.kind==="pavilion" ? .108 : .069;
-        { // the lamp that lights the room, hung from the boss
-          const cr=lampIsCrystal(c),gl_=mat(MAT.GOLD,PAT.PLAIN),h=y+.215,g=4096+mpk(MAT.GLOW,PAT.PLAIN,cr?14:0);
-          mb.tube([[0,h+.03,0,.0016],[0,top-.03,0,.0016]],4,gl_);mb.lathe(0,0,[[.003,h-.03],[.017,h-.018],[.021,h-.008],[.017,h-.006]],8,gl_);
-          mb.blob(0,h+.004,0,.0105,cr?.02:.014,.0105,cr?5:7,4,g,cr?0:.1);for(let q=0;q<3;q++){const e=q*2.094;mb.tube([[Math.cos(e)*.019,h-.007,Math.sin(e)*.019,.0014],[0,h+.032,0,.0016]],3,gl_);}
-        }
+        hangLamp(mb,c,0,0,y,top);   // hung from the boss
         column(0,0,[[size*.22,top-.031],[size*.67,top-.022],[size,top-.01],[size,top]],c.kind==="pavilion"?8:16,lotus);
         if(c.kind==="pavilion"||tower)for(const s of [-1,1]){
           box(-.144,top-.013,s*.131,.144,top,s*.144,trim);
@@ -26029,6 +26295,7 @@ const TEMPLE_BIOME = (() => {
         column(.263,.263,[[.021,y],[.019,y+T_SH]],10,lotus);
       }
     }
+    if(c.court)courtPosts(mb,c,F,(x,z,pr,n,m)=>column(x,z,pr,n,m));
     // Protect the follow camera when walking outside the room shell.
     if(c.st===1 && !c.court && c.kind!=="library"){
       for(let d=0;d<4;d++){
@@ -26471,11 +26738,14 @@ const TEMPLE_BIOME = (() => {
       const y = inst.HF + inst.csW * c.F; c.unitIndex = units.length;
       units.push({ index: units.length, c, cx: c.wx, cy: y + 3, cz: c.wz, rad: r + 3, l1: null, room: { vao: null, buf: null, count: 0 }, ranges: [], bounds: null, view: null, low: 0, high: 0 });
     }
-    const roomData = new Float32Array(32 * 288 * 4);
+    const roomData = new Float32Array(32 * 352 * 4);
     roomData.fill(9, 4096);
     for (const c of list) {
       const index = 4 * ((c.j + 1) * 32 + c.i + 1);
       roomData.set([c.F + 0.006, c.width, c.st, c.hall], index);
+      { const l = lampSpot(c), tint = lampIsCrystal(c) ? 2 : 1;       // courts: 4, with 0 where their posts stand
+        roomData.set(c.court ? [4, c.pool ? 9 : 0, 0, tint] : c.atr ? [3, l ? l[0] : 9, l ? l[1] : 0, tint] : [1, 0, 0, tint], index + 4096 * 9);
+        if (c.atr) { const L = c.atr.lamps[0]; roomData.set([-c.ax, -c.az, L[1] - 0.05, Math.abs(L[0])], index + 4096 * 10); } }
       c.exits.forEach((row, l) => row.forEach((door, d) => {
         if (door) {
           roomData[index + 4096 * (1 + d) + l] = door.rise;
@@ -26487,7 +26757,7 @@ const TEMPLE_BIOME = (() => {
     gl.activeTexture(gl.TEXTURE11); gl.bindTexture(gl.TEXTURE_2D, inst.roomTex);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, 32, 288, 0, gl.RGBA, gl.FLOAT, roomData);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, 32, 352, 0, gl.RGBA, gl.FLOAT, roomData);
     gl.activeTexture(gl.TEXTURE0);
 
     const chunkMap = new Map();
@@ -26866,8 +27136,15 @@ const TEMPLE_BIOME = (() => {
     gl.uniform1i(U.uShadowOn, shadowOn ? 1 : 0);
     gl.uniform1i(U.uFlags, 1 | 2 | (S.pom ? 4 : 0));
     gl.uniform1f(U.uRelief, 1.0);
-    gl.uniform4fv(U.uLights, LU); gl.uniform3fv(U.uLCol, LCu); gl.uniform4fv(U.uLampSrc, LAMPSRC); gl.uniform1i(U.uNL, isFar ? 0 : nLights);
+    const nOwn = ownLights(); gl.uniform4fv(U.uLights, LUT); gl.uniform3fv(U.uLCol, LCT); gl.uniform4fv(U.uLampSrc, LST); gl.uniform1i(U.uNL, isFar ? 0 : nOwn); gl.uniform1f(U.uLampK, lampNight());
     gl.uniform1f(U.uFar, isFar ? 1 : 0); gl.uniform1f(U.uCut, 0); gl.uniform1f(U.uMaxD, 0); if (U.uStip) gl.uniform2f(U.uStip, 0, 0);
+  }
+  // the shared lights without the temple's own lamps
+  const LUT = new Float32Array(48), LCT = new Float32Array(36), LST = new Float32Array(4);
+  function ownLights() {
+    const all = CINE.active || STUDIO.open; let n = 0; LST.set(LAMPSRC); if (LAMPSRC[3] > 0) LST[3] = 0;
+    for (let i = 0; i < nLights; i++) { const head = lampI >= 0 && i >= lampI; if (!all && !head && TFLAG[i]) continue; if (LAMPSRC[3] > 0 && i === LAMPSRC[3] - 1) LST[3] = n + 1; LUT.set(LU.subarray(i * 4, i * 4 + 4), n * 4); LCT.set(LCu.subarray(i * 3, i * 3 + 3), n * 3); n++; }
+    return n;
   }
   const CLIME_U = [[1, 0, 0], [1, 1, 0], [1, 0, 1], [1, 0, 0]];
   function bindTempleInst(U, T, vpM, lvpM, ex, ey, ez) {
@@ -27647,7 +27924,8 @@ const TEMPLE_BIOME = (() => {
   return {
     CELL_M, ARCHES,
     flora: TFL, poolAt,
-    lights(cand) { for (const T of loaded.values()) if (T.lights && Math.hypot(P.x - T.ox, P.z - T.oz) < T.R) for (const l of T.lights) { const d = (l[0] - P.x) ** 2 + (l[1] - camY) ** 2 * 0.3 + (l[2] - P.z) ** 2; if (d < 1200) cand.push([d * 0.6, l[0], l[1], l[2], 2]); } },
+    lights(cand) { for (const T of loaded.values()) if (T.lights && Math.hypot(P.x - T.ox, P.z - T.oz) < T.R) for (const l of T.lights) { const d = (l[0] - P.x) ** 2 + (l[1] - camY) ** 2 * 0.3 + (l[2] - P.z) ** 2; if (d < 1200 && lampNight() > .01) cand.push([d * 0.6, l[0], l[1], l[2], 2, [1, .66, .32, 3.4 * lampNight()], 1]); } },
+    lampSpot, artTris,
     get drawn() { return drawnThisFrame; },
     get onStair() { return onStair; },
     loaded,
@@ -27672,7 +27950,7 @@ function templeSolidAt(x, y, z) { return TEMPLE_BIOME.solidAt(x, y, z); }
 function raycastTemples(ox, oy, oz, dx, dy, dz, maxD, minT = 0.08) { return TEMPLE_BIOME.raycast(ox, oy, oz, dx, dy, dz, maxD, minT); }
 
 function raycastRuins(ox,oy,oz,dx,dy,dz,maxD,minT=0.12){
-  if(!RUINS.length&&!PORTAL.n&&!VAULT.solids.length)return null;
+  if(!RUINS.length&&!PORTAL.n&&!VAULT.solids.length&&!CHESTS.solids.length)return null;
   let best=maxD,hit=null;
   for(const r of ruinSolids()){
     const mx=r.x-ox,my=r.y+2.2-oy,mz=r.z-oz;
@@ -30278,7 +30556,7 @@ function exportLore(){
       x:c.x,y:c.y,z:c.z,coreX:c.coreX,coreY:c.coreY,coreZ:c.coreZ,
       discovered:c.discovered,scanned:c.scanned,looted:c.looted,bps:c.bps,logId:c.logId
     })),
-    ruins:RUINS.filter(r=>r.discovered||r.scanned||r.mentionedBy).slice(0,40).map(r=>({
+    ruins:RUINS.filter(r=>r.discovered||r.scanned||r.mentionedBy||r.ch).slice(-160).map(r=>({ch:r.ch|0,
       id:r.id,seed:r.seed,styleId:r.styleId,x:r.x,y:r.y,z:r.z,yaw:r.yaw,
       writingId:r.writingId,discovered:r.discovered,scanned:r.scanned,pendant:r.pendant,mentionedBy:r.mentionedBy,eggTaken:!!r.eggTaken,chamberOpen:!!r.chamberOpen
     })),
@@ -30315,7 +30593,7 @@ function importLore(o){
   CRAFTS.length=0;CRAFT_SECTORS.clear();wreckDirty=true;
   nearCargo.length=0;openedCargo.clear();cargoOpening.clear();
   if(Array.isArray(o?.openedCargo))for(const id of o.openedCargo)openedCargo.add(id);
-  RUINS.length=0;RUIN_SECTORS.clear();ruinDirty=true;
+  RUINS.length=0;RUIN_OUT.length=0;RUIN_SECTORS.clear();ruinDirty=true;RSCOUT.key='';RSCOUT.t=2;CHESTS.near=[];CHESTS.tick=0;
   DISTRESS.active=null;DISTRESS.done={};DISTRESS.biomeRolls={};DISTRESS.nextAutoT=28;DISTRESS.dirty=true;DISTRESS.watchBio=-2;DISTRESS.armX=null;DISTRESS.armZ=null;
   DISTRESS.scene.log=null;if(DISTRESS.scene.on)closeDistressScene(false);
   showDistressToast(null,false);
@@ -30413,7 +30691,7 @@ function importLore(o){
         if(sr.id)r.id=sr.id;
         if(isFinite(+sr.y)){r.y=+sr.y;r.monY=+(r.y+0.28).toFixed(2);}
         if(isFinite(+sr.yaw))r.yaw=+sr.yaw;
-        r.scanned=!!sr.scanned;r.pendant=!!sr.pendant;r.eggTaken=!!sr.eggTaken||eggHeld(r);r.chamberOpen=!!sr.chamberOpen||r.eggTaken;
+        r.ch=(+sr.ch|0)&15;r.scanned=!!sr.scanned;r.pendant=!!sr.pendant;r.eggTaken=!!sr.eggTaken||eggHeld(r);r.chamberOpen=!!sr.chamberOpen||r.eggTaken;
       }
     }
     if(Array.isArray(o.fmcs)){
@@ -40174,7 +40452,7 @@ function buildFxMesh(time){
         if(r.pendant||dist>14)fxCone([r.monX,topY+0.7*sc,r.monZ],[0,1,0],(dist>18?14:4.2)*sc,0.12*sc,col,86);
       }
       // Gentle mystical spire light over the inscribed monument when nearby
-      if(dist<32){
+      if(dist<32&&!r.chamberOpen){
         const p=0.9+0.15*Math.sin(time*3.1+r.seed);
         fxCone([r.monX,r.monY+0.6,r.monZ],[0,1,0],(r.monument==='tomb'?2.0:3.8)*p,0.68,col,52);
       }
@@ -44596,7 +44874,7 @@ function renderLore(){
   const foundWrit=LORE.writings.length,totWrit=ANCIENT_WRITINGS.length;
   const discCrafts=CRAFTS.filter(c=>c.discovered);
   const lootedCrafts=CRAFTS.filter(c=>c.looted);
-  const discRuins=RUINS.filter(r=>r.discovered||r.scanned);
+  const discRuins=RUINS.filter(r=>r.discovered||r.scanned).sort((a,b)=>(eggHeld(a)-eggHeld(b))||Math.hypot(a.x-P.x,a.z-P.z)-Math.hypot(b.x-P.x,b.z-P.z));
   const fmcTot=LORE.fmcs.length,fmcSent=LORE.fmcs.filter(f=>f.relayed).length;
   const ki=karmaInfo();
   $('loreSub').textContent=`Logs ${foundLogs}/${totLogs} · FMCs ${fmcSent}/${fmcTot} · Karma ${ki.value>0?'+'+ki.value:ki.value} (${ki.tier}) · Writings ${foundWrit}/${totWrit} · Blueprints ${foundBps}/${totBps}`;
@@ -44780,14 +45058,14 @@ function renderLore(){
     const writObjs=LORE.writings.map(id=>ANCIENT_WRITINGS.find(x=>x.id===id)).filter(Boolean).reverse();
     const writHTML=writObjs.length
       ?`<div class="logList">${writObjs.map(w=>`<button type="button" class="logItem cat-ruin" data-writ-id="${w.id}"><span class="logTag">Inscription ${w.num} · ${w.theme}</span><b>${w.title}</b><p>${w.subtitle}</p></button>`).join('')}</div>`
-      :`<div class="bkEmpty" style="padding:18px"><b>No ancient inscriptions decoded yet (0 / ${totWrit})</b>Ancient ruins are exceedingly rare (about 1 in 30 biomes), and 30 field logs mention distant ruins far from your position. Travel to a ruin, walk up to its glowing carved <b>Pillar</b> or <b>Tomb</b>, and press <b>Scan</b>.</div>`;
+      :`<div class="bkEmpty" style="padding:18px"><b>No ancient inscriptions decoded yet (0 / ${totWrit})</b>The nearest ruins are always marked on your map and compass, and 30 field logs mention more of them far away. Travel to a ruin, walk up to its glowing carved <b>Pillar</b> or <b>Tomb</b>, and press <b>Scan</b>.</div>`;
     const ruinHTML=discRuins.length
       ?`<div class="craftGrid">${discRuins.map(r=>{
         const d=Math.round(Math.hypot(r.monX-P.x,r.monZ-P.z)),dir=dirWord(r.monX-P.x,r.monZ-P.z);
         return `<div class="ruinCard${r.scanned?' scanned':''}"><h4><span>${r.name}</span><small style="color:${r.scanned?'#c69eff':'#f0ca72'}">${r.scanned?'Scanned':'Unscanned '+(r.monument==='tomb'?'Tomb':'Pillar')}</small></h4><p>X ${Math.round(r.monX)}, Z ${Math.round(r.monZ)} · ${fmtDist(d)} ${dir}</p><div class="row" style="gap:8px;margin-top:4px"><button type="button" class="alchBtn" data-ruin-wp="${r.id}">Set Waypoint</button>${r.scanned?`<button type="button" class="ghost sm" data-writ-id="${r.writingId}">Read Inscription</button>`:''}</div></div>`;
       }).join('')}</div>`
-      :`<div class="bkEmpty" style="padding:18px"><b>No ancient ruins located yet</b>Search fallen Federation troopers to find logs mentioning distant ancient ruins, or explore far across the world\'s biomes.</div>`;
-    body.innerHTML=banner+`<h3 style="margin:2px 0 8px;font-size:15px">Decoded Ancient Pillar &amp; Tomb Writings (${writObjs.length} / ${totWrit})</h3>`+writHTML+`<h3 style="margin:16px 0 8px;font-size:15px">Located Ancient Ruins (1 in 30 Biomes)</h3>`+ruinHTML;
+      :`<div class="bkEmpty" style="padding:18px"><b>No ancient ruins located yet</b>The nearest ones are marked as you travel. Reading a ruin\'s stone names the next.</div>`;
+    body.innerHTML=banner+`<h3 style="margin:2px 0 8px;font-size:15px">Decoded Ancient Pillar &amp; Tomb Writings (${writObjs.length} / ${totWrit})</h3>`+writHTML+`<h3 style="margin:16px 0 8px;font-size:15px">Located Ancient Ruins · nearest first</h3>`+ruinHTML;
     return;
   }
   if(loreTab==='bps'){
@@ -54879,7 +55157,7 @@ function updateCompass(){
       ctx.textAlign=side>0?'left':'right';ctx.lineWidth=3;ctx.strokeStyle='rgba(4,14,10,.9)';ctx.strokeText(t,tx,y);ctx.fillStyle=col;ctx.fillText(t,tx,y);
     }
   };
-  for(const q of [...pinList(),...openGoals()].sort((a,b)=>Math.hypot(b.x-P.x,b.z-P.z)-Math.hypot(a.x-P.x,a.z-P.z)))if(Math.hypot(q.x-P.x,q.z-P.z)<(q.kind==='pin'?1e9:1600)&&!(waypoint&&Math.hypot(q.x-waypoint.x,q.z-waypoint.z)<6))drawMarker(q,false);
+  for(const q of [...pinList(),...openGoals()].sort((a,b)=>Math.hypot(b.x-P.x,b.z-P.z)-Math.hypot(a.x-P.x,a.z-P.z)))if(Math.hypot(q.x-P.x,q.z-P.z)<(q.kind==='pin'?1e9:q.kind==='ruin'?2600:1600)&&!(waypoint&&Math.hypot(q.x-waypoint.x,q.z-waypoint.z)<6))drawMarker(q,false);
   if(waypoint)drawMarker({kind:'wp',x:waypoint.x,z:waypoint.z},true);
   // Center heading caret at top
   ctx.fillStyle='#b4e36a';
