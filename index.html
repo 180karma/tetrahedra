@@ -7461,6 +7461,20 @@ uniform mat4 uVP,uLVP;uniform vec3 uOrg;uniform mat3 uMdl;uniform mat4 uBones[56
 out vec3 vW,vN,vCol;out vec2 vUV,vMat;out float vAO,vSky,vEmi,vRep;out vec4 vL;
 void main(){vec3 ap=aP,an=aN.xyz;if(uSkin>0.5){int b=int(aN.w*127.0+0.5);b=b<0?0:b>55?55:b;mat4 M=uBones[b];ap=(M*vec4(aP,1.0)).xyz;an=mat3(M)*aN.xyz;}
 vec3 lp=uMdl*ap,wn=uMdl*an,wp=lp+uOrg;vW=wp;vN=wn;vUV=aUV;vCol=aC.rgb;vAO=aC.a;vSky=aE.x;vEmi=aE.y;vMat=aE.zw;vRep=aN.w;vL=uLVP*vec4(wp+normalize(wn)*0.04,1.0);gl_Position=uVP*vec4(lp,1.0);}`;
+// Stage light for the people in a distress scene: a warm key from beside the camera, a cool fill from the other side and a rim from
+// behind. It only makes up what the scene itself leaves dark, so someone under a hull at night reads clearly and noon stays as it is.
+const RIGFN=`
+uniform vec4 uRigKey;uniform vec3 uRigRim;
+vec3 stageRig(vec3 alb,vec3 n,vec3 V,float ao,float rough,vec3 lit0){
+  vec3 lw=vec3(.3,.59,.11);float have=dot(lit0,lw)/max(dot(alb,lw),.09),need=uRigKey.w*(1.-smoothstep(.55,1.75,have));
+  if(need<.003)return vec3(0.);
+  vec3 K=uRigKey.xyz,Fl=normalize(vec3(-K.x,.25,-K.z)+V*1.2);float k=pow(clamp(dot(n,K)*.72+.28,0.,1.),1.4),f=clamp(dot(n,Fl)*.5+.5,0.,1.),nv=1.-clamp(dot(n,V),0.,1.);
+  float a=mix(.55,1.,ao);vec3 al=max(alb,vec3(.075));
+  vec3 c=al*(vec3(1.,.86,.68)*2.1*k+vec3(.42,.58,.86)*.62*f)*a;
+  c+=vec3(1.,.88,.70)*pow(max(dot(n,normalize(K+V)),0.),mix(60.,10.,rough))*mix(.34,.05,rough)*k*a;
+  c+=vec3(.58,.80,1.)*nv*nv*sqrt(nv)*clamp(dot(n,uRigRim)*.65+.35,0.,1.)*.80*a;
+  return c*need;
+}`;
 const CHARFS=`#version 300 es
 precision highp float;precision highp sampler2DShadow;
 in vec3 vW,vN,vCol;in vec2 vUV,vMat;in float vAO,vSky,vEmi,vRep;in vec4 vL;
@@ -7673,6 +7687,7 @@ float hideHeight(vec2 uv){
   return .08+ridge+.44*exp(-dot(calf,calf))+.26*exp(-dot(rib,rib));
 }
 // a model part-way through a change of detail fills only its share of the stipple pattern: from x up to 1-y
+${RIGFN}
 uniform vec2 uStip;uniform float uHurt;   // uHurt: the player's body flashes red when it is hit
 void main(){
   if(uStip.x+uStip.y>0.0){float th=bayer8(gl_FragCoord.xy);if(th<uStip.x||th>=1.0-uStip.y)discard;}
@@ -8167,6 +8182,7 @@ void main(){
   if(pl>0.85){float x=pl-0.85;plc*=(0.85+0.22*(1.0-exp(-x/0.36)))/pl;}
   col+=(1.0-metal)*baseCol*plc+F0*plc*0.48*hullGloss+sssLampAcc*ao;
   col=liftDark(col,sk,plc);
+  if(uRigKey.w>0.)col+=stageRig(baseCol,n,V,ao,rough,col);
   // Sun, planet bounce and practical lights stack past white on light cloth and armor, then bloom.
   // The knee starts high so a shadowed side stays dark while the lit side stays under the bloom.
   {float pk=max(col.r,max(col.g,col.b));if(pk>0.98){float x=pk-0.98;col*=(0.98+0.18*(1.0-exp(-x/0.32)))/pk;}}
@@ -13655,6 +13671,8 @@ if(typeof MISSILES!=='undefined'&&MISSILES.length){
 if(TFLORA)TEMPLE_BIOME.lights(cand);
 for(const [lx,ly,lz,k] of VAULT.lamps){const x=lx-P.x,y=ly-camY,z=lz-P.z,d=x*x+y*y+z*z;if(d<700)cand.push([d*.5,lx,ly,lz,1,[...PORTAL_GLOW[VAULT.T?.arch||0].map(v=>v*.8*k),1.1]]);}
 if(PORTAL.n){const x=PORTAL.x-P.x,y=PORTAL.y+3-camY,z=PORTAL.z-P.z,d=x*x+y*y+z*z;if(d<1600)cand.push([d*.15,PORTAL.x,PORTAL.y+3,PORTAL.z,1,[...PORTAL_GLOW[PORTAL.site.arch].map(v=>v*1.1),1.6]]);}
+if(DISTRESS.scene.on&&DISTRESS.active){const d=DISTRESS.active,sp=distressSoldierWorldPos(d),h=distressHeadWorld(d,sp),K=STAGE.key;
+  cand.push([-2,h.x+K[0]*2.3,h.y+K[1]*1.5,h.z+K[2]*2.3,1,[1,.78,.52,.62]],[-1,P.x+K[0]*2.2,P.y+1.6+K[1]*1.4,P.z+K[2]*2.2,1,[1,.80,.58,.4]]);}
 if(STUDIO.open)for(const l of STUDIO.lights){const x=l.x-P.x,y=l.y-camY,z=l.z-P.z;cand.push([(x*x+y*y+z*z)*0.2,l.x,l.y,l.z,1,l.c]);}
 cand.sort((a,b)=>a[0]-b[0]);nLights=Math.min(STUDIO.open?12:11,cand.length);for(let i=0;i<nLights;i++){const c=cand[i],lc=c[5]||LIGHTCOL[c[4]];LU[i*4]=c[1];LU[i*4+1]=c[2];LU[i*4+2]=c[3];LU[i*4+3]=lc[3];LCu[i*3]=lc[0];LCu[i*3+1]=lc[1];LCu[i*3+2]=lc[2];}
 const depth=colTopAt(Math.floor(P.x),Math.floor(P.z))-camY;
@@ -40858,6 +40876,7 @@ vec3 V;float SH;
 // Match generated head reflectance and practical falloff to the body shader so faces stay sculpted
 // under close scene lamps and never clip past the bloom knee like a lightbulb.
 vec3 faceLamps(vec3 W,vec3 n){vec3 lt=vec3(0.0);int li=lampFrom();float lw=lampW(W,n,0.15);for(int i=0;i<12;i++){if(i>=uNL)break;vec3 d=uLights[i].xyz-W;float d2=dot(d,d);float att=uLights[i].w*max(0.0,1.0-d2/120.0)/(1.0+d2*0.22);float e=1.05*(1.0-exp(-att*0.72));float nd=max(dot(n,d*inversesqrt(d2+0.0001)),0.0);lt+=uLCol[i]*e*(i>=li?lw:nd);}return lt;}
+${RIGFN}
 vec3 faceKnee(vec3 c){float pk=max(c.r,max(c.g,c.b));if(pk>0.64){float x=pk-0.64;c*=(0.64+0.14*(1.0-exp(-x/0.30)))/pk;}return c;}
 vec3 lit(vec3 al,vec3 n,float ao,float spec,float pw){vec3 a=al*0.78;float gao=ao*mix(0.76,0.96,clamp(n.y*0.5+0.5,0.0,1.0));
  float ndlRaw=dot(n,uSunDir),ndl=max(ndlRaw,0.0);
@@ -40868,7 +40887,7 @@ vec3 lit(vec3 al,vec3 n,float ao,float spec,float pw){vec3 a=al*0.78;float gao=a
  c+=mix(uSkyCol,uSunCol,0.5)*pow(1.0-max(dot(n,V),0.0),3.0)*0.06*gao*shFill*clamp(ndlRaw*0.5+0.5,0.0,1.0);
  vec3 pl=faceLamps(vW,n)*gao;float pk=max(pl.r,max(pl.g,pl.b));
  pl/=1.0+pk*0.75;
- c+=a*pl;return faceKnee(liftDark(c,1.0,pl));}
+ c+=a*pl;c=liftDark(c,1.0,pl);if(uRigKey.w>0.)c+=stageRig(a,n,V,gao,spec>0.2?0.4:0.8,c);return faceKnee(c);}
 vec3 strandLit(vec3 al,vec3 n,vec3 sd,float ao,float id,float rt){vec3 c=lit(al,n,ao,0.0,8.0);vec3 H=normalize(uSunDir+V);float ndl=max(dot(n,uSunDir),0.0);
  float t1=dot(normalize(sd+n*(0.06+0.16*id)),H),t2=dot(normalize(sd-n*(0.1+0.22*rt)),H);
  c+=(uSunCol*pow(sqrt(max(0.0,1.0-t1*t1)),mix(90.0,230.0,id))*0.14+al*0.78*uSunCol*pow(sqrt(max(0.0,1.0-t2*t2)),30.0)*0.22)*ndl*SH*ao;return faceKnee(c);}
@@ -40938,7 +40957,7 @@ function drawFaceHeads(VP,shadowOn,fogNear,fogFar,time){if(S.faceHeads===false&&
    gl.uniformMatrix4fv(u.uLVP,false,LVP);gl.uniform3fv(u.uCam,camPos);gl.uniform3fv(u.uSunDir,L.light);gl.uniform3fv(u.uSunCol,L.sunCol);gl.uniform3fv(u.uSkyCol,L.sky);gl.uniform3fv(u.uGndCol,L.gnd);gl.uniform3fv(u.uFogCol,L.fog);
    gl.uniform3fv(u.uZen,L.zen);gl.uniform3fv(u.uHor,L.hor);gl.uniform3fv(u.uGlow,L.glow);gl.uniform2f(u.uFog,fogNear,fogFar);gl.uniform1f(u.uFogK,fogKv);gl.uniform3fv(u.uFogG,fogG);gl.uniform3fv(u.uFogS,L.sun);gl.uniform4fv(u.uFogP,fogP);
    gl.uniform1i(u.uShadowOn,shadowOn?1:0);gl.uniform1f(u.uTexel,1/SM);gl.uniform1f(u.uTime,time);gl.uniform1f(u.uUnder,headWater?1:0);if(u.uNight)gl.uniform1f(u.uNight,L.night);if(u.uSunset)gl.uniform1f(u.uSunset,L.sunset);
-   gl.uniform4fv(u.uLights,LU);if(u.uLampSrc)gl.uniform4fv(u.uLampSrc,LAMPSRC);gl.uniform3fv(u.uLCol,LCu);gl.uniform1i(u.uNL,nLights);gl.uniform1f(u.uLift,LIFTV[S.gam]);}
+   gl.uniform4fv(u.uLights,LU);if(u.uLampSrc)gl.uniform4fv(u.uLampSrc,LAMPSRC);gl.uniform3fv(u.uLCol,LCu);gl.uniform1i(u.uNL,nLights);gl.uniform1f(u.uLift,LIFTV[S.gam]);rigU(u);}
   if(m.raw)fhUpload(m);m.used=now;const I=m.info,u=pr.u,R=e._hf.R,hs=I.hs,a=I.anch;
   for(let c=0;c<3;c++){for(let r=0;r<3;r++)FH_M[c*4+r]=R[r*3+c]*hs;FH_M[c*4+3]=0;}
   for(let r=0;r<3;r++)FH_M[12+r]=-(R[r*3]*a[0]+R[r*3+1]*a[1]+R[r*3+2]*a[2])*hs;FH_M[15]=1;
@@ -40961,11 +40980,19 @@ function setCharModel(R){
   gl.uniformMatrix3fv(PCHAR.u.uMdl,false,MDL_T);
 }
 // ship: draw with the hull atlas (ships, wrecks, asteroids) instead of the character's; nFar: where its normal map has faded out
-const hurtU=on=>{if(PCHAR.u.uHurt)gl.uniform1f(PCHAR.u.uHurt,on&&HURT.t>0?Math.min(.88,HURT.t*(.72+.28*Math.sin(HURT.t*26))):0);};
+const STAGE={k:0,key:[0,1,0],rim:[0,1,0]};
+// Follows the scene's camera. Called once a frame.
+function stepStageRig(dt){
+  const on=typeof DISTRESS==='object'&&DISTRESS.scene.on;STAGE.k=clamp(STAGE.k+(on?dt*2.5:-dt*2.5),0,1);if(!on)return;
+  const f=CAM3.photo?.fwd||camFwd(),l=Math.hypot(f[0],f[2])||1,x=f[0]/l,z=f[2]/l,nm=v=>{const m=Math.hypot(...v)||1;return v.map(q=>q/m);};
+  STAGE.key=nm([-x*.8+z*.62,.72,-z*.8-x*.62]);STAGE.rim=nm([x*.85-z*.45,.55,z*.85+x*.45]);
+}
+const rigU=u=>{if(!u.uRigKey)return;gl.uniform4f(u.uRigKey,STAGE.key[0],STAGE.key[1],STAGE.key[2],STAGE.k);if(u.uRigRim)gl.uniform3fv(u.uRigRim,STAGE.rim);};
+const hurtU=on=>{if(on&&STAGE.k>0)rigU(PCHAR.u);if(PCHAR.u.uHurt)gl.uniform1f(PCHAR.u.uHurt,on&&HURT.t>0?Math.min(.88,HURT.t*(.72+.28*Math.sin(HURT.t*26))):0);};
 function setCharU(vp,shadowOn,fogNear,fogFar,time,alpha=1,org=ORG0,ship=false,nFar=60,PR){
   PR=PR||PCHAR;const u=PR.u;gl.useProgram(PR.p);
   setSssU(u);
-  if(u.uOcclPl)gl.uniform4f(u.uOcclPl,0,0,0,0);if(u.uHurt)gl.uniform1f(u.uHurt,0);
+  if(u.uOcclPl)gl.uniform4f(u.uOcclPl,0,0,0,0);if(u.uHurt)gl.uniform1f(u.uHurt,0);if(u.uRigKey)gl.uniform4f(u.uRigKey,0,1,0,0);
   if(u.uSuitRain)gl.uniform1f(u.uSuitRain,org===charMesh.org&&!ship?WEATHER.rainNow:0);
   const tex=ship?shipTex:charTex;
   if(u.uMdl)gl.uniformMatrix3fv(u.uMdl,false,MDL_ID);if(u.uShip!=null)gl.uniform1i(u.uShip,ship?1:0);if(u.uNFade)gl.uniform2f(u.uNFade,nFar*0.3,nFar);if(u.uSkin)gl.uniform1f(u.uSkin,0);
@@ -43102,7 +43129,7 @@ if(structMesh.n||STRUCT_PARTS.some(p=>p.m&&p.m.n)||wildMesh.n||enemyMesh.n||wrec
   if(SKIN_DRAWS.length)drawAnatSkins(VP,shadowOn,fogNear,fogFar,time);
   if(wreckMesh.n){setCharU(VP,shadowOn,fogNear,fogFar,time,1.0,wreckMesh.org,true,180);gl.bindVertexArray(wreckMesh.vao);gl.drawArrays(gl.TRIANGLES,0,wreckMesh.n);}
   if(distressShipMesh.n){setCharU(VP,shadowOn,fogNear,fogFar,time,1.0,distressShipMesh.org,true,180);gl.bindVertexArray(distressShipMesh.vao);gl.drawArrays(gl.TRIANGLES,0,distressShipMesh.n);}
-  if(distressCharMesh.n){setCharU(VP,shadowOn,fogNear,fogFar,time,1.0,distressCharMesh.org);gl.bindVertexArray(distressCharMesh.vao);gl.drawArrays(gl.TRIANGLES,0,distressCharMesh.n);}
+  if(distressCharMesh.n){setCharU(VP,shadowOn,fogNear,fogFar,time,1.0,distressCharMesh.org);rigU(PCHAR.u);gl.bindVertexArray(distressCharMesh.vao);gl.drawArrays(gl.TRIANGLES,0,distressCharMesh.n);}
   if(STUDIO.open)drawStudioMeshes(VP,shadowOn,fogNear,fogFar,time);
   if(enemyMesh.n||distressCharMesh.n||STUDIO.actors.length){try{drawFaceHeads(VP,shadowOn,fogNear,fogFar,time);}catch(err){if(!FH.warned){FH.warned=1;console.warn('soldier heads',err);}}}
   if(hasScoutOrMsl){
@@ -55786,7 +55813,7 @@ updateWreckGround();
 stepPlayer(dt);wildStep(dt);stepFlocks(dt);stepCombat(dt,(now-time0)/1000);stepDistressWorld(dt,(now-time0)/1000);updateBuildPreview();updateNearInteract();}
 else if((!everPlayed||startOpen)&&P.ready){attractYaw+=dt*0.045;camY=P.y+EYE+(S.cam3p?0:10);}
 if(STUDIO.open&&P.ready&&terrainLinked){try{studioTick(dt,(now-time0)/1000);}catch(err){if(!STUDIO.warned){STUDIO.warned=1;console.warn('studio',err);}}}
-if(P.ready&&terrainLinked){stepAbilities(dt);stepCharacterAnim(dt,(now-time0)/1000);updateCamera(dt);stepPortalGlow(dt);stepThreats(dt);if(playing)stepVaults(dt);if(PCINE.on)portalCineCam();}
+if(P.ready&&terrainLinked){stepAbilities(dt);stepCharacterAnim(dt,(now-time0)/1000);updateCamera(dt);stepStageRig(dt);stepPortalGlow(dt);stepThreats(dt);if(playing)stepVaults(dt);if(PCINE.on)portalCineCam();}
 if(playing&&terrainLinked&&(keys.Comma||keys.Period)){dayT=(dayT+(keys.Period?1:-1)*dt*0.06+1)%1;saveDirty=true;timeEl.value=dayT;$('oTime').textContent=clock(dayT);}
 if(S.cycle&&everPlayed&&playing&&terrainLinked){const isDay=dayT>=0.25&&dayT<0.75;dayT=(dayT+dt*(isDay?0.75:1.5)/(60*(S.dayLen||30)))%1;}if(playing&&terrainLinked){worldT+=dt;regrowTick(dt);}
 if(fqN>0)floodStep(Math.ceil(700*dt));
