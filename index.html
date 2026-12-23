@@ -4744,9 +4744,37 @@ if(gi){S.th0=Math.round(S.th0*2.4);S.thv=B.thv*2;S.tr*=2.3;S.lsz*=1.45;S.gw=1.5;
 if(pref&&pref.tall)S.th0=Math.round(S.th0*1.35)+1;
 let mood='green';
 if(arch===SP_OAK||arch===SP_MAPLE){mood=pick(['green','green','green','autumn','purple','golden','blue']);}
-else if(arch===SP_BIRCH)mood=pick(['green','golden','g
-... 3249937 bytes omitted ...
-(rem<ntd){const a=1-rem/ntd;if(a>fadeA){fadeA=a;fadeCol=next.cl.trans==='fadeWhite'?'#ffffff':'#000000';}}
+else if(arch===SP_BIRCH)mood=pick(['green','gol
+... 3248574 bytes omitted ...
+
+ mv.clips.forEach((cl,idx)=>{
+  const sc=cutSceneById(cl.sceneId);if(!sc)return;
+  const trimIn=clamp(+cl.trimIn||0,0,Math.max(0,sc.dur-0.2));
+  const trimOut=clamp(+cl.trimOut||0,0,Math.max(0,sc.dur-trimIn-0.2));
+  const len=cutMovieClipLen(cl,sc),sp=clamp(+cl.speed||1,0.1,4);
+  out.push({cl,idx,sc,t0:cur,t1:cur+len,len,trimIn,trimOut,speed:sp,color:CUT_MV_COLS[idx%CUT_MV_COLS.length]});
+  cur+=len;
+ });
+ return out;
+}
+function cutMovieDur(mv){const L=cutMovieLayout(mv);return L.length?L[L.length-1].t1:0;}
+function cutMovieAt(mv,mt){
+ const L=cutMovieLayout(mv);if(!L.length)return null;
+ const tot=L[L.length-1].t1,t=clamp(mt,0,tot);
+ let item=L[L.length-1];
+ for(const it of L){if(t<=it.t1+1e-6){item=it;break;}}
+ const rel=clamp(t-item.t0,0,item.len),localT=clamp(item.trimIn+rel*item.speed,0,item.sc.dur);
+ // Compute transition fade overlay (dip-to-black / dip-to-white) at start or end of clip
+ let fadeA=0,fadeCol='#000';
+ const td=Math.min(item.len*0.48,Math.max(0.05,+item.cl.transDur||0.6));
+ if(item.cl.trans&&item.cl.trans!=='cut'&&rel<td){
+  const a=1-rel/td;if(a>fadeA){fadeA=a;fadeCol=item.cl.trans==='fadeWhite'?'#ffffff':'#000000';}
+ }
+ const next=L[item.idx+1];
+ if(next&&next.cl.trans&&next.cl.trans!=='cut'){
+  const ntd=Math.min(item.len*0.48,Math.max(0.05,+next.cl.transDur||0.6));
+  const rem=item.len-rel;
+  if(rem<ntd){const a=1-rem/ntd;if(a>fadeA){fadeA=a;fadeCol=next.cl.trans==='fadeWhite'?'#ffffff':'#000000';}}
  }
  return {item,cl:item.cl,idx:item.idx,sc:item.sc,localT,fadeA:clamp(fadeA,0,1),fadeCol,total:tot};
 }
@@ -9395,90 +9423,20 @@ function setBootLoadVisible(on){
   if(box)box.classList.toggle('show',!!on);
   document.body.classList.toggle('boot-loading',!!on);
 }
-// Ambient tracks crossfade. Combat waits for all ambient tracks to stop.
+// Gameplay music: streamed tracks with a shared 40% bus, four-second crossfades.
 const GAME_MUSIC={vol:0.2,fade:30,overworld:[
  'https://storage.googleapis.com/wellness_app_storage/Audio/Music/Tet%20music/Overworld/Dry%20Earth%20Acoustics%20%28choir%29.mp3','https://storage.googleapis.com/wellness_app_storage/Audio/Music/Tet%20music/Overworld/Dry%20Earth%20Acoustics%20calm.mp3','https://storage.googleapis.com/wellness_app_storage/Audio/Music/Tet%20music/Overworld/Dry%20Earth%20Acoustics.mp3','https://storage.googleapis.com/wellness_app_storage/Audio/Music/Tet%20music/Overworld/Hollow%20Culm%20Pulse.mp3','https://storage.googleapis.com/wellness_app_storage/Audio/Music/Tet%20music/Overworld/Hollow%20tension.mp3'],
  temple:['https://storage.googleapis.com/wellness_app_storage/Audio/Music/Tet%20music/Overworld/Dry%20Room%20temple%202.mp3','https://storage.googleapis.com/wellness_app_storage/Audio/Music/Tet%20music/Overworld/Dry%20Room%20temple.mp3','https://storage.googleapis.com/wellness_app_storage/Audio/Music/Tet%20music/Overworld/Hollow%20Bamboo%20Drone%20temple.mp3','https://storage.googleapis.com/wellness_app_storage/Audio/Music/Tet%20music/Overworld/Stone%20Room%20Chant%20temple.mp3'],
  battle:['https://storage.googleapis.com/wellness_app_storage/Audio/Music/Tet%20music/Battle/Ancestral%20Charge.mp3','https://storage.googleapis.com/wellness_app_storage/Audio/Music/Tet%20music/Battle/Hollow%20Culm%20Pulse%20battle.mp3','https://storage.googleapis.com/wellness_app_storage/Audio/Music/Tet%20music/Battle/Hollow%20Culm%20Pulse.mp3','https://storage.googleapis.com/wellness_app_storage/Audio/Music/Tet%20music/Battle/battal%20tesn.mp3']};
-const GMUS={tracks:[],mode:'',slice:-1,quiet:0};
-function musicRamp(track,target,seconds){
-  Object.assign(track,{from:track.el.volume,target,seconds,elapsed:0});
+const GMUS={cur:null,old:null,group:'',slice:-1,blocked:false,last:0};
+function gameMusicState(){
+ let battle=false;try{battle=Array.isArray(ENEMIES)&&ENEMIES.some(e=>e&&!e.dead&&(e.aggro||e.attackT>0||e.alert)&&Math.hypot((e.x||0)-P.x,(e.z||0)-P.z)<180);}catch(_){}
+ if(battle)return ['battle',GAME_MUSIC.battle];
+ let temple=false;try{const q=typeof templeSiteAt==='function'?templeSiteAt(P.x,P.z):null;temple=!!(q&&Math.hypot(P.x-q.cx,P.z-q.cz)<(q.R||q.r||0)*.5);}catch(_){}
+ return temple?['temple',GAME_MUSIC.temple]:['overworld',GAME_MUSIC.overworld];
 }
-function musicPlay(track){
-  const el=track.el;
-  track.blocked=false;
-  el.play()?.catch(err=>{if(err.name==='NotAllowedError')track.blocked=true;});
-}
-function musicStart(group,slice,seconds){
-  const list=GAME_MUSIC[group];
-  const index=group==='battle'?Math.floor(Math.random()*list.length):Math.abs(slice)%list.length;
-  const el=new Audio(list[index]);
-  el.volume=0;el.loop=true;
-  const track={el,group};
-  GMUS.tracks.push(track);
-  musicRamp(track,GAME_MUSIC.vol,seconds);
-  musicPlay(track);
-}
-function musicPause(){
-  for(const t of GMUS.tracks)if(!t.el.paused)t.el.pause();
-}
-document.addEventListener('visibilitychange',()=>{if(document.hidden)musicPause();});
-for(const ev of ['pointerdown','keydown','touchend'])document.addEventListener(ev,()=>{
-  if(playing&&S.sound&&!document.hidden)for(const t of GMUS.tracks)if(t.blocked)musicPlay(t);
-},true);
-function gameMusicTick(dt){
-  const m=GMUS;
-  if(!playing||document.hidden||!terrainLinked||DEATH.active||STUDIO.open||CINE.active){
-    musicPause();
-    return;
-  }
-  const locked=ENEMIES.some(e=>e.aggro&&!e.dead&&!e.neutralised&&e.hp>0);
-  const slice=Math.floor(worldT/900);
-  if(locked){
-    if(m.mode==='out'&&m.tracks[0]?.group==='battle'){
-      // Reacquired during the tail: bring the same song back from its current level.
-      musicRamp(m.tracks[0],GAME_MUSIC.vol,5);
-      m.mode='battle';
-    }else if(m.mode!=='battle'&&m.mode!=='intro'){
-      for(const t of m.tracks)musicRamp(t,0,2);
-      m.mode='intro';
-      m.quiet=0;
-    }
-  }else if(m.mode==='battle'||m.mode==='intro'){
-    if(m.mode==='battle')musicRamp(m.tracks[0],0,10);
-    m.mode='out';
-  }else if(m.mode==='quiet'){
-    m.quiet-=dt;
-    if(m.quiet<1e-8)m.mode='';
-  }
-  if(!locked&&m.mode!=='out'&&m.mode!=='quiet'){
-    const q=templeSiteAt(P.x,P.z);
-    const group=q&&Math.hypot(P.x-q.cx,P.z-q.cz)<(q.R||q.r)*.5?'temple':'overworld';
-    if(group!==m.mode||(group==='overworld'&&slice!==m.slice)){
-      for(const t of m.tracks)musicRamp(t,0,GAME_MUSIC.fade);
-      musicStart(group,slice,GAME_MUSIC.fade);
-      m.mode=group;m.slice=slice;
-    }
-  }
-  for(let i=m.tracks.length-1;i>=0;i--){
-    const t=m.tracks[i],el=t.el;
-    el.muted=!S.sound;
-    if(el.paused&&!el.error&&!t.blocked)musicPlay(t);
-    if(t.target===0||el.readyState>=2&&!el.paused)t.elapsed+=dt;
-    const k=t.elapsed+1e-8>=t.seconds?1:t.elapsed/t.seconds;
-    el.volume=t.from+(t.target-t.from)*k;
-    if(t.target===0&&k===1){
-      el.pause();m.tracks.splice(i,1);
-    }
-  }
-  if(!m.tracks.length){
-    if(m.mode==='intro'){
-      musicStart('battle',slice,5);
-      m.mode='battle';
-    }else if(m.mode==='out'){
-      m.mode='quiet';m.quiet=600;
-    }
-  }
+function gameMusicTick(dt){if(!playing||!S.sound||document.hidden)return;const [group,list]=gameMusicState(),slice=Math.floor((worldT||0)/900);const change=!GMUS.cur||group!==GMUS.group||(group==='overworld'&&slice!==GMUS.slice);if(change){const url=list[Math.abs((slice+(group==='battle'?Math.floor(performance.now()/60000):0)))%list.length];if(!GMUS.cur||GMUS.cur.src!==url){const n=new Audio(url);n.preload='auto';n.loop=true;n.volume=0;n.addEventListener('error',()=>{if(GMUS.cur===n)GMUS.blocked=true;});n.play().then(()=>{GMUS.blocked=false;}).catch(()=>{GMUS.blocked=true;});GMUS.old=GMUS.cur;GMUS.cur=n;}GMUS.group=group;GMUS.slice=slice;}
+ const step=GAME_MUSIC.vol*Math.min(.5,Math.max(0,dt))/GAME_MUSIC.fade;if(GMUS.cur){GMUS.cur.volume=Math.min(GAME_MUSIC.vol,GMUS.cur.volume+step);if(GMUS.cur.paused&&!GMUS.blocked)GMUS.cur.play().catch(()=>{});}if(GMUS.old){GMUS.old.volume=Math.max(0,GMUS.old.volume-step);if(GMUS.old.volume<=.001){GMUS.old.pause();GMUS.old=null;}}
 }
 function bootSet(pct,msg){
   ASSET.pct=pct;
