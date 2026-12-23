@@ -7629,6 +7629,26 @@ float ruinBumpH(vec2 sp,float isGlyph){
   }
   return h;
 }
+// Standing stone of the ruins. Solid 3D noise, so it has no tiles, no seams and never comes round again.
+float rN3(vec3 p){vec3 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);float k=i.z*37.7;vec2 a=i.xy+vec2(k,k*.61),b=a+vec2(37.7,22.997);
+  return mix(mix(mix(rH2(a),rH2(a+vec2(1.,0.)),f.x),mix(rH2(a+vec2(0.,1.)),rH2(a+vec2(1.,1.)),f.x),f.y),mix(mix(rH2(b),rH2(b+vec2(1.,0.)),f.x),mix(rH2(b+vec2(0.,1.)),rH2(b+vec2(1.,1.)),f.x),f.y),f.z);}
+// bedding, grain, chips, cracks: how much of each belongs to the stone of the style
+vec4 ruinGrain(int st){return st==0?vec4(.10,.5,.5,.55):st==1?vec4(.12,1.1,.8,.5):st==2?vec4(.55,.7,.5,.3):st==3?vec4(.28,1.2,1.1,.5):st==4?vec4(.12,.45,.4,.8):st==5?vec4(.42,.9,.9,.4):st==6?vec4(.18,1.2,1.,.4):st==7?vec4(.06,.7,.5,.6):st==8?vec4(.05,.8,.8,.9):vec4(.22,.9,.9,.5);}
+float ruinRock(vec3 p,vec4 g,float fine){
+  float lump=rN3(p*1.3),mid=rN3(p*4.1+7.3),bed=rN3(vec3(p.x*.35,p.y*7.+lump*2.4,p.z*.35));
+  float h=.62+.30*(lump-.5)+.26*(mid-.5)*g.z+.42*(bed-.5)*g.x;
+  h-=.42*g.z*smoothstep(.66,.84,rN3(p*2.3+19.));                                                   // broken-out chips
+  h-=.34*g.w*(1.-smoothstep(0.,.045,abs(rN3(p*.9+31.)+.18*mid-.59)))*smoothstep(.4,.62,rN3(p*.55+3.));   // a few long cracks
+  if(fine>.02)h+=fine*g.y*(.20*(rN3(p*13.+2.)-.5)-.20*smoothstep(.70,.86,rN3(p*24.)));                  // grain and pores
+  return h;
+}
+// Masonry laid by hand: every course has its own height, every block its own length. Returns joint depth and the block's number.
+vec2 ruinCourses(vec2 q,float id){
+  float y=q.y*1.45+.34*sin(q.y*1.9+id*9.)+.17*sin(q.y*4.3),row=floor(y),fy=fract(y),r=rH2(vec2(row,id*61.+3.));
+  float x=q.x*(.42+.42*r)+r*37.+.27*sin(q.x*1.7+row*2.3),col=floor(x),fx=fract(x);
+  float wob=.02*(rN2(q*5.)-.5),e=min(min(fx,1.-fx)/(.42+.42*r),min(fy,1.-fy)/1.45)+wob;
+  return vec2(smoothstep(.008,.05,e),rH2(vec2(col+row*17.,row+id*29.)));
+}
 // The portals' own stone: one weathered block at a time, with chips, pores, hairline cracks and carved key-fret signs.
 // x is height, y how deep in a carving. carve: 0 a few worn signs, 1 a full band of them.
 uniform vec4 uPortalC;uniform vec3 uPortalE;
@@ -7852,7 +7872,32 @@ void main(){
     float up=smoothstep(-.4,.1,uPortalC.w*3.4-(q.y+2.4)*.5),on=r0.y*carve*up*min(uPortalC.w,1.5);
     baseCol=mix(baseCol,uPortalE,clamp(on,0.,1.));tEmi=on*1.5;
   }
-  if(uRuinStone==1&&vMat.y<.99){
+  int rCode=int(floor(vMat.y*255.+.5));
+  if(uRuinStone==1&&vMat.y<.99&&rCode>20){
+    int kind=(rCode-1)/20,style=rCode-1-kind*20;float id=vMat.x;vec4 g=ruinGrain(style);
+    vec3 w=mod(vW,vec3(1024.,512.,1024.)),off=vec3(id*91.,id*37.,id*53.);float fine=1.-smoothstep(9.,34.,dist),rf=1.-smoothstep(40.,130.,dist);
+    vec2 jt=vec2(1.,id);vec3 tu=vec3(0.),tv=vec3(0.);vec2 q=vec2(0.);bool laid=kind>1&&abs(N.y)<.7;
+    if(laid){
+      if(kind==2)tu=normalize(vec3(N.z,0.,-N.x));else tu=abs(N.x)>abs(N.z)?vec3(0.,0.,1.):vec3(1.,0.,0.);
+      tv=vec3(0.,1.,0.);q=vec2(dot(mod(vW,32.)-16.,tu),w.y);   // measured from close by, so rounding in the normal cannot shake it
+      jt=ruinCourses(q,id);off+=jt.y*vec3(23.,11.,31.);
+    }
+    vec3 p=w+off;float e=mix(.012,.05,smoothstep(6.,40.,dist)),h=ruinRock(p,g,fine);
+    vec3 gr=vec3(ruinRock(p+vec3(e,0.,0.),g,fine),ruinRock(p+vec3(0.,e,0.),g,fine),ruinRock(p+vec3(0.,0.,e),g,fine))-h;gr=gr/e*.075*rf;
+    if(laid){float a=ruinCourses(q+vec2(.012,0.),id).x-jt.x,b=ruinCourses(q+vec2(0.,.012),id).x-jt.x;gr+=(tu*a+tv*b)/.012*.022*rf;}
+    n=normalize(N-(gr-N*dot(gr,N)));
+    float tone=laid?jt.y:id,wide=rN3(w*.23+5.),up=smoothstep(.15,.85,N.y);
+    vec3 warm=mix(vec3(.93,.97,1.05),vec3(1.09,1.,.88),fract(tone*7.31));
+    baseCol=vCol*warm*(1.06+.36*tone)*(.82+.40*wide)*mix(.58,1.12,smoothstep(.22,.80,h));
+    baseCol*=mix(1.,.62,smoothstep(.52,.80,rN3(vec3(w.x*2.6,w.y*.28,w.z*2.6)))*(1.-up)*.75);                              // rain streaks
+    float lich=smoothstep(.60,.74,rN3(w*1.7+off+40.))*smoothstep(.45,.6,rN3(w*7.+11.));
+    baseCol=mix(baseCol,vCol*vec3(1.12,1.08,.86)+vec3(.03,.035,0.),lich*.45);
+    float moss=smoothstep(.50,.76,rN3(w*.62+71.)+.30*up+.12*(1.-h))*(.35+.65*up)*(style==5||style==6?1.:style==2||style==3?.18:.55);
+    baseCol=mix(baseCol,vec3(.19,.25,.10)*(.7+.7*rN3(w*9.)),moss*.8);
+    baseCol*=mix(.34,1.,jt.x);
+    ao=clamp(vAO*mix(.5,1.,jt.x)*mix(.6,1.,smoothstep(.15,.6,h)),.16,1.);rough=.92-.12*h;metal=.02;tEmi=0.;
+  }
+  if(uRuinStone==1&&vMat.y<.99&&rCode<=20){
     // Planar tangent basis aligned with ashlar stone courses for per-pixel analytical bump mapping
     vec2 sp;vec3 rTu,rTv;
     if(abs(N.y)>0.65){sp=vW.xz*1.35;rTu=vec3(1.0,0.0,0.0);rTv=vec3(0.0,0.0,1.0);}
@@ -14043,6 +14088,7 @@ function childFrame(F,ox,oy,oz,rx=0,ry=0,rz=0){
 function wrapAng(a){while(a>Math.PI)a-=Math.PI*2;while(a<-Math.PI)a+=Math.PI*2;return a;}
 const WHT=[255,255,255];
 // Fast local-to-world PBR vertex emitter (zero intermediate allocations)
+let RB=null,RBT=false;   // starts of the pieces of a ruin while it is built, and whether they are foundation
 function emitV(F,lx,ly,lz,lnx,lny,lnz,mat,u,v,col,ao,sky,emi=0,rB=128,mB=128){
   if(limbMode===2){boneTouch(F);return;}
   if(limbMode===1){
@@ -14123,7 +14169,7 @@ function cutWithMat(spec,fn){
   const pf=cutForceMat,pg=cutGrab;cutForceMat=spec;cutGrab=true;
   try{fn();}finally{cutForceMat=pf;cutGrab=pg;}
 }
-function emitChamferBox(F,cx,cy,cz,bx,bz,tx,tz,h,bev,mat,col=WHT,aoBot=205,aoTop=250,sky=255,emi=0,rB=128,mB=128){
+function emitChamferBox(F,cx,cy,cz,bx,bz,tx,tz,h,bev,mat,col=WHT,aoBot=205,aoTop=250,sky=255,emi=0,rB=128,mB=128){if(RB)RB.push([cbo,RBT?1:0,'C']);
   if(cutGrab){cutGrabEmit(emitChamferBox,arguments,mat,col,emi);return;}
   if(limbMode===2){boneTouch(F);return;}
   const b=Math.min(bev,Math.min(bx,bz,tx,tz)*0.44,h*0.36);
@@ -14284,12 +14330,12 @@ function emitArcLathe(F,cx,cy,cz,prof,segs,a0,a1,axis,mat,col=WHT,sky=255,emi=0,
   }
   cbRep=0;
 }
-function emitLathe(F,cx,cy,cz,prof,segs,axis,mat,col=WHT,sky=255,emi=0,cap0=true,cap1=true,rB=128,mB=128){
+function emitLathe(F,cx,cy,cz,prof,segs,axis,mat,col=WHT,sky=255,emi=0,cap0=true,cap1=true,rB=128,mB=128){if(RB)RB.push([cbo,RBT?1:0,'L']);
   if(cutGrab){cutGrabEmit(emitLathe,arguments,mat,col,emi);return;}
   emitArcLathe(F,cx,cy,cz,prof,segs,0,Math.PI*2,axis,mat,col,sky,emi,cap0,cap1,rB,mB);
 }
 // Smooth sculpted ellipsoid (joints, shoulder balls, headlamp, beacons, ear domes)
-function emitEllipsoid(F,cx,cy,cz,rx,ry,rz,segs,rings,mat,col=WHT,aoBot=195,aoTop=252,sky=255,emi=0,rB=128,mB=128){
+function emitEllipsoid(F,cx,cy,cz,rx,ry,rz,segs,rings,mat,col=WHT,aoBot=195,aoTop=252,sky=255,emi=0,rB=128,mB=128){if(RB)RB.push([cbo,RBT?1:0,'E']);
   if(cutGrab){cutGrabEmit(emitEllipsoid,arguments,mat,col,emi);return;}
   if(limbMode===2){boneTouch(F);return;}
   if(playerLow){segs=Math.max(4,segs>>1);rings=Math.max(2,rings>>1);}
@@ -14374,7 +14420,7 @@ function emitPbrRing(F,cz,rad,rx,rz,segs,rot,mat,col=WHT,ao=240,sky=255,emi=0){
 // ---- ship hull detail: plain boxes, scattered greebles, asteroids, missiles ----
 // A plain six-face box (36 vertices, against 192 for a chamfered one), each face one atlas tile; the top can taper.
 // tile=true repeats the atlas tile over long faces instead, as the hull plating does.
-function emitGBox(F,cx,cy,cz,sx,sy,sz,mat,col=WHT,aoLo=165,aoHi=245,sky=255,emi=0,taper=1,tile=false){
+function emitGBox(F,cx,cy,cz,sx,sy,sz,mat,col=WHT,aoLo=165,aoHi=245,sky=255,emi=0,taper=1,tile=false){if(RB)RB.push([cbo,RBT?1:0,'G']);
   const tx=sx*taper,tz=sz*taper,y0=cy-sy,y1=cy+sy,TL=tile?CBTILE:0;
   const q=(ax,ay,az,bx,by,bz,ex,ey,ez,fx,fy,fz,nx,ny,nz,a0,a1,ru,rv)=>{
     cbRep=TL>0?repCode(repN(ru/TL),repN(rv/TL)):0;
@@ -21873,11 +21919,24 @@ function emitRuinMonument(F,r,st,sky){
   }
 }
 
+// Byte 27 says how a vertex is dressed: style 1-10 the tiled paving of foundations and the glyph bands, +20 one weathered stone,
+// +40 a big flat face of irregular masonry, +60 the same round a drum. Byte 26 is the piece's own number, so no two weather alike.
 function markRuinStone(start,st){
   const code=1+RUIN_STYLES.indexOf(st);
-  for(let i=start+27;i<cbo;i+=28)CBu[i]=code;
+  if(!RB){for(let i=start+27;i<cbo;i+=28)CBu[i]=code;return;}
+  const L=RB.filter(q=>q[0]>=start&&q[0]<cbo);if(!L.length||L[0][0]>start)L.unshift([start,0,'A']);
+  L.forEach(([a,tile,kind],k)=>{
+    const b=k+1<L.length?L[k+1][0]:cbo;if(b<=a)return;let add=0;
+    if(!tile&&CBu[a+25]<20){
+      add=20;let x0=1e9,x1=-1e9,y0=1e9,y1=-1e9,z0=1e9,z1=-1e9;for(let i=a;i<b;i+=28){const j=i>>2;x0=Math.min(x0,CBf[j]);x1=Math.max(x1,CBf[j]);y0=Math.min(y0,CBf[j+1]);y1=Math.max(y1,CBf[j+1]);z0=Math.min(z0,CBf[j+2]);z1=Math.max(z1,CBf[j+2]);}
+      if(kind!=='A'&&kind!=='E'&&y1-y0>1.1&&Math.hypot(x1-x0,z1-z0)>3)add=kind==='L'?60:40;
+    }
+    const id=(Math.imul((k+1)*7+0,2654435761)>>>24)&255;
+    for(let i=a;i<b;i+=28){CBu[i+27]=code+add;if(add)CBu[i+26]=id;}
+  });
 }
 function emitVault(F,r,st,open,selected=-1,pull=0){
+  const own=!RB;if(own)RB=[];
   const start=cbo,id=RUIN_STYLES.indexOf(st),M=CMAT,lit=[255,193,76];
   const block=(x,y,z,w,h,d,col=st.stone,taper=1,frame=F,glow=0)=>
     emitGBox(frame,x,y,z,w,h,d,M.ARMOR,col,185,250,255,glow,taper);
@@ -21919,7 +21978,7 @@ function emitVault(F,r,st,open,selected=-1,pull=0){
     for(let k=0;k<=j;k++)block((k-j/2)*.068,.41,.093,.014,.047,.009,j===selected?[100,255,210]:lit,1,lever,160);
   }
   const goldAt=[];eggPedestal(F,st,[232,182,84],[255,214,120],d=>{const a=cbo;d();goldAt.push([a,cbo]);},.72,.52);
-  markRuinStone(start,st);for(const [a,b] of goldAt)for(let i=a+27;i<b;i+=28)CBu[i]=255;
+  markRuinStone(start,st);if(own)RB=null;for(const [a,b] of goldAt)for(let i=a+27;i<b;i+=28)CBu[i]=255;
   if(open>0&&!eggHeld(r)){
     const eggStart=cbo;
     emitArtifactEgg(F,r._egg||(r._egg=genArtifactEgg(r.seed)),0,.72+EGG_REST*.52,0,255);
@@ -21963,6 +22022,7 @@ function emitRuinArt(F,q,st,k,bare){
     const code=f[i+6]%4096,mat=Math.floor(code/256),pat=Math.floor(code/16)%16,ao=120+130*f[i+7];
     const col=mat===12?[214,166,82]:mat===13?(k>.02?[255,176,84]:[58,50,44]):mat===10||mat===6?[92,112,58]:mat===15||mat===9?[112,82,54]:mat===14?[150,60,48]:mat===4?[70,120,126]:mat===3?[44,42,40]:mat===1||mat===11?st.base:mat===2?tone(st.wall,.86):pat===1||pat===2||pat===7?tone(st.trim,1.06):st.stone;
     emitV(F,f[i],f[i+1],f[i+2],f[i+3],f[i+4],f[i+5],M.ARMOR,.5,.5,col,ao,255,mat===13?Math.round(235*k):0);}};
+  if(RB)RB.push([cbo,0,'A']);
   let run=0;const plain=i=>{const m=Math.floor((f[i+6]%4096)/256);return m===12||m===13||m===14||m===4;};
   for(let i=0;i<f.length;i=run){const p=plain(i);run=i;while(run<f.length&&plain(run)===p)run+=24;if(p)bare(()=>put(i,run));else put(i,run);}
 }
@@ -21993,13 +22053,13 @@ function buildPrecinct(r,st,bare,k){
     const g0=(x,z)=>{const h=groundSmooth(x,z);if(h>0)return h;loose=true;return terrainAt(x,z);};
     let y=g0(q.x,q.z),lo=y;if(q.rad>1.5){for(let i=0;i<8;i++){const a=i*.7854,h=g0(q.x+Math.cos(a)*q.rad*.8,q.z+Math.sin(a)*q.rad*.8);y=Math.max(y,Math.min(h,lo+1.2));}lo=y;}
     const R=mulberry32(q.seed),F={p:[q.x,y,q.z],R:m3Y(q.yaw)},b=[],col=(c,m=1)=>c.map(v=>Math.min(255,v*m));
-    const box=(x,y,z,hx,hy,hz,c,solid=true,t=1,f=F)=>{emitChamferBox(f,x,y,z,hx,hz,hx*t,hz*t,hy*2,Math.min(.06,hx*.3,hy*.3,hz*.3),M.ARMOR,c,172,248,sky);if(solid&&f===F)b.push({cx:x,cy:y,cz:z,hx,hy,hz});};
+    const box=(x,y,z,hx,hy,hz,c,solid=true,t=1,f=F)=>{RBT=y<0&&hy<1.01&&hx>.68;emitChamferBox(f,x,y,z,hx,hz,hx*t,hz*t,hy*2,Math.min(.06,hx*.3,hy*.3,hz*.3),M.ARMOR,c,172,248,sky);RBT=false;if(solid&&f===F)b.push({cx:x,cy:y,cz:z,hx,hy,hz});};
     const wall=(x0,z0,x1,z1,t,h0,h1,gap=null)=>{const n=Math.max(1,Math.round(Math.hypot(x1-x0,z1-z0)/.95)),along=Math.abs(x1-x0)>Math.abs(z1-z0);
       for(let i=0;i<n;i++){const u=(i+.5)/n,x=x0+(x1-x0)*u,z=z0+(z1-z0)*u,l=Math.hypot(x1-x0,z1-z0)/n/2+.01;if(gap&&Math.abs(u-gap[0])<gap[1])continue;
         const h=Math.max(.35,Math.round((h0+(h1-h0)*u-R()*.9)/.34)*.34);box(x,(h-2.2)/2,z,along?l:t,(h+2.2)/2,along?t:l,col(st.wall,.94+.1*R()));if(R()<.35)box(x,h+.1,z,(along?l:t)*.86,.11,(along?t:l)*.86,st.trim);}};
     const debris=(n,rad)=>{for(let i=0;i<n;i++){const a=R()*6.283,d=rad*(.5+.6*R()),x=Math.cos(a)*d,z=Math.sin(a)*d,h=.13+.2*R(),W=xformPt(F,x,0,z),gy=g0(W[0],W[2])-y;emitChamferBox(childFrame(F,x,gy+h*.55,z,(R()-.5)*.6,R()*6.28,(R()-.5)*.6),0,0,0,h*1.5,h,h*1.45,h*.95,h*1.7,.04,M.ARMOR,R()<.5?st.stone:st.wall,178,242,sky);if(h>.22)b.push({cx:x,cy:gy+h*.5,cz:z,hx:h*1.2,hy:h*.8,hz:h*1.2});}};
     const drums=(x,z,ang,n)=>{for(let i=0;i<n;i++){const d=i*.98+(i>1?.25:0),X=x+Math.sin(ang)*d,Z=z+Math.cos(ang)*d,W=xformPt(F,X,0,Z),gy=g0(W[0],W[2])-y,f=childFrame(F,X,gy+.3,Z,Math.PI/2,ang+(R()-.5)*.16,0);emitLathe(f,0,-.44,0,[[0,.36,.36,190],[.04,.38,.38,225],[.84,.37,.37,235],[.88,.35,.35,200]],11,'y',M.ARMOR,st.stone,sky);b.push({cx:X,cy:gy+.32,cz:Z,hx:.42,hy:.34,hz:.42});}};
-    if(q.k==='slab'){const h=g0(q.x,q.z);for(const e of [-1,1]){const W=xformPt(F,e*.8,0,0);emitChamferBox(childFrame(F,e*.8+(R()-.5)*.16,g0(W[0],W[2])-h-.02,(R()-.5)*.3,(R()-.5)*.05,(R()-.5)*.24,(R()-.5)*.05),0,0,0,.72,.82,.69,.79,.16,.03,M.ARMOR,R()<.5?st.stone:st.base,190,248,sky);}}
+    if(q.k==='slab'){RBT=true;const h=g0(q.x,q.z);for(const e of [-1,1]){const W=xformPt(F,e*.8,0,0);emitChamferBox(childFrame(F,e*.8+(R()-.5)*.16,g0(W[0],W[2])-h-.02,(R()-.5)*.3,(R()-.5)*.05,(R()-.5)*.24,(R()-.5)*.05),0,0,0,.72,.82,.69,.79,.16,.03,M.ARMOR,R()<.5?st.stone:st.base,190,248,sky);}RBT=false;}
     else if(q.k==='column'){const h=R()<.4?H:1+R()*2.2;box(0,-.5,0,.55,.62,.55,st.base);emitRuinColumn(F,st.order,0,.12,0,h,.3,st.stone,st.trim,sky);b.push({cx:0,cy:h/2+.12,cz:0,hx:.33,hy:h/2,hz:.33});if(h<2)drums(.9,.4,R()*6.28,1+(R()*2|0));}
     else if(q.k==='brazier'){emitLathe(F,0,-.3,0,[[0,.5,.5,180],[.42,.46,.46,215],[.5,.2,.2,220],[1.15,.16,.16,235],[1.32,.42,.42,245],[1.52,.56,.56,255],[1.52,.47,.47,220],[1.42,.38,.38,150],[1.42,0,0,140]],12,'y',M.ARMOR,st.stone,sky);b.push({cx:0,cy:.6,cz:0,hx:.42,hy:.62,hz:.42});
       bare(()=>{emitEllipsoid(F,0,1.13,0,.38,.09,.38,9,4,M.ARMOR,k>.02?[255,120,44]:[40,36,34],230,255,sky,Math.round(170*k));if(k>.02)for(let i=0;i<4;i++)emitEllipsoid(F,Math.cos(i*1.7)*.13*(i?1:0),1.36+.07*(i&1),Math.sin(i*1.7)*.13*(i?1:0),.12,(i?.2:.34)*(.5+.5*k),.12,6,5,M.ARMOR,i?[255,150,58]:[255,206,110],245,255,sky,Math.round(240*k));});r.fires.push([q.x,y+1.6,q.z]);}
@@ -22032,7 +22092,7 @@ function buildRuinMesh(){
   const lampStep=Math.round(lampNight()*6)/6;if(lampStep!==ruinLamp&&RUINS.some(r=>r.fires?.length&&Math.hypot(r.x-P.x,r.z-P.z)<260)||ruinLamp<0){ruinLamp=lampStep;ruinDirty=true;}
   if(!ruinDirty&&++ruinTick%90===0&&RUINS.some(r=>r.loose&&Math.hypot(r.x-P.x,r.z-P.z)<120))ruinDirty=true;
   if(!ruinDirty&&Math.hypot(P.x-ruinOrgX,P.z-ruinOrgZ)<55)return;
-  ruinLamp=lampStep;RUIN_OUT.length=0;const plainAt=[],bareAt=d=>{const a=cbo;d();plainAt.push([a,cbo]);};
+  ruinLamp=lampStep;RUIN_OUT.length=0;RB=[];RBT=false;const plainAt=[],bareAt=d=>{const a=cbo;d();plainAt.push([a,cbo]);};
   ruinDirty=false;
   ruinOrgX=P.x;ruinOrgZ=P.z;
   cbo=0;CBORG[0]=P.x;CBORG[1]=P.y;CBORG[2]=P.z;
@@ -22044,7 +22104,7 @@ function buildRuinMesh(){
     const {env,rQ,cfg}=makeRuinEnv(st,plan,r.seed);
     const rng=mulberry32((r.seed^0x2c1b3c6d)>>>0);
     const F={p:[r.x,r.y,r.z],R:m3Y(r.yaw)};
-    r.boxes.length=0;
+    r.boxes.length=0;RBT=true;
     const halfX=NX*CW*0.5,halfZ=NZ*CW*0.5;
     // Buried plinth (solid, so a slope doesn't let you walk through the stone under the terrace)
     // then three shallow courses you can walk up onto the court
@@ -22058,6 +22118,7 @@ function buildRuinMesh(){
     for(let iz=-2;iz<=2;iz++)for(let ix=-2;ix<=2;ix++){if(!ix&&!iz)continue;const jx=ix*1.05,jz=iz*1.05;if(Math.abs(jx)>2.3||Math.abs(jz)>2.3||Math.hypot(jx,jz)<1.55)continue;
       emitChamferBox(F,jx,0.385,jz,0.44,0.44,0.42,0.42,0.05,0.01,M.ARMOR,(ix+iz)&1?st.stone:st.trim,198,250,sky);}
 
+    RBT=false;
     // Helper: emit a Qasr Forge broken stepped wall run with jagged rProfile & doorway gap
     const emitBrokenWall=(x0,z0,x1,z1,th,hasDoor)=>{
       const dx=x1-x0,dz=z1-z0,L=Math.hypot(dx,dz);if(L<0.4)return;
@@ -22176,7 +22237,7 @@ function buildRuinMesh(){
     if(r.monument==='tomb')r.boxes.push({cx:0,cy:1.15,cz:-1.68,hx:1.05,hy:0.85,hz:0.68});
     else r.boxes.push({cx:0,cy:2.2,cz:-1.68,hx:0.5,hy:2.15,hz:0.5});
   }
-  CBORG[0]=CBORG[1]=CBORG[2]=0;
+  RB=null;CBORG[0]=CBORG[1]=CBORG[2]=0;
   ruinMesh.org[0]=ruinOrgX;ruinMesh.org[1]=P.y;ruinMesh.org[2]=ruinOrgZ;
   gl.bindBuffer(gl.ARRAY_BUFFER,ruinMesh.vbo);
   gl.bufferData(gl.ARRAY_BUFFER,CBu.subarray(0,cbo),gl.STATIC_DRAW);
