@@ -22129,11 +22129,12 @@ function stepThreats(dt){
     for(const e of ENEMIES)if(!e.dead&&!e.neutralised&&e.aggro)add(e,e.kind==='scout'?2:e.kind==='drone'?1:0,(e.fireCd||0)<.25||e.meleeMode?1:0);
     for(const a of wild.animals)if(a.mode==='Wild'&&!a.stored&&!a.sleep&&(a.fightUntil>wild.time&&a.target===P||a.aggro&&wildType(a.type).temper==='Aggressive'||a.hitP>wild.time-3))add(a,3,a.striking?1:0);
     L.sort((a,b)=>a.d-b.d);const old=THREAT.list;
-    THREAT.list=L.slice(0,8).map(q=>{const o=old.find(x=>x.e===q.e);return {...q,in:o?o.in:0,a:o?o.a:null};});
+    THREAT.list=L.slice(0,8).map(q=>{const o=old.find(x=>x.e===q.e);return {...q,in:o?o.in:0,a:o?o.a:null,v:o?o.v:null};});
   }
   for(const q of THREAT.list){
     const dx=q.e.x-P.x,dz=q.e.z-P.z,a=Math.atan2(dx,-dz);q.d=Math.hypot(dx,dz);q.in=Math.min(1,q.in+dt*4);
     q.a=q.a==null?a:q.a+wrapAng(a-q.a)*(1-Math.exp(-dt*14));
+    const tv=clamp((q.e.y+(q.kind===3?.6:.8)-(P.y+.98))/Math.max(q.d,4)/.35,-1,1);q.v=q.v==null?tv:q.v+(tv-q.v)*(1-Math.exp(-dt*10));
   }
   const want=(THREAT.list.length||HURT.hits.length)&&playing&&!PCINE.on&&!wildRide?1:0;THREAT.k+=(want-THREAT.k)*(1-Math.exp(-dt*(want?9:3.5)));
 }
@@ -22142,7 +22143,7 @@ function drawThreat(vp,W,H,time){
   threatProg??=prog(`#version 300 es
 precision highp float;uniform mat4 uVP;uniform vec3 uC,uX,uY;uniform vec2 uClip;out vec2 q;
 void main(){q=(vec2(gl_VertexID&1,gl_VertexID>>1)*2.0-1.0)*1.25;gl_Position=uClip.x>0.0?vec4(q*uClip,0.0,1.0):uVP*vec4(uC+uX*q.x+uY*q.y,1.0);}`,`#version 300 es
-precision highp float;in vec2 q;out vec4 o;uniform float uT,uK,uMode,uYaw,uPop;uniform vec4 uE[8];uniform float uKind[8];uniform vec4 uH[4];uniform int uNE,uNH;
+precision highp float;in vec2 q;out vec4 o;uniform float uT,uK,uMode,uYaw,uPop,uNoMark;uniform vec4 uMk;uniform vec4 uE[8];uniform float uKind[8];uniform vec4 uH[4];uniform int uNE,uNH;
 const float PI=3.14159265;
 mat2 R(float a){float c=cos(a),s=sin(a);return mat2(c,-s,s,c);}
 float seg(vec2 p,vec2 a,vec2 b){vec2 d=b-a,e=p-a;return length(e-d*clamp(dot(e,d)/dot(d,d),0.0,1.0));}
@@ -22158,7 +22159,17 @@ void main(){
   C=vec3(0.0);A=0.0;float r=length(q),hit=0.0;if(r>1.25)discard;
   vec3 cy=vec3(0.45,1.0,0.92),am=vec3(1.0,0.66,0.2),rd=vec3(1.0,0.13,0.09);
   for(int i=0;i<uNH;i++)hit=max(hit,uH[i].z*(1.0-uH[i].y));
-  if(uMode<0.5){
+  if(uMode>1.5){
+    // one marker standing on the ring with its face to the player: a triangle whose point is up when the threat is above
+    // the waist and down when it is below, squashed flat when it is level
+    float sy=clamp(uMk.x,-1.0,1.0);float mg=max(abs(sy),0.2);sy=(sy<0.0?-1.0:1.0)*mg;
+    vec2 p=vec2(q.x,q.y/sy)*1.15;float near=uMk.w,k=uMk.z,d=poly(p,3.0,0.40);
+    vec3 c=mix(am,rd,max(near*near,uMk.y))*(1.0+0.5*uMk.y*(0.5+0.5*sin(uT*18.0)));
+    ink(c,line(d,0.05)+fill(d+0.09)*0.5+halo(d,5.0)*0.22);
+    if(k>0.5&&k<1.5)ink(c,fill(length(p)-0.10)*0.9);
+    if(k>1.5&&k<2.5)ink(c,line(d+0.20,0.035)*0.8);
+    if(k>2.5)ink(c,fill(min(length(p-vec2(-0.14,0.0)),length(p-vec2(0.14,0.0)))-0.06)*0.9);
+  }else if(uMode<0.5){
     vec3 base=mix(cy,rd,hit*0.8);float grow=0.6+0.4*uK;vec2 p=q/grow;float pr=length(p),an=atan(p.x,p.y);
     ink(base,line(pr-0.80,0.004)*0.5);
     // turning segments and a scale of ticks; long ones ahead, behind and to the sides
@@ -22174,8 +22185,8 @@ void main(){
       vec3 c=mix(am,rd,max(near*near,e.z))*(1.0+0.5*e.z*(0.5+0.5*sin(uT*18.0)));float k=uKind[i],d;
       if(k<0.5)d=poly(l,3.0,sz*0.55);else if(k<1.5)d=poly(R(PI/4.0)*l,4.0,sz*0.62);else if(k<2.5)d=poly(R(PI/6.0)*l,6.0,sz*0.8);
       else d=min(min(seg(l,vec2(-sz*0.7,sz*0.8),vec2(-sz*0.45,-sz*0.8)),seg(l,vec2(0.0,sz),vec2(0.0,-sz))),seg(l,vec2(sz*0.7,sz*0.8),vec2(sz*0.45,-sz*0.8)))-sz*0.13;
-      ink(c,(line(d,0.007)+fill(d+0.012)*0.55+halo(d,24.0)*0.22)*e.w);
-      if(k>1.5&&k<2.5)ink(c,line(d+sz*0.38,0.005)*e.w);
+      ink(c,(line(d,0.007)+fill(d+0.012)*0.55+halo(d,24.0)*0.22)*e.w*(1.0-uNoMark));
+      if(k>1.5&&k<2.5)ink(c,line(d+sz*0.38,0.005)*e.w*(1.0-uNoMark));
       // arms opening toward it, a dashed line out from the body, and pips that count down the distance
       float ar=arc(g,0.80,0.10+0.16*near);ink(c,line(ar,0.013)*e.w);
       float ln=seg(g,vec2(0.0,0.36),vec2(0.0,0.72));ink(c,line(ln,0.0045)*step(0.5,fract(g.y*15.0-uT*2.5))*e.w*0.7);
@@ -22186,7 +22197,7 @@ void main(){
       float b=arc(g,0.80+0.10*h.y,w);ink(rd,(line(b,0.028)+halo(b,18.0)*0.35)*f);
       if(h.w>0.5){for(int j=0;j<3;j++){float y=0.70-0.12*float(j)-0.10*h.y;float v=min(seg(g,vec2(0.0,y),vec2(-0.13+0.025*float(j),y+0.09)),seg(g,vec2(0.0,y),vec2(0.13-0.025*float(j),y+0.09)));ink(rd,line(v,0.013)*f*(1.0-0.25*float(j)));}}
     }
-  }else{
+  }else if(uMode<1.5){
     // round the crosshair: only hits
     for(int i=0;i<uNH;i++){
       vec4 h=uH[i];float f=h.z*pow(1.0-h.y,1.4);vec2 g=R(-h.x)*q;
@@ -22206,17 +22217,26 @@ void main(){
   HURT.hits.forEach((h,i)=>Hh.set([h.a==null?0:h.a+yaw,clamp(h.t/1.5,0,1),h.k,h.a==null?0:1],i*4));
   gl.useProgram(threatProg.p);gl.disable(gl.CULL_FACE);gl.depthMask(false);gl.enable(gl.BLEND);gl.blendFuncSeparate(gl.ONE,gl.ONE_MINUS_SRC_ALPHA,gl.ZERO,gl.ONE);gl.bindVertexArray(emptyVAO);
   gl.uniform1f(u.uT,time%1000);gl.uniform4fv(u.uE,E);gl.uniform1fv(u.uKind,K);gl.uniform4fv(u.uH,Hh);gl.uniform1i(u.uNE,THREAT.list.length);gl.uniform1i(u.uNH,HURT.hits.length);
-  gl.uniform1f(u.uMode,0);gl.uniform2f(u.uClip,0,0);
+  gl.uniform1f(u.uMode,0);gl.uniform2f(u.uClip,0,0);gl.uniform1f(u.uNoMark,0);
   const sn=Math.sin(yaw),cs=Math.cos(yaw),fw=[-sn,0,-cs],rt=[cs,0,-sn];
   if(S.cam3p){
-    // stands upright at the waist, in a fixed vertical plane facing out from the body: it turns
-    // smoothly with the player's own yaw but never tilts to the ground or a slope underfoot, so
-    // each kind's marker always points straight up, not along whatever the terrain happens to do
-    const R=1.55,o=[P.x,P.y+0.98,P.z];
+    // lies flat at the waist: a compass round the body that turns smoothly with the player's own yaw and never tilts to
+    // the slope underfoot. Each threat is its own small upright triangle on it, face in to the player, point up or down
+    const R=1.55,o=[P.x,P.y+0.98,P.z],grow=0.6+0.4*pop;
     gl.uniformMatrix4fv(u.uVP,false,M4.at(THREAT_MAT,vp,o));gl.uniform3f(u.uC,0,0,0);
-    gl.uniform3f(u.uX,rt[0]*R,0,rt[2]*R);gl.uniform3f(u.uY,0,R,0);
+    gl.uniform3f(u.uX,rt[0]*R,0,rt[2]*R);gl.uniform3f(u.uY,fw[0]*R,0,fw[2]*R);gl.uniform1f(u.uNoMark,1);
     gl.enable(gl.DEPTH_TEST);gl.uniform1f(u.uK,pop);gl.drawArrays(gl.TRIANGLE_STRIP,0,4);
     gl.disable(gl.DEPTH_TEST);gl.uniform1f(u.uK,pop*.22);gl.drawArrays(gl.TRIANGLE_STRIP,0,4);
+    gl.uniform1f(u.uMode,2);gl.uniform1f(u.uNoMark,0);
+    THREAT.list.forEach(q=>{
+      const rel=q.a+yaw,near=1-clamp(q.d/70,0,1),rr=R*grow*(0.98-0.10*near),sr=Math.sin(rel),cr=Math.cos(rel),sz=(.16+.10*near)*(q.kind===2?1.35:q.kind===1?.9:1)*(.5+.5*q.in)*pop;
+      gl.uniform3f(u.uC,(rt[0]*sr+fw[0]*cr)*rr,0,(rt[2]*sr+fw[2]*cr)*rr);
+      gl.uniform3f(u.uX,(rt[0]*cr-fw[0]*sr)*sz,0,(rt[2]*cr-fw[2]*sr)*sz);gl.uniform3f(u.uY,0,sz,0);
+      gl.uniform4f(u.uMk,q.v||0,q.hot?1:0,q.kind,near);
+      gl.enable(gl.DEPTH_TEST);gl.uniform1f(u.uK,pop*1.3);gl.drawArrays(gl.TRIANGLE_STRIP,0,4);
+      gl.disable(gl.DEPTH_TEST);gl.uniform1f(u.uK,pop*.4);gl.drawArrays(gl.TRIANGLE_STRIP,0,4);
+    });
+    gl.uniform1f(u.uMode,0);
   }else{
     // a small plate low in the visor, leaning away from the eye
     const f=camFwd(),up=[-rt[1]*f[2]+rt[2]*f[1]*0,0,0],U=[rt[1]*f[2]-rt[2]*f[1],rt[2]*f[0]-rt[0]*f[2],rt[0]*f[1]-rt[1]*f[0]],R=.2,D=1,dn=-.36,ln=1.02;
