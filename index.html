@@ -19419,6 +19419,11 @@ function openSealed(logId){
   delete LORE.sealed[logId];saveDirty=true;
   for(const id of ids)unlockBlueprint(id,true);
 }
+function logPlanBox(id){
+  const plans=(LORE.logPlans[id]||[]).map(p=>BLUEPRINTS.find(b=>b.id===p)).filter(Boolean);
+  return plans.length?`<div class="ruinCallout"><div><b>${plans.length>1?'Blueprints':'Blueprint'} found in this log</b><br><span>${plans.map(b=>escHTML(b.name)).join(' · ')}</span></div></div>`:'';
+}
+const releaseUnlocks=()=>{for(const item of heldUnlocks.splice(0))showUnlock(item);};
 const nextSealedLog=()=>LORE.logs.findLast(id=>LORE.sealed[id]);
 const heldUnlocks=[];
 function unlockBlueprint(id,quiet){
@@ -28231,11 +28236,8 @@ function searchDeadEnemy(e){
   return true;
 }
 
-// The card names the log and never what is in it.
-function showShipLog(log,sub){
-  showLogCard('craft','Ship log recovered · Unopened',log.title,sub+' · '+(touchMode?'Tap':'Press J')+' to open the log',()=>openLore('logs',log.id));
-  toast('Ship log recovered · Open it to see what it holds');
-}
+// The log comes up on screen at once. Its plans are announced when the reader is closed.
+function showShipLog(log,sub){toast(sub);openLore('logs',log.id);}
 function searchCrashedCraft(c){
   if(!c||c.looted)return false;
   c.looted=true;c.discovered=true;c.scanned=false;
@@ -28913,15 +28915,15 @@ function resolveDistressEncounter(outcome){
     LORE.sealed[entry.id]??=[];rescueDiscovery(entry.id);
     addXP(140,`Secret Rescue: ${d.profile.name}`);
     addKarma(25,`Rescued ${d.profile.shortName}`);
-    showLogCard('',`${d.profile.code} · Secret Pact Recorded`,entry.title,`${d.profile.shortName} escaped · +25 Karma · Press J to open the log`,()=>{openLore('logs',entry.id);});
+    DISTRESS.scene.log=entry.id;
   }else if(outcome==='refused'){
     addKarma(-20,`Refused to help ${d.profile.shortName}`);
-    showLogCard('ruin',`${d.profile.code} · Distress Call Refused`,entry.title,`-20 Karma · Left ${d.profile.shortName} trapped in the wreck · Press J to read`,()=>{openLore('logs',entry.id);});
+    DISTRESS.scene.log=entry.id;
   }else{
     addElem(E_FE,2);addElem(E_CU,2);addElem(E_S,2);
     addXP(65,`Distress Target Neutralized: ${d.profile.name}`);
     addKarma(-40,`Killed stranded pilot ${d.profile.shortName}`);
-    showLogCard('ruin',`${d.profile.code} · Distress Signal Silenced`,entry.title,`-40 Karma · Salvage recovered · Press J to read`,()=>{openLore('logs',entry.id);});
+    DISTRESS.scene.log=entry.id;
   }
   mmLastWp='!';
   saveDirty=true;
@@ -29201,6 +29203,7 @@ function closeDistressScene(allowBackOut=true){
   $('distressScene').classList.remove('show');
   updateMinimapVis();
   updateNearInteract();
+  const log=sc.log;sc.log=null;if(log)openLore('logs',log);
   return true;
 }
 
@@ -30259,7 +30262,7 @@ function importLore(o){
   if(Array.isArray(o?.openedCargo))for(const id of o.openedCargo)openedCargo.add(id);
   RUINS.length=0;RUIN_SECTORS.clear();ruinDirty=true;
   DISTRESS.active=null;DISTRESS.done={};DISTRESS.biomeRolls={};DISTRESS.nextAutoT=28;DISTRESS.dirty=true;DISTRESS.watchBio=-2;DISTRESS.armX=null;DISTRESS.armZ=null;
-  if(DISTRESS.scene.on)closeDistressScene(false);
+  DISTRESS.scene.log=null;if(DISTRESS.scene.on)closeDistressScene(false);
   showDistressToast(null,false);
   if(o&&typeof o==='object'){
     if(o.distressRolls&&typeof o.distressRolls==='object'){
@@ -43577,7 +43580,7 @@ function recipeLabel(r,label){return recipeKnown(r)?label:'Locked · Rank '+reci
 const unlockQueue=[];
 let unlockFrame=0;
 function showUnlock(item){
-  if(loreOpen){heldUnlocks.push(item);return;}
+  if(loreOpen||invOpen&&invTab==='codex'&&invCodexSel){heldUnlocks.push(item);return;}
   unlockQueue.push(item);
   if(!unlockFrame)unlockFrame=requestAnimationFrame(nextUnlock);
 }
@@ -44471,7 +44474,7 @@ function closeLore(relock){
   $('loreModal').classList.remove('show');
   updateMinimapVis();
   if(pendingFmcDispatch)dispatchPendingFmcResponse();
-  for(const item of heldUnlocks.splice(0))showUnlock(item);
+  releaseUnlocks();
   if(relock&&playing&&!touchMode)lockPointer();
 }
 function escHTML(s){return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');}
@@ -44569,8 +44572,7 @@ function renderLore(){
       const entry=LORE.logs.includes(loreSel)&&LOG_ENTRIES.find(x=>x.id===loreSel);
       if(entry){
         openSealed(entry.id);
-        const plans=(LORE.logPlans[entry.id]||[]).map(id=>BLUEPRINTS.find(b=>b.id===id)).filter(Boolean);
-        const planBox=plans.length?`<div class="ruinCallout"><div><b>${plans.length>1?'Blueprints':'Blueprint'} found in this log</b><br><span>${plans.map(b=>escHTML(b.name)).join(' · ')}</span></div></div>`:'';
+        const planBox=logPlanBox(entry.id);
         const catLbl={federation:'Federation Field Journal',life:'Everyday Life & Relationships',human:'Project Cradle · Human Archive',machine:'Machine / Ship Black-Box',self:'Unit GEN-07 · Self-Reflection',gen:'GEN-Series Sibling Log',rumor:'Rumor & Forbidden Lore',ruin:'Ancient Ruin Sighting Log',teachings:'Ruins Teachings & Deep Thought'}[entry.cat]||'Log Book';
         const isFedDoc=entry.id&&(entry.id.startsWith('fed_mon_')||entry.id==='mac_08');
         const gMeta=isFedDoc?'Classified Record':entry.gender==='female'?'Female':entry.gender==='male'?'Male':'Synthetic';
@@ -45083,7 +45085,7 @@ function openInv(tab){
 }
 function closeInv(relock){
   TutorialManager.leave('inv');
-  cancelAnimationFrame(pack.frame);closeElInspect();invOpen=false;geneLab.station=null;
+  cancelAnimationFrame(pack.frame);closeElInspect();invOpen=false;geneLab.station=null;releaseUnlocks();
   $('invModal').classList.remove('show');
   updateMinimapVis();
   if(relock&&playing&&!touchMode)lockPointer();
@@ -45132,7 +45134,8 @@ function renderInv(){
   // Codex / Logs tab
   const unlockedLogs=LORE.logs.map(id=>LOG_ENTRIES.find(x=>x.id===id)).filter(Boolean).reverse();
   const selEntry=invCodexSel?unlockedLogs.find(l=>l.id===invCodexSel):null;
-  const readerHTML=selEntry?`<div class="logReader" style="margin-bottom:14px"><button type="button" class="ghost sm" data-inv-log-back>← Back to Logs</button><div class="logTag">${escHTML(selEntry.code||'LOG')} · ${escHTML(selEntry.source||'archive')}</div><h3>${escHTML(selEntry.title)}</h3><div class="logMeta"><span>${escHTML(selEntry.author||'Unknown')}</span><span>${escHTML(selEntry.date||'')}</span></div><div class="logText">${selEntry.body.map(p=>`<p>${escHTML(p)}</p>`).join('')}</div></div>`:'';
+  if(selEntry)openSealed(selEntry.id);
+  const readerHTML=selEntry?`<div class="logReader" style="margin-bottom:14px"><button type="button" class="ghost sm" data-inv-log-back>← Back to Logs</button><div class="logTag">${escHTML(selEntry.code||'LOG')} · ${escHTML(selEntry.source||'archive')}</div><h3>${escHTML(selEntry.title)}</h3><div class="logMeta"><span>${escHTML(selEntry.author||'Unknown')}</span><span>${escHTML(selEntry.date||'')}</span></div><div class="logText">${selEntry.body.map(p=>`<p>${escHTML(p)}</p>`).join('')}</div>${logPlanBox(selEntry.id)}</div>`:'';
   const fmcHTML=LORE.fmcs.length
     ?`<div class="aaaGrid compact">${LORE.fmcs.slice().reverse().map(f=>`<div class="aaaCard"><div class="aaaCardTitleRow"><b>${escHTML(f.code)} · ${escHTML(f.soldierName)}</b><span class="fmcBadge${f.relayed?' sent':''}">${f.relayed?'Relayed ✓':escHTML(f.toneLabel)}</span></div><p class="aaaCardDesc">To: ${escHTML(f.recipient)} — "${escHTML(f.title)}"</p><div class="aaaCardActs"><button type="button" class="aaaBtn" data-inv-fmc="${f.id}">${f.relayed?'Read Message':'Read &amp; Relay (+Recipe &amp; Karma)'}</button></div></div>`).join('')}</div>`
     :`<div class="bkEmpty" style="padding:12px"><b>No Final Message Chips recovered yet</b>Search fallen troopers to recover their FMC cards.</div>`;
@@ -45273,7 +45276,7 @@ $('invBody').addEventListener('click',e=>{
   const us=e.target.closest('[data-inv-use]');if(us){useConsumable(us.dataset.invUse);return;}
   const al=e.target.closest('[data-inv-alch]');if(al){runAlchRecipe(al.dataset.invAlch);renderInv();return;}
   const ug=e.target.closest('[data-inv-upg]');if(ug){runUpgradeRecipe(ug.dataset.invUpg,+ug.dataset.tierBuy);renderInv();return;}
-  const lb=e.target.closest('[data-inv-log-back]');if(lb){invCodexSel=null;renderInv();return;}
+  const lb=e.target.closest('[data-inv-log-back]');if(lb){invCodexSel=null;releaseUnlocks();renderInv();return;}
   const lg=e.target.closest('[data-inv-log]');if(lg){invCodexSel=lg.dataset.invLog;renderInv();$('invBody').scrollTop=0;return;}
   const invFmc=e.target.closest('[data-inv-fmc]');
   if(invFmc){closeInv(false);openLore('fmc',invFmc.dataset.invFmc);return;}
@@ -56056,7 +56059,7 @@ const tutKey=(key,touch)=>touchMode?'**'+touch+'**':'**['+key+']**';
 function tutorialWatch(){
   const n=NEAR_INTERACT;
   if(n){
-    if(n.kind==='craft'||n.kind==='corpse'&&n.enemy?.kind==='scout')TutorialManager.trigger('search_ship','Searchable wreck','Press '+tutKey('E','Search')+' to **search** ships. Then **open** the log you find: it holds the blueprints.');
+    if(n.kind==='craft'||n.kind==='corpse'&&n.enemy?.kind==='scout')TutorialManager.trigger('search_ship','Searchable wreck','Press '+tutKey('E','Search')+' to **search** ships. **Read** the log you find: it holds the blueprints.');
     else if(n.kind==='ruin')TutorialManager.trigger('ruins','Ancient ruin','**Read** the inscription with '+tutKey('E','Read')+', then **pull** the right lever to free its egg.');
     else if(n.kind==='portal')TutorialManager.trigger('portal','Sleeping portal','**Collect** three ruin eggs and **place** them here with '+tutKey('E','Place')+' to open it.');
     else if(n.kind==='vault')TutorialManager.trigger('vault','Sealed room',n.noun==='SHARD'?'**Take** every key shard hidden in this temple, then **set** them in the engraved seal.':'**Study** the seal with '+tutKey('E','Study')+', then **solve** its stones to reach the chests behind.');
