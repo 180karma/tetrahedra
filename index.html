@@ -1301,6 +1301,7 @@ body.portal-active #portalBars{opacity:1;pointer-events:auto}
         <label class="chk"><input type="checkbox" id="sRockHit"> Rock collision (off: walk through rocks)</label>
         <label class="chk"><input type="checkbox" id="sRockBox"> Show rock hitboxes</label>
         <label class="chk"><input type="checkbox" id="sDbg"> Tint LOD rings</label>
+        <label class="chk"><input type="checkbox" id="sProf"> Frame profiler (CPU time per part of the frame, GPU time, which one limits the frame rate)</label>
       </div>
       <details id="tmap">
         <summary>Texture tile map</summary>
@@ -14463,13 +14464,18 @@ for(const [a,b] of [[-1,0],[0,-1],[-1,-1]])if(chunks.get(ck(cx+a,cz+b))?.part)ma
 let near=mods.has(k);for(const [a,b] of [[1,0],[-1,0],[0,1],[0,-1]]){const n=chunks.get(ck(cx+a,cz+b));if(n&&(n.fl||mods.has(ck(cx+a,cz+b))))near=true;}
 if(near)floodSeed(cx*16-1,0,cz*16-1,cx*16+16,SEA-1,cz*16+16);
 let wn=mods.has(k);for(const [a,b] of [[1,0],[-1,0],[0,1],[0,-1]]){const n=chunks.get(ck(cx+a,cz+b));if(n&&n.wwet)wn=true;}if(wn)wWakeAround(cx,cz);}return c;}
-function stream(t0,budget){const pcx=Math.floor(P.x/16),pcz=Math.floor(P.z/16),RR=S.rd*S.rd+S.rd;let total=0,meshed=0;
+// While playing, a chunk is only started if what it usually costs still fits in the budget (the first one each frame always
+// may), so a frame is not held up by one chunk begun just before the budget ran out. Costs are running averages.
+const STREAM_COST={g:5,m:4};
+function stream(t0,budget){const pcx=Math.floor(P.x/16),pcz=Math.floor(P.z/16),RR=S.rd*S.rd+S.rd;let total=0,meshed=0,ops=0;
+const SC=STREAM_COST,pred=playing&&budget<=10,room=c=>{const e=performance.now()-t0;return e<budget&&(!pred||!ops||e+c<=budget);};
+const gen=(cx,cz)=>{const t=performance.now(),had=chunks.has(ck(cx,cz));ensure(cx,cz);if(!had){SC.g+=(performance.now()-t-SC.g)*.12;ops++;}};
 for(const [dx,dz,d] of OFFS){const cx=pcx+dx,cz=pcz+dz;
-if(d<=RR){total++;const c=chunks.get(ck(cx,cz));if(c&&c.meshed){meshed++;continue;}if(performance.now()-t0>budget)continue;
+if(d<=RR){total++;const c=chunks.get(ck(cx,cz));if(c&&c.meshed){meshed++;continue;}if(!room(0))continue;
 // its neighbours are generated one per budget check, so a chunk whose eight neighbours are all new is spread over frames
-let late=false;for(let a=-1;a<=1&&!late;a++)for(let b=-1;b<=1;b++){if(chunks.has(ck(cx+a,cz+b)))continue;if(performance.now()-t0>budget){late=true;break;}ensure(cx+a,cz+b);}
-if(late||performance.now()-t0>budget)continue;meshChunk(chunks.get(ck(cx,cz)));meshed++;}
-else if(!chunks.has(ck(cx,cz))&&performance.now()-t0<budget)ensure(cx,cz);}
+let late=false;for(let a=-1;a<=1&&!late;a++)for(let b=-1;b<=1;b++){if(chunks.has(ck(cx+a,cz+b)))continue;if(!room(SC.g)){late=true;break;}gen(cx+a,cz+b);}
+if(late||!room(SC.m))continue;const t=performance.now();meshChunk(chunks.get(ck(cx,cz)));SC.m+=(performance.now()-t-SC.m)*.12;ops++;meshed++;}
+else if(!chunks.has(ck(cx,cz))&&room(SC.g))gen(cx,cz);}
 stats.meshedIn=meshed;stats.totalIn=total;
 if(++unloadTick>90){unloadTick=0;const lim=S.rd+3;for(const [k,c] of chunks)if(Math.abs(c.cx-pcx)>lim||Math.abs(c.cz-pcz)>lim){freeChunk(c);chunks.delete(k);}cacheK=-1;
 const far2=(FOLD+40)**2,farT2=(TIMP1+40)**2;for(const c of chunks.values()){const dx=c.cx*16+8-P.x,dz=c.cz*16+8-P.z,d2=dx*dx+dz*dz;if(c.gF&&d2>far2)freeFol(c);if((c.gTL||c.gTB)&&d2>farT2)freeTL(c);}}}
@@ -41365,6 +41371,27 @@ function stepCombat(dt,time){
 
 // skinned anatomical soldier bodies (built by the face generator's body field, one per gender and build)
 // under-armour suit designs map to the material tiles: hex ballistic, ribbed flex, carbon twill, webbing (x2 tints)
+// A body type's skin takes 50 to 200 ms to build. It is built in a worker the first time a soldier of that type is near;
+// meanwhile the soldier wears the plain suit it has always had as a fallback. If workers are unavailable, it is built here as before.
+const ANAT_W={w:null,pend:new Set(),fail:false};
+function anatSkinAsync(key,FR,fl){
+  if(ANAT_W.fail||typeof Worker==='undefined'||!fl.skinSrc)return false;
+  if(ANAT_W.pend.has(key))return true;
+  try{
+    if(!ANAT_W.w){
+      const src=fl.skinSrc()+'\nonmessage=e=>{let r=0;try{r=anatomySkin(e.data.fr)||0;}catch(err){r={err:String(err&&err.stack||err)};}postMessage({key:e.data.key,r},r&&r.data?[r.data.buffer,r.tri.buffer]:[]);};';
+      const w=new Worker(URL.createObjectURL(new Blob([src],{type:'text/javascript'})));
+      w.onmessage=ev=>{const {key,r}=ev.data;ANAT_W.pend.delete(key);if(r&&r.err){console.warn('anatomy skin worker',r.err);ANAT_W.fail=true;return;}ANAT_SKIN[key]=r||0;enemyPoseK='';};
+      w.onerror=ev=>{ev.preventDefault();console.warn('anatomy skin worker',ev.message);ANAT_W.fail=true;ANAT_W.pend.clear();};
+      ANAT_W.w=w;
+    }
+    // the bone frames as plain data, the same frame object under two names staying one object
+    const seen=new Map(),fr={};
+    for(const k in FR){const f=FR[k];if(k==='dims'){fr.dims=JSON.parse(JSON.stringify(f));continue;}if(!f||!f.R||!f.p)continue;
+      let c=seen.get(f);if(!c){c={p:Array.from(f.p),R:Array.from(f.R)};seen.set(f,c);}fr[k]=c;}
+    ANAT_W.w.postMessage({key,fr});ANAT_W.pend.add(key);return true;
+  }catch(err){ANAT_W.fail=true;return false;}
+}
 let ENEMY_ANAT=true;const ANAT_SKIN={},ANAT_SUIT_TILES=[4,5,13,6,4,5,13,6];
 const SKIN_DRAWS=[];let anatForceCpu=false,anatHost=null;
 function anatGpuMesh(SK,FR){if(SK._gpu)return SK._gpu;const d=SK.data,t=SK.tri,B=SK.bones.map(k=>FR[k]);if(!t||B.some(F=>!F||!F.R))return null;
@@ -42125,7 +42152,7 @@ function buildEnemyMesh(time,list){
 
       if(SK)emitAnatSkin(SK,FR,colFab,sky,suitTile);
       else if(ENEMY_ANAT&&!noSk&&!dead&&!(skKey in ANAT_SKIN)){let fl=null;try{fl=FACELAB;}catch(_){}
-        if(fl&&fl.anatomySkin){try{ANAT_SKIN[skKey]=fl.anatomySkin(FR)||0;}catch(err){ANAT_SKIN[skKey]=0;console.warn('anatomy skin',err);}}}
+        if(fl&&fl.anatomySkin&&(ext||!anatSkinAsync(skKey,FR,fl))){try{ANAT_SKIN[skKey]=fl.anatomySkin(FR)||0;}catch(err){ANAT_SKIN[skKey]=0;console.warn('anatomy skin',err);}}}
       // 6. Detailed Laser Rifle (anchored in right hand, low-ready on patrol & tracking player elevation in combat; dropped when dead) + Physical FMC Chip
       let rf;
       if(dead){
@@ -47875,6 +47902,37 @@ function clock(v){const m=Math.floor(v*1440)%1440;return String(Math.floor(m/60)
 for(const [id,key] of [['sShadow','shadows'],['sCycle','cycle'],['sAuto','autojump'],['sRockHit','rockHit'],['sRockBox','rockBox'],['sSound','sound'],['sGrass','grass'],['sOcc','occ'],['sPost','post'],['sSSS','sss'],['sPom','pom'],['sFaces','faceHeads'],['sFoot','foot'],['sAutoRes','autoRes']]){const el=$(id);el.checked=!!S[key];graphicsControls.push(()=>el.checked=!!S[key]);el.addEventListener('change',()=>{S[key]=el.checked;saveSettings();if(key==='grass')for(const c of chunks.values())c.folBuilt=false;});}
 {const el=$('sPLod');if(el){el.checked=!!S.pLod;graphicsControls.push(()=>el.checked=!!S.pLod);el.addEventListener('change',()=>{S.pLod=el.checked;charPoseK=null;charSkinStruct='';charBoneN=0;charSkinned=false;saveSettings();});}}
 if(!shadowOK){$('sShadow').disabled=true;}
+// The frame profiler. Each part of a frame adds its CPU time (pm marks the end of a part); render is also timed on the GPU
+// with EXT_disjoint_timer_query_webgl2, read back only once the result is ready, so it never stalls the pipeline. The
+// parts also go to the browser's Performance panel as measures named tetra:<part>. Shown top left, four times a second.
+const PROF={on:false,last:0,f0:0,acc:{},ema:{},frame:0,gpu:-1,ext:null,qs:[],cur:null,el:null,shown:0,worst:[0,''],hist:[]};
+function pm(n){if(!PROF.on)return;const t=performance.now();PROF.acc[n]=(PROF.acc[n]||0)+t-PROF.last;try{performance.measure('tetra:'+n,{start:PROF.last,end:t});}catch(_){}PROF.last=t;}
+function profBegin(){if(!PROF.on)return;PROF.f0=PROF.last=performance.now();PROF.acc={};}
+function profGpu(start){
+  if(!PROF.on)return;const x=PROF.ext??=gl.getExtension('EXT_disjoint_timer_query_webgl2')||false;if(!x)return;
+  if(start){if(PROF.qs.length>=4)return;const q=gl.createQuery();gl.beginQuery(x.TIME_ELAPSED_EXT,q);PROF.cur=q;return;}
+  if(PROF.cur){gl.endQuery(x.TIME_ELAPSED_EXT);PROF.qs.push(PROF.cur);PROF.cur=null;}
+  const q=PROF.qs[0];if(!q||!gl.getQueryParameter(q,gl.QUERY_RESULT_AVAILABLE))return;
+  PROF.qs.shift();const ns=gl.getQueryParameter(q,gl.QUERY_RESULT);gl.deleteQuery(q);
+  if(!gl.getParameter(x.GPU_DISJOINT_EXT))PROF.gpu=PROF.gpu<0?ns/1e6:PROF.gpu+(ns/1e6-PROF.gpu)*.1;
+}
+function profEnd(){
+  if(!PROF.on)return;pm('other');const now=performance.now(),tot=now-PROF.f0;
+  for(const k in PROF.acc)PROF.ema[k]=(PROF.ema[k]??PROF.acc[k])+(PROF.acc[k]-(PROF.ema[k]??PROF.acc[k]))*.1;
+  for(const k in PROF.ema)if(!(k in PROF.acc))PROF.ema[k]*=.9;
+  const dt=PROF.prev?now-PROF.prev:16.7;PROF.prev=now;PROF.hist.push([now,dt,Object.entries(PROF.acc).sort((a,b)=>b[1]-a[1])[0]?.[0]||'']);
+  while(PROF.hist.length&&now-PROF.hist[0][0]>2000)PROF.hist.shift();
+  if(now-PROF.shown<250)return;PROF.shown=now;performance.clearMeasures();
+  const el=PROF.el??=(()=>{const d=document.createElement('div');d.id='profHud';d.style.cssText='position:fixed;left:8px;top:8px;z-index:9998;pointer-events:none;font:11px/1.45 ui-monospace,Menlo,Consolas,monospace;color:#dff;background:rgba(6,14,18,.78);border:1px solid rgba(120,236,224,.35);border-radius:8px;padding:7px 9px;white-space:pre-wrap;max-width:min(520px,92vw)';document.body.appendChild(d);return d;})();
+  const fr=PROF.hist.reduce((a,h)=>a+h[1],0)/Math.max(1,PROF.hist.length),w=PROF.hist.reduce((a,h)=>h[1]>a[1]?h:a,[0,0,'']);
+  const cpu=Object.values(PROF.ema).reduce((a,b)=>a+b,0),parts=Object.entries(PROF.ema).filter(e=>e[1]>=.05).sort((a,b)=>b[1]-a[1]);
+  const g=PROF.gpu,verdict=g<0?(PROF.ext===false?'no GPU timer in this browser':'GPU timer starting…'):g>cpu*1.15&&g>fr*.6?'GPU-bound: the GPU takes longest':cpu>g*1.15?'CPU-bound: the scripts take longest':'CPU and GPU about even';
+  el.textContent='Frame '+fr.toFixed(1)+' ms ('+Math.round(1000/fr)+' fps) · worst '+w[1].toFixed(1)+' ms (its largest CPU part: '+w[2]+')\n'
+    +'CPU '+cpu.toFixed(1)+' ms: '+parts.map(([k,v])=>k+' '+v.toFixed(1)).join(' · ')+'\n'
+    +'GPU '+(g<0?'–':g.toFixed(1)+' ms')+' · '+verdict;
+}
+function setProf(v){PROF.on=v;$('sProf').checked=v;if(!v){PROF.el?.remove();PROF.el=null;PROF.ema={};PROF.hist=[];PROF.gpu=-1;try{performance.clearMeasures();}catch(_){}}}
+$('sProf').addEventListener('change',()=>setProf($('sProf').checked));
 function setDbg(v){dbgLOD=v;$('sDbg').checked=v;}$('sDbg').addEventListener('change',()=>setDbg($('sDbg').checked));
 $('sSeed').addEventListener('keydown',e=>e.stopPropagation());
 let confirmNew=0;
@@ -50624,7 +50682,11 @@ function openLab(actorFace){buildUI();if(faceLabOpen)return;$('faceLab').classLi
  try{updateMinimapVis();}catch(_){}}
 function closeLab(){if(!faceLabOpen)return;faceLabOpen=false;$('faceLab').classList.remove('show');if(raf){cancelAnimationFrame(raf);raf=0;}try{updateMinimapVis();}catch(_){}}
 const pickGLSL=()=>{const out=[];for(const [a,b] of [['float h31','\n'],['float vn3','\n'],['vec2 scalpUV','\n'],['vec2 beardUV','\n'],['float hsh(','\n'],['vec4 furTex','return vec4(col,d2.r);}']]){const i=FLFS.indexOf(a),j=FLFS.indexOf(b,i)+(b==='\n'?0:b.length);out.push(FLFS.slice(i,j));}return out.join('\n');};
-return {anatomySkin,soldierModel,strandMaps,glsl:pickGLSL,SHAPES,EXPR,VIS,textToVis,labState:()=>JSON.parse(JSON.stringify(S)),isOpen:()=>faceLabOpen,_prof:()=>PROF,open:openLab,close:closeLab,S,setSpecies:(k,seed,v)=>{S.species=k;S.variant=v|0;applySpecies(seed==null?S.seed:seed);syncUI();rebuildAll();kick();},randomize:(s,sec)=>{randomize(s,sec);syncUI();rebuildAll();kick();},seedFromStr,RZ,HELMETS,_camGaze:camGaze,_gaze:gazeTo,rebuild:()=>{rebuildAll();kick();},exportLODs,_lod:()=>({lod:S.lod,head:LODH?LODH.n:PT.length,hair:HAIR.nTris+(HAIR.shell?HAIR.shell.n:0),suit:SUIT?SUIT.data.length/39:0,gear:VA.body.n/3}),setExpr,setViseme,speak,stopSpeak,textToVis,_W:()=>W,frameCam,exportGLTF,exportZip,
+return {anatomySkin,
+ // the source of everything anatomySkin needs, for a worker to build the soldiers' skins away from the main thread
+ skinSrc:()=>['const TAU=Math.PI*2,clamp=(x,a,b)=>x<a?a:x>b?b:x;','const V3={'+Object.entries(V3).map(([k,f])=>k+':'+f.toString()).join(',')+'};',
+  ...[smin,ell,meshField,decimate,anatomyPrims,anatomyMesh,anatomySkin].map(f=>f.toString())].join('\n'),
+ soldierModel,strandMaps,glsl:pickGLSL,SHAPES,EXPR,VIS,textToVis,labState:()=>JSON.parse(JSON.stringify(S)),isOpen:()=>faceLabOpen,_prof:()=>PROF,open:openLab,close:closeLab,S,setSpecies:(k,seed,v)=>{S.species=k;S.variant=v|0;applySpecies(seed==null?S.seed:seed);syncUI();rebuildAll();kick();},randomize:(s,sec)=>{randomize(s,sec);syncUI();rebuildAll();kick();},seedFromStr,RZ,HELMETS,_camGaze:camGaze,_gaze:gazeTo,rebuild:()=>{rebuildAll();kick();},exportLODs,_lod:()=>({lod:S.lod,head:LODH?LODH.n:PT.length,hair:HAIR.nTris+(HAIR.shell?HAIR.shell.n:0),suit:SUIT?SUIT.data.length/39:0,gear:VA.body.n/3}),setExpr,setViseme,speak,stopSpeak,textToVis,_W:()=>W,frameCam,exportGLTF,exportZip,
  _dbg:()=>({prof:PROF,headTris:PT?PT.length:0,hairTris:HAIR?HAIR.nTris:0,hairCards:HAIR?HAIR.nCards:0,hairTubes:HAIR?HAIR.nTube:0,shellTris:HAIR&&HAIR.shell?HAIR.shell.n:0,style:HAIR?HAIR.style:'',body:VA.body.n/3,edges:EDG.length}),_hat:()=>HAT.A.toDataURL('image/png'),_hath:()=>HAT.H.toDataURL('image/png'),_gltf:()=>gltfJSON(['a.png','n.png','h.png','b.png','m.png','p.png','ha.png','hn.png']),_obj:()=>objText(),_draw:()=>{draw();},_cam:CAM,_lt:LT,_Q:()=>Qd};
 })();
 
@@ -58510,14 +58572,15 @@ if(TutorialManager.paused){last=now;return;}   // a tutorial is holding the game
 if(bookOpen||loreOpen||alchOpen||procLogOpen||faceLabOpen){last=now;return;}if(mapOpen){last=now;mapFrame();return;}
 const rdt=Math.min(0.35,Math.max(0,(now-last)/1000)),dt=Math.min(0.05,rdt);last=now;fpsAcc+=Math.max(rdt,1e-3);fpsN++;if(fpsAcc>0.5){stats.fps=Math.round(fpsN/fpsAcc);fpsAcc=0;fpsN=0;}
 if(ASSET.ready)poseSpaceMenu(dt);
-const t0=performance.now();
+const t0=performance.now();profBegin();
 if(worldLoadWanted()){
 if(!terrainLinked){
   stepWorldInit();
 }else{
-const budget=(RESPAWN_LOAD.active||WORLD_LOAD.cover||PCINE.kind==='tunnel'&&PCINE.on)?26:CINE.active?18:playing?(isTouch?5:7):26;stream(t0,budget);foliageWork(t0,budget+1.5);lodPlan(false);rockTilesFlush();lodWork(performance.now(),(playing&&!RESPAWN_LOAD.active&&!WORLD_LOAD.cover)?(isTouch?2:3):10);
+const budget=(RESPAWN_LOAD.active||WORLD_LOAD.cover||PCINE.kind==='tunnel'&&PCINE.on)?26:CINE.active?18:playing?(isTouch?5:7):26;stream(t0,budget);pm('chunks');foliageWork(t0,budget+1.5);pm('foliage');lodPlan(false);rockTilesFlush();lodWork(performance.now(),(playing&&!RESPAWN_LOAD.active&&!WORLD_LOAD.cover)?(isTouch?2:3):10);
 if(!P.ready){const c=getChunk(Math.floor(P.x)>>4,Math.floor(P.z)>>4);if(c&&c.meshed){if(P.needY){const sp=clearSpot(P.x,P.z);if(sp){P.x=sp[0];P.z=sp[1];P.y=sp[2];P.needY=false;}else{const y=surfaceY(P.x,P.z);if(y>0){P.y=y;P.needY=false;}}}else if(!P.chk){P.chk=true;if(densAt(P.x,P.y+0.9,P.z)>0)P.needY=true;}   // a saved spot the new terrain has buried: climb out to the surface
 if(!P.needY){P.ready=true;camY=P.y+EYE;CHAR.bodyYaw=P.yaw;if(CINE.active)findIntroCrashSpot();setTimeout(prepaintPics,2500);}}}
+pm('far land');
 if(WORLD_LOAD.cover&&(P.ready||++WORLD_LOAD.waitFrames>90)){bootSet(100,'World Online');setBootLoadVisible(false);WORLD_LOAD.cover=false;}
 }
 }
@@ -58529,15 +58592,15 @@ else if(PCINE.on){stepPortalCine(dt);}
 else if(playing&&P.ready&&terrainLinked){
 // tool ticks run on wall-clock time (10 a second) so sculpting speed doesn't depend on frame rate
 if(hold.l&&!warpHold){hold.tl+=rdt;for(let k=0;k<3&&hold.tl>0.1;k++){hold.tl-=0.1;useTool('dig',false);}hold.tl=Math.min(hold.tl,0.1);}if(hold.r){hold.tr+=rdt;for(let k=0;k<3&&hold.tr>0.1;k++){hold.tr-=0.1;useTool('fill',false);}hold.tr=Math.min(hold.tr,0.1);}
-updateWreckGround();
-stepPlayer(dt);wildStep(dt);stepFlocks(dt);stepCombat(dt,(now-time0)/1000);stepDistressWorld(dt,(now-time0)/1000);stepBushRustle(dt);updateBuildPreview();updateNearInteract();}
+updateWreckGround();pm('other');
+stepPlayer(dt);pm('player');wildStep(dt);stepFlocks(dt);pm('wildlife');stepCombat(dt,(now-time0)/1000);stepDistressWorld(dt,(now-time0)/1000);pm('enemies');stepBushRustle(dt);updateBuildPreview();updateNearInteract();pm('other');}
 else if((!everPlayed||startOpen)&&P.ready){attractYaw+=dt*0.045;camY=P.y+EYE+(S.cam3p?0:10);}
 if(STUDIO.open&&P.ready&&terrainLinked){try{studioTick(dt,(now-time0)/1000);}catch(err){if(!STUDIO.warned){STUDIO.warned=1;console.warn('studio',err);}}}
-if(P.ready&&terrainLinked){stepAbilities(dt);stepCharacterAnim(dt,(now-time0)/1000);updateCamera(dt);stepStageRig(dt);stepPortalGlow(dt);stepThreats(dt);stepLootFx(dt);if(playing){stepVaults(dt);stepFaunaSound(dt,(now-time0)/1000);}if(PCINE.on)portalCineCam();}
+if(P.ready&&terrainLinked){stepAbilities(dt);stepCharacterAnim(dt,(now-time0)/1000);updateCamera(dt);stepStageRig(dt);stepPortalGlow(dt);stepThreats(dt);stepLootFx(dt);if(playing){stepVaults(dt);stepFaunaSound(dt,(now-time0)/1000);}if(PCINE.on)portalCineCam();pm('anim+camera');}
 if(playing&&terrainLinked&&(keys.Comma||keys.Period)){dayT=(dayT+(keys.Period?1:-1)*dt*0.06+1)%1;saveDirty=true;timeEl.value=dayT;$('oTime').textContent=clock(dayT);}
 if(S.cycle&&everPlayed&&playing&&terrainLinked){const isDay=dayT>=0.25&&dayT<0.75;dayT=(dayT+dt*(isDay?0.75:1.5)/(60*(S.dayLen||30)))%1;}if(playing&&terrainLinked){worldT+=dt;regrowTick(dt);}
 if(fqN>0)floodStep(Math.ceil(700*dt));
-if(W_ACT.size){wAcc+=Math.min(dt,0.1);let n=0;while(wAcc>=W_DT&&n<3){wStep();wAcc-=W_DT;n++;}if(n===3)wAcc=0;}{const nowt=performance.now();for(const c of chunks.values())if(c.wdirty&&c.meshed&&nowt-(c.wT||0)>150)buildWater(c);}
+if(W_ACT.size){wAcc+=Math.min(dt,0.1);let n=0;while(wAcc>=W_DT&&n<3){wStep();wAcc-=W_DT;n++;}if(n===3)wAcc=0;}{const nowt=performance.now();for(const c of chunks.values())if(c.wdirty&&c.meshed&&nowt-(c.wT||0)>150)buildWater(c);}pm('water');
 if(headWater!==lastHW){lastHW=headWater;hudT=1;if(everPlayed)sfx('bubble',0);}if(headWater&&playing&&terrainLinked){bubT-=dt*(0.6+Math.hypot(P.vx,P.vy,P.vz)*0.4);if(bubT<0){bubT=0.9+Math.random()*1.6;const f=camFwd();bubbles(P.x+f[0]*0.35,camY-0.1,P.z+f[2]*0.35,2+(Math.random()*4|0));}
 if(VENTS.length&&(ventT-=dt)<0){ventT=0.1;const v=VENTS[(Math.random()*VENTS.length)|0];bubbles(v[1],v[2]-0.6,v[3],1+(Math.random()*3|0));}}
 if(playing&&terrainLinked)fallFx(dt);else if(fallGain&&AC)fallGain.gain.setTargetAtTime(0,AC.currentTime,0.2);
@@ -58547,14 +58610,14 @@ headWater=waterAt(camPos[0],camPos[1],camPos[2]);
 // A studio cove, panorama or planet replaces the world. The sea at that map position must not fog the shot.
 if(STUDIO.open&&STW.hideAll)headWater=false;
 $('under').style.opacity=headWater?1:0;
-updateSky();if(STUDIO.open)studioSky();if(++lightTick>8||STUDIO.open||LASERS.length||ARC_LINKS.length){lightTick=LASERS.length||ARC_LINKS.length?9:0;gatherLights();}else placeLamp();
-if(terrainLinked){fallenStep(dt);rockGravityStep(dt);if(playing){deepWork();creekSplash(dt);}stepWaterFx(dt,(now-time0)/1000);updateTarget();updateAimName();buildParticles(dt);remeshDirty();}
-render((now-time0)/1000);drsTick(rdt,performance.now()-t0);
+updateSky();if(STUDIO.open)studioSky();if(++lightTick>8||STUDIO.open||LASERS.length||ARC_LINKS.length){lightTick=LASERS.length||ARC_LINKS.length?9:0;gatherLights();}else placeLamp();pm('lights');
+if(terrainLinked){fallenStep(dt);rockGravityStep(dt);if(playing){deepWork();creekSplash(dt);}stepWaterFx(dt,(now-time0)/1000);updateTarget();updateAimName();buildParticles(dt);remeshDirty();}pm('terrain fx');
+profGpu(true);render((now-time0)/1000);profGpu(false);pm('render');drsTick(rdt,performance.now()-t0);
 if(playing&&terrainLinked){updateMinimap(isTouch?1.5:2.5);updateCompass();}else if(P.ready&&terrainLinked)warmMinimap(5);
 hudT+=dt;if(hudT>0.25){hudT=0;updateSoil();stackPopups();
 $('info').textContent=`X ${P.x.toFixed(1)}  Y ${(P.y-YOFF).toFixed(1)}  Z ${P.z.toFixed(1)}${headWater?'':'  '+WEATHER.name}`;
 if(!playing){if(worldLoadWanted()){const pct=Math.round(stats.meshedIn/Math.max(1,stats.totalIn)*100);$('progbar').style.width=pct+'%';const stTxt=pct<100?`Shaping terrain · ${pct}%`:'World ready';$('status').textContent=stTxt;if($('startProgBar'))$('startProgBar').style.width=pct+'%';if($('startStatus'))$('startStatus').textContent=stTxt;}else if(ASSET.ready){const hold='Planet loads on landing';$('status').textContent=hold;if($('startStatus'))$('startStatus').textContent=hold;if($('startProgBar'))$('startProgBar').style.width='0%';if($('progbar'))$('progbar').style.width='0%';}}}
-saveT+=dt;if(saveT>5&&playing&&terrainLinked&&saveDirty){saveT=0;saveWorld();}else if(saveT>15&&playing&&terrainLinked){saveT=0;saveWorld();}}
+saveT+=dt;if(saveT>5&&playing&&terrainLinked&&saveDirty){saveT=0;saveWorld();}else if(saveT>15&&playing&&terrainLinked){saveT=0;saveWorld();}pm('hud+save');profEnd();}
 requestAnimationFrame(frame);
 setTimeout(eiWarm,7000);
 // ================= Contextual tutorials =================
