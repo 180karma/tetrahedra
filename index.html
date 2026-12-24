@@ -2063,7 +2063,7 @@ const BIO_NAMES=['Ocean','Beach','Plains','Forest','Desert','Tundra','Peaks','Ri
   'Terra-Nutrient Rice Hills','Titanium Causeway','Plasma Ice Blades','Bio-Catalyst Sinkholes','Sulfur Vents','Potash Salt Pans','Temple','Mistpine Springs'];
 // how many tree cells (one per 7 m square) carry a tree, per biome (-1: plains groves decide)
 const BIODENS=[0,0.22,-1,0.92,0.2,0.42,0,0,0.42,0.97,0.15,0.07,0.86,1,0.6,0.22,0,0,0,0,0,0.9,0.72,0.8,0,0.98,0.84,0.58,0.12,0.55,0,0.06,0,0.04,0.03,0.08,0.88,0.08,0.08,0.34,0,0.05,0.14,0.04,0.48,0.14,0,0,0,0,0,0,0,0,0,0,0,0];
-BIODENS[BIO_ONSEN]=0.73;
+BIODENS[BIO_ONSEN]=0.93;
 // ================= climate: Minecraft-style multi-noise biome placement =================
 // Every column carries five smooth noise values, as in Minecraft since 1.18: temperature, humidity, continentalness
 // (deep ocean -> coast -> far inland), erosion (low = mountainous, high = flat) and weirdness (its zero lines are river
@@ -2326,32 +2326,139 @@ function springCell(a,b){
   if(springSites.has(key))return springLast=springSites.get(key);
   let site=null;
   if(hash3(a,7123,b)<.24&&!templeCellInfo(a,b)){
-    for(let i=0;i<8;i++){
+    // the steepest of ten spots: the village climbs its slope from y0, the lowest row of houses, by step per row
+    let best=11;
+    for(let i=0;i<10;i++){
       const nx=(a+.23+.54*hash3(a,7124+2*i,b))*TEMPLE_GRID_S;
       const nz=(b+.23+.54*hash3(a,7125+2*i,b))*TEMPLE_GRID_S;
       const cx=nx-OFX,cz=nz-OFZ,h=templeNaturalH(nx,nz);
-      if(h<SEA+9||h>SEA+39||Math.hypot(cx-SPAWN_OX,cz-SPAWN_OZ)<360)continue;
-      const south=templeNaturalH(nx,nz+48),north=templeNaturalH(nx,nz-48);
-      if(Math.abs(north-south)<11||Math.max(north,south)<h+4||Math.min(north,south)<SEA+1)continue;
-      site={key,onsen:true,nx,nz,cx,cz,dir:north>south?1:-1,baseY:Math.round(h)-3,
-        seed:Math.floor(hash3(a,7150,b)*4294967295),R:96,polyR:38,sides:4,grid:5};
-      break;
+      if(h<SEA+9||h>SEA+52||Math.hypot(cx-SPAWN_OX,cz-SPAWN_OZ)<420)continue;
+      const south=templeNaturalH(nx,nz+96),north=templeNaturalH(nx,nz-96),lo=Math.min(north,south),dr=Math.abs(north-south);
+      if(dr<=best||lo<SEA+1)continue;
+      if([0,1,2,3,4,5,6,7].some(k=>Math.abs(wField(nx+70*Math.cos(k*.785),nz+70*Math.sin(k*.785))[0])<.07))continue;   // clear of the great rivers
+      best=dr;
+      const step=clamp(dr*.17,5.6,7.4),y0=Math.max(lo+5,SEA+6);
+      site={key,onsen:true,nx,nz,cx,cz,dir:north>south?1:-1,baseY:Math.round(y0+2*step),y0:Math.round(y0+2*step)-2*step,step,
+        seed:Math.floor(hash3(a,7150,b)*4294967295),R:125,polyR:85,sides:4,grid:5};
     }
   }
   if(springSites.size>2048)springSites.clear();
   springSites.set(key,site);return springLast=site;
 }
-// Reserve the same upper garden in both the flora pass and the module solver.
-function springGardenSide(site){return (site.seed&1)?-1:1;}
-function springGarden(x0,z0,x1,z1){
-  const s=springCell(Math.floor(((x0+x1)*.5+OFX)/TEMPLE_GRID_S),Math.floor(((z0+z1)*.5+OFZ)/TEMPLE_GRID_S));
-  if(!s)return null;
-  const x=s.cx+20*s.dir*springGardenSide(s),z=s.cz-14*s.dir;
-  return x<x0-5||x>x1+5||z<z0-5||z>z1+5?null:{x,z,y:s.baseY+6,site:s};
+// ---- the plan of a spring village ----
+// Everything is laid out in the site's own frame: v runs downhill, u across, and q is the distance from the river's middle.
+// Five rows of ground at rising heights; a path on each bank that climbs from row to row by stone stairs; houses of one to
+// three modules beside the paths and, up their own stairs, higher on the slopes; bridges between the banks; and a river that
+// wells up near the top, falls over the head of the valley and runs down in steps between the two banks.
+const VROW=[58,29,0,-29,-58],VQ=9.6;
+const riverU=(L,v)=>5*Math.sin(v*.041+L.ph)+2.1*Math.sin(v*.093+L.ph*1.7);
+function springLayout(s){
+  if(s.L)return s.L;
+  const R=mulberry32(s.seed),L=s.L={ph:R()*6.283,pads:[],segs:[],bridges:[],falls:[],gates:[],pools:[],rocks:[],lamps:[]};
+  const Y=VROW.map((_,i)=>s.y0+i*s.step),g=R()<.5?-1:1;L.Y=Y;L.g=g;
+  for(let i=0;i<4;i++)L.falls.push({v:VROW[i]-17.6-2.2*R(),lo:Y[i]-3.4+.6,up:Y[i+1]-3.4-.6});
+  L.falls.push({v:-77,lo:Y[4]-3.1,up:Y[4]+9.9});
+  // paths: [v, height] along each bank
+  const way=(p,o)=>{for(let i=0;i+1<p.length;i++){const a=p[i],b=p[i+1];L.segs.push({a,b,w:1.5,...o});}};
+  for(const side of [-1,1]){
+    const P=[[78,Y[0]-3],[63,Y[0]]];
+    for(let i=0;i<5;i++){
+      P.push([VROW[i]+5,Y[i]],[VROW[i]-5,Y[i]]);
+      if(i<4)P.push([VROW[i]-11.5,Y[i]+s.step*.5],[VROW[i]-17.5,Y[i]+s.step*.5]);
+    }
+    P.push([-67,Y[4]]);
+    const pts=[];
+    for(let i=0;i<P.length;i++){const [v,y]=P[i];if(i){const [pv,py]=P[i-1],n=Math.max(1,Math.round((pv-v)/6));for(let k=1;k<n;k++){const t=k/n;pts.push([riverU(L,pv+(v-pv)*t)+side*VQ,py+(y-py)*t,pv+(v-pv)*t]);}}pts.push([riverU(L,v)+side*VQ,y,v]);}
+    way(pts,{side,main:true});
+  }
+  // the houses beside the paths, the bath gardens, and the houses up the slope
+  const pad=(o)=>{L.pads.push(o);return o;},face=(side,v)=>side*Math.PI/2+side*Math.atan(5*.041*Math.cos(v*.041+L.ph)+2.1*.093*Math.cos(v*.093+L.ph*1.7))*-side;
+  const far=[1,2,3,3,2,1,3,2].map(n=>[R(),n]).sort((a,b)=>a[0]-b[0]).map(q=>q[1]);let nf=0;
+  for(const side of [-1,1])for(let i=0;i<5;i++){
+    const bath=side===g&&i===1||side===-g&&i===3,rest=i===4&&side===g,v=VROW[i]+(R()-.5)*2;
+    if(bath)pad({kind:'bath',side,u:riverU(L,v)+side*19,v,y:Y[i],hw:9,hd:7.4,ang:face(side,v)});
+    else if(rest)pad({kind:'rest',n:1,side,u:riverU(L,v)+side*16.4,v,y:Y[i],hw:4.2,hd:4.6,ang:face(side,v)});
+    else{const n=1+(R()<.55);pad({kind:'house',n,side,u:riverU(L,v)+side*(17+R()*.8),v,y:Y[i]+.02,hw:n*3.5+.7,hd:5.1,ang:face(side,v)});}
+  }
+  for(let i=0;i<4;i++)for(const side of [-1,1]){
+    const n=far[nf++];if(R()<.2&&i!==1)continue;
+    const v=VROW[i]-14.5,y=Y[i]+s.step*.5,q=36+R()*5,rise=5.4+R()*2.6,u0=riverU(L,v),front=q-7.2;
+    pad({kind:'house',n,side,u:u0+side*q,v,y:y+rise,hw:n*3.5+.7,hd:5.1,ang:side*Math.PI/2,far:true});
+    const m=(VQ+1.6+front-1)/2,p=k=>u0+side*k;
+    way([[p(VQ+1),y,v],[p(VQ+2.4),y,v],[p(m-1.2),y+rise*.5,v],[p(m+1.2),y+rise*.5,v],[p(front-1),y+rise,v],[p(front+1.6),y+rise,v]],{w:1.2,side});
+  }
+  for(const i of [0,2,4]){const v=VROW[i]+(R()-.5)*3;L.bridges.push({v,y:Y[i],u:riverU(L,v),red:i<4,arch:i===4?.75:1.15});}
+  // boulders beside the water, crowded round the great fall, and rock formations higher on the slopes
+  const rock=(q,v,r,side)=>L.rocks.push({u:riverU(L,v)+side*q,v,r,h:R()});
+  for(let i=0;i<46;i++)rock(4.2+R()*2.6,-70+R()*142,.7+1.3*R()*R(),R()<.5?-1:1);
+  for(let i=0;i<18;i++)rock(4.6+R()*9,-73-R()*14,1.3+2.6*R(),R()<.5?-1:1);
+  for(let i=0;i<11;i++){const side=R()<.5?-1:1,q=27+R()*32,v=-84+R()*150,r=2+2.4*R();for(let k=0;k<3+R()*3;k++)rock(q+(R()-.5)*r*3,v+(R()-.5)*r*3,k?r*(.3+.45*R()):r,side);}
+  return L;
 }
+const padLocal=(p,u,v)=>{const c=Math.cos(p.ang),s=Math.sin(p.ang),a=u-p.u,b=v-p.v;return [a*c+b*s,b*c-a*s];};
+// the bath gardens' two pools in their pad's frame: x along the bank, z toward the river. The upper one stands on rock.
+const springPools=p=>[{x:-p.side*4.6,z:-.7,rx:3.3,rz:3.9,w:1.02,b:.32,up:true},{x:p.side*3.7,z:.3,rx:4.1,rz:4.3,w:-.1,b:-.85}];
+// the level of the river's bed at v
+function springBed(L,v){
+  let y=v>58?L.Y[0]-3.4-(v-58)*.05:1e9;
+  for(let i=0;i<4&&y===1e9;i++)if(v>VROW[i+1]){const f=L.falls[i],lo=L.Y[i]-3.4,up=L.Y[i+1]-3.4;
+    y=v>f.v+.7?lo+(f.lo-lo)*(VROW[i]-v)/(VROW[i]-f.v-.7):v<f.v-.7?f.up+(up-f.up)*(f.v-.7-v)/(f.v-.7-VROW[i+1]):f.lo+(f.up-f.lo)*(f.v+.7-v)/1.4;}
+  if(y===1e9){const f=L.falls[4];y=v>f.v+.7?L.Y[4]-3.4+.3*(VROW[4]-v)/(VROW[4]-f.v-.7):v<f.v-.7?f.up+(f.v-.7-v)*.02:f.lo+(f.up-f.lo)*(f.v+.7-v)/1.4;}
+  return y;
+}
+// the village's ground at (u,v), before the river's own channel is cut
+function springGround(s,u,v){
+  const L=springLayout(s),Y=L.Y,q=u-riverU(L,v),a=Math.abs(q),n=noise2(u*.055+s.seed%91,v*.055-s.seed%57);
+  let h=v>58?Y[0]-.17*(v-58):v>-58?s.y0+(58-v)/29*s.step:Y[4]+11*smooth(-68.5,-76,v+n*1.2*smooth(6,14,a))+Math.max(0,-92-v)*.3;
+  h+=Math.max(0,a-21)*.47*(1-.35*smooth(40,66,a))+n*1.5*smooth(12,30,a);
+  const bed=springBed(L,v),k=smooth(3.1,8.9,a);h=Math.min(h,bed)+(h-Math.min(h,bed))*k;
+  let pd=1e9,py=0;
+  for(const S of L.segs){
+    const ax=S.a[0],az=S.a[2],bx=S.b[0]-ax,bz=S.b[2]-az;if(v>Math.max(az,S.b[2])+5||v<Math.min(az,S.b[2])-5)continue;
+    const t=clamp(((u-ax)*bx+(v-az)*bz)/(bx*bx+bz*bz),0,1),d=Math.hypot(u-ax-bx*t,v-az-bz*t)-S.w;if(d<pd){pd=d;py=S.a[1]+(S.b[1]-S.a[1])*t;}
+  }
+  for(const p of L.pads){
+    if(Math.abs(u-p.u)>22||Math.abs(v-p.v)>22)continue;
+    const [x,z]=padLocal(p,u,v),d=Math.hypot(Math.max(0,Math.abs(x)-p.hw),Math.max(0,Math.abs(z)-p.hd));if(d>5)continue;
+    let y=p.y-(p.kind==='bath'?.04:.3);
+    if(p.kind==='bath')for(const o of springPools(p))if(!o.up){const e=Math.hypot((x-o.x)/o.rx,(z-o.z)/o.rz);y-=1*(1-smooth(.86,1.12,e));}
+    h+=(y-h)*(1-smooth(.3,5,d));
+  }
+  if(pd<2)h+=(py-.24-h)*(1-smooth(.25,2,pd));
+  return h;
+}
+// how far a point lies outside the village's land (0 on it)
+const springEdge=(u,v)=>Math.hypot(Math.max(0,Math.abs(u)-58),Math.max(0,v-74,-96-v));
+function springAt(x,z){const s=springCell(Math.floor((x+OFX)/TEMPLE_GRID_S),Math.floor((z+OFZ)/TEMPLE_GRID_S));return s;}
+const inSpring=(x,z,pad=0)=>{const s=springAt(x,z);return !!s&&springEdge((x-s.cx)*s.dir,(z-s.cz)*s.dir)<=pad;};
+// the river's course from its spring down through the village, for the stream tracer; null unless it rises in this 56 m cell
+function springRiver(gx,gz){
+  const C=56,s=springAt((gx+.5)*C,(gz+.5)*C)||springAt(gx*C+1,gz*C+1)||springAt(gx*C+C-1,gz*C+C-1);if(!s)return null;
+  const L=springLayout(s),at=v=>[s.cx+s.dir*riverU(L,v),s.cz+s.dir*v],[x,z]=at(-90);
+  if(Math.floor(x/C)!==gx||Math.floor(z/C)!==gz)return null;
+  const V=[];for(let v=-90;v<=75;v+=3)if(!L.falls.some(f=>Math.abs(f.v-v)<2))V.push(v);
+  for(const f of L.falls)V.push(f.v-.9,f.v+.9);
+  return {s,pts:V.sort((a,b)=>a-b).map(at)};
+}
+function springRocks(x0,z0,x1,z1,out){
+  const s=springAt((x0+x1)*.5,(z0+z1)*.5);if(!s)return;const L=springLayout(s);
+  L.rocks.forEach((r,i)=>{const x=s.cx+s.dir*r.u,z=s.cz+s.dir*r.v;if(x<x0||x>=x1||z<z0||z>=z1||springFoot(x,z,r.r*1.15))return;
+    const h=terrainAt(x,z),q=rockAt('v'+s.key+','+i,x,z,r.r,.2,BIO_ONSEN,r.h);q.h=creekCarve(x,z,h);out.push(q);});
+}
+// The entry garden at the foot of the village: one chosen tree with hostas round it.
+function springGarden(x0,z0,x1,z1){
+  const s=springAt((x0+x1)*.5,(z0+z1)*.5);if(!s)return null;
+  const L=springLayout(s),v=71,u=riverU(L,v)+L.g*17,x=s.cx+u*s.dir,z=s.cz+v*s.dir;
+  return x<x0-5||x>x1+5||z<z0-5||z>z1+5?null:{x,z,y:terrainAt(x,z),site:s};
+}
+// ground taken by houses, baths, paths and bridges: nothing grows there
 function springFoot(x,z,pad){
-  const s=springCell(Math.floor((x+OFX)/TEMPLE_GRID_S),Math.floor((z+OFZ)/TEMPLE_GRID_S));
-  return !!s&&Math.abs(x-s.cx)<25+pad&&Math.abs(z-s.cz)<18+pad;
+  const s=springAt(x,z);if(!s)return false;const u=(x-s.cx)*s.dir,v=(z-s.cz)*s.dir;if(springEdge(u,v)>4)return false;
+  const L=springLayout(s);
+  for(const p of L.pads){const [a,b]=padLocal(p,u,v);if(Math.abs(a)<p.hw+.7+pad&&Math.abs(b)<p.hd+.7+pad)return true;}
+  for(const S of L.segs){const ax=S.a[0],az=S.a[2],bx=S.b[0]-ax,bz=S.b[2]-az,t=clamp(((u-ax)*bx+(v-az)*bz)/(bx*bx+bz*bz),0,1);if(Math.hypot(u-ax-bx*t,v-az-bz*t)<S.w+.35+pad)return true;}
+  for(const b of L.bridges)if(Math.abs(v-b.v)<1.6+pad&&Math.abs(u-b.u)<9)return true;
+  return false;
 }
 function nearbySprings(x,z,range){
   const out=[],a=Math.floor((x+OFX)/TEMPLE_GRID_S),b=Math.floor((z+OFZ)/TEMPLE_GRID_S),n=Math.ceil((range+96)/TEMPLE_GRID_S);
@@ -2398,6 +2505,70 @@ function templeRegionsNear(wx0,wz0,range){
   out.sort((a,b)=>a.dist-b.dist);
   return out;
 }
+// Which mineral region a cell of the grid holds. The Plasma Ice Blades are the rarest land there is: of the cells that would
+// be blades, only one in nine stays so.
+function richPick(a,b){const v=BIO_NUT+Math.floor(hash3(a,1813,b)*(BIO_POTASH+1-BIO_NUT));
+  return v!==BIO_PENITENTES||hash3(a,1815,b)<.11?v:[BIO_NUT,BIO_CAUSEWAY,BIO_DOLINES,BIO_FUMAROLE,BIO_POTASH][Math.floor(hash3(a,1817,b)*5)];}
+const exoWarp=(x,z)=>[noise2(x*0.0028+11.1,z*0.0028-7.3)*65,noise2(x*0.0028-19.4,z*0.0028+23.7)*65];
+// The blades nearest to where the world began: what the trooper's log about them points to.
+let BLADES=null,bladesGen=-1;
+function nearestBlades(){
+  if(bladesGen===CLGEN)return BLADES;bladesGen=CLGEN;BLADES=null;
+  const S=640,a0=Math.floor((SPAWN_OX+OFX)/S),b0=Math.floor((SPAWN_OZ+OFZ)/S),L=[];
+  for(let j=-75;j<=75;j++)for(let i=-75;i<=75;i++){
+    const a=a0+i,b=b0+j,roll=hash3(a,1801,b);if(roll<=.67||roll>.82||richPick(a,b)!==BIO_PENITENTES)continue;
+    const cx=(a+0.25+hash3(a,1803,b)*0.5)*S,cz=(b+0.25+hash3(a,1805,b)*0.5)*S;let x=cx,z=cz;
+    for(let k=0;k<6;k++){const w=exoWarp(x,z);x=cx-w[0];z=cz-w[1];}
+    L.push([Math.hypot(x-OFX-SPAWN_OX,z-OFZ-SPAWN_OZ),x-OFX,z-OFZ]);
+  }
+  L.sort((p,q)=>p[0]-q[0]);
+  for(const [,x,z] of L){const K=climAt(x,z);if(K.nb===BIO_PENITENTES&&K.h>SEA+1){BLADES={x:Math.round(x),z:Math.round(z)};break;}}
+  CLLX=NaN;return BLADES;
+}
+// Under the blades: ice chambers, each with a cluster of spires of the ores that upgrades are made from, reached by a
+// chimney in the ice. One candidate per 44 m cell; x,y,z the chamber's middle, r its half-width.
+const PENC=new Map();let penGen=-1;
+const PEN_ORE=[M_CRYSTAL,M_IRON,M_COPPER,M_MYCEL];
+function penSite(a,b){
+  if(penGen!==CLGEN){PENC.clear();penGen=CLGEN;}
+  const key=a*100003+b;let s=PENC.get(key);if(s!==undefined)return s;s=null;
+  if(hash3(a,1821,b)<.7){
+    const x=(a+.3+.4*hash3(a,1823,b))*44,z=(b+.3+.4*hash3(a,1825,b))*44,r=9+4*hash3(a,1827,b);let ok=true;
+    for(const [u,v] of [[0,0],[14,0],[-14,0],[0,14],[0,-14]]){const K=climAt(x+u,z+v);if(K.nb!==BIO_PENITENTES||K.nb===BIO_PENITENTES&&K.h<SEA+3){ok=false;break;}}
+    if(ok){
+      const h=climAt(x,z).h,an=hash3(a,1829,b)*6.283,F=[],n=4+Math.floor(hash3(a,1831,b)*4),y=h-21-13*hash3(a,1833,b),o=Math.floor(hash3(a,1835,b)*4);
+      for(let i=0;i<n;i++){const w=an+1.2+i*2.4,d=i?r*(.25+.42*hash4(a,b,i,1837)):0,up=hash4(a,b,i,1839)>.28||!i;
+        F.push({x:Math.cos(w)*d,z:Math.sin(w)*d,r:i?.9+1.1*hash4(a,b,i,1841):1.9,l:r*(i?.45+.45*hash4(a,b,i,1843):1),up,lx:(hash4(a,b,i,1845)-.5)*.5,lz:(hash4(a,b,i,1847)-.5)*.5,m:PEN_ORE[(o+i)%4]});}
+      s={x,z,y,r,h,sx:Math.cos(an)*r*.62,sz:Math.sin(an)*r*.62,F};
+    }
+    CLLX=NaN;
+  }
+  if(PENC.size>4000)PENC.clear();PENC.set(key,s);return s;
+}
+function penNear(x,z){
+  const a=Math.floor(x/44),b=Math.floor(z/44),s=penSite(a,b);
+  return s&&Math.hypot(x-s.x,z-s.z)<s.r+3?s:null;
+}
+// how deep inside one of the ore spires a point of the chamber is (negative outside); PENM: that spire's ore
+let PENM=0;
+function penSpire(S,dx,dy,dz){
+  const H=S.r*.62;let best=-9;PENM=0;
+  for(const f of S.F){const t=(f.up?dy+H:H-dy);if(t<-3||t>f.l)continue;
+    const u=Math.max(0,t),q=dx-f.x-f.lx*u,w=dz-f.z-f.lz*u,g=Math.atan2(w,q),v=f.r*(1-u/f.l)*(.92+.1*Math.cos(g*6))-Math.hypot(q,w);
+    if(v>best){best=v;PENM=f.m;}}
+  return best;
+}
+function penDen(S,dx,dz,y,d){
+  const dy=y-S.y,H=S.r*.62,q=Math.sqrt((dx*dx+dz*dz)/(S.r*S.r)+dy*dy/(H*H));
+  let hollow=(1-q)*S.r*.6+Math.sin(dx*.9+dy*.7)*Math.cos(dz*.8-dy*.5)*.55;
+  if(dy>-1){const w=dy*.35;hollow=Math.max(hollow,2.2+.35*Math.sin(y*.8)-Math.hypot(dx-S.sx-Math.sin(w)*.8,dz-S.sz-Math.cos(w)*.8));}
+  return hollow<=-4?d:Math.min(d,Math.max(-hollow,q<1.2?penSpire(S,dx,dy,dz):-9));
+}
+function penMat(S,dx,dz,y,wx,wz){
+  const dy=y-S.y,H=S.r*.62,q=Math.sqrt((dx*dx+dz*dz)/(S.r*S.r)+dy*dy/(H*H));if(q>1.4)return 0;
+  if(penSpire(S,dx,dy,dz)>-1.1)return PENM;
+  const g=hash3(wx>>1,y>>1,wz>>1);return g<.2?PEN_ORE[Math.floor(g*20)]:M_ICE;
+}
 function exoticReg(x,z,t,hu,c,mush,dp){
   EXo.nb=0;EXo.k=0;
   if(c<-0.02||mush>0.25||dp>0.25)return false;
@@ -2414,7 +2585,7 @@ function exoticReg(x,z,t,hu,c,mush,dp){
     if(k>EXo.k){
       const pool=t<TQ[1]?EX_COOL:(hu<HQ[2]?(t>=TQ[2]?EX_ARID:EX_TEMP):EX_HUMID);
       // Leave the original seeded regions intact. Only populate previously empty cells.
-      EXo.nb=roll>.67?BIO_NUT+Math.floor(hash3(a,1813,b)*(BIO_POTASH+1-BIO_NUT)):
+      EXo.nb=roll>.67?richPick(a,b):
         roll>.54?BIO_TI+Math.floor(hash3(a,1811,b)*(BIO_NUT-BIO_TI)):pool[Math.floor(hash3(a,1809,b)*pool.length)];
       EXo.k=k;
     }
@@ -2842,21 +3013,16 @@ if(nb>=BIO_KARST&&(pkT?nk>0:nk>0.04&&h>=SEA-1.5)&&(nb===BIO_TEMPLE||(rc*rk<0.25&
 // whatever the plateau's water level was, none of it stands over land a temple has lowered
 const spring=springCell(Math.floor(x/TEMPLE_GRID_S),Math.floor(z/TEMPLE_GRID_S));
 if(spring){
-  const dx=Math.abs(x-spring.nx),dz=(z-spring.nz)*spring.dir;
-  const edge=Math.hypot(Math.max(0,dx-27),Math.max(0,Math.abs(dz)-20));
-  if(edge<58){
-    const blend=1-smooth(1,58,edge);
-    // Recess the soil below the paving and the two flights of steps.
-    const level=clamp(Math.floor((16.5-dz)/12),0,2);
-    const rise=dx<1.2?clamp((14-dz)/6,0,1)+clamp((2-dz)/6,0,1):level;
-    const grade=spring.baseY-1.05+3*rise+Math.max(0,-dz-20)*.49-Math.max(0,dz-20)*.18;
-    h+=(grade-h)*blend;
-    if(blend>.25){nb=BIO_ONSEN;nk=blend;rt=0;wl=SEA;}
+  const u=(x-spring.nx)*spring.dir,v=(z-spring.nz)*spring.dir,edge=springEdge(u,v);
+  if(edge<48){
+    const blend=1-smooth(0,48,edge);
+    h+=(springGround(spring,u,v)-h)*blend;
+    if(blend>.2){nb=BIO_ONSEN;nk=blend;rt=0;rb=0;wl=SEA;}
   }
 }
 if(TPo.near)wl=SEA;
 if(nb===BIO_TEMPLE&&nk>0.02&&wl>SEA){if(h<wl+0.4)wl=SEA;if(nk>0.05)rt=0;}
-CL.dp=dp;CL.sm=sm;CL.sf=sf;CL.reef=reef;CL.coral=coral;CL.berg=berg;CL.t=t;CL.hu=hu;CL.c=c;CL.m=m;CL.w=w;CL.mm=Math.max(mm*(1-bd*0.8)*(1-sw)*(1-ik)*(nb===BIO_SALT_FLATS||nb===BIO_TEMPLE?1-nk:1),dmm);CL.riv=nb===BIO_TEMPLE&&nk>0.35?0:Math.max(rc*rk,tc*tk);CL.wl=wl;CL.pl=uc*DT;CL.cyn=Math.max(cm,dm)*smooth(0.3,0.6,u);CL.gor=gk*rv*rk;CL.rf=rc*rk>=tc*tk?w:twS;CL.mush=mush;CL.sw=sw;CL.bd=bd;CL.ik=ik;CL.spk=spk;CL.h=clamp(h,3,nb===BIO_TEMPLE?SEA+132:SEA+58);CL.rb=rb;CL.rt=rt;CL.tq=tq;CL.nb=nb;CL.nst=nst;CL.di=di;CL.nk=nk;}
+CL.dp=dp;CL.sm=sm;CL.sf=sf;CL.reef=reef;CL.coral=coral;CL.berg=berg;CL.t=t;CL.hu=hu;CL.c=c;CL.m=m;CL.w=w;CL.mm=Math.max(mm*(1-bd*0.8)*(1-sw)*(1-ik)*(nb===BIO_SALT_FLATS||nb===BIO_TEMPLE||nb===BIO_ONSEN?1-nk:1),dmm);CL.riv=nb===BIO_TEMPLE&&nk>0.35||nb===BIO_ONSEN?0:Math.max(rc*rk,tc*tk);CL.wl=wl;CL.pl=uc*DT;CL.cyn=Math.max(cm,dm)*smooth(0.3,0.6,u);CL.gor=gk*rv*rk;CL.rf=rc*rk>=tc*tk?w:twS;CL.mush=mush;CL.sw=sw;CL.bd=bd;CL.ik=ik;CL.spk=spk;CL.h=clamp(h,3,nb===BIO_TEMPLE?SEA+132:SEA+58);CL.rb=rb;CL.rt=rt;CL.tq=tq;CL.nb=nb;CL.nst=nst;CL.di=di;CL.nk=nk;}
 let lastMM=0;
 function terrainAt(x,z){const K=climAt(x,z);lastMM=K.mm;return K.h;}
 let lastTemp=0;
@@ -2895,7 +3061,7 @@ function triL(L,A,gx,gy,gz){const n=L.n,nn=n*n,x0=Math.min(n-2,gx|0),y0=Math.min
 const a=A[i],b=A[i+1],c=A[i+n],d=A[i+n+1],e=A[i+nn],f=A[i+nn+1],g=A[i+nn+n],h=A[i+nn+n+1];
 const x00=a+(b-a)*fx,x10=c+(d-c)*fx,x01=e+(f-e)*fx,x11=g+(h-g)*fx,y0v=x00+(x10-x00)*fz,y1v=x01+(x11-x01)*fz;return y0v+(y1v-y0v)*fy;}
 // per-column surface materials
-const COLS={bio:0,top:0,sub:0,subD:0,snowY:0,ent:0,carveOK:false,icy:false,iceY:SEA,bands:0,bo:0,rb:0,rt:0,tq:0,nst:0};
+const COLS={bio:0,top:0,sub:0,subD:0,snowY:0,ent:0,carveOK:false,icy:false,iceY:SEA,bands:0,bo:0,rb:0,rt:0,tq:0,nst:0,pf:null,pdx:0,pdz:0};
 // badlands terracotta: horizontal bands by height, the same everywhere (with a slow drift), as in Minecraft
 const TBAND=[M_TERRA_O,M_TERRA_O,M_TERRA_R,M_TERRA_W,M_TERRA_O,M_TERRA_B,M_TERRA_R,M_TERRA_O,M_TERRA_W,M_TERRA_W,M_TERRA_O,M_TERRA_R,M_TERRA_B,M_TERRA_O,M_TERRA_O,M_TERRA_W,M_TERRA_R,M_TERRA_O,M_TERRA_B,M_TERRA_O,M_TERRA_W,M_TERRA_R,M_TERRA_O,M_TERRA_O];
 // desert canyon walls and escarpments: pale sandstone strata with thin orange, white and red beds
@@ -2962,7 +3128,7 @@ case BIO_NUT:case BIO_CAUSEWAY:case BIO_PENITENTES:case BIO_DOLINES:case BIO_FUM
   top=pn>.24?bed[2]:bed[1];sub=bed[1];subD=6;break;
 }
 case BIO_CHALICE_PLATEAU:top=slope>0.75?-1:pn>0.3?M_TERRA_W:M_SANDSTONE;sub=M_TERRA_O;subD=3;C.bands=1;break;
-case BIO_ONSEN:top=slope>.85?M_STONE:pn>.22?M_MOSS:M_LUSHGRASS;sub=M_STONE;subD=3;break;
+case BIO_ONSEN:top=slope>1.12+pn*.5?M_STONE:pn>.22?M_MOSS:M_LUSHGRASS;sub=M_STONE;subD=3;break;
 case BIO_TEMPLE:{const I_=templeSiteAt(wx,wz),cl=I_?I_.clime|0:0;if(I_&&I_.arch===4){top=cl===1&&h>I_.baseY-34+pn*14?M_SNOW:pn>0.3?M_MOSS:pn<-0.45?M_GRASS:M_LUSHGRASS;sub=M_STONE;subD=2.4;break;}
   if(cl===1){top=pn<-0.52?M_GRAVEL:pn>0.5?M_ICE:M_SNOW;sub=M_SNOW;subD=3;}
   else if(cl===2){top=pn>0.46?M_SANDSTONE:pn<-0.5?M_REDSAND:M_SAND;sub=M_SANDSTONE;subD=5;}
@@ -2970,10 +3136,12 @@ case BIO_TEMPLE:{const I_=templeSiteAt(wx,wz),cl=I_?I_.clime|0:0;if(I_&&I_.arch=
   else{top=pn>0.36?M_MOSS:pn<-0.28?M_SAND:M_LUSHGRASS;sub=M_SANDSTONE;subD=4.5;}break;}}
 if(K.nst){top=K.nst;sub=K.nst;subD=Math.max(subD,4);}
 if(slope>1.05&&(K.pl>2||K.cyn>0.15)&&(bio===BIO_DESERT||bio===BIO_SAVANNA||bio===BIO_RED_DUNES||bio===BIO_STONE_ARCHES)){top=-1;sub=-1;subD=0;C.bands=2;}   // layered rock in dry canyon walls and escarpments
-else if(!K.nst&&slope>1.3&&bio!==BIO_DESERT&&bio!==BIO_RED_DUNES&&bio!==BIO_BEACH&&!isOceanB(bio)&&bio!==BIO_RIVER&&bio!==BIO_BADLANDS&&bio!==BIO_STONE_ARCHES&&bio!==BIO_CHALICE_PLATEAU&&bio!==BIO_GLACIER&&bio!==BIO_BASALT_COAST&&bio!==BIO_VOLCANIC&&bio!==BIO_OBSIDIAN_WASTES&&!(bio===BIO_ICESPIKES&&K.spk>0.4)){top=(bio===BIO_PEAKS&&h>SEA+46)?M_SNOW:M_STONE;sub=M_STONE;}
+else if(!K.nst&&slope>1.3&&bio!==BIO_PENITENTES&&bio!==BIO_DESERT&&bio!==BIO_RED_DUNES&&bio!==BIO_BEACH&&!isOceanB(bio)&&bio!==BIO_RIVER&&bio!==BIO_BADLANDS&&bio!==BIO_STONE_ARCHES&&bio!==BIO_CHALICE_PLATEAU&&bio!==BIO_GLACIER&&bio!==BIO_BASALT_COAST&&bio!==BIO_VOLCANIC&&bio!==BIO_OBSIDIAN_WASTES&&!(bio===BIO_ICESPIKES&&K.spk>0.4)){top=(bio===BIO_PEAKS&&h>SEA+46)?M_SNOW:M_STONE;sub=M_STONE;}
 C.bio=bio;C.top=top;C.sub=sub;C.subD=subD;C.nst=K.nst||0;C.bo=Math.round(noise2((wx+OFX)*0.004+7.7,(wz+OFZ)*0.004-3.1)*3);
 C.snowY=SEA+42+noise2((wx+OFX)*0.08,(wz+OFZ)*0.08)*3.5+(hash3(wx,9,wz)-0.5)*1.5;C.ent=noise2((wx+OFX)*0.021+50.5,(wz+OFZ)*0.021-12.25);
-C.carveOK=h>=SEA+1.5&&(C.ent>0.42||(K.mm>0.28&&slope>1.1&&C.ent>0.05))&&bio!==BIO_ICESPIKES;C.rb=K.rb;C.rt=K.rt;C.tq=K.tq;C.iceY=K.wl;C.icy=C.rt>0?false:bio===BIO_FROZEN_OCEAN?K.berg<=0.3&&noise2((wx+OFX)*0.04+5.5,(wz+OFZ)*0.04-1.7)>-0.3:(bio===BIO_COLD_OCEAN||bio===BIO_OCEAN||bio===BIO_DEEP_OCEAN||bio===BIO_RIVER)&&temp<-0.2;return C;}   // frozen seas: ice sheets with open leads
+C.carveOK=h>=SEA+1.5&&(C.ent>0.42||(K.mm>0.28&&slope>1.1&&C.ent>0.05))&&bio!==BIO_ICESPIKES;C.rb=K.rb;C.rt=K.rt;C.tq=K.tq;C.pf=null;const blades=K.nb===BIO_PENITENTES;C.iceY=K.wl;C.icy=C.rt>0?false:bio===BIO_FROZEN_OCEAN?K.berg<=0.3&&noise2((wx+OFX)*0.04+5.5,(wz+OFZ)*0.04-1.7)>-0.3:(bio===BIO_COLD_OCEAN||bio===BIO_OCEAN||bio===BIO_DEEP_OCEAN||bio===BIO_RIVER)&&temp<-0.2;
+if(blades){const s=penNear(wx,wz);if(s){C.pf=s;C.pdx=wx-s.x;C.pdz=wz-s.z;}if(CLLX!==wx)climAt(wx,wz);}
+return C;}   // frozen seas: ice sheets with open leads
 // density at one sample (lx,lz relative to the lattice origin). nearCaves: 1 = LOD tiles carve only caves near the surface (mouths), 2 = no caves
 function denAt(L,lx,y,lz,h,mm,C,nearCaves){let d=h-y;const gx=lx*0.25,gy=y*0.25,gz=lz*0.25;
 if(C.rt>0)d=Math.max(d,Math.min(y-C.rb,C.rt-y));                  // a river tunnel's roof
@@ -2988,10 +3156,12 @@ const b=triL(L,L.B,gx,gy,gz),cc=triL(L,L.C,gx,gy,gz),tw=0.034+0.05*smooth(-0.55,
 if(dep>5){const e=triL(L,L.E,gx,gy,gz),f=triL(L,L.F,gx,gy,gz);cv=Math.max(cv,(0.05-Math.max(Math.abs(e),Math.abs(f)))*58-smooth(8,5,dep)*2);}
 if(dep<4.5)cv-=(4.5-dep)*0.75;                // only well-opened caves break the surface: wide mouths, no pinholes
 if(cv>-d&&(C.carveOK||dep>5.5+(C.carveOK?0:smooth(0.2,0.42,C.ent)*-4)))d=-cv;}
+if(C.pf)d=penDen(C.pf,C.pdx,C.pdz,y,d);
 if(C.icy&&y===C.iceY)d=Math.max(d,0.45);
 if(y===0)d=4;return d;}
 const wy_=(x,y)=>x*3+y;
 function matAt(wx,y,wz,h,C){const depth=h-y;let m;
+if(C.pf&&depth>5){m=penMat(C.pf,C.pdx,C.pdz,y,wx,wz);if(m)return m;}
 if(C.bio>=BIO_TI&&C.bio<=BIO_POTASH&&depth>=0&&depth<20&&y>4&&hash3(wx>>1,y>>1,wz>>1)<(C.bio>=BIO_NUT?.40:.34))return richBeds[C.bio-BIO_TI][0];
 if(y===0)m=M_BEDROCK;else if(C.icy&&y===C.iceY)m=M_ICE;else if(depth<0)m=C.nst?C.nst:(C.bio===BIO_PEAKS&&y>C.snowY)?M_SNOW:C.bands?tband(y,C):(C.bio===BIO_ICESPIKES||C.bio===BIO_GLACIER||C.top===M_ICE)?M_ICE:M_STONE;else if(depth<1.4)m=C.top<0?tband(y,C):C.top;else if(depth<C.subD)m=C.sub;else m=C.nst?C.nst:C.bands&&depth<44?tband(y,C):M_STONE;
 if(m===M_STONE&&depth>4){const nm=nodeMat(wx,y,wz);if(nm)m=nm;else{const ch=hash3(wx>>1,y>>1,wz>>1);if(ch<0.012&&hash3(wx,y,wz)<0.8)m=M_COAL;else if(y<6&&ch<0.16)m=M_OBSIDIAN;
@@ -3103,11 +3273,12 @@ if(hash3(gx,805,gz)>clamp((mt-0.22)*1.3+sl*0.5,0,0.75))continue;const bio=bioV(c
 const kept=[];for(let i=0;i<nk;i++){const a=hash4(gx,gz,i,11)*6.2832,d=Math.sqrt(hash4(gx,gz,i,12))*6.5,x=cx+Math.cos(a)*d,z=cz+Math.sin(a)*d;
 let R=rockClear(x,z,0.4+Math.pow(hash4(gx,gz,i,13),1.5)*2.8);if(R<0)continue;let ok=true;for(const q of kept){const dd=Math.hypot(q.x-x,q.z-z),sr=(q.R+R)*1.3;if(dd>sr*0.5&&dd<sr+1.2){ok=false;break;}}if(ok)kept.push({i,x,z,R});}
 for(const {i,x,z,R} of kept){if(x<x0||x>=x1||z<z0||z>=z1||underTemple(x,z,R))continue;const r=rockAt('k'+gx+','+gz+','+i,x,z,R,mt,bio,hash4(gx,gz,i,14));if((dpk?r.h+R*1.5>SEA-4:r.h<CL.wl+0.3)||(creekAt(x,z)&&CKI.d<CKI.hw+1.6)||inFallGroove(x,z,r.h)||inTunnel(x,z,R)||inGiant(x,r.h,z)||(R>1.2&&overhang(x,z,r.h,R)>R*1.1))continue;r.h=creekCarve(x,z,r.h);out.push(r);}}
+springRocks(x0,z0,x1,z1,out);
 // the creeks' own rocks: standing in the stream (a little raised, so they break the surface) and along the banks
 {const seen=new Set();for(let gz=Math.floor(z0/16);gz<=Math.floor((z1-1)/16);gz++)for(let gx=Math.floor(x0/16);gx<=Math.floor((x1-1)/16);gx++){const a=CKIDX.get(gx*100003+gz);if(!a)continue;
 for(const [cr] of a){if(seen.has(cr))continue;seen.add(cr);for(const q of creekRocks(cr)){if(q.x<x0||q.x>=x1||q.z<z0||q.z>=z1||underTemple(q.x,q.z,1))continue;if(!q.inW&&rockClear(q.x,q.z,q.R)<0)continue;
  if(!q.inW&&inFallGroove(q.x,q.z,terrainAt(q.x,q.z)))continue;const h0=terrainAt(q.x,q.z),mt=lastMM,bio=bioV(q.x,q.z,h0),r=rockAt(q.id,q.x,q.z,q.R,mt,bio,q.seed);r.h=creekCarve(q.x,q.z,r.h)+(q.inW?0.15:0);r.ck=true;r.inW=q.inW;r.fx=q.fx;r.fz=q.fz;r.lev=q.lev;out.push(r);}}}}
-return out;}
+return out.length&&inSpring((x0+x1)*.5,(z0+z1)*.5,30)?out.filter(r=>!springFoot(r.x,r.z,r.R*1.3)):out;}   // none reaches into a village's paths and houses
 // ---------- giant rocks: crags up to half the size of the mountain they sit on, each ringed by fallen boulders ----------
 // One candidate per 44 m cell, only on mountain sides (the climate's mountain mask, and a real slope). Its size follows the
 // local relief (how far the ground falls away within 30 m), so small hills get modest tors and big mountains huge crags.
@@ -3115,7 +3286,7 @@ return out;}
 const GIANTC=new Map();
 function giantCell(gx,gz){const key=gx*100003+gz;let L=GIANTC.get(key);if(L)return L;L=[];
 const G=44,x=gx*G+6+hash3(gx,701,gz)*(G-12),z=gz*G+6+hash3(gx,703,gz)*(G-12),h=terrainAt(x,z),mt=lastMM,wl=CL.wl,dpk=CL.dp>0.6&&h<SEA-24;
-if((h>wl+2||dpk)&&mt>0.28&&!underTemple0(x,z,14)&&!inTunnel(x,z,4)){const s3=3,hx=terrainAt(x+s3,z)-terrainAt(x-s3,z),hz=terrainAt(x,z+s3)-terrainAt(x,z-s3),sl=Math.hypot(hx,hz)/(2*s3);
+if((h>wl+2||dpk)&&mt>0.28&&!underTemple0(x,z,14)&&!inSpring(x,z,22)&&!inTunnel(x,z,4)){const s3=3,hx=terrainAt(x+s3,z)-terrainAt(x-s3,z),hz=terrainAt(x,z+s3)-terrainAt(x,z-s3),sl=Math.hypot(hx,hz)/(2*s3);
 const p=clamp((mt-0.28)*1.7+sl*0.45,0,0.9);if(sl>0.18&&hash3(gx,705,gz)<p){let lo=h,hi=h;for(let k=0;k<8;k++){const a=k*0.785;for(const d of [30,60]){const t=terrainAt(x+Math.cos(a)*d,z+Math.sin(a)*d);lo=Math.min(lo,t);hi=Math.max(hi,t);}}
 // the mountain's size: from the low ground round it up to the higher of here and the slope above
 const relief=Math.max(h,hi*0.6+h*0.4)-lo,R=clamp(relief*0.21*(0.75+0.55*hash3(gx,707,gz)),4,28);if(relief>8&&(!dpk||h+R*1.5<SEA-4)&&!inTunnel(x,z,R*1.3)){const bio=bioV(x,z,h),n=[-hx/(2*s3),1,-hz/(2*s3)],nl=Math.hypot(...n);
@@ -3140,10 +3311,14 @@ for(let k=0;k<3;k++){const e=S_.E[k],v=(dx*e[0]+dy*e[1]+dz*e[2])/(S_.ax[k]+1);q+
 // Everything is cached per cell and indexed on a 16 m grid, so chunks and rocks can ask about any point cheaply.
 const CKC=56,CKL=360,CKSTEP=3,CREEKC=new Map(),CKIDX=new Map(),CKI={lev:-1e9,hw:0,d:1e9,fx:1,fz:0,dep:0,pond:false,pool:false,fall:false,sl:0,c:null};let ckGen=-1;
 function rawH(x,z){climCompute(x,z);CLLX=NaN;return CL.h;}   // (overwrites CL: only used while tracing, before a column is looked at)
-function traceCreek(gx,gz){if(hash3(gx,1201,gz)>0.62)return null;
+function traceCreek(gx,gz){const vil=springRiver(gx,gz);if(!vil&&hash3(gx,1201,gz)>0.62)return null;
 let sx=0,sz=0,sh=-1e9;for(let i=0;i<5;i++){const x=gx*CKC+6+hash4(gx,gz,i,1201)*(CKC-12),z=gz*CKC+6+hash4(gx,gz,i,1202)*(CKC-12),h=rawH(x,z);if(h>sh){sh=h;sx=x;sz=z;}}
-rawH(sx,sz);if(sh<SEA+5||CL.riv>0.02||CL.sw>0.3||CL.bd>0.3||CL.rt>0||CL.hu<HQ[0]+0.04||CL.spk>0.5)return null;
-const P_=[sx,sz],H_=[sh];let x=sx,z=sz,h=sh,dx=0,dz=0,end='pond',endL=0,breach=0;const nS=CKL/CKSTEP|0;
+if(!vil&&inSpring(sx,sz,6))return null;
+if(!vil)rawH(sx,sz);if(!vil&&(sh<SEA+5||CL.riv>0.02||CL.sw>0.3||CL.bd>0.3||CL.rt>0||CL.hu<HQ[0]+0.04||CL.spk>0.5))return null;
+const P_=[sx,sz],H_=[sh];let x=sx,z=sz,h=sh,dx=0,dz=0,end='pond',endL=0,breach=0,nS=CKL/CKSTEP|0;
+// a spring village's river follows the course laid out for it, then finds its own way down from the last houses
+if(vil){P_.length=H_.length=0;for(const [a,b] of vil.pts){P_.push(a,b);H_.push(rawH(a,b));}
+ const m=H_.length;x=P_[m*2-2];z=P_[m*2-1];h=H_[m-1];dx=x-P_[m*2-4];dz=z-P_[m*2-3];const l=Math.hypot(dx,dz)||1;dx/=l;dz/=l;nS=56;}
 for(let s=0;s<nS;s++){const e=1.5,hx=rawH(x+e,z)-h,hz=rawH(x,z+e)-h,gl=Math.hypot(hx,hz);let ndx=gl>1e-5?-hx/gl:dx,ndz=gl>1e-5?-hz/gl:dz;
  const a=noise2(x*0.045+gx*7.1,z*0.045-gz*3.3)*0.45,ca=Math.cos(a),sa=Math.sin(a),rx=ndx*ca-ndz*sa,rz=ndx*sa+ndz*ca;ndx=rx;ndz=rz;   // meanders
  if(s>0){ndx=ndx*0.65+dx*0.35;ndz=ndz*0.65+dz*0.35;const l=Math.hypot(ndx,ndz)||1;ndx/=l;ndz/=l;}
@@ -3158,9 +3333,10 @@ for(let s=0;s<nS;s++){const e=1.5,hx=rawH(x+e,z)-h,hz=rawH(x,z+e)-h,gl=Math.hypo
    nx=fx_;nz=fz_;nh=fb;ndx=sx_/sl_;ndz=sz_/sl_;}
   else{nx=bx;nz=bz;nh=best;ndx=(nx-x)/CKSTEP;ndz=(nz-z)/CKSTEP;}}
  x=nx;z=nz;h=nh;dx=ndx;dz=ndz;P_.push(x,z);H_.push(h);
+ if(!vil&&inSpring(x,z,6))return null;
  rawH(x,z);if(h<SEA+0.15){end='sea';endL=SEA;break;}
  if(CL.riv>0.22||(CL.wl>SEA&&h<CL.wl+0.3)||CL.tq>0.02){end='river';endL=CL.wl;break;}
- for(const g of giantsIn(x,z,x,z))if(Math.hypot(g.x-x,g.z-z)<g.R*1.15+1.5)return null;}
+ if(!vil)for(const g of giantsIn(x,z,x,z))if(Math.hypot(g.x-x,g.z-z)<g.R*1.15+1.5)return null;}
 if(H_.length<8)return null;
 // waterfalls: where the ground drops away steeply between two steps (more than 1.3 m per metre, 1.6 m in all) the creek
 // goes over the edge. The lip goes at the edge itself (the first point on the way where the ground has fallen 0.6 m),
@@ -3175,9 +3351,9 @@ const n=H2.length;
 // water levels: down all the way, at least a little under the ground, ending at the water it joins (level up to a lip)
 const W=new Float32Array(n);W[0]=H2[0]-0.35;for(let i=1;i<n;i++)W[i]=FL[i]===1&&FL[i-1]!==1?W[i-1]:Math.min(W[i-1]-0.004*CKSTEP,H2[i]-0.35);
 if(end!=='pond'){for(let i=0;i<n;i++)W[i]=Math.max(W[i],endL);W[n-1]=endL;}
-const N=new Float32Array(n*4);for(let i=0;i<n;i++){N[i*4]=P2[i*2];N[i*4+1]=P2[i*2+1];N[i*4+2]=W[i];N[i*4+3]=0.75+Math.min(1.5,i*CKSTEP/200);}
+const N=new Float32Array(n*4);for(let i=0;i<n;i++){N[i*4]=P2[i*2];N[i*4+1]=P2[i*2+1];N[i*4+2]=W[i];N[i*4+3]=vil?i<4?2.5-.3*i:1.35+Math.min(1.25,i*CKSTEP/130):0.75+Math.min(1.5,i*CKSTEP/200);}
 let pond=null;if(end==='pond'){const r=2.6+hash3(gx,1207,gz)*3.2;let L=W[n-1];for(let k=0;k<10;k++){const an=k*0.628,rh=rawH(x+Math.cos(an)*(r+1.2),z+Math.sin(an)*(r+1.2));if(rh-0.2<L)L=rh-0.2;}
- if(L<SEA+0.3)return null;pond={x,z,r,L};for(let i=0;i<n;i++)N[i*4+2]=Math.max(N[i*4+2],L);}
+ if(L<SEA+0.3&&!vil)return null;if(L>=SEA+0.3)pond={x,z,r,L};if(pond)for(let i=0;i<n;i++)N[i*4+2]=Math.max(N[i*4+2],L);}
 // each fall: its lip (across the creek), the levels it falls between, and its plunge pool where the next stretch begins
 const falls=[];for(let i=0;i+1<n;i++){if(FL[i]!==1||(i>0&&FL[i-1]===1))continue;let e=i+1;while(e<n-1&&FL[e]===1)e++;
  const x0=N[i*4],z0=N[i*4+1],ux=N[i*4+4]-x0,uz=N[i*4+5]-z0,l=Math.hypot(ux,uz)||1,top=N[i*4+2],foot=N[e*4+2];if(top-foot<1.2)continue;
@@ -3409,7 +3585,7 @@ if(garden){
   const hosta=BUSHSP.find(b=>b.spring);
   for(const dx of [-3,-1.7,1.7,3]){
     const x=garden.x+dx,z=garden.z+garden.site.dir*(Math.abs(dx)===3?2.9:2.6);
-    if(hosta&&x>=x0&&x<x1&&z>=z0&&z<z1)out.push({x,z,h:garden.y+.09,sp:hosta.id,s:1,f:false,key:hash3(Math.floor(x),931,Math.floor(z))*16777216|0});
+    if(hosta&&x>=x0&&x<x1&&z>=z0&&z<z1)out.push({x,z,h:terrainAt(x,z),sp:hosta.id,s:1,f:false,key:hash3(Math.floor(x),931,Math.floor(z))*16777216|0});
   }
 }
 for(let gz=Math.floor(z0/CELL);gz<=Math.floor((z1-0.001)/CELL);gz++)for(let gx=Math.floor(x0/CELL);gx<=Math.floor((x1-0.001)/CELL);gx++){
@@ -3431,7 +3607,7 @@ function crystalsIn(x0,z0,x1,z1){const C2=23,out=[];
 for(let gz=Math.floor(z0/C2);gz<=Math.floor((z1-1)/C2);gz++)for(let gx=Math.floor(x0/C2);gx<=Math.floor((x1-1)/C2);gx++){
 const tx=gx*C2+Math.floor(hash3(gx,67,gz)*(C2-2)),tz=gz*C2+Math.floor(hash3(gx,71,gz)*(C2-2));
 if(tx<x0||tx>=x1||tz<z0||tz>=z1)continue;const h=terrainAt(tx+0.5,tz+0.5);if(h<CL.wl+1.5)continue;
-const bio=biomeAt(tx+0.5,tz+0.5,h);if(bio===BIO_DESERT||bio===BIO_FOREST)continue;
+const bio=biomeAt(tx+0.5,tz+0.5,h);if(bio===BIO_DESERT||bio===BIO_FOREST||bio===BIO_ONSEN)continue;
 const ch=(bio===BIO_CRYSTAL_SPIRES||bio===BIO_BIOLUME_FEN)?0.85:(bio===BIO_AETHER_ARCHES||bio===BIO_GLASS_CRATERS||bio===BIO_OBSIDIAN_WASTES)?0.58:0.3;
 if(hash3(gx,61,gz)>ch)continue;
 out.push({id:'c'+gx+','+gz,x:tx+0.5,z:tz+0.5,seed:hash3(gx,73,gz)});}
@@ -3443,6 +3619,10 @@ function buildProps(c){const ox=c.cx*16,oz=c.cz*16,list=[];c.tfl=TFLORA?TFLORA.c
 if(c.tfl)for(const p of c.tfl.trees)if(!removed.has(p.id))list.push({...p});
 for(const T of treesIn(ox,oz,ox+16,oz+16)){const id='t'+T.x+','+T.z;if(removed.has(id))continue;const sh=c.surf[((T.z-oz)<<4)+(T.x-ox)];if(sh<SEA+0.3)continue;list.push({id,type:'tree',x:T.x+0.5,z:T.z+0.5,y:sh-0.35,T});}
 for(const C of crystalsIn(ox,oz,ox+16,oz+16)){if(removed.has(C.id))continue;const sh=c.surf[((Math.floor(C.z)-oz)<<4)+(Math.floor(C.x)-ox)];if(sh<0)continue;list.push({id:C.id,type:'crystal',x:C.x,z:C.z,y:sh-0.35,seed:C.seed});}
+// a few glowing crystals on the floor of each chamber under the Plasma Ice Blades
+if(climAt(ox+8,oz+8).nb===BIO_PENITENTES)for(let a=Math.floor(ox/44);a<=Math.floor((ox+15)/44);a++)for(let b=Math.floor(oz/44);b<=Math.floor((oz+15)/44);b++){
+ const s=penSite(a,b);if(s)for(let i=0;i<4;i++){const w=hash4(a,b,i,1851)*6.283,d=s.r*(.4+.38*hash4(a,b,i,1853)),x=s.x+Math.cos(w)*d,z=s.z+Math.sin(w)*d,id='p'+a+','+b+','+i;
+  if(x>=ox&&x<ox+16&&z>=oz&&z<oz+16&&!removed.has(id))list.push({id,type:'crystal',x,z,y:s.y-s.r*.62*Math.sqrt(1-(d/s.r)**2)-.45,seed:hash4(a,b,i,1855)});}}
 c.rockNear=[];for(const r of rocksIn(ox-12,oz-12,ox+28,oz+28).concat(giantsIn(ox,oz,ox+16,oz+16))){if(removed.has(r.id))continue;if(!r.shape)r.shape=rockShape(r);c.rockNear.push(r);
 }
 const foot=[];for(const C of coralsIn(ox,oz,ox+16,oz+16)){if(removed.has(C.id))continue;const lx=Math.floor(C.x)-ox,lz=Math.floor(C.z)-oz,sh=c.surf[(lz<<4)+lx];if(sh<0||sh>SEA-3)continue;
@@ -3570,10 +3750,10 @@ const ox=c.cx*16,oz=c.cz*16,sy0=c.secY0,sy1=c.secY1,lights=[],grass=[],wgrass=[]
 // rocks keep plants out; shrubs stand on this chunk's ground (where it is still as generated, and not in a rock); vines are found on cliffs below
 const RK=(c.rockNear||[]).filter(r=>!removed.has(r.id)),vines=[],vseen=new Set();
 c.bush=bushesIn(ox,oz,ox+16,oz+16).filter(B=>{const sh=c.surf?c.surf[((Math.floor(B.z)-oz)<<4)+(Math.floor(B.x)-ox)]:B.h;return Math.abs(sh-B.h)<1.2&&!(RK.length&&inRock(RK,B.x,B.h+0.3,B.z))&&!(creekAt(B.x,B.z)&&CKI.d<CKI.hw+0.8);});
-let nbY=c.maxY,dY=c.deepY||0;for(const [a,b] of [[1,0],[0,1],[1,1]]){const n=getChunk(c.cx+a,c.cz+b);if(n&&n.maxY>nbY)nbY=n.maxY;if(n&&(n.deepY||0)<dY)dY=n.deepY||0;}const ymax=Math.min(CH-2,nbY+1),ymin=Math.max(0,dY-1);padTop=ymax+1;
+let nbY=c.maxY,dY=c.deepY||0;for(const [a,b] of [[1,0],[0,1],[1,1]]){const n=getChunk(c.cx+a,c.cz+b);if(n&&n.maxY>nbY)nbY=n.maxY;if(n&&(n.deepY||0)<dY)dY=n.deepY||0;}const ymax=Math.min(CH-2,nbY+1),ymin=Math.max(0,dY-1);padTop=ymax+1;let part=false;
 for(let z=0;z<PW;z++)for(let x=0;x<PW;x++){const src=(x<16&&z<16)?c:getChunk((ox+x)>>4,(oz+z)>>4),lx=x&15,lz=z&15;
-for(let y=ymin;y<=padTop;y++){const pi=y*PLANE+z*PW+x;if(!src){PD[pi]=-DMAX;PMt[pi]=0;continue;}const i=(y*CS+lz)*CS+lx;PD[pi]=src.den[i]/DSCALE;PMt[pi]=src.mat[i];}}
-let oo=0,nf=0;
+for(let y=ymin;y<=padTop;y++){const pi=y*PLANE+z*PW+x;if(!src){PD[pi]=-DMAX;PMt[pi]=0;part=true;continue;}const i=(y*CS+lz)*CS+lx;PD[pi]=src.den[i]/DSCALE;PMt[pi]=src.mat[i];}}
+c.part=part;let oo=0,nf=0;
 const put=(ax,ay,az,bx,by,bz,qx,qy,qz,nx,ny,nz,r,g,b,ao,sky,fl,m0=0,m1=m0,m2=m0)=>{if(oo+72>SO.byteLength)growO();if(nf>=FK.length){const k=new Uint16Array(FK.length*2);k.set(FK);FK=k;}
 const n8x=Math.round(nx*127),n8y=Math.round(ny*127),n8z=Math.round(nz*127);
 if(m0){vtx(SOf,SOi,SOu,oo,ax,ay,az,n8x,n8y,n8z,r,255,0,ao,sky,fl,m0,m1,m2);vtx(SOf,SOi,SOu,oo+24,bx,by,bz,n8x,n8y,n8z,r,0,255,ao,sky,fl,m0,m1,m2);vtx(SOf,SOi,SOu,oo+48,qx,qy,qz,n8x,n8y,n8z,r,0,0,ao,sky,fl,m0,m1,m2);}
@@ -4721,7 +4901,7 @@ for(const S of TREESP)if(S.arch===SP_PALM)S.ftiles=[tile++,tile++];
 // Append after the legacy tiles and IDs so existing discoveries stay valid.
 TBIO[BIO_ONSEN]=[];
 for(const [arch,name,latin,hue,sat,light,height,width] of [
-  [SP_PINE,'Mistpine','Pinus nubila',165,.33,.24,11,2.6],
+  [SP_PINE,'Mistpine','Pinus nubila',158,.36,.2,13,4.1],
   [SP_MAPLE,'Ember maple','Acer vaporis',8,.68,.47,5,3.6],
   [SP_CHERRY,'Snowfall cherry','Prunus fontana',343,.42,.82,6,3.1]
 ]){
@@ -4730,8 +4910,10 @@ for(const [arch,name,latin,hue,sat,light,height,width] of [
   Object.assign(tree,{name,latin,tile:tile++,th0:height,thv:4,R0:width,Rv:1.2,lh:leaf,leaf,lc:hslRgb(leaf),w:1,
     desc:'A mountain tree of the mineral springs, rooted in the mist above the stone baths.'});
   if(arch===SP_CHERRY)tree.lf.bl='snow';
+  tree.w=arch===SP_PINE?5:arch===SP_MAPLE?1.6:.7;   // a cedar forest, with maples and a few cherries among it
   SPECIES.push(tree);TREESP.push(tree);TBIO[BIO_ONSEN].push(k++);id++;
 }
+TBIO[BIO_ONSEN].push(...(TBIO[BIO_BAMBOO]||[]).slice(0,1));   // and stands of bamboo
 const hosta=genBush(id,HAB_WOOD,'broadleaf',mulberry32(xmur3(seedStr+'|spring hosta')()),used);
 Object.assign(hosta,{spring:true,ear:true,name:'Silver-rim hosta',latin:'Hosta argentata',variety:1,hue:147,
   desc:'A low rosette with ivory-edged leaves that grows along the warm terraces.',
@@ -14277,6 +14459,7 @@ function stepMoveAudio(){
 let OFFS=[];function buildOffsets(){OFFS=[];const R=S.rd+1;for(let dz=-R;dz<=R;dz++)for(let dx=-R;dx<=R;dx++){const d=dx*dx+dz*dz;if(d<=R*R+R)OFFS.push([dx,dz,d]);}OFFS.sort((a,b)=>a[2]-b[2]);}
 const stats={fps:0,meshedIn:0,totalIn:1,secDrawn:0,secOccl:0,secFr:0,facesTot:0,facesDrawn:0,lod:0,splats:0,queries:0};let unloadTick=0;
 function ensure(cx,cz){const k=ck(cx,cz);let c=chunks.get(k);if(!c){c=genChunk(cx,cz);chunks.set(k,c);cacheK=-1;
+for(const [a,b] of [[-1,0],[0,-1],[-1,-1]])if(chunks.get(ck(cx+a,cz+b))?.part)markDirty(cx+a,cz+b);
 let near=mods.has(k);for(const [a,b] of [[1,0],[-1,0],[0,1],[0,-1]]){const n=chunks.get(ck(cx+a,cz+b));if(n&&(n.fl||mods.has(ck(cx+a,cz+b))))near=true;}
 if(near)floodSeed(cx*16-1,0,cz*16-1,cx*16+16,SEA-1,cz*16+16);
 let wn=mods.has(k);for(const [a,b] of [[1,0],[-1,0],[0,1],[0,-1]]){const n=chunks.get(ck(cx+a,cz+b));if(n&&n.wwet)wn=true;}if(wn)wWakeAround(cx,cz);}return c;}
@@ -16895,6 +17078,14 @@ const UPGRADE_RECIPES=[
 ];
 
 const LOG_ENTRIES=[
+  {id:'fed_blades',cat:'federation',blades:true,code:'SURVEY 53-B',title:'Under the Plasma Ice Blades',author:'Surveyor Ilse Varn',role:'Deep Survey, 2nd Prospecting Section',date:'Cycle 422.6',source:'trooper',
+   excerpt:'Command has one confirmed field of blades on the whole chart. I know why they want it kept quiet.',
+   body:[
+     'We walked four days to reach it. Every other kind of ground on this planet turns up again if you keep marching, but there is one field of Plasma Ice Blades on our chart and nobody has found a second. The ice stands in rows taller than a dropship and hums when the sun gets into it. Compasses are no use. Go by the map.',
+     'The blades are only the roof. Bren put his foot through a crust of snow and dropped down a chimney in the ice, and when we got a lamp to him he was sitting in a chamber the size of a hangar bay with spires coming up out of the floor. Plasma crystal, titanium ore, native copper, and a grey living crust the lab people call bio-catalyst. It is everything our fitters ask for when they want to rebuild a shield core or a reactor, in one room.',
+     'There are more chambers. We counted five chimneys before the light went. They are about as wide as two people, usually beside a blade, and the drop is twenty to thirty meters, so take a line or something that flies. Cut the spires from the tip down. The base holds the most ore and the roof does not care either way.',
+     'I have left the position out of the official report. If they send a mining barge here there will be nothing left in a month. Whoever takes this slate off me, the coordinates are at the bottom. Take what you need and leave some of it standing.'
+   ]},
   // ---- Federation Trooper Field Journals (personal lives, jobs, squadmates & the trauma of the AI War) ----
   {id:'fed_01',cat:'federation',code:'FED-LOG 041',title:'Mud on Sector 4',author:'Cpl. Vaelen Kor',role:'3rd Orbital Garrison · Perimeter Watch',date:'Cycle 418.2',source:'trooper',
    excerpt:'Three weeks of boot-rot and ration paste, and Taro still flinches at every servo click.',
@@ -20269,6 +20460,8 @@ function grantDigElements(mat,vol,x,z){
   const give=(i,a)=>{addElem(i,a);if(typeof noteMineLoot==='function')noteMineLoot(i,a);};
   if(Number.isFinite(x)&&Number.isFinite(z)){
     const bed=biomeAt(x,z,terrainAt(x,z))-BIO_TI;
+    // the formations under the Plasma Ice Blades: what the upgrades are made from
+    if(bed===BIO_PENITENTES-BIO_TI){const e=mat===M_CRYSTAL?E_PLS:mat===M_IRON?E_TI:mat===M_COPPER?E_CU:mat===M_MYCEL?E_BIO:-1;if(e>=0){give(e,n+1);return;}}
     if(richBeds[bed]?.[0]===mat){give(regionalElements[bed],n+1);return;}
   }
   if(Math.random()>0.42&&mat!==M_IRON&&mat!==M_COPPER&&mat!==M_SULFUR&&mat!==M_APATITE&&mat!==M_COAL&&mat!==M_GOLD)return;
@@ -22027,7 +22220,7 @@ function emitCargo(id,x,y,z,yaw,tilt=0){
   const open=openedCargo.has(id),M=CMAT;
   const F={p:[x,y+.38,z],R:m3Mul(m3Y(yaw),m3Z(tilt))};
   const dark=[40,54,66],shell=[169,101,48],signal=open?[68,75,79]:[72,199,255];
-  const box={id,x,y,z,F,dark,signal};nearCargo.push(box);
+  const box={id,x,y,z,F,dark,signal,yaw,reach:3,boxes:[{cx:0,cy:.45,cz:0,hx:.63,hy:.45,hz:.46}]};nearCargo.push(box);   // yaw, reach, boxes: its collision, handled with the ruins' solids
   emitChamferBox(F,0,0,0,.62,.44,.60,.42,.65,.055,M.ARMOR,shell,175,246,255);
   for(const side of [-1,1]){
     emitGBox(F,side*.45,-.025,0,.058,.31,.46,M.METAL,dark,190,245,255);
@@ -24176,9 +24369,9 @@ function drawVaultMesh(VAULT,vp,shadowOn,fogNear,fogFar,time){
 }
 const portalDist=()=>PORTAL.n?Math.hypot(PORTAL.x-camPos[0],PORTAL.z-camPos[2]):1e9;
 const RUIN_OUT=[];   // the pieces that stand round each ruin, each with its own frame
-const ruinSolids=()=>{const L=PORTAL.n||VAULT.solids.length||CHESTS.solids.length?[...RUINS,...(PORTAL.n?[PORTAL]:[]),...VAULT.solids,...CHESTS.solids]:RUIN_OUT.length?[...RUINS]:RUINS;for(const q of RUIN_OUT)if(Math.abs(q.x-P.x)<46&&Math.abs(q.z-P.z)<46)L.push(q);return L;};
+const ruinSolids=()=>{const L=PORTAL.n||VAULT.solids.length||CHESTS.solids.length||nearCargo.length?[...RUINS,...(PORTAL.n?[PORTAL]:[]),...VAULT.solids,...CHESTS.solids,...nearCargo]:RUIN_OUT.length?[...RUINS]:RUINS;for(const q of RUIN_OUT)if(Math.abs(q.x-P.x)<46&&Math.abs(q.z-P.z)<46)L.push(q);return L;};
 function collideRuins(){
-  if(!RUINS.length&&!PORTAL.n&&!VAULT.solids.length&&!CHESTS.solids.length)return false;
+  if(!RUINS.length&&!PORTAL.n&&!VAULT.solids.length&&!CHESTS.solids.length&&!nearCargo.length)return false;
   let any=false;
   for(const r of ruinSolids()){
     const ddx=P.x-r.x,ddz=P.z-r.z;
@@ -26080,7 +26273,7 @@ const TEMPLE_BIOME = (() => {
     vW = aPos; vN = aNrm; vMP = aMat.x; vAO = aMat.y; vUV = aUV;
     vLS = uLightVP * vec4(aPos, 1.0);
     gl_Position = uVP * vec4(aPos, 1.0);
-    float c_ = mod(aMat.x, 4096.0); if (uLampK < 0.02 && floor(c_ / 256.0 + 0.001) == 13.0 && mod(c_, 16.0) < 13.5) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);   // no flame by day
+    float c_ = mod(aMat.x, 4096.0); if (uLampK < 0.02 && floor(c_ / 256.0 + 0.001) == 13.0 && mod(c_, 16.0) < 10.5) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);   // no flame by day
   }`;
 
   const tFSBody = `
@@ -26171,7 +26364,8 @@ const TEMPLE_BIOME = (() => {
     return sum;
   }
   // which of them a temple material is cut from, and how much its colour takes from the picture
-  int layOf(int im) { return uArch == 2 && im == 1 ? ${TX.CLAY} : im == 0 || im == 7 || im == 5 ? ${TX.CORAL} : im == 1 ? ${TX.TERRA_R} : im == 2 ? (uArch == 4 ? ${TX.DRYGRASS} : ${TX.SCHIST}) : im == 6 ? (uClime.y > 0.5 ? ${TX.SNOW} : uClime.z > 0.5 ? ${TX.SAND} : ${TX.LUSHGRASS}) : im == 11 ? ${TX.ROCK} : im == 12 ? ${TX.METAL} : im == 9 || im == 15 ? ${TX.OAK} : -1; }
+  int layOf(int im) { if (uArch == 5 && im < 8 && im != 2 && im != 6) return im == 0 ? ${TX.ANDESITE} : im == 5 ? ${TX.LIMESTONE} : im == 1 ? ${TX.OAK} : -1;
+    return uArch == 2 && im == 1 ? ${TX.CLAY} : im == 0 || im == 7 || im == 5 ? ${TX.CORAL} : im == 1 ? ${TX.TERRA_R} : im == 2 ? (uArch == 4 ? ${TX.DRYGRASS} : ${TX.SCHIST}) : im == 6 ? (uClime.y > 0.5 ? ${TX.SNOW} : uClime.z > 0.5 ? ${TX.SAND} : ${TX.LUSHGRASS}) : im == 11 ? ${TX.ROCK} : im == 12 ? ${TX.METAL} : im == 9 || im == 15 ? ${TX.OAK} : -1; }
   vec3 toned(int lay, vec2 t, vec2 gx, vec2 gy) { vec3 a = textureLod(uTex, vec3(t, float(lay)), 12.0).rgb; return clamp(textureGrad(uTex, vec3(t, float(lay)), gx, gy).rgb / max(a, vec3(0.04)), 0.25, 2.4); }
   const float TAU = 6.28318530718;
   float h12(vec2 p) { vec3 p3 = fract(vec3(p.xyx) * 0.1031); p3 += dot(p3, p3.yzx + 33.33); return fract((p3.x + p3.y) * p3.z); }
@@ -26385,7 +26579,7 @@ const TEMPLE_BIOME = (() => {
     vec3 L = normalize(uSun);
 
     vec3 an = abs(Ng); vec2 uv; vec3 Tt, Bt;
-    if (uArch == 4 && im == 2) ip = an.x > an.z ? 4 : 3;     // thatch combs down whichever way the roof falls
+    if ((uArch == 4 || uArch == 5) && im == 2 && ip == 3) ip = an.x > an.z ? 4 : 3;     // thatch combs down whichever way the roof falls
     if (uArch == 4 && (ip == 1 || ip == 2 || ip == 7)) ip = 0;
     if (ip == 3) { uv = vW.xy; Tt = vec3(1, 0, 0); Bt = vec3(0, 1, 0); }
     else if (ip == 4) { uv = vW.zy; Tt = vec3(0, 0, 1); Bt = vec3(0, 1, 0); }
@@ -26421,13 +26615,17 @@ const TEMPLE_BIOME = (() => {
     if (im == 4) {
       bool springWater=abs(var-13.0)<0.5;
       vec2 w = vW.xz / uCell * 1.3;
-      if(springWater)w=w*4.0+vec2(.14,-.09)*uTime;
+      if(springWater)w=w*16.0+vec2(.5,-.35)*uTime;
       vec3 Nw = normalize(vec3((vnoise(w) - 0.5) * 0.25, 1.0, (vnoise(w * 1.7 + 4.1) - 0.5) * 0.25));
       float fr = 0.03 + 0.97 * pow(1.0 - max(dot(Nw, V), 0.0), 5.0);
       vec3 R = reflect(-V, Nw);
       vec3 skyc = mix(uFogCol, uSkyCol, smoothstep(0.0, 0.7, R.y));
-      col = mix(springWater?vec3(.075,.44,.41):vec3(0.02, 0.065, 0.07), skyc * 1.2, fr) * (0.65 + 0.35 * sh)
-          + uSunCol * pow(max(dot(R, L), 0.0), 120.0) * 1.8 * sh;
+      col = mix(springWater?vec3(.10,.40,.38)*(uSkyCol*1.1+uSunCol*(.12+.22*sh)+uLampK*vec3(.10,.075,.05)):vec3(0.02, 0.065, 0.07), skyc * 1.2, fr) * (0.65 + 0.35 * sh)
+          + uSunCol * pow(max(dot(R, L), 0.0), 120.0) * (springWater ? 0.35 : 1.8) * sh;
+      if (springWater && abs(Ng.y) < 0.97) {                                 // falling: white strands
+        float al = dot(vW.xz, normalize(vec2(-Ng.z, Ng.x) + 1e-5)), f = smoothstep(0.25, 0.75, vnoise(vec2(al * 9.0, vW.y * 2.2 + uTime * 4.5)) * 0.7 + 0.3 * vnoise(vec2(al * 23.0, vW.y * 5.0 + uTime * 8.0)));
+        col = mix(col, uSunCol * 0.42 * sh + uSkyCol * 0.95 + vec3(0.05), 0.4 + 0.55 * f);
+      }
     } else {
       vec4 det = vec4(0.5, 0.5, 0.6, 1.0); vec3 tone = vec3(1.0);
       bool carveOn = (uFlags & 2) != 0 && resolved && ip != 10 && ip != 9;
@@ -26513,6 +26711,7 @@ const TEMPLE_BIOME = (() => {
       else if (uArch == 2) alb = im == 0 ? vec3(0.545, 0.50, 0.435) : im == 7 ? vec3(0.60, 0.54, 0.45) : im == 1 ? vec3(0.50, 0.075, 0.035) : im == 2 ? vec3(0.62, 0.57, 0.48) : im == 5 ? vec3(0.47, 0.44, 0.395) : alb;
       else if (uArch == 3) alb = im == 0 ? vec3(0.60, 0.575, 0.495) : im == 7 ? vec3(0.565, 0.535, 0.45) : im == 1 ? vec3(0.48, 0.17, 0.095) : im == 2 ? vec3(0.53, 0.505, 0.435) : im == 5 ? vec3(0.56, 0.535, 0.465) : alb;
       else if (uArch == 4) alb = im == 0 || im == 7 ? vec3(0.425, 0.425, 0.41) : im == 1 ? vec3(0.33, 0.27, 0.19) : im == 2 ? vec3(0.33, 0.265, 0.155) : im == 5 ? vec3(0.44, 0.435, 0.405) : alb;
+      else if (uArch == 5) alb = im == 0 ? vec3(0.37, 0.365, 0.35) : im == 7 ? vec3(0.74, 0.71, 0.64) : im == 1 ? vec3(0.125, 0.078, 0.05) : im == 2 ? vec3(0.125, 0.14, 0.165) : im == 5 ? vec3(0.36, 0.345, 0.32) : im == 15 ? vec3(0.17, 0.10, 0.058) : alb;
       if (im == 14 && uArch == 2 && mod(var, 5.0) >= 2.0 && mod(var, 5.0) < 3.0) alb = vec3(0.04, 0.27, 0.36);
       float fineK = 1.0 - smoothstep(0.02, 0.10, fw);         // surface noise averages out as it shrinks below a pixel
       float carved = ip == 1 || ip == 2 || ip == 7 || ip == 10 ? 0.55 : 1.0;
@@ -26542,11 +26741,12 @@ const TEMPLE_BIOME = (() => {
       }
       // Overgrowth: moss creeps up from the floor, sits on ledges, runs down walls in streaks and favours some stones over
       // others. Snow and blown sand settle by the same rules in their own climates.
-      if (im != 3 && im != 13 && im != 14) {
+      if (uArch == 5 && im == 7) alb = vec3(0.70, 0.67, 0.60) * (0.9 + 0.14 * fbm2(uv * 5.0));
+      if (im != 3 && im != 13 && im != 14 && !(uArch == 5 && (im == 7 || im == 1 || im == 15))) {
         float up = clamp(Ng.y, 0.0, 1.0), low = 1.0 - smoothstep(0.5, 0.98, vAO);
         float n1 = vnoise(vW.xz * 0.07 + uClime.w), n2 = fbm2(uv * 2.3 + 11.0), run = vnoise(vec2(uv.x * 13.0, uv.y * 1.3 + 5.0));
         float m = 0.50 * n1 + 0.50 * n2 + 0.20 * up + 0.24 * low + (1.0 - up) * (run - 0.5) * 0.30 + (h12(vec2(var, 7.3)) - 0.5) * 0.26 + (uClime.x - 0.5) * 0.62;
-        m = smoothstep(0.56, 0.80, m) * (insideRoom ? 0.62 : 1.0) * (im == 12 ? 0.3 : 1.0);
+        m = smoothstep(0.56, 0.80, m - (uArch == 5 ? (im == 2 ? 0.24 : im == 11 ? 0.04 : 0.17) : 0.0)) * (insideRoom ? 0.62 : 1.0) * (im == 12 ? 0.3 : 1.0);
         if (m > 0.01) {
           vec2 mt = uv * K; vec4 md = textureGrad(uDet, vec3(mt, ${TX.MOSS}.0), tgx, tgy); float g0 = md.b, g2 = vnoise(uv * 27.0 + 4.0);
           vec3 mossC = mix(vec3(0.070, 0.105, 0.028), vec3(0.215, 0.265, 0.070), mix(0.5, g0, fineK) * 0.55 + g2 * 0.5);
@@ -26602,6 +26802,7 @@ const TEMPLE_BIOME = (() => {
       col = alb * (sunTerm + ((amb * 0.96 + bounce) * aoLift * reliefLit + vec3(1.0, 0.92, 0.78) * camFill * (1.0 - inK) * 0.45) * ${TEMPLE_AMB} * mix(1.0, 0.10, inK));
       if (uNL > 0 && camDist < 70.0) col += alb * templeLamps(vW + uOrg, N) * aoLift * reliefLit * mix(1.0, 1.8, inK);
       if (camDist < 150.0 && (insideRoom || uLampK > 0.004)) col += alb * roomLight(vW, N, Ng, insideRoom) * aoLift * reliefLit * ${TEMPLE_LAMP} * (1.0 - smoothstep(110.0, 150.0, camDist));
+      if (uArch == 5 && uLampK > 0.0) col += alb * uLampK * vec3(0.62, 0.33, 0.12) * (im == 7 || im == 1 || im == 15 ? 0.85 : im == 2 ? 0.12 : 0.34) * (Ng.y < -0.4 ? 1.7 : 1.0);
       vec3 Hh = normalize(L + V);
       float drySpec = mix(0.018, 0.085, distSmooth);
       float specPow = mix(mix(14.0, 32.0, distSmooth), 88.0, wetEff);
@@ -26609,6 +26810,14 @@ const TEMPLE_BIOME = (() => {
       if (im == 12) col += uSunCol * alb * pow(max(dot(N, Hh), 0.0), 30.0) * 2.2 * sh;
       if (im == 13 && var > 14.5) col = (uSunCol * 0.62 + uSkyCol * 0.9);
       else if (im == 13 && var > 13.5) col = mix(col * 0.6 + uSkyCol * vec3(0.05, 0.10, 0.13), vec3(0.55, 1.75, 2.3) * (0.92 + 0.08 * sin(uTime * 2.0 + vW.x)), uLampK);
+      else if (im == 13 && var > 10.5) {                                    // paper lit from behind: 11 a latticed screen, 12 a ribbed lantern
+        float al = dot(vW.xz, vec2(-Ng.z, Ng.x)), px = fwidth(al) + fwidth(vW.y) + 0.004;
+        vec2 g = var > 11.5 ? vec2(1.0, abs(fract(vW.y / 0.085) - 0.5) * 0.085) : vec2(abs(fract(al / 0.36) - 0.5) * 0.36, abs(fract(vW.y / 0.42) - 0.5) * 0.42);
+        float lat = 1.0 - smoothstep(0.014, 0.014 + px, min(g.x, g.y)); lat *= var > 11.5 ? 0.35 : 0.88; lat *= 1.0 - smoothstep(0.08, 0.35, px) * 0.75;
+        float room = var > 11.5 ? 1.0 : 0.55 + 0.6 * vnoise(vW.xz * 0.22 + floor(vW.y / 3.1) * 7.3);
+        vec3 paperC = col / max(alb, vec3(0.05)) * vec3(0.66, 0.61, 0.50);
+        col = mix(paperC * (1.0 - 0.5 * uLampK) + uLampK * room * (var > 11.5 ? vec3(2.3, 1.30, 0.46) : vec3(1.55, 0.88, 0.33)), col / max(alb, vec3(0.05)) * vec3(0.09, 0.055, 0.035), lat);
+      }
       else if (im == 13) col = uLampK * vec3(3.1, 1.55, 0.42) * (0.85 + 0.15 * sin(uTime * 7.0 + vW.x * 3.0 + vW.z * 5.0));
       col += uSunCol * pow(max(dot(N, Hh), 0.0), specPow) * specAmp * (wetEff > 0.01 ? mix(0.35, 1.0, sh) : sh) * max(ndl, wetEff * 0.25);
       if (wetEff > 0.01) {
@@ -27876,155 +28085,226 @@ const TEMPLE_BIOME = (() => {
     (T.pillarChunk || (T.pillarChunk = { lod: [] })).lod[l] = uploadMesh(mb);
     for (const p of T.pillars) p.ranges[l].vao = T.pillarChunk.lod[l].vao;
   }
-  // A five-bay village on three contours. Every bay opens onto the downhill lane.
-  function springPlan(site) {
-    const rng=mulberry32(site.seed), domains=[], arcs=[];
-    const different=(a,b)=>a!==b||a==='house';
-    for(let i=0;i<15;i++){
-      const col=i%5;
-      domains.push(col===2?[i===12?'hall':'steps']:['house','bath','garden','pavilion']);
-      if(col&&col!==2&&col!==3)arcs.push([i-1,i,different]);
-      if(i>=5&&col!==2)arcs.push([i-5,i,different]);
-    }
-    const left=springGardenSide(site)<0;
-    domains[left?1:3]=['bath'];domains[left?8:6]=['bath'];
-    domains[left?4:0]=['house'];domains[left?10:14]=['garden'];
-    return collapse(domains,arcs,(_,v)=>v==='house'?4:v==='garden'?1:2,rng);
-  }
+  // The buildings and stonework of a spring village (springLayout has its plan). Each pad is built in its own frame: x along
+  // the front, +z toward the river, y from the pad's floor.
   function springGeo(mb,T,lod){
-    const s=T.onsen,far=lod>=3,angle=s.dir<0?Math.PI:0;
-    const stone=mpk(MAT.SAND,PAT.ASHLAR,3),base=mpk(MAT.LAT,PAT.ASHLAR,5),
-      paving=mpk(MAT.PAVE,PAT.PAVE),tile=mpk(MAT.ROOF,PAT.RIBX),slate=mpk(MAT.DARK,PAT.PLAIN),
-      wood=mpk(MAT.WOOD,PAT.BARK),amber=mpk(MAT.GLOW,PAT.PLAIN),rock=mpk(MAT.ROCK,PAT.ROCK);
-    const box=(...args)=>mb.box(...args);
-    function lantern(x,z){
-      mb.lathe(x,z,[[.36,0],[.32,.22],[.14,.3],[.14,.9],[.34,1]],6,stone);
-      box(x-.2,1,z-.2,x+.2,1.42,z+.2,amber);
-      mb.lathe(x,z,[[.48,1.41],[.41,1.5],[.12,1.68],[.08,1.84],[0,1.9]],6,slate);
-      if(!far)for(const a of [-.2,.2])for(const b of [-.2,.2])
-        box(x+a-.03,1,z+b-.03,x+a+.03,1.43,z+b+.03,slate);
-      if(!far)T.lights.push([s.cx+mb.ox+x*s.dir,s.baseY+mb.oy+1.2,s.cz+mb.oz+z*s.dir]);
+    const s=T.onsen,L=springLayout(s),far=lod>=3,turn=s.dir<0?Math.PI:0,by=s.baseY,R=mulberry32(s.seed^0x51f3);
+    const stone=mpk(MAT.SAND,PAT.ASHLAR,3),rubble=mpk(MAT.ROCK,PAT.ASHLAR,5),paving=mpk(MAT.PAVE,PAT.PAVE),tile=mpk(MAT.ROOF,PAT.RIBX),
+      ridge=mpk(MAT.ROOF,PAT.PLAIN,2),plaster=mpk(MAT.TOWER,PAT.PLAIN,1),clad=mpk(MAT.LAT,PAT.PLAIN,2),wood=mpk(MAT.WOOD,PAT.BARK),
+      shoji=mpk(MAT.GLOW,PAT.PLAIN,11),paper=mpk(MAT.GLOW,PAT.PLAIN,12),red=mpk(MAT.CLOTH,PAT.PLAIN,0),noren=mpk(MAT.CLOTH,PAT.PLAIN,2),rock=mpk(MAT.ROCK,PAT.ROCK),slate=mpk(MAT.DARK,PAT.PLAIN);
+    const box=(...a)=>mb.box(...a),frame=(u,y,v,ang=0)=>mb.xf(s.dir*u,y-by,s.dir*v,1,ang+turn);
+    const light=(x,y,z)=>{if(!far)T.lights.push([T.ox+mb.ox+x*mb.cr-z*mb.sr,T.oy+mb.oy+y,T.oz+mb.oz+x*mb.sr+z*mb.cr]);};
+    // a bar of width w and height h whose top runs from a to b
+    function beam(a,b,w,h,m,ends=true){
+      const dx=b[0]-a[0],dz=b[2]-a[2],l=Math.hypot(dx,dz)||1,nx=-dz/l*w/2,nz=dx/l*w/2,P=(p,k,y)=>[p[0]+nx*k,p[1]+y,p[2]+nz*k];
+      mb.quad(P(a,-1,0),P(b,-1,0),P(b,1,0),P(a,1,0),m);
+      for(const k of [-1,1])mb.quad(P(a,k,-h),P(b,k,-h),P(b,k,0),P(a,k,0),m);
+      if(ends){mb.quad(P(a,-1,-h),P(b,-1,-h),P(b,1,-h),P(a,1,-h),m);for(const p of [a,b])mb.quad(P(p,-1,-h),P(p,1,-h),P(p,1,0),P(p,-1,0),m);}
     }
-    // Swept tile courses run from the hipped ridge to four lifted eaves.
-    function roof(y,w,d){
-      const n=far?2:6;
-      function corner(side,i,t){
-        const a=i/n*2-1,rx=w-2.6*(1-t),rz=d*t;
-        const h=y+1.85*(1-t)**2+.42*t**3*a**4;
-        return [side%2?side===1?rx:-rx:a*rx,h,(side%2?a*rz:side===0?rz:-rz)-1];
+    // hung paper lantern, its top at y
+    // Hung cloth and lanterns are drawn but never bumped into: they are built after everything solid.
+    const later=[],hang=f=>{const q=[mb.ox,mb.oy,mb.oz,mb.cr,mb.sr];later.push(()=>{[mb.ox,mb.oy,mb.oz,mb.cr,mb.sr]=q;f();});};
+    const chochin=(...a)=>hang(()=>paperLamp(...a));
+    function paperLamp(x,y,z,lit=false,r=.25){
+      if(far)box(x-r*.8,y-.52,z-r*.8,x+r*.8,y-.06,z+r*.8,paper);
+      else{mb.lathe(x,z,[[r*.4,y-.58],[r*.92,y-.48],[r,y-.32],[r*.92,y-.16],[r*.4,y-.06]],7,paper);box(x-.1,y-.07,z-.1,x+.1,y,z+.1,slate);box(x-.09,y-.62,z-.09,x+.09,y-.57,z+.09,slate);}
+      if(lit)light(x,y-.4,z);
+    }
+    function lantern(x,z,y=0){
+      mb.lathe(x,z,[[.36,y],[.32,y+.22],[.14,y+.3],[.14,y+.9],[.34,y+1]],6,stone);
+      box(x-.2,y+1,z-.2,x+.2,y+1.42,z+.2,paper);
+      mb.lathe(x,z,[[.48,y+1.41],[.41,y+1.5],[.12,y+1.68],[.08,y+1.84],[0,y+1.9]],6,stone);
+      if(!far)for(const a of [-.2,.2])for(const b of [-.2,.2])box(x+a-.03,y+1,z+b-.03,x+a+.03,y+1.43,z+b+.03,stone);
+      light(x,y+1.25,z);
+    }
+    // Hip-and-gable roof over the rectangle cx±A, cz±B: hips up to T0 of the slope, then a gable at each end.
+    function roof(cx,cz,A,B,y,H=B*.6){
+      const T0=.42,ts=far?[0,T0,1]:[0,.2,T0,.7,1],Yt=t=>y+H*(.72*t+.28*t*t)+(t?0:.1),hx=t=>A-B*Math.min(t,T0),K=hx(1),up=(x,t)=>t?0:.16*Math.pow(Math.abs(x)/A,6);
+      const xs=far?[-1,1]:[-1,-.86,0,.86,1];
+      for(const k of [-1,1])for(let i=0;i+1<ts.length;i++){
+        const a=ts[i],b=ts[i+1];
+        for(let j=0;j+1<xs.length;j++){const p=(q,t)=>[cx+q*(hx(t)+(t>T0?.35:0)),Yt(t)+up(q*hx(t),t),cz+k*B*(1-t)];mb.quad(p(xs[j],a),p(xs[j+1],a),p(xs[j+1],b),p(xs[j],b),tile);}
+        if(b<=T0)for(let j=0;j+1<xs.length;j++){const p=(q,t)=>[cx+k*hx(t),Yt(t)+(t?0:.16*Math.pow(Math.abs(q),6)),cz+q*B*(1-t)];mb.quad(p(xs[j],a),p(xs[j+1],a),p(xs[j+1],b),p(xs[j],b),tile);}
       }
-      for(let side=0;side<4;side++)for(let i=0;i<n;i++){
-        for(let j=0;j<n;j++){
-          const p=k=>corner(side,k,j/n),q=k=>corner(side,k,(j+1)/n);
-          const pts=[p(i),p(i+1),q(i+1),q(i)];
-          if(side===0||side===3)pts.reverse();
-          mb.quad(...pts,tile);
-        }
-        const a=corner(side,i,1),b=corner(side,i+1,1);
-        mb.quad(a,b,[b[0],b[1]-.19,b[2]],[a[0],a[1]-.19,a[2]],slate);
-      }
-      box(2.3-w,y+1.78,-1.17,w-2.3,y+2.08,-.83,slate);
-      for(const sign of [-1,1]){
-        const x=sign*(w-2.35);
-        box(x-.13,y+2,-1.16,x+.13,y+2.36,-.84,stone);
+      const e=Yt(0);                                                       // the eave's edge and its boarded underside
+      for(const k of [-1,1]){beam([cx-A,e+.02,cz+k*B],[cx+A,e+.02,cz+k*B],.1,.2,ridge,false);beam([cx+k*A,e+.02,cz-B],[cx+k*A,e+.02,cz+B],.1,.2,ridge,false);}
+      mb.quad([cx-A,e-.16,cz-B],[cx+A,e-.16,cz-B],[cx+A,e-.16,cz+B],[cx-A,e-.16,cz+B],wood);
+      const top=Yt(1),g=B*(1-T0),gy=Yt(T0);
+      beam([cx-K-.45,top+.34,cz],[cx+K+.45,top+.34,cz],.42,.5,ridge);
+      for(const k of [-1,1]){
+        const x=cx+k*(K-.12);mb.tri([x,gy-.05,cz-g],[x,gy-.05,cz+g],[x,top,cz],plaster);
+        for(const q of [-1,1]){beam([cx+k*(K+.33),gy+.12,cz+q*(g+.05)],[cx+k*(K+.33),top+.16,cz],.12,.34,wood,false);if(!far)beam([cx+k*A,e+.32,cz+q*B],[cx+k*hx(T0),gy+.2,cz+q*g],.26,.24,ridge,false);}
+        if(!far){box(x-.06,gy,cz-.1,x+.06,top-.2,cz+.1,wood);box(cx+k*(K+.45)-.16,top+.3,cz-.24,cx+k*(K+.45)+.16,top+.86,cz+.24,ridge);}
       }
     }
-    for(let i=0;i<15;i++){
-      const row=Math.floor(i/5),x=(i%5-2)*10,z=12-row*12,y=row*3,kind=T.plan[i];
-      const rnd=mulberry32(s.seed+i*7717);
-      mb.xf(s.dir*x,y,s.dir*z,1,angle);
-      box(-5,-3.25,-6,5,-.16,6,base);
-      box(-5,-.16,-6,5,0,6,paving);
-      if(kind==='steps'){
-        for(let j=0;j<16;j++){
-          const front=2-j*.375,top=(j+1)*3/16;
-          box(-2,0,front-.375,2,top,front,stone);
-          if(!far)for(const a of [-2.15,2.15])box(a-.16,0,front-.375,a+.16,top+.32,front,slate);
-        }
-        box(-2.32,0,-6,2.32,3,-4,stone);
-        for(const a of [-3,3])lantern(a,2);
-        continue;
-      }
-      if(kind==='bath'){
-        // Shallow mineral basin with a low entry lip and a stone overflow spout.
-        for(const a of [-1,1]){
-          box(-3.8,0,-1+a*3-.19,3.8,.43,-1+a*3+.19,stone);
-          box(a*3.6-.2,0,-4,a*3.6+.2,.43,2,stone);
-        }
-        for(let j=0;j<13;j++){
-          const a=j/12*Math.PI,r=.35+rnd()*.48;
-          mb.blob(3.6*Math.cos(a),.36,-1-3*Math.sin(a),r,r*(.6+rnd()),r,far?5:8,far?2:4,rock,.16);
-        }
-        box(-.64,0,-4.6,.64,1.25,-3.7,base);
-        box(-.35,1.18,-4,.35,1.38,-3,stone);
-        if(!far)lantern(-4,2.7);
-        continue;
-      }
-      if(kind==='garden'){
-        box(-4,0,-4,4,.09,2,mpk(MAT.EARTH,PAT.PITS));
-        for(let j=0;j<7;j++){
-          const r=.38+rnd()*.61;
-          mb.blob(-3+j,.12,-3+rnd()*3,r,r*(.8+rnd()*1.6),r,far?5:8,far?2:4,rock,.24);
-        }
-        lantern(2.8,2.3);continue;
-      }
-      const hall=kind==='hall',open=kind==='pavilion',h=hall?4.4:3.1+rnd()*.55;
-      for(const a of [-1,1]){
-        if(!open){
-          box(a*3.25-.18,0,-4,a*3.25+.18,h,1.65,stone);
-          const b=2.25*a;
-          box(b-1.15,0,1.3,b+1.15,.81,1.65,base);
-          box(b-1.15,.81,1.34,b+1.15,2.52,1.54,mpk(MAT.SAND,PAT.PLAIN));
-          box(b-1.15,2.52,1.3,b+1.15,h,1.65,stone);
-          if(!far){
-            for(let u=-1;u<=1;u+=.4)box(b+u-.035,.8,1.54,b+u+.035,2.55,1.64,wood);
-            for(const v of [1.3,2])box(b-1.15,v,1.54,b+1.15,v+.06,1.63,wood);
+    const D=3.3,H1=3.15,H2=5.95;
+    // one face of a storey: posts, a boarded foot, plaster and paper windows. at(t,o) gives the point t along it, o out from it.
+    function face(along,w,c0,y0,y1,out,win){
+      const seg=(a,b,p,q,o0,o1,m)=>along?box(c0+a,p,out[0]+out[1]*o0,c0+b,q,out[0]+out[1]*o1,m):box(out[0]+out[1]*o0,p,c0+a,out[0]+out[1]*o1,q,c0+b,m);
+      seg(-w/2,w/2,y0,y0+.95,-.1,.05,clad);seg(-w/2,w/2,y0+.95,y1,-.1,.02,plaster);
+      if(!far)for(const a of [-w/2,0,w/2])seg(a-.09,a+.09,y0,y1,0,.1,wood);
+      seg(-w/2,w/2,y1-.16,y1,0,.1,wood);
+      if(win)for(const a of [-w/4,w/4]){seg(a-.85,a+.85,y0+1,y0+2.2,.02,.07,shoji);if(!far){seg(a-.95,a+.95,y0+.92,y0+1,.02,.16,wood);seg(a-.95,a+.95,y0+2.2,y0+2.28,.02,.12,wood);}}
+    }
+    function house(p){
+      const n=p.n,W=n*7,fl=n===1?[R()<.8?2:1]:n===2?[[2,2],[2,1],[1,2]][R()*3|0]:[[2,2,1],[1,2,2],[2,1,2],[1,2,1]][R()*4|0];
+      box(-W/2-.55,-7,-D-.6,W/2+.55,0,D+1.75,rubble);box(-W/2-.6,-.14,-D-.65,W/2+.6,0,D+1.8,stone);
+      box(-W/2,0,-D,W/2,.28,D+1.45,wood);
+      T.covers.push({p,w:W/2,d:D,h:H2});
+      for(let i=0;i<n;){
+        let j=i;while(j<n&&fl[j]===fl[i])j++;
+        const x0=-W/2+i*7,x1=-W/2+j*7,two=fl[i]===2,cx=(x0+x1)/2,hw=(x1-x0)/2,ends=[[x0,-1,i===0],[x1,1,j===n]];
+        for(let k=i;k<j;k++){
+          const c=-W/2+k*7+3.5;
+          for(const a of [-1,1]){                                           // the open front: paper screens either side of the door
+            box(c+a*1.15-.1,.28,D-.1,c+a*1.15+.1,H1,D+.1,wood);box(c+a*3.5-.11,.28,D-.11,c+a*3.5+.11,H1,D+.11,wood);
+            box(c+a*1.2,.28,D-.05,c+a*3.45,.85,D+.04,clad);box(c+a*1.2,.85,D-.04,c+a*3.45,2.5,D+.03,shoji);
+            if(!far)hang(()=>box(c+a*.57-.5,1.86,D+.02,c+a*.57+.5,2.52,D+.05,noren));
           }
-          box(a*2.5-.42,0,-3.8,a*2.5+.42,.47,.5,base);
+          box(c-3.5,2.5,D-.08,c+3.5,2.64,D+.1,wood);box(c-3.5,2.64,D-.06,c+3.5,H1,D+.04,plaster);
+          face(true,7,c,.28,H1,[-D,-1],R()<.7);
+          if(!far){box(c-.9,.28,-1.3,c+.9,.62,-.1,wood);box(c-2.9,.28,-D+.3,c-1.2,1.9,-D+.75,clad);chochin(c,2.75,-.6,k%2===0,.3);}
+          for(const a of [-2.35,0,2.35])chochin(c+a,2.5,D+1.75,a===0);
+          for(const a of [-3.4,3.4])box(c+a-.08,-.02,D+1.28,c+a+.08,2.66,D+1.44,wood);
+          if(two){
+            box(c-3.5,H1,D-.05,c+3.5,H1+.85,D+.04,clad);
+            for(const a of [-1.75,1.75]){box(c+a-1.55,H1+.85,D-.04,c+a+1.55,H2-.55,D+.03,shoji);box(c+a-1.75-.08,H1,D-.08,c+a-1.75+.08,H2,D+.1,wood);}
+            box(c+3.42,H1,D-.08,c+3.58,H2,D+.1,wood);
+            box(c-3.5,H2-.55,D-.06,c+3.5,H2,D+.04,plaster);
+            face(true,7,c,H1,H2,[-D,-1],true);
+            box(c-3.5,H1+.42,D,c+3.5,H1+.52,D+1,wood);                       // the balcony
+            for(const y of [.86,1.16,1.42])box(c-3.5,H1+y-.03,D+.92,c+3.5,H1+y+.03,D+.99,wood);
+            if(!far)for(let a=-3.5;a<=3.5;a+=.875)box(c+a-.035,H1+.5,D+.92,c+a+.035,H1+1.42,D+.99,wood);
+            for(const a of [-1.75,1.75])chochin(c+a,H2-.12,D+.8,a>0&&k%2===1);
+          }
         }
-        for(const v of [-4,2.46]){
-          const b=3.56*a;
-          box(b-.32,0,v-.32,b+.32,.5,v+.32,base);
-          box(b-.19,.5,v-.19,b+.19,h,v+.19,stone);
-          box(b-.4,h-.42,v-.32,b+.4,h,v+.32,wood);
+        for(const [x,k,end] of ends){
+          if(end||two)for(const [a,b] of two?(end?[[.28,H1],[H1,H2]]:[[H1,H2]]):[[.28,H1]])face(false,D*2,0,a,b,[x,k],end);
         }
-        if(!far||hall)lantern(a*4,3.3);
+        box(x0,H1-.12,-D,x1,H1+.02,D,wood);
+        if(two){                                                             // the lower eave runs round the house under the balcony
+          const E=(z,y)=>[[x0-.95,y,z],[x1+.95,y,z]],y0=H1+.4,y1=H1-.42;
+          for(const [zi,zo] of [[D,D+2.15],[-D,-D-1.05]]){
+            const a=E(zi,y0),b=E(zo,y1);mb.quad(a[0],a[1],b[1],b[0],tile);mb.quad([a[0][0],y0-.13,zi],[a[1][0],y0-.13,zi],[b[1][0],y1-.13,zo],[b[0][0],y1-.13,zo],wood);
+            beam([x0-.95,y1+.03,zo],[x1+.95,y1+.03,zo],.1,.18,ridge,false);
+          }
+          for(const [x,k,end] of ends)if(end){mb.quad([x,y0,-D-1.05],[x,y0,D+2.15],[x+k*.95,y1,D+2.15],[x+k*.95,y1,-D-1.05],tile);beam([x+k*.95,y1+.03,-D-1.05],[x+k*.95,y1+.03,D+2.15],.1,.18,ridge,false);}
+        }
+        roof(cx,two?0:.35,hw+1.05,D+(two?1.2:1.55),two?H2:H1-.05);
+        i=j;
       }
-      if(!open){
-        box(-3.4,0,-4.25,3.4,h,-3.9,stone);
-        box(-1.12,2.52,1.3,1.12,h,1.65,wood);
-        for(const a of [-1,1])box(a*.54-.5,2.17,1.67,a*.54+.5,2.73,1.72,mpk(MAT.CLOTH,PAT.PLAIN));
-      }else box(-2.6,0,-2,2.6,.52,-.7,stone);
-      box(-3.96,h-.2,-4.52,3.96,h,2.73,wood);
-      roof(h,4.67,4.35);
-      if(hall){
-        box(-2.3,h+.65,-2.6,2.3,h+2.75,.6,stone);
-        roof(h+2.75,3.5,2.75);
+      for(let k=0;k<2;k++)box(-1.1,-.02,D+1.7+k*.4,1.1,.0+(k?-.0:.14),D+2.1+k*.4,stone);
+    }
+    function pool(o,p,k){
+      const plan=circlePlan(far?9:14).map(([a,b])=>[a*o.rx,b*o.rz]),n=plan.length;
+      if(o.up)mb.ringStack(plan,[[1.12,-1.2],[1.06,.3],[1.06,o.w+.12],[.95,o.w+.12],[.95,o.b]],rock,o.x,o.z);
+      else mb.ringStack(plan,[[1.02,.04],[.97,o.b-.2]],rock,o.x,o.z);
+      for(let i=0;i<n;i++){const a=plan[i],b=plan[(i+1)%n];mb.tri([o.x,o.b,o.z],[o.x+a[0],o.b,o.z+a[1]],[o.x+b[0],o.b,o.z+b[1]],paving);}
+      const m=far?10:19;
+      for(let i=0;i<m;i++){
+        const a=(i+.3*R())/m*6.283,r=.42+.5*R();if(Math.abs(a-1.571)<.34||Math.cos(a)*(o.up?p.side:-p.side)>.93)continue;   // the way in, and where the pools meet
+        mb.blob(o.x+Math.cos(a)*(o.rx+r*.55),o.w+.02+(o.up?0:.08),o.z+Math.sin(a)*(o.rz+r*.55),r*1.15,r*(.75+.6*R()),r,far?5:8,far?3:5,rock,R());
+        if(o.up&&i%2)mb.blob(o.x+Math.cos(a)*(o.rx+1),.1,o.z+Math.sin(a)*(o.rz+1),r*1.3,r*1.1,r*1.2,far?5:7,far?3:4,rock,R());
+      }
+      if(o.up)for(let i=0;i<4;i++)box(o.x-.9,-.2,o.z+o.rz+1.5-i*.42,o.x+.9,(i+1)*.29,o.z+o.rz+1.1-i*.42,stone);
+      T.waters.push({p,o});
+    }
+    function shelter(x,z,w,d,h){
+      for(const a of [-1,1])for(const b of [-1,1])box(x+a*w-.11,-.3,z+b*d-.11,x+a*w+.11,h,z+b*d+.11,wood);
+      box(x-w,0,z-d,x+w,1.7,z-d+.08,clad);box(x-w+.1,0,z-d+.1,x+w-.1,.45,z-d+.65,wood);
+      box(x-w,h-.2,z+d-.08,x+w,h,z+d+.08,wood);roof(x,z,w+.8,d+.75,h);
+      for(const a of [-.8,.8])chochin(x+a*w,h-.15,z+d+.35,a>0);
+    }
+    T.covers=[];T.waters=[];
+    for(const p of L.pads){
+      frame(p.u,p.y,p.v,p.ang);
+      if(p.kind==='house')house(p);
+      else if(p.kind==='rest'){box(-4.2,-6,-4.6,4.2,0,4.6,rubble);box(-4.3,-.12,-4.7,4.3,.02,4.7,paving);shelter(0,0,2.7,2.2,2.9);lantern(3.4,3.7);T.covers.push({p,w:3,d:2.6,h:3});}
+      else{
+        for(const o of springPools(p))pool(o,p);
+        shelter(p.side*.2,-6,1.9,1.35,2.6);lantern(p.side*8.2,5.6);lantern(-p.side*8.4,5.4);
+        for(let i=0;i<9;i++){const r=.6+R()*.9;mb.blob(-p.side*(3+R()*6),r*.3,-5.6-R()*1.8,r*1.2,r*(.8+R()*.7),r,far?5:8,far?3:5,rock,R());}
       }
     }
-    mb.xf(0,0,0,1,angle);
-    // Gate and low approach stairs on the valley side.
-    for(let i=0;i<5;i++)box(-3,-2,18+i*.44,3,-i*.2,18+(i+1)*.44,stone);
-    for(const a of [-2.5,2.5])mb.lathe(a,16,[[.44,0],[.44,.54],[.28,.58],[.22,4.7]],8,stone);
-    box(-3.2,3.45,15.8,3.2,3.72,16.2,base);
-    box(-.32,3.7,15.8,.32,4.42,16.2,mpk(MAT.GOLD,PAT.LOTUS));
-    box(-3.8,4.36,15.64,3.8,4.7,16.36,slate);
-    for(const a of [-3.7,3.7])box(a-.25,4.65,15.64,a+.25,4.88,16.36,slate);
-    const solidEnd=mb.n;
-    for(const [x,y,z] of T.baths){
-      const water=mpk(MAT.WATER,PAT.PLAIN,13);
-      mb.quad([x-3.5,y+.36,z-3],[x-3.5,y+.36,z+3],[x+3.5,y+.36,z+3],[x+3.5,y+.36,z-3],water);
-      mb.quad([x-.21,y+.36,z-2.91],[x+.21,y+.36,z-2.91],[x+.21,y+1.3,z-3],[x-.21,y+1.3,z-3],water);
+    // paths: paving where the way is level, steps where it climbs, a dry-stone wall and a post fence on the river's side
+    const post=(x,y,z,h,r=.07)=>box(x-r,y-.3,z-r,x+r,y+h,z+r,wood);let lampK=0;
+    T.flights=[];
+    for(const S of L.segs){
+      const [au,ay,av]=S.a,[bu,by_,bv]=S.b,dx=bu-au,dz=bv-av,len=Math.hypot(dx,dz),rise=by_-ay,w=S.w,steep=Math.abs(rise)/len>.3;
+      frame(0,by,0);const A=[au,ay-by,av],B=[bu,by_-by,bv],nx=-dz/len,nz=dx/len,ex=dx/len*.2,ez=dz/len*.2;
+      const riv=S.main?(nx*-S.side>0?1:-1):0,off=(p,k,y=0)=>[p[0]+nx*k,p[1]+y,p[2]+nz*k];
+      if(!steep){beam([A[0]-ex,A[1],A[2]-ez],[B[0]+ex,B[1],B[2]+ez],w*2,.5,paving,false);}
+      else{
+        const top=rise>0?S.b:S.a,bot=rise>0?S.a:S.b,H=Math.abs(rise),n=Math.max(2,Math.ceil(H/.19)),ux=(bot[0]-top[0])/len,uz=(bot[2]-top[2])/len;
+        if(far)beam([A[0],A[1],A[2]],[B[0],B[1],B[2]],w*2,.5,stone,false);
+        else{
+          frame(bot[0],bot[1],bot[2],Math.atan2(-ux,uz));
+          for(let j=0;j<n;j++)box(-w,j*H/n-.35,-(j+1)*len/n-.04,w,(j+1)*H/n,-j*len/n,stone,false,4);
+          T.flights.push({x:s.dir*top[0],z:s.dir*top[2],ax:s.dir*ux,az:s.dir*uz,run:len,lo:bot[1]-by,rise:H,w});
+          frame(0,by,0);
+        }
+        for(const k of [-1,1])beam(off(A,k*(w+.13),.16),off(B,k*(w+.13),.16),.26,.8,stone,false);
+      }
+      if(riv)beam(off(A,riv*(w+.42),.1),off(B,riv*(w+.42),.1),.5,3.4,rubble,false);
+      // the fence, open where a bridge leaves the path; the flights carry strings of lanterns
+      const m=Math.max(1,Math.round(len/1.9)),open=t=>{const v=av+dz*t;return S.main&&L.bridges.some(b=>Math.abs(b.v-v)<1.75);};
+      if(!far)for(const k of S.main?(steep?[riv,-riv]:[riv]):steep?[-1,1]:[]){
+        const o=k===riv?w+.42:w+.15,at=t=>off([au+dx*t,ay-by+rise*t,av+dz*t],k*o);
+        for(let i=0;i<=m;i++){
+          const t=i/m,P=at(t);if(open(t))continue;post(P[0],P[1],P[2],1.02);
+          if(i<m&&!open((i+1)/m)&&!open((i+.5)/m)){const Q=at((i+1)/m);for(const y of [.52,.92])beam([P[0],P[1]+y,P[2]],[Q[0],Q[1]+y,Q[2]],.07,.09,wood,false);}
+          if(steep&&k!==riv&&i%2===0||S.main&&!steep&&i%3===1){box(P[0]-.045,P[1]+.9,P[2]-.045,P[0]+.045,P[1]+2.1,P[2]+.045,wood);chochin(P[0],P[1]+2.12,P[2],lampK++%2===0,.19);}
+        }
+      }
     }
+    frame(0,by,0);
+    for(let i=0;i<5;i++)for(const side of [-1,1])for(const k of i?[-6.1]:[-6.1,6.2]){const v=VROW[i]+k;lantern(riverU(L,v)+side*(VQ+2.2),v,L.Y[i]-by-.3+(k<0?(i<4?.3:.1):0));}
+    // the gates at the foot of both paths
+    for(const side of [-1,1]){
+      const v=67,x=riverU(L,v)+side*VQ,y=L.Y[0]-by-.75;
+      for(const a of [-2,2])box(x+a-.16,y-1,v-.16,x+a+.16,y+3.3,v+.16,wood);
+      box(x-2.7,y+2.7,v-.12,x+2.7,y+2.95,v+.12,wood);roof(x,v,2.9,1.05,y+3.25,.8);
+      for(const a of [-1.3,1.3])chochin(x+a,y+2.7,v,a>0);
+    }
+    for(const b of L.bridges){
+      frame(b.u,b.y,b.v);
+      const X=8.3,N=far?6:12,yy=x=>b.arch*(1-(x/X)**2)+.02,m=b.red?red:wood;
+      for(let i=0;i<N;i++){
+        const a=-X+i*2*X/N,c=a+2*X/N;
+        beam([a,yy(a),0],[c,yy(c),0],2.5,.16,wood);
+        for(const k of [-1.34,1.34]){
+          beam([a,yy(a)+.14,k],[c,yy(c)+.14,k],.2,.5,m);
+          for(const h of [.62,1.02])beam([a,yy(a)+h,k],[c,yy(c)+h,k],h>1?.15:.08,.09,m,false);
+          if(!far||i%2===0)box(a-.055,yy(a),k-.055,a+.055,yy(a)+1,k+.055,m);
+        }
+      }
+      for(const a of [-X,X])for(const k of [-1.34,1.34]){box(a-.15,-2.4,k-.15,a+.15,1.3,k+.15,m);mb.lathe(a,k,[[.17,1.3],[.2,1.38],[.13,1.52],[0,1.68]],6,ridge);}
+      for(const a of [-3.4,3.4])for(const k of [-1.05,1.05])box(a-.13,-4.6,k-.13,a+.13,yy(a)-.1,k+.13,wood);
+      for(const k of [-1.34,1.34]){box(-.13,yy(0)+1,k-.13,.13,yy(0)+1.4,k+.13,paper);box(-.2,yy(0)+1.4,k-.2,.2,yy(0)+1.5,k+.2,ridge);}
+      light(0,yy(0)+1.2,1.34);
+    }
+    const solidEnd=mb.n;for(const f of later)f();
+    const water=mpk(MAT.WATER,PAT.PLAIN,13);
+    for(const {p,o} of T.waters){
+      frame(p.u,p.y,p.v,p.ang);const plan=circlePlan(14).map(([a,b])=>[o.x+a*o.rx*.99,o.z+b*o.rz*.99]);
+      for(let i=0;i<14;i++){const a=plan[i],b=plan[(i+1)%14];mb.tri([o.x,o.w,o.z],[a[0],o.w,a[1]],[b[0],o.w,b[1]],water);}
+      if(o.up){                                                              // the upper pool spills into the lower one between the boulders
+        const q=springPools(p)[1],e=o.x+p.side*o.rx*.96,f=q.x-p.side*q.rx*.86;
+        for(const [z,w] of [[-.6,.75],[.75,.35]]){const P=[[e,o.w],[e+p.side*.4,o.w-.03],[e+p.side*.75,o.w-.35],[f,q.w+.02]];
+          for(let i=0;i<3;i++){const [x0,y0]=P[i],[x1,y1]=P[i+1];mb.quad([x0,y0,z-w],[x0,y0,z+w],[x1,y1,z+w*1.1],[x1,y1,z-w*1.1],water);}}
+      }
+    }
+    mb.xf(0,0,0,1,0);
     return solidEnd;
   }
   function baseLod(T, l) {
     const mb = new MB();
     const end=T.onsen?springGeo(mb,T,l):(baseGeo(mb,l,T.g),mb.n);
-    if (l === 2) { T.baseTri = extractTris(mb.f, 0, end); T.baseGrid = buildTriGrid(T.baseTri, null, 5.0); }
+    if (l === 2) { T.baseTri = extractTris(mb.f, 0, end); T.baseGrid = buildTriGrid(T.baseTri, null, T.onsen ? 2.5 : 5.0); }
     T.base.lod[l] = uploadMesh(mb);
   }
   function* finishTemple(T) {
+    if (T.onsen) { baseLod(T, 2); T.ready = true; return; }
     baseLod(T, 3); pillarLod(T, 3); yield;
     for (const ch of T.chunks) { chunkLod(T, ch, 3); yield; }
     baseLod(T, 2); yield; pillarLod(T, 2); yield;
@@ -28065,16 +28345,13 @@ const TEMPLE_BIOME = (() => {
     TEMPLE = inst;
 
     if(reg.onsen){
-      Object.assign(inst,{onsen:reg,plan:springPlan(reg),lights:[],baths:[],pools:[],HF:0,rooms:new Map(),
-        unitBins:new Map(),base:{lod:[]},moss:.48,Hmax:17,roomTex:gl.createTexture()});
-      inst.plan.forEach((kind,i)=>{
-        const row=Math.floor(i/5);
-        if(kind==='bath')inst.baths.push([(i%5-2)*10,row*3,11-row*12]);
-      });
-      for(const [x,y,z] of inst.baths){
-        const cs=inst.csW;
-        const pts=[[-3.4,-2.8],[3.4,-2.8],[3.4,2.8],[-3.4,2.8]].map(([a,b])=>[(x+a)*reg.dir/cs,(z+b)*reg.dir/cs]);
-        addPool(inst,pts,(y+.36)/cs,y/cs);
+      Object.assign(inst,{onsen:reg,arch:5,lights:[],baths:[],pools:[],flights:[],covers:[],waters:[],HF:0,rooms:new Map(),
+        unitBins:new Map(),base:{lod:[]},moss:.06,Hmax:50,minY:-28,roomTex:gl.createTexture()});
+      const cs=inst.csW;
+      for(const p of springLayout(reg).pads)if(p.kind==='bath')for(const o of springPools(p)){
+        const c=Math.cos(p.ang),q=Math.sin(p.ang),at=(x,z)=>[p.u+x*c-z*q,p.v+x*q+z*c],[u,v]=at(o.x,o.z),y=p.y-reg.baseY;
+        inst.baths.push([u,y+o.w,v]);
+        addPool(inst,circlePlan(12).map(([a,b])=>at(o.x+a*o.rx*.97,o.z+b*o.rz*.97).map(k=>k*reg.dir/cs)),(y+o.w)/cs,(y+o.b)/cs);
       }
       // No enclosed temple room cells. Keep the shared path sampler complete.
       gl.activeTexture(gl.TEXTURE11);gl.bindTexture(gl.TEXTURE_2D,inst.roomTex);
@@ -28082,7 +28359,7 @@ const TEMPLE_BIOME = (() => {
       gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.NEAREST);
       gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA32F,32,352,0,gl.RGBA,gl.FLOAT,null);
       gl.activeTexture(gl.TEXTURE0);
-      baseLod(inst,3);baseLod(inst,2);inst.ready=true;
+      baseLod(inst,3);inst.lights.length=0;
       return inst;
     }
     const nx_ = [], ny_ = [];
@@ -28586,8 +28863,8 @@ const TEMPLE_BIOME = (() => {
         planned = true; T = buildTempleInstance(reg); if (!T) continue;
         loaded.set(reg.key, T);
       }
-      if(T.onsen&&dist<65&&tick%10===0){
-        for(const [x,y,z] of T.baths)smoke(T.ox+T.onsen.dir*x,T.oy+y+.37,T.oz+T.onsen.dir*z,[210,239,236],1,.7,.52,4);
+      if(T.onsen&&dist<150&&tick%8===0){                                    // steam off the pools near you, and now and then a tall plume
+        for(const [x,y,z] of T.baths){const X=T.ox+reg.dir*x,Z=T.oz+reg.dir*z;if(Math.hypot(X-px,Z-pz)>75)continue;const a=Math.random()*6.283,r=Math.random()*2.6;smoke(X+Math.cos(a)*r,T.oy+y+.15,Z+Math.sin(a)*r,[214,226,228],1,.95,.75,1.2);}
       }
       if (!T.ready && dist < 480) {
         // Standing on it already (a teleport or a loaded save): finish now, since there is no floor until it is done.
@@ -28817,7 +29094,7 @@ const TEMPLE_BIOME = (() => {
       // the rooms, every shell, the plinth where it stands on the detailed land, and the pillars
       for (const e of _roomDraw) op(e.m, 2);
       for (const e of _extDraw) if (!e.open) op(e.m, e.l);
-      const whole = distC + T.R * 1.25 < cut, bq = swap(T.base, 'near', distC < T.R * (T.base.near && T.base.near.key === 2 ? 2.25 : 2.15) ? 2 : 3, now), edge = whole ? 0 : cut + 6;
+      const whole = distC + T.R * 1.25 < cut, bq = swap(T.base, 'near', T.base.lod[2] && distC < T.R * (T.onsen ? 1.35 : 2.15) * (T.base.near && T.base.near.key === 2 ? 1.05 : 1) ? 2 : 3, now), edge = whole ? 0 : cut + 6;
       if (bq.prev < 0) op(T.base.lod[bq.key], bq.key, 0, 0, 0, edge);
       else { op(T.base.lod[bq.key], bq.key, 0, 0, 1 - bq.k, edge); op(T.base.lod[bq.prev], bq.prev, 0, bq.k, 0, edge); }
       for (const p of T.pillars) {
@@ -28861,14 +29138,13 @@ const TEMPLE_BIOME = (() => {
   function stairRampAt(T, tx, ty, tz) {
     const cs = T.csW;
     if(T.onsen){
-      const dir=T.onsen.dir,z=tz*cs*dir,x=Math.abs(tx*cs);
-      for(const [front,run,bottom,rise,width] of [[20.2,2.2,-1,1,3],[14,6,0,3,2],[2,6,3,3,2]]){
-        if(x>width||z>front+.25||z<front-run-.25)continue;
-        const h=bottom+clamp((front-z)*rise/run+.09,0,rise);
-        if(Math.abs(ty*cs-h)>1.45)continue;
-        const len=Math.hypot(run,rise);
-        return Object.assign(_rampOut,{kind:1,y:T.oy+h,nx:0,ny:run/len,nz:dir*rise/len,
-          ex:0,ez:dir*(front-run)/cs,ax:0,az:dir,pad:0,run:run/cs,hw:width/cs});
+      const x=tx*cs,z=tz*cs;
+      for(const f of T.flights){
+        const dx=x-f.x,dz=z-f.z,al=dx*f.ax+dz*f.az;if(al<-.25||al>f.run+.25||Math.abs(dz*f.ax-dx*f.az)>f.w)continue;
+        const h=f.lo+clamp((f.run-al)*f.rise/f.run+.09,0,f.rise);if(Math.abs(ty*cs-h)>1.45)continue;
+        const len=Math.hypot(f.run,f.rise);
+        return Object.assign(_rampOut,{kind:1,y:T.oy+h,nx:f.ax*f.rise/len,ny:f.run/len,nz:f.az*f.rise/len,
+          ex:f.x/cs,ez:f.z/cs,ax:f.ax,az:f.az,pad:0,run:f.run/cs,hw:f.w/cs});
       }
       return null;
     }
@@ -29108,6 +29384,11 @@ const TEMPLE_BIOME = (() => {
       if (!T.ready) continue;
       const lx = wx - T.ox, ly = wy - T.oy, lz = wz - T.oz;
       if (Math.hypot(lx, lz) > T.R * 1.16 || ly > T.Hmax + 4 || ly < T.minY - 8) continue;
+      if (T.onsen) {
+        const u = lx * T.onsen.dir, v = lz * T.onsen.dir;
+        for (const c of T.covers) { const [a, b] = padLocal(c.p, u, v), y = wy - c.p.y; if (Math.abs(a) < c.w && Math.abs(b) < c.d && y > -.2 && y < c.h) return true; }
+        continue;
+      }
       // 1. Sheltered underneath the temple base plinth overhang
       if (ly < T.HF + 0.15 && T.polyN) {
         const nx_ = T.polyN[0], ny_ = T.polyN[1], apW = T.g.Aw * 1.03;
@@ -29487,7 +29768,7 @@ function templeSolidAt(x, y, z) { return TEMPLE_BIOME.solidAt(x, y, z); }
 function raycastTemples(ox, oy, oz, dx, dy, dz, maxD, minT = 0.08) { return TEMPLE_BIOME.raycast(ox, oy, oz, dx, dy, dz, maxD, minT); }
 
 function raycastRuins(ox,oy,oz,dx,dy,dz,maxD,minT=0.12){
-  if(!RUINS.length&&!PORTAL.n&&!VAULT.solids.length&&!CHESTS.solids.length)return null;
+  if(!RUINS.length&&!PORTAL.n&&!VAULT.solids.length&&!CHESTS.solids.length&&!nearCargo.length)return null;
   let best=maxD,hit=null;
   for(const r of ruinSolids()){
     const mx=r.x-ox,my=r.y+2.2-oy,mz=r.z-oz;
@@ -30078,6 +30359,8 @@ function searchDeadEnemy(e){
         if(log){LOG_ENTRIES.push(log);LORE.customProcLogs.push(log);}
       }
     }
+    // The survey of the Plasma Ice Blades: about one soldier in six carries a copy until you have it.
+    if(!LORE.logs.includes('fed_blades')&&(lR()<.16||LORE.logs.length>14&&lR()<.3))log=LOG_ENTRIES.find(x=>x.id==='fed_blades')||log;
     let fmc=e.fmc;
     if(!fmc){
       const seed=(((Math.floor(e.x*17)*73856093)^(Math.floor(e.z*17)*19349663)^(SEEDN>>>0)^(Date.now()&0xffff))>>>0)||29;
@@ -46766,7 +47049,8 @@ function drawLore(){
             ruinBox=`<div class="ruinCallout"><div><b>Distant Ruin Referenced · ${linked.name}</b><br><span>X ${Math.round(linked.monX)}, Z ${Math.round(linked.monZ)} · ${fmtDist(d)} ${dir} · ${linked.scanned?'Inscription Decoded':'Inscription not yet read'}</span></div><button type="button" class="alchBtn" data-ruin-wp="${linked.id}">Set Waypoint to Ruin</button></div>`;
           }
         }
-        if(entry.patrol&&Number.isFinite(entry.site?.x)&&Number.isFinite(entry.site?.z)){
+        if(entry.blades){const q=nearestBlades();entry.site=q?{label:'Plasma Ice Blades',x:q.x,z:q.z}:null;}
+        if((entry.patrol||entry.blades)&&Number.isFinite(entry.site?.x)&&Number.isFinite(entry.site?.z)){
           const {label,x,z}=entry.site;
           ruinBox='<div class="ruinCallout"><div><b>'+escHTML(label)+'</b><br>X '+Math.round(x)+' · Z '+Math.round(z)+' · '+fmtDist(Math.hypot(x-P.x,z-P.z))+'</div><button class="alchBtn" data-patrol-wp>Set waypoint</button></div>';
         }
@@ -47409,7 +47693,7 @@ $('loreBody').addEventListener('click',e=>{
   }
   const patB=e.target.closest('[data-patrol-wp]');
   if(patB){
-    const site=LOG_ENTRIES.find(l=>l.id===loreSel&&l.patrol)?.site;
+    const site=LOG_ENTRIES.find(l=>l.id===loreSel&&(l.patrol||l.blades))?.site;
     if(site){setWaypoint(site.x,site.z);wpDone(patB);toast('Waypoint set · '+site.label);}
     return;
   }
