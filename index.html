@@ -22666,6 +22666,18 @@ function makeRuinEnv(st,plan,seed){
   return {env,rQ,cfg};
 }
 
+// Land that belongs to a temple (its portal and climate included) or to a hot spring village. A ruin with all that stands round it
+// reaches 46 m from its middle and has to stay clear of the whole of it: a temple's land wanders up to 68 m past its radius, and a
+// village's slopes run on for 48 m.
+const RUIN_SPAN=46;
+function onStructureLand(x,z,pad=RUIN_SPAN){
+  const nx=x+OFX,nz=z+OFZ,a=Math.floor(nx/TEMPLE_GRID_S),b=Math.floor(nz/TEMPLE_GRID_S);
+  for(let j=-1;j<=1;j++)for(let i=-1;i<=1;i++){
+    const T=templeCellInfo(a+i,b+j);if(T&&Math.hypot(nx-T.nx,nz-T.nz)<T.R+68+pad)return true;
+    const s=springCell(a+i,b+j);if(s&&springEdge((nx-s.nx)*s.dir,(nz-s.nz)*s.dir)<48+pad)return true;
+  }
+  return false;
+}
 function findDryRuinSpot(ox,oz,minR,maxR,seedBase){
   const R=mulberry32(seedBase>>>0);
   const sp0=findSpawn();
@@ -22675,7 +22687,7 @@ function findDryRuinSpot(ox,oz,minR,maxR,seedBase){
     const dist=minR+R()*(maxR-minR);
     const x=ox+Math.cos(ang)*dist,z=oz+Math.sin(ang)*dist;
     if(Math.hypot(x-sp0[0],z-sp0[1])<420&&minR>300)continue;
-    if(playerBeen(x,z))continue;
+    if(onStructureLand(x,z)||playerBeen(x,z))continue;
     if(RUINS.some(r=>Math.hypot(r.x-x,r.z-z)<260))continue;
     if(isAreaExplored(x,z,64))continue;
     const h=terrainAt(x,z);
@@ -33129,9 +33141,16 @@ function importLore(o){
     if(Array.isArray(o.ruins)){
       for(const sr of o.ruins){
         if(!sr||!isFinite(+sr.x)||!isFinite(+sr.z))continue;
-        const r=createRuinAt(+sr.x,+sr.z,(sr.seed>>>0)||1,sr.styleId,sr.writingId,!!sr.discovered,sr.mentionedBy||null);
+        // Saved before ruins kept off temple and village land: one that a log speaks of moves to open ground near by, any other goes.
+        let rx=+sr.x,rz=+sr.z;const moved=onStructureLand(rx,rz);
+        if(moved){
+          const to=sr.mentionedBy&&findDryRuinSpot(rx,rz,150,1300,(sr.seed^0x2f6e2b1)>>>0);
+          if(!to){for(const k in LORE.ruinLinks)if(LORE.ruinLinks[k]===sr.id)delete LORE.ruinLinks[k];continue;}
+          rx=to.x;rz=to.z;
+        }
+        const r=createRuinAt(rx,rz,(sr.seed>>>0)||1,sr.styleId,sr.writingId,!!sr.discovered,sr.mentionedBy||null);
         if(sr.id)r.id=sr.id;
-        if(isFinite(+sr.y)){r.y=+sr.y;r.monY=+(r.y+0.28).toFixed(2);}
+        if(!moved&&isFinite(+sr.y)){r.y=+sr.y;r.monY=+(r.y+0.28).toFixed(2);}
         if(isFinite(+sr.yaw))r.yaw=+sr.yaw;
         r.settled=false;r.ch=(+sr.ch|0)&15;r.wrong=(+sr.wrong|0)&1;r.scanned=!!sr.scanned;r.pendant=!!sr.pendant;r.eggTaken=!!sr.eggTaken||eggHeld(r);r.chamberOpen=!!sr.chamberOpen||r.eggTaken;
       }
