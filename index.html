@@ -14711,10 +14711,12 @@ if(typeof STRUCTS!=='undefined'&&STRUCTS.length){
 if(typeof TEMPLE_BIOME!=='undefined'&&TEMPLE_BIOME.loaded){
   for(const T of TEMPLE_BIOME.loaded.values()){
     if(!T.ready||Math.hypot(T.ox-P.x,T.oz-P.z)>52+T.R)continue;
+    const inK=Math.max(lampOn,TLIT.i||0);   // room lamps light you whenever you are inside, at any hour
     for(const u of T.units||[]){
-      if(lampOn<.01)break;
+      if(inK<.01)break;
       if(!u||!u.c||!u.c.exits||!u.c.width||Math.hypot(T.ox+u.cx-P.x,T.oz+u.cz-P.z)>34)continue;
-      const crystal=lampIsCrystal(u.c),c=u.c,fy=T.oy+T.HF+(c.F+.006)*T.csW,col=crystal?[.40,.84,1,3.4*lampOn]:[1,.56,.24,3.4*lampOn];
+      const c=u.c,k=c.court?lampOn:inK;if(k<.01)continue;
+      const crystal=lampIsCrystal(c),fy=T.oy+T.HF+(c.F+.006)*T.csW,col=crystal?[.40,.84,1,3.4*k]:[1,.56,.24,3.4*k];
       const spots=c.court?(c.pool?[]:[0,1,2,3].filter(d=>c.exits[0][d]).map(d=>{const [ux,uz]=VDIR[d];return [ux*.33-uz*.155,uz*.33+ux*.155];})):[TEMPLE_BIOME.lampSpot(c)];
       for(const q of spots){if(!q)continue;
         const x=T.ox+c.wx+q[0]*T.csW,z=T.oz+c.wz+q[1]*T.csW,y=fy+(c.court?.19:clamp(Math.floor((camY-fy)/(.34*T.csW)),0,c.st-1-(c.deck|0))*.34+.215)*T.csW,d=(x-P.x)**2+(y-camY)**2+(z-P.z)**2;
@@ -14847,8 +14849,11 @@ function updateCamera(dt){
   const spdH=Math.hypot(P.vx,P.vz);
   const fastMove=(playing&&(JET.active||(GRAPPLE.active&&GRAPPLE.kind!=='drone')||DASH.t>0||CROUCH.slideT>0||P.slopeSlide||(!P.fly&&spdH>5.4)));
   const sniperZoom=(playing&&gunPrefMode==='laser'&&LORE.weapon==='sniper'&&!S.cam3p)?-32:0;
-  const fovWant=(fastMove?(GRAPPLE.active||DASH.t>0?6.0:3.8):0)+sniperZoom;
-  CAM3.fovAdd+=(fovWant-CAM3.fovAdd)*(1-Math.exp(-Math.min(0.1,dt)*7));
+  // gliding, or carried fast by a tame animal: the view opens with the speed, gently (at most about 12 degrees)
+  const carried=playing&&!P.water&&(wildRide||wildGlider&&!P.ground||JET.seaGlide),vFast=carried?Math.hypot(P.vx,P.vy*.7,P.vz):0;
+  const warp=carried?12*Math.pow(clamp((vFast-6)/20,0,1),1.15):0;
+  const fovWant=Math.max(warp,fastMove?(GRAPPLE.active||DASH.t>0?6.0:3.8):0)+sniperZoom;
+  CAM3.fovAdd+=(fovWant-CAM3.fovAdd)*(1-Math.exp(-Math.min(0.1,dt)*(carried?3.2:7)));
   if(!S.cam3p){
     CAM3.dist=0;
     camPos[0]=P.x;camPos[1]=camY;camPos[2]=P.z;
@@ -14859,7 +14864,7 @@ function updateCamera(dt){
   const att=!everPlayed||(typeof startOpen!=='undefined'&&startOpen);
   const py=att?(P.y+EYE-0.05):(camY-0.08);
   CAM3.piv[0]=P.x;CAM3.piv[1]=py;CAM3.piv[2]=P.z;
-  const distBase=att?4.4:wildRide?4.3+wildSeat()*.62:(CLIMB.active||CLIMB.mantleT>0?3.85:JET.active||GRAPPLE.active?4.05:CROUCH.on?2.95:isTouch?3.65:3.35);
+  const distBase=att?4.4:wildRide?mountView():(CLIMB.active||CLIMB.mantleT>0?3.85:JET.active||GRAPPLE.active?4.05:CROUCH.on?2.95:isTouch?3.65:3.35);
   const sideOff=att?0.50:(P.pitch<-1.05?0.25:0.72);
   const upOff=att?0.64:(0.26-CROUCH.amount*0.12+(JET.seaGlide?0.14:0));
   const dx=-f[0]*distBase+rx*sideOff,dy=-f[1]*distBase+upOff,dz=-f[2]*distBase+rz*sideOff;
@@ -23521,10 +23526,22 @@ float halo(float d,float k){return exp(-max(d,0.0)*k);}
 vec3 C;float A;
 void ink(vec3 c,float a){C+=c*a;A=max(A,a);}
 void main(){
-  C=vec3(0.0);A=0.0;float r=length(q),hit=0.0;if(r>1.25)discard;
+  C=vec3(0.0);A=0.0;float r=length(q),hit=0.0;if(r>1.25&&uMode<3.5)discard;
   vec3 cy=vec3(0.45,1.0,0.92),am=vec3(1.0,0.66,0.2),rd=vec3(1.0,0.13,0.09);
   for(int i=0;i<uNH;i++)hit=max(hit,uH[i].z*(1.0-uH[i].y));
-  if(uMode>1.5){
+  if(uMode>3.5){
+    // the tether: a thin dotted line, faint red, its dashes running out toward the enemy
+    float ac=abs(q.x)/1.25,t=q.y/2.5+0.5,dash=smoothstep(0.30,0.42,fract(t*uMk.x-uT*1.4))*smoothstep(0.92,0.80,fract(t*uMk.x-uT*1.4));
+    ink(rd*(0.85+0.3*uMk.y),(1.0-smoothstep(0.2,1.0,ac))*dash*smoothstep(0.0,0.18,t)*(0.45+0.55*t)*0.62);
+  }else if(uMode>2.5){
+    // the sign itself lies along the way to the enemy, its point toward it
+    vec2 p=vec2(q.x*1.3,-q.y)*1.1;float near=uMk.w,k=uMk.z,d=poly(p,3.0,0.40);
+    vec3 c=mix(am,rd,max(near*near,uMk.y))*(1.0+0.5*uMk.y*(0.5+0.5*sin(uT*18.0)));
+    ink(c,line(d,0.05)+fill(d+0.09)*0.5+halo(d,5.0)*0.22);
+    if(k>0.5&&k<1.5)ink(c,fill(length(p)-0.10)*0.9);
+    if(k>1.5&&k<2.5)ink(c,line(d+0.20,0.035)*0.8);
+    if(k>2.5)ink(c,fill(min(length(p-vec2(-0.14,0.0)),length(p-vec2(0.14,0.0)))-0.06)*0.9);
+  }else if(uMode>1.5){
     // one marker on the sphere round the player, its face to them: a triangle whose point is up when the threat is above
     // the waist and down when it is below, flatter the nearer it is to level. poly() has a flat side at the top, so up is -1
     float sy=clamp(uMk.x,-1.0,1.0);float mg=max(abs(sy),0.38);sy=(sy<0.0?1.0:-1.0)*mg;
@@ -23576,6 +23593,7 @@ void main(){
     }
   }
   if(A<0.004)discard;
+  if(uMode>3.5){o=vec4(rd*A*uK,A*uK);return;}   // the tether covers what is under it, so it reads red on any ground
   o=vec4(C*uK*1.5,min(A,1.0)*uK*0.6);
 }`);
   const u=threatProg.u,cf=gl.isEnabled(gl.CULL_FACE),yaw=P.yaw,E=new Float32Array(32),K=new Float32Array(8),Hh=new Float32Array(16),pop=smooth(0,1,THREAT.k);
@@ -23594,14 +23612,17 @@ void main(){
     gl.uniform3f(u.uX,rt[0]*R,0,rt[2]*R);gl.uniform3f(u.uY,fw[0]*R,0,fw[2]*R);gl.uniform1f(u.uNoMark,1);
     gl.enable(gl.DEPTH_TEST);gl.uniform1f(u.uK,pop);gl.drawArrays(gl.TRIANGLE_STRIP,0,4);
     gl.disable(gl.DEPTH_TEST);gl.uniform1f(u.uK,pop*.22);gl.drawArrays(gl.TRIANGLE_STRIP,0,4);
-    gl.uniform1f(u.uMode,2);gl.uniform1f(u.uNoMark,0);
+    gl.uniform1f(u.uNoMark,0);
+    const cam=[camPos[0]-o[0],camPos[1]-o[1],camPos[2]-o[2]];
     THREAT.list.forEach(q=>{
-      // each sign rides on a sphere round the body, in the very direction of its enemy: up over the head, down by the feet
-      const rel=q.a+yaw,near=1-clamp(q.d/70,0,1),rr=R*grow*(0.98-0.10*near),sr=Math.sin(rel),cr=Math.cos(rel),sz=(.16+.10*near)*(q.kind===2?1.35:q.kind===1?.9:1)*(.5+.5*q.in)*pop;
-      const ce=Math.cos(q.el||0),se=Math.sin(q.el||0),dx=rt[0]*sr+fw[0]*cr,dz=rt[2]*sr+fw[2]*cr;
-      gl.uniform3f(u.uC,dx*ce*rr,se*rr,dz*ce*rr);
-      gl.uniform3f(u.uX,(rt[0]*cr-fw[0]*sr)*sz,0,(rt[2]*cr-fw[2]*sr)*sz);gl.uniform3f(u.uY,-dx*se*sz,ce*sz,-dz*se*sz);
-      gl.uniform4f(u.uMk,clamp((q.el||0)/.34,-1,1),q.hot?1:0,q.kind,near);
+      // each sign rides on a sphere round the body, in the very direction of its enemy, and points at it: out and level for one
+      // on the same ground, up over the head or down by the feet for one above or below
+      const rel=q.a+yaw,near=1-clamp(q.d/70,0,1),rr=R*grow*(0.98-0.10*near),sr=Math.sin(rel),cr=Math.cos(rel),sz=(.17+.10*near)*(q.kind===2?1.35:q.kind===1?.9:1)*(.5+.5*q.in)*pop;
+      const ce=Math.cos(q.el||0),se=Math.sin(q.el||0),dx=rt[0]*sr+fw[0]*cr,dz=rt[2]*sr+fw[2]*cr,D=[dx*ce,se,dz*ce],T=[rt[0]*cr-fw[0]*sr,0,rt[2]*cr-fw[2]*sr];
+      threatTether(u,D,.32,rr-.3*sz,cam,q,near,pop);
+      gl.uniform1f(u.uMode,3);gl.uniform3f(u.uC,D[0]*rr,D[1]*rr,D[2]*rr);
+      gl.uniform3f(u.uX,T[0]*sz,0,T[2]*sz);gl.uniform3f(u.uY,D[0]*sz,D[1]*sz,D[2]*sz);
+      gl.uniform4f(u.uMk,0,q.hot?1:0,q.kind,near);
       gl.enable(gl.DEPTH_TEST);gl.uniform1f(u.uK,pop*1.3);gl.drawArrays(gl.TRIANGLE_STRIP,0,4);
       gl.disable(gl.DEPTH_TEST);gl.uniform1f(u.uK,pop*.4);gl.drawArrays(gl.TRIANGLE_STRIP,0,4);
     });
@@ -23615,11 +23636,13 @@ void main(){
     gl.disable(gl.DEPTH_TEST);gl.uniform1f(u.uNoMark,1);gl.uniform1f(u.uK,pop*.9);gl.drawArrays(gl.TRIANGLE_STRIP,0,4);
     // the same signs on a small sphere about the plate
     const sl=Math.sin(ln),cl=Math.cos(ln),C=[0,1,2].map(i=>f[i]*D+U[i]*dn),A=[0,1,2].map(i=>f[i]*sl+U[i]*cl),N=[0,1,2].map(i=>U[i]*sl-f[i]*cl);
-    gl.uniform1f(u.uMode,2);gl.uniform1f(u.uNoMark,0);
+    gl.uniform1f(u.uNoMark,0);
     THREAT.list.forEach(q=>{
-      const rel=q.a+yaw,near=1-clamp(q.d/70,0,1),rr=R*(.6+.4*pop)*(1.02-.10*near),sr=Math.sin(rel),cr=Math.cos(rel),ce=Math.cos(q.el||0),se=Math.sin(q.el||0),sz=(.030+.018*near)*(q.kind===2?1.3:1)*(.5+.5*q.in)*pop;
-      const c=[0,1,2].map(i=>C[i]+rr*(ce*(rt[i]*sr+A[i]*cr)+se*N[i]));gl.uniform3f(u.uC,c[0],c[1],c[2]);
-      gl.uniform3f(u.uX,rt[0]*sz,rt[1]*sz,rt[2]*sz);gl.uniform3f(u.uY,U[0]*sz,U[1]*sz,U[2]*sz);gl.uniform4f(u.uMk,clamp((q.el||0)/.34,-1,1),q.hot?1:0,q.kind,near);
+      const rel=q.a+yaw,near=1-clamp(q.d/70,0,1),rr=R*(.6+.4*pop)*(1.02-.10*near),sr=Math.sin(rel),cr=Math.cos(rel),ce=Math.cos(q.el||0),se=Math.sin(q.el||0),sz=(.032+.018*near)*(q.kind===2?1.3:1)*(.5+.5*q.in)*pop;
+      const D=[0,1,2].map(i=>ce*(rt[i]*sr+A[i]*cr)+se*N[i]),T=[0,1,2].map(i=>rt[i]*cr-A[i]*sr),c=[0,1,2].map(i=>C[i]+rr*D[i]);
+      threatTether(u,D,.04,rr-.3*sz,[-C[0],-C[1],-C[2]],q,near,pop,C,.0022);
+      gl.uniform1f(u.uMode,3);gl.uniform3f(u.uC,c[0],c[1],c[2]);
+      gl.uniform3f(u.uX,T[0]*sz,T[1]*sz,T[2]*sz);gl.uniform3f(u.uY,D[0]*sz,D[1]*sz,D[2]*sz);gl.uniform4f(u.uMk,0,q.hot?1:0,q.kind,near);
       gl.uniform1f(u.uK,pop*1.2);gl.drawArrays(gl.TRIANGLE_STRIP,0,4);
     });
     gl.uniform1f(u.uMode,0);
@@ -23630,6 +23653,14 @@ void main(){
   gl.enable(gl.DEPTH_TEST);gl.disable(gl.BLEND);gl.depthMask(true);if(cf)gl.enable(gl.CULL_FACE);
 }
 const THREAT_MAT=new Float32Array(16);
+// a dotted line along direction D from a to b (metres out from the centre c), its flat side to the eye at cam (all relative)
+function threatTether(u,D,a,b,cam,q,near,pop,c=[0,0,0],w=.012){
+  const A=[0,1,2].map(i=>c[i]+D[i]*a),B=[0,1,2].map(i=>c[i]+D[i]*b),M=[0,1,2].map(i=>(A[i]+B[i])/2),v=[0,1,2].map(i=>cam[i]-M[i]);
+  let s=[D[1]*v[2]-D[2]*v[1],D[2]*v[0]-D[0]*v[2],D[0]*v[1]-D[1]*v[0]];const l=Math.hypot(...s)||1;s=s.map(x=>x/l*w/1.25);
+  gl.uniform1f(u.uMode,4);gl.uniform3f(u.uC,M[0],M[1],M[2]);gl.uniform3f(u.uX,s[0],s[1],s[2]);
+  gl.uniform3f(u.uY,(B[0]-A[0])/2.5,(B[1]-A[1])/2.5,(B[2]-A[2])/2.5);gl.uniform4f(u.uMk,Math.max(3,(b-a)/(w*9)),q.hot?1:0,q.kind,near);
+  gl.disable(gl.DEPTH_TEST);gl.uniform1f(u.uK,pop*(.55+.35*near)*(.5+.5*q.in));gl.drawArrays(gl.TRIANGLE_STRIP,0,4);
+}
 const PORTAL_MAT=new Float32Array(16);
 let portalProg=null,portalBeam=null,portalTunnel=null;
 const PORTAL_NOISE=`float h(vec2 p){return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453);}
@@ -26273,7 +26304,7 @@ const TEMPLE_BIOME = (() => {
     vW = aPos; vN = aNrm; vMP = aMat.x; vAO = aMat.y; vUV = aUV;
     vLS = uLightVP * vec4(aPos, 1.0);
     gl_Position = uVP * vec4(aPos, 1.0);
-    float c_ = mod(aMat.x, 4096.0); if (uLampK < 0.02 && floor(c_ / 256.0 + 0.001) == 13.0 && mod(c_, 16.0) < 10.5) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);   // no flame by day
+    float c_ = mod(aMat.x, 4096.0); if (uLampK < 0.02 && (aMat.x < 4096.0 || aMat.x >= 8192.0) && floor(c_ / 256.0 + 0.001) == 13.0 && mod(c_, 16.0) < 10.5) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);   // no flame by day, except in the rooms, where it is always dark
   }`;
 
   const tFSBody = `
@@ -26333,12 +26364,13 @@ const TEMPLE_BIOME = (() => {
       if (lamp.x < 3.5 || lamp.x > 4.5) return sum;
     }
     if (room.z < 0.5) return sum;
+    float lk = inside ? 1.0 : uLampK;                                  // a room is dark at any hour, so its lamps are always lit
     vec3 sky = uSkyCol + uSunCol * 0.10;
     float lv = clamp(floor((h - room.x + 0.012) / 0.34), 0.0, room.z - 1.0), fl = room.x + lv * 0.34; int li = int(lv);
     bool hall = lamp.x > 2.5 && lamp.x < 3.5, court = lamp.x > 3.5; vec4 mid = hall ? texelFetch(roomData, cell + ivec2(1, 321), 0) : vec4(0.0);
-    if (uLampK > 0.004) {
-      if (lamp.y < 5.0 && !court) sum += lampTint(lamp.w) * lampAt(P, n, vec3(lamp.y, fl + 0.21, lamp.z), 15.0, 0.10) * uLampK;
-      if (hall) for (int i = 0; i < 4; i++) sum += lampTint(1.0) * lampAt(P, n, vec3(mid.x + (i < 2 ? mid.w : -mid.w), mid.z, mid.y + ((i & 1) == 0 ? mid.w : -mid.w)), 26.0, 0.12) * uLampK * 1.3;
+    if (lk > 0.004) {
+      if (lamp.y < 5.0 && !court) sum += lampTint(lamp.w) * lampAt(P, n, vec3(lamp.y, fl + 0.21, lamp.z), 15.0, 0.10) * lk;
+      if (hall) for (int i = 0; i < 4; i++) sum += lampTint(1.0) * lampAt(P, n, vec3(mid.x + (i < 2 ? mid.w : -mid.w), mid.z, mid.y + ((i & 1) == 0 ? mid.w : -mid.w)), 26.0, 0.12) * lk * 1.3;
     }
     if (hall) sum += sky * lampAt(P, n, vec3(mid.x, mid.z + 0.25, mid.y), 34.0, 0.15) * 3.0;                          // the eye of the vault
     for (int d = 0; d < 4; d++) {
@@ -26350,7 +26382,7 @@ const TEMPLE_BIOME = (() => {
         vec3 o = vec3(u.x * room.y, fl + (door ? 0.14 + rise * 0.5 : 0.17), u.y * room.y), e = P - o; float c = max(-dot(e.xz, u), 0.0) / (length(e) + 0.02);
         sum += sky * lampAt(P, n, o, 17.0, 0.10) * c * (door ? 3.2 : 2.2);
       }
-      if (uLampK < 0.004 || void_) continue;
+      if (lk < 0.004 || void_) continue;
       bool same = false; if (hall && nl.x > 2.5 && nl.x < 3.5) { vec4 m2 = texelFetch(roomData, cell + st + ivec2(1, 321), 0); same = distance(m2.xy + u, mid.xy) < 0.02; }
       if (nl.y > 5.0 || !(door || same)) continue;
       float up = same ? 0.0 : rise, nf = nb.x + clamp(floor((fl + 2.0 * up - nb.x) / 0.34 + 0.5), 0.0, nb.z - 1.0) * 0.34;
@@ -26359,7 +26391,7 @@ const TEMPLE_BIOME = (() => {
         float a = dot(P.xz, u), b = dot(l.xz, u), pl = dot(P.xz, v), ll = dot(l.xz, v);
         for (int k = 0; k < 2; k++) { float s = k == 0 ? (court ? -1.0 : room.y) : 1.0 - nb.y; if (a >= s) continue; float t = (s - a) / max(b - a, 0.01), yy = mix(h, l.y, t) - fl - up * (k == 0 ? 0.4 : 1.3); vis *= smoothstep(0.150, 0.112, abs(mix(pl, ll, t))) * smoothstep(0.305, 0.262, yy); }
       }
-      if (vis > 0.004) sum += lampTint(nl.w) * lampAt(P, n, l, 17.0, 0.06) * vis * uLampK * 1.25;
+      if (vis > 0.004) sum += lampTint(nl.w) * lampAt(P, n, l, 17.0, 0.06) * vis * lk * 1.25;
     }
     return sum;
   }
@@ -26558,6 +26590,7 @@ const TEMPLE_BIOME = (() => {
   void main() {
     float ringW = 0.0;
     bool insideRoom = vMP >= 4096.0 && vMP < 8192.0;   // 8192 up: open-air pieces that the cut-outs leave alone
+    float lampIn = insideRoom ? 1.0 : uLampK;            // flames in the rooms burn by day too
 #ifndef NO_DISCARD
     if (uStip.x + uStip.y > 0.0) { float th = bayer8(gl_FragCoord.xy); if (th < uStip.x || th >= 1.0 - uStip.y) discard; }
     if (uMaxD > 0.0 && distance(vW, uCamPos) > uMaxD) discard;
@@ -26809,7 +26842,7 @@ const TEMPLE_BIOME = (() => {
       float specAmp = mix(drySpec, 0.34, wetEff);
       if (im == 12) col += uSunCol * alb * pow(max(dot(N, Hh), 0.0), 30.0) * 2.2 * sh;
       if (im == 13 && var > 14.5) col = (uSunCol * 0.62 + uSkyCol * 0.9);
-      else if (im == 13 && var > 13.5) col = mix(col * 0.6 + uSkyCol * vec3(0.05, 0.10, 0.13), vec3(0.55, 1.75, 2.3) * (0.92 + 0.08 * sin(uTime * 2.0 + vW.x)), uLampK);
+      else if (im == 13 && var > 13.5) col = mix(col * 0.6 + uSkyCol * vec3(0.05, 0.10, 0.13), vec3(0.55, 1.75, 2.3) * (0.92 + 0.08 * sin(uTime * 2.0 + vW.x)), lampIn);
       else if (im == 13 && var > 10.5) {                                    // paper lit from behind: 11 a latticed screen, 12 a ribbed lantern
         float al = dot(vW.xz, vec2(-Ng.z, Ng.x)), px = fwidth(al) + fwidth(vW.y) + 0.004;
         vec2 g = var > 11.5 ? vec2(1.0, abs(fract(vW.y / 0.085) - 0.5) * 0.085) : vec2(abs(fract(al / 0.36) - 0.5) * 0.36, abs(fract(vW.y / 0.42) - 0.5) * 0.42);
@@ -26818,7 +26851,7 @@ const TEMPLE_BIOME = (() => {
         vec3 paperC = col / max(alb, vec3(0.05)) * vec3(0.66, 0.61, 0.50);
         col = mix(paperC * (1.0 - 0.5 * uLampK) + uLampK * room * (var > 11.5 ? vec3(2.3, 1.30, 0.46) : vec3(1.55, 0.88, 0.33)), col / max(alb, vec3(0.05)) * vec3(0.09, 0.055, 0.035), lat);
       }
-      else if (im == 13) col = uLampK * vec3(3.1, 1.55, 0.42) * (0.85 + 0.15 * sin(uTime * 7.0 + vW.x * 3.0 + vW.z * 5.0));
+      else if (im == 13) col = lampIn * vec3(3.1, 1.55, 0.42) * (0.85 + 0.15 * sin(uTime * 7.0 + vW.x * 3.0 + vW.z * 5.0));
       col += uSunCol * pow(max(dot(N, Hh), 0.0), specPow) * specAmp * (wetEff > 0.01 ? mix(0.35, 1.0, sh) : sh) * max(ndl, wetEff * 0.25);
       if (wetEff > 0.01) {
         float fr = 0.04 + 0.96 * pow(1.0 - max(dot(N, V), 0.0), 4.0);
@@ -35724,6 +35757,7 @@ function wildIndividual(a){
     a.power=Math.round((t.burrow?20+t.size*7:6+t.size*4)*(1+.055*(a.level-1)));
     a.skill=1+Math.floor((a.level-1)/5);
   }
+  if(!a.tameBoost&&a.power&&a.mode&&a.mode!=='Wild'&&a.mode!=='Dead'){a.power=Math.round(a.power*1.6);a.tameBoost=1;}   // taming makes it 1.6× as strong (also for ones tamed in older saves)
   if(!a.tough&&a.maxHp>0){a.maxHp=Math.round(a.maxHp*wildTough(t));a.hp=Math.round((a.hp||0)*wildTough(t));a.tough=1;}   // from an older save
   a.stamina??=animalCapacity(a,t);
   if(a.stamina<=0)a.exhausted=true;
@@ -36104,6 +36138,22 @@ function wildShore(a,dt){
     a.dryUntil=wild.time+4;
   }
   return true;
+}
+// How far back the camera stands on a mount: as before for small and middling ones; for one too big to fit on the screen
+// from there, just far enough back that the whole of its body does. Worked out once per animal and view angle, for the camera
+// behind it looking a little down as it does when riding, so the view does not pump as you look about.
+function mountView(){
+  const seat=wildSeat(),base=4.3+seat*.62,a=wildRide;if(!a)return base;
+  const fov=S.fov+(CAM3.fovAdd||0),asp=innerWidth/innerHeight,key=a.type+'|'+Math.round(fov)+'|'+Math.round(asp*20);
+  if(a._mv&&a._mv[0]===key)return a._mv[1];
+  const t=wildType(a.type),b=t.body,half=t.s*(b.len+b.head*.6+.45),wide=t.s*b.width*.55+.15;
+  const vf=Math.tan(fov*Math.PI/360)*.9,hf=Math.tan(fov*Math.PI/360)*asp*.92,p=-.24,cp=Math.cos(p),sp=Math.sin(p);
+  // the mount faces -z; the pivot is the rider's eye; the camera stands back along u, looking along f, its up U
+  const piv=[0,seat+EYE-.08,0],f=[0,sp,-cp],U=[0,cp,sp],o=[.72,-sp*base+.26,cp*base],ol=Math.hypot(...o),u=o.map(v=>v/ol);
+  const fits=d=>{const c=[0,1,2].map(i=>piv[i]+u[i]*d);for(const x of [-wide,wide])for(const y of [.15,seat])for(const z of [-half,half]){
+    const v=[x-c[0],y-c[1],z-c[2]],Z=v[0]*f[0]+v[1]*f[1]+v[2]*f[2];if(Z<.5||Math.abs(v[0]*U[0]+v[1]*U[1]+v[2]*U[2])>Z*vf||Math.abs(v[0])>Z*hf)return false;}return true;};
+  let d=base;if(!fits(base)){let lo=base,hi=24;if(fits(hi))for(let k=0;k<12;k++){const m=(lo+hi)/2;if(fits(m))hi=m;else lo=m;}d=hi;}
+  a._mv=[key,d];return d;
 }
 function wildSeat(){
   if(!wildRide)return 0;
@@ -40281,6 +40331,7 @@ function tameMeal(a,t){
   if(a.cache){a.cache.forEach((n,j)=>{if(n)addElem(t.gather[j],n);});a.cache=null;}
   Object.assign(a,{mode:'Follow',recoil:null,sleep:false,collapse:null,torpor:0,held:0,wakeAt:0,fightUntil:0,fleeUntil:0,meals:0,food:(a.food||0)+1});
   a.hp=Math.min(a.maxHp,a.hp+Math.max(25,Math.round(a.maxHp*.2)));addKarma(3,'Animal tamed');
+  if(!a.tameBoost&&a.power){a.power=Math.round(a.power*1.6);a.tameBoost=1;}
   companionPanel(a,t,true);
 }
 function petGoal(a){return 60+10*a.level;}
