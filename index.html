@@ -9645,7 +9645,9 @@ for(let k=0;k<8;k++){const a=k*0.785,q=terrainAt(x+Math.cos(a)*5,z+Math.sin(a)*5
 // and open round about: gentle ground out to 40 m, so the first view isn't a wall of cliff or crag
 for(const [d,lim] of [[14,3.5],[26,6],[40,9]])for(let k=0;k<12;k++){const a=k*0.5236+d,q=terrainAt(x+Math.cos(a)*d,z+Math.sin(a)*d);if(Math.abs(q-h)>lim)return false;}
 if(!rocksClear(x,z,6))return false;for(const b of bushesIn(Math.floor(x)-4,Math.floor(z)-4,Math.floor(x)+5,Math.floor(z)+5))if(Math.hypot(b.x-x,b.z-z)<3)return false;for(const t of treesIn(Math.floor(x)-6,Math.floor(z)-6,Math.floor(x)+7,Math.floor(z)+7))if(Math.hypot(t.x+0.5-x,t.z+0.5-z)<5)return false;return true;}
-function findSpawn(){for(const [bios,rmax] of [[[BIO_PLAINS],1500],[[BIO_PLAINS,BIO_FOREST],3000]])for(let r=0;r<rmax;r+=11){const n=Math.max(1,Math.floor(r/6));
+let spawnKey='',spawnAt=null;
+function findSpawn(){const k=SEEDN+','+OFX+','+OFZ+','+SPAWN_OX+','+SPAWN_OZ;if(k!==spawnKey){spawnAt=searchSpawn();spawnKey=k;}return spawnAt;}
+function searchSpawn(){for(const [bios,rmax] of [[[BIO_PLAINS],1500],[[BIO_PLAINS,BIO_FOREST],3000]])for(let r=0;r<rmax;r+=11){const n=Math.max(1,Math.floor(r/6));
 for(let i=0;i<n;i++){const a=i/n*Math.PI*2,x=Math.round(SPAWN_OX+Math.cos(a)*r)+0.5,z=Math.round(SPAWN_OZ+Math.sin(a)*r)+0.5;if(openGround(x,z,bios))return [x,z];}}return [SPAWN_OX+0.5,SPAWN_OZ+0.5];}
 function surfaceY(x,z){const c=getChunk(Math.floor(x)>>4,Math.floor(z)>>4);if(!c)return -1;const s=c.surf[((Math.floor(z)&15)<<4)+(Math.floor(x)&15)];return s<0?SEA+1:s+0.05;}
 // The same ground read between the four lattice corners round the point instead of from the one below and to the left.
@@ -22298,9 +22300,10 @@ function findDryRuinSpot(ox,oz,minR,maxR,seedBase){
     if(h<SEA+2.6)continue;
     const bio=biomeAt(x,z,h);
     if(bio===BIO_OCEAN||bio===BIO_DEEP_OCEAN||bio===BIO_WARM_OCEAN||bio===BIO_LUKE_OCEAN||bio===BIO_COLD_OCEAN||bio===BIO_FROZEN_OCEAN||bio===BIO_RIVER)continue;
-    let lo=h,hi=h,far=0;
-    for(let j=-2;j<=2;j++)for(let i=-2;i<=2;i++){const t=terrainAt(x+i*4.7,z+j*4.7);lo=Math.min(lo,t);hi=Math.max(hi,t);}
-    for(let k=0;k<8;k++){const a=k*Math.PI/4,t=terrainAt(x+Math.cos(a)*13.5,z+Math.sin(a)*13.5);lo=Math.min(lo,t);hi=Math.max(hi,t);far=Math.max(far,Math.abs(terrainAt(x+Math.cos(a)*21,z+Math.sin(a)*21)-h));}
+    let lo=h,hi=h,far=0;const lost=()=>-Math.max(hi-lo,far*.5)*2.4<=bestScore;
+    for(let j=-2;j<=2&&!lost();j++)for(let i=-2;i<=2;i++){const t=terrainAt(x+i*4.7,z+j*4.7);lo=Math.min(lo,t);hi=Math.max(hi,t);}
+    for(let k=0;k<8&&!lost();k++){const a=k*Math.PI/4,t=terrainAt(x+Math.cos(a)*13.5,z+Math.sin(a)*13.5);lo=Math.min(lo,t);hi=Math.max(hi,t);far=Math.max(far,Math.abs(terrainAt(x+Math.cos(a)*21,z+Math.sin(a)*21)-h));}
+    if(lost())continue;
     const maxDiff=Math.max(hi-lo,far*.5);
     const score=-maxDiff*2.4-Math.abs(dist-(minR+maxR)*0.5)*0.004;
     if(score>bestScore){bestScore=score;best={x:Math.round(x*10)/10,z:Math.round(z*10)/10,h};}
@@ -23720,14 +23723,14 @@ void main(){
 const VAULT={T:null,list:[],mesh:null,n:0,sig:'',solids:[],tick:0,time:0,lamps:[]};
 const VAULT_SIGNS=4,VAULT_RARE=[E_TI,E_PLS,12,13,15],VDIR=[[0,-1],[1,0],[0,1],[-1,0]],CORNER=[[-1,-1],[1,-1],[1,1],[-1,1]];
 const vaultState=v=>LORE.vaults[v.key]||={s:0,ch:0,egg:0,sh:0,n:0,v:null};
-function planVaults(T){
+function* planVaults(T){
   const L=T.list,cs=T.csW,out=[];T.loot=[];
   const R=mulberry32((T.seed^0x7a171c)>>>0),site=templeSiteKey(T),shut=new Set(),used=new Set(),pav=c=>c&&c.kind==='pavilion'&&!c.court&&!c.block&&!c.atr&&!c.bridge;
   const paths=i=>{const r=[];L[i].exits.forEach(row=>row.forEach((d,q)=>{if(d&&L[i].nb[q]>=0)r.push(L[i].nb[q]);}));return r;};
   const joined=x=>{const seen=new Set([...shut,x]);let a=0;while(seen.has(a))a++;const st=[a];seen.add(a);while(st.length)for(const j of paths(st.pop()))if(!seen.has(j)){seen.add(j);st.push(j);}return seen.size===L.length;};
   const at=i=>[T.ox+L[i].wx,T.oy+(.506+L[i].F)*cs,T.oz+L[i].wz];
   // four corners of the middle chamber, if they are all clear
-  const corners=i=>{const [x,y,z]=at(i),r=[];for(const [a,b] of CORNER){const h=raycastTemples(x,y+1,z,a*Math.SQRT1_2,0,b*Math.SQRT1_2,7,.02),d=Math.min(3.35,(h?h.t:7)-.95);
+  const corners=function*(i){const [x,y,z]=at(i),r=[];for(const [a,b] of CORNER){yield;const h=raycastTemples(x,y+1,z,a*Math.SQRT1_2,0,b*Math.SQRT1_2,7,.02),d=Math.min(3.35,(h?h.t:7)-.95);
     if(d<2.1)return null;const p=[x+a*d*Math.SQRT1_2,z+b*d*Math.SQRT1_2],g=raycastTemples(p[0],y+1.4,p[1],0,-1,0,3,.02);if(!g||Math.abs(g.y-y)>.2)return null;r.push([p[0],g.y,p[1]]);}return r;};
   const order=L.map((_,i)=>i);for(let i=order.length-1;i>0;i--){const j=Math.floor(R()*(i+1));[order[i],order[j]]=[order[j],order[i]];}
   const want=L.length<24?0:L.length>80?3:2;
@@ -23736,7 +23739,7 @@ function planVaults(T){
     if(!pav(c)||c.deck||used.has(i)||(c.hall??-1)>=0||[0,1,2,3].some(d=>(c.doors>>d&1)&&!c.exits[0][d]||c.nb[d]>=0&&L[c.nb[d]].hall===(d^2))||c.exits.slice(1).some(row=>row.some(Boolean)))continue;
     const doors=[0,1,2,3].filter(d=>c.exits[0][d]);if(!doors.length||doors.some(d=>c.nb[d]<0||shut.has(c.nb[d]))||!joined(i))continue;
     const front=doors.find(d=>!used.has(c.nb[d])&&pav(L[c.nb[d]])&&Math.abs(c.exits[0][d].rise)<1e-4);if(front==null)continue;
-    const inner=corners(i),outer=corners(c.nb[front]);if(!inner||!outer)continue;
+    const inner=yield* corners(i),outer=inner&&(yield* corners(c.nb[front]));if(!inner||!outer)continue;
     const kind=['shards','totems','fires','song'][(out.length+Math.floor(R()*4))%4===0||!out.length&&R()<.5?0:1+Math.floor(R()*3)];
     const v={key:site+'#'+i,i,kind,room:c.nb[front],front,doors,pos:at(i),out:at(c.nb[front]),inner,outer,seed:Math.floor(R()*4294967296)>>>0,chests:1+Math.floor(R()*4),egg:R()<2,drop:0,half:c.width*cs,rises:[0,1,2,3].map(d=>{const q=c.exits[0][d];return q?q.rise*cs*clamp((.47-q.start)/(.5-q.start),0,1):0;}),wins:(c.wins||[]).flatMap((row,l)=>row.map((w,d)=>w===1&&!c.exits[l]?.[d]?[l,d]:null)).filter(Boolean)};
     shut.add(i);used.add(i);used.add(c.nb[front]);doors.forEach(d=>used.add(c.nb[d]));out.push(v);
@@ -23745,7 +23748,7 @@ function planVaults(T){
   for(const v of out){
     if(v.kind!=='shards')continue;const want=3+(v.seed&1);v.shards=[v.outer[2]];
     const pool=order.filter(i=>!used.has(i)&&pav(L[i])).sort((a,b)=>hash3(a,v.seed&1023,7)-hash3(b,v.seed&1023,7));
-    for(const i of pool){if(v.shards.length>=want)break;const p=at(i);if(v.shards.some(q=>Math.hypot(q[0]-p[0],q[2]-p[2])<cs*1.6))continue;const k=corners(i);if(!k)continue;v.shards.push(k[v.seed>>>v.shards.length&3]);used.add(i);}
+    for(const i of pool){if(v.shards.length>=want)break;const p=at(i);if(v.shards.some(q=>Math.hypot(q[0]-p[0],q[2]-p[2])<cs*1.6))continue;const k=yield* corners(i);if(!k)continue;v.shards.push(k[v.seed>>>v.shards.length&3]);used.add(i);}
     if(v.shards.length<2)v.kind='fires';
   }
   for(const v of out){
@@ -23760,7 +23763,7 @@ function planVaults(T){
   const most=clamp(Math.round(L.length/14),2,9);
   for(const i of order){
     if(T.loot.length>=most)break;if(used.has(i)||shut.has(i)||L[i].court||L[i].atr||!['pavilion','prasat','gopura'].includes(L[i].kind)||hash3(i,T.seed&4095,91)>.42)continue;
-    const k=corners(i);if(!k)continue;const p=k[Math.floor(hash3(i,T.seed&4095,17)*4)],o=at(i);
+    const k=yield* corners(i);if(!k)continue;const p=k[Math.floor(hash3(i,T.seed&4095,17)*4)],o=at(i);
     T.loot.push({key:site+'#'+(10000+i),p,yaw:Math.atan2(o[0]-p[0],o[2]-p[2]),seed:Math.floor(hash3(i,T.seed&4095,53)*4294967296)>>>0});
   }
   return out;
@@ -23835,9 +23838,10 @@ function stepVaults(dt){
     VAULT.tick=.5;let best=null;
     for(const T of TEMPLE_BIOME.loaded.values())if(T.ready&&Math.hypot(P.x-T.ox,P.z-T.oz)<T.R*1.05&&P.y>T.oy-8)best=T;
     if(best&&!best.vaults){best.vaults=[];best.vaultPlan=1;}
-    else if(best?.vaultPlan&&P.ready){best.vaultPlan=0;try{best.vaults=planVaults(best);}catch(err){console.warn('temple rooms',err);}}
+    else if(best?.vaultPlan&&P.ready){best.vaultPlan=0;best.vaultJob=planVaults(best);}
     VAULT.T=best;VAULT.list=best?best.vaults||[]:[];
   }
+  const T=VAULT.T;if(T?.vaultJob){try{const q=T.vaultJob.next();if(q.done){T.vaultJob=null;T.vaults=VAULT.list=q.value;}}catch(err){T.vaultJob=null;console.warn('temple rooms',err);}}
   for(const v of VAULT.list){
     const q=vaultState(v);
     if(q.s&&v.drop<1){v.drop=Math.min(1,v.drop+dt/3.2);if(Math.random()<dt*9){const f=vaultFace(v);burst(f[0]+(Math.random()-.5)*3,f[1]+.2,f[2]+(Math.random()-.5)*3,[186,170,140],4,false);}}
@@ -26070,6 +26074,7 @@ const TEMPLE_BIOME = (() => {
   layout(location = 2) in vec2 aMat;
   layout(location = 3) in vec2 aUV;
   uniform mat4 uVP, uLightVP; uniform float uLampK;
+  invariant gl_Position;                              // the depth pass and the shading pass must land on exactly the same depth
   out vec3 vW; out vec3 vN; flat out float vMP; out float vAO; out vec4 vLS; out vec2 vUV;
   void main() {
     vW = aPos; vN = aNrm; vMP = aMat.x; vAO = aMat.y; vUV = aUV;
@@ -26514,16 +26519,16 @@ const TEMPLE_BIOME = (() => {
       alb *= mix(vec3(1.0), tone, im == 6 ? 1.0 : (lay == ${TX.CORAL} ? 0.6 : 0.85) * carved);
       if (im == 6) { alb = tone * mix(vec3(0.115, 0.17, 0.055), vec3(0.22, 0.23, 0.10), fbm(vW.xz * 0.55)); if (uClime.y > 0.5 && !insideRoom) alb = tone * vec3(0.56, 0.61, 0.68); if (uClime.z > 0.5) alb = tone * vec3(0.56, 0.42, 0.25) * (0.85 + 0.3 * fbm2(vW.xz * 0.7)); }
       else if (im >= 9) {
-        alb *= mix(1.0, 0.7 + 0.6 * fbm2(uv * 6.0 + var), fineK) * mix(0.70, 1.0, clamp(h0, 0.0, 1.0));
+        alb *= (fineK > 0.0 ? mix(1.0, 0.7 + 0.6 * fbm2(uv * 6.0 + var), fineK) : 1.0) * mix(0.70, 1.0, clamp(h0, 0.0, 1.0));
         if (im == 14) alb *= 0.9 + 0.12 * sin(uv.x * 190.0);
       } else if (im != 3) {
         vec2 bid = uArch == 4 ? blockId(fitted(ip == 5 ? uv * 0.8 : uv), 0.075, 0.12) : blockId(uv, ip == 5 ? 0.09 : 0.055, ip == 5 ? 0.16 : 0.12);
         alb *= mix(0.97, 0.86 + 0.22 * h12(bid + var * 3.7), 1.0 - smoothstep(0.03, 0.09, fw));
-        alb *= mix(0.96, 0.8 + 0.32 * fbm2(uv * 7.0 + vec2(var)), fineK);
+        alb *= fineK > 0.0 ? mix(0.96, 0.8 + 0.32 * fbm2(uv * 7.0 + vec2(var)), fineK) : 0.96;
         alb *= mix(1.0, 0.83 + 0.34 * microGrain, nearRough * ((ip == 5 || ip == 0 || ip == 8) ? 0.88 : 0.58));
         float vert = 1.0 - abs(Ng.y);
-        float streak = fbm2(vec2(uv.x * 28.0, uv.y * 1.6));
-        alb *= mix(1.0, mix(0.8, 0.6 + 0.4 * smoothstep(0.3, 0.75, streak), 1.0 - smoothstep(0.008, 0.03, fw)), vert * 0.65);
+        float streakK = 1.0 - smoothstep(0.008, 0.03, fw), streak = streakK * vert > 0.01 ? 0.6 + 0.4 * smoothstep(0.3, 0.75, fbm2(vec2(uv.x * 28.0, uv.y * 1.6))) : 0.8;
+        alb *= mix(1.0, mix(0.8, streak, streakK), vert * 0.65);
         if (!insideRoom) {
           float lich = smoothstep(0.55, 0.82, fbm2(uv * 5.0 + 3.3)) * (0.45 + 0.55 * max(Ng.y, 0.0));
           alb = mix(alb, vec3(0.19, 0.22, 0.14), lich * 0.5);
@@ -26620,6 +26625,18 @@ const TEMPLE_BIOME = (() => {
   }`;
 
   const tFS = `#version 300 es\n${tFSBody}`;
+  // Depth alone: one for whole surfaces, one that leaves out what the cut-outs, the stipple and the edge of the land leave out
+  const tFSDepth = `#version 300 es\n  precision mediump float;\n  void main() {}`;
+  const tFSDepthCut = `#version 300 es
+  precision highp float;
+  ${passages}
+  in vec3 vW; flat in float vMP; uniform vec3 uCamPos; uniform float uCut, uMaxD; uniform vec2 uStip;
+  ${BAYER}
+  void main() {
+    if (uStip.x + uStip.y > 0.0) { float th = bayer8(gl_FragCoord.xy); if (th < uStip.x || th >= 1.0 - uStip.y) discard; }
+    if (uMaxD > 0.0 && distance(vW, uCamPos) > uMaxD) discard;
+    if (uCut > 0.5 && vMP < 4096.0 && passage(vW)) discard;
+  }`;
   const tFSRoom = `#version 300 es\n#define NO_DISCARD 1\n${tFSBody}`;
 
   const shVS = `#version 300 es
@@ -26635,7 +26652,7 @@ const TEMPLE_BIOME = (() => {
   in vec3 world; flat in float vMP; out vec4 o;
   void main() { if (vMP < 4096.0 && passage(world)) discard; o = vec4(1.0); }`;
 
-  let tProg = null, tRoomProg = null, shProg = null, TU = null, TRU = null, SHU = null;
+  let tProg = null, tRoomProg = null, tDepth = null, tDepthCut = null, shProg = null, TU = null, TRU = null, TDU = null, TCU = null, SHU = null;
   function makeProg(vs, fs) {
     const p = gl.createProgram();
     const s1 = sh(gl.VERTEX_SHADER, vs), s2 = sh(gl.FRAGMENT_SHADER, fs);
@@ -26650,7 +26667,9 @@ const TEMPLE_BIOME = (() => {
     if (tProg) return;
     tProg = makeProg(tVS, tFS);
     tRoomProg = makeProg(tVS, tFSRoom);
+    tDepth = makeProg(tVS, tFSDepth); tDepthCut = makeProg(tVS, tFSDepthCut);
     shProg = makeProg(shVS, shFS);
+    TDU = getU(tDepth, ['uVP', 'uLampK']); TCU = getU(tDepthCut, ['uVP', 'uLampK', 'gridWalk', 'roomData', 'uCamPos', 'uCut', 'uMaxD', 'uStip']);
     TU = getU(tProg, TU_NAMES);
     TRU = getU(tRoomProg, TU_NAMES);
     SHU = getU(shProg, ['uLightVP', 'gridWalk', 'roomData']);
@@ -28572,7 +28591,7 @@ const TEMPLE_BIOME = (() => {
       }
       if (!T.ready && dist < 480) {
         // Standing on it already (a teleport or a loaded save): finish now, since there is no floor until it is done.
-        const t0 = performance.now(), budget = dist < T.R + 45 ? 1e9 : dist < 260 ? 14 : 5;
+        const t0 = performance.now(), budget = dist < T.R + 45 ? 1e9 : dist < T.R + 110 ? 8 : 3;
         T.job = T.job || finishTemple(T);
         do { TEMPLE = T; if (T.job.next().done) { T.job = null; break; } } while (performance.now() - t0 < budget);
         break;
@@ -28678,6 +28697,35 @@ const TEMPLE_BIOME = (() => {
   }
   const slack = (d, edge, finer) => d < edge * (finer ? 1.05 : 0.97);   // d is measured in modules
 
+  // The stone's shader is by far the dearest in the game, and a temple is walls behind walls. So its depth is laid down first, for next
+  // to nothing, and then each pixel is shaded once, for the one surface that shows. Only surfaces that are changing detail
+  // need the shader that can leave pixels out; for the rest the depth already says which pixels are theirs.
+  const _ops = [];
+  const op = (m, l, open = 0, a = 0, b = 0, maxD = 0) => { if (m && m.count) _ops.push({ m, l, open, a, b, maxD }); };
+  function paint(T, vpM, lvpM, ex, ey, ez, frame) {
+    if (!_ops.length) return;
+    let vao = null; const draw = m => { if (m.vao !== vao) { gl.bindVertexArray(m.vao); vao = m.vao; } gl.drawArrays(gl.TRIANGLES, m.first || 0, m.count); };
+    const lampK = lampNight(), partial = o => o.open || o.maxD || o.a || o.b, mixed = o => o.a || o.b;
+    gl.colorMask(false, false, false, false);
+    gl.useProgram(tDepth); gl.uniformMatrix4fv(TDU.uVP, false, vpM); gl.uniform1f(TDU.uLampK, lampK);
+    for (const o of _ops) if (!partial(o)) draw(o.m);
+    if (_ops.some(partial)) {
+      gl.useProgram(tDepthCut); bindPaths(TCU, T); gl.uniformMatrix4fv(TCU.uVP, false, vpM); gl.uniform1f(TCU.uLampK, lampK); gl.uniform3f(TCU.uCamPos, ex, ey, ez);
+      for (const o of _ops) if (partial(o)) { gl.uniform1f(TCU.uCut, o.open); gl.uniform1f(TCU.uMaxD, o.maxD); gl.uniform2f(TCU.uStip, o.a, o.b); draw(o.m); }
+    }
+    gl.colorMask(true, true, true, true); gl.depthMask(false); gl.depthFunc(gl.EQUAL);
+    frame(tRoomProg, TRU); bindTempleInst(TRU, T, vpM, lvpM, ex, ey, ez); let last = -1;
+    // where a room lies flush with a shell, the room shows inside the doorway: so shells with cut-outs come first
+    _ops.sort((p, q) => q.open - p.open);
+    for (const o of _ops) if (!mixed(o)) { if (o.l !== last) gl.uniform1i(TRU.uLOD, last = o.l); draw(o.m); }
+    if (_ops.some(mixed)) {
+      frame(tProg, TU); bindTempleInst(TU, T, vpM, lvpM, ex, ey, ez);
+      for (const o of _ops) if (mixed(o)) { gl.uniform1i(TU.uLOD, o.l); gl.uniform1f(TU.uCut, o.open); gl.uniform1f(TU.uMaxD, o.maxD); gl.uniform2f(TU.uStip, o.a, o.b); draw(o.m); }
+      gl.uniform2f(TU.uStip, 0, 0);
+    }
+    gl.depthMask(true); gl.depthFunc(gl.LEQUAL); _ops.length = 0;
+  }
+
   // Two passes, as the terrain has. Everything past the detailed land is drawn with the far rings, in their depth range, so
   // hills hide it and it reaches the horizon; what stands on the detailed land is drawn again with that, in full.
   function drawFar(VPL, cut, fogNear, fogFar, tNow) {
@@ -28709,15 +28757,9 @@ const TEMPLE_BIOME = (() => {
       const bl = o => o.lod[3] && distC < (o.farSwap && o.farSwap.key === 3 ? 440 : 425) ? 3 : 4;
       pick(T.base, bl(T.base));
       if (T.pillarChunk) pick(T.pillarChunk, bl(T.pillarChunk));
-      bindTempleFrame(tRoomProg, TRU, false, fogNear, fogFar, tNow, true);
-      bindTempleInst(TRU, T, vpM, lvpM, ex, ey, ez);
-      for (const { m, l } of _farDraw) { gl.uniform1i(TRU.uLOD, l); gl.bindVertexArray(m.vao); gl.drawArrays(gl.TRIANGLES, m.first || 0, m.count); }
-      if (_mixDraw.length) {
-        bindTempleFrame(tProg, TU, false, fogNear, fogFar, tNow, true);
-        bindTempleInst(TU, T, vpM, lvpM, ex, ey, ez);
-        for (const { m, l, a, b } of _mixDraw) { if (!m || !m.count) continue; gl.uniform2f(TU.uStip, a, b); gl.uniform1i(TU.uLOD, l); gl.bindVertexArray(m.vao); gl.drawArrays(gl.TRIANGLES, m.first || 0, m.count); }
-        gl.uniform2f(TU.uStip, 0, 0);
-      }
+      for (const { m, l } of _farDraw) op(m, l);
+      for (const { m, l, a, b } of _mixDraw) op(m, l, 0, a, b);
+      paint(T, vpM, lvpM, ex, ey, ez, (prog, U) => bindTempleFrame(prog, U, false, fogNear, fogFar, tNow, true));
     }
     if (used) { gl.activeTexture(gl.TEXTURE0); gl.bindVertexArray(null); }
   }
@@ -28758,10 +28800,10 @@ const TEMPLE_BIOME = (() => {
           // The doorway cut-outs are only needed where the rooms behind them are drawn. Further off the shells stay whole.
           let open = 0;const was = u.near ? u.near.key >> 1 : 9;
           if (slack(dMod, 2.6, u.near && u.near.key & 1)) {
-            if (!u.room && (dMod < 0.75 || roomsBuilt < 2)) { u.room = roomMesh(u.c); roomsBuilt++; }
+            if (!u.room && (dMod < 0.75 || roomsBuilt < 1)) { u.room = roomMesh(u.c); roomsBuilt++; }
             if (u.room) open = 1;
           }
-          let l = slack(dMod, 1.3, was <= 1) ? 1 : slack(dMod, 4.5, was <= 2) ? 2 : 3;
+          let l = slack(dMod, touchMode ? 1.1 : 1.3, was <= 1) ? 1 : slack(dMod, touchMode ? 3.2 : 4.5, was <= 2) ? 2 : 3;
           if (camInRoom && l < 2) l = 2;
           if (l <= 1 && !u.l1) { T.queue.push(u); l = 2; }
           // the model and whether its doorways are cut out change together; the room behind shows for as long as either has them
@@ -28772,51 +28814,28 @@ const TEMPLE_BIOME = (() => {
         }
       }
 
-      // Pass 1: no discard (hardware early-Z): closest rooms first, then base and pillars, then every shell without cut-outs
-      bindTempleFrame(tRoomProg, TRU, shadowOn, fogNear, fogFar, tNow);
-      bindTempleInst(TRU, T, vpM, lvpM, ex, ey, ez);
-      let lastL = -1, lastVao = null;
-      const drawMesh = (U, m, l) => {
-        if (!m || !m.count) return;
-        if (l !== lastL) { gl.uniform1i(U.uLOD, l); lastL = l; }
-        if (m.vao !== lastVao) { gl.bindVertexArray(m.vao); lastVao = m.vao; }
-        gl.drawArrays(gl.TRIANGLES, m.first || 0, m.count);
-      };
-
-      if (_roomDraw.length > 1) _roomDraw.sort((a, b) => a.d - b.d);
-      for (let i = 0; i < _roomDraw.length; i++) drawMesh(TRU, _roomDraw[i].m, 2);
-      for (const e of _extDraw) if (!e.open) drawMesh(TRU, e.m, e.l);
-
-      const whole = distC + T.R * 1.25 < cut, bq = swap(T.base, 'near', distC < T.R * (T.base.near && T.base.near.key === 2 ? 2.25 : 2.15) ? 2 : 3, now), baseL = bq.key;
-      if (whole && bq.prev < 0) drawMesh(TRU, T.base.lod[baseL], baseL);
-      if (T.pillars.length) for (const p of T.pillars) {
+      // the rooms, every shell, the plinth where it stands on the detailed land, and the pillars
+      for (const e of _roomDraw) op(e.m, 2);
+      for (const e of _extDraw) if (!e.open) op(e.m, e.l);
+      const whole = distC + T.R * 1.25 < cut, bq = swap(T.base, 'near', distC < T.R * (T.base.near && T.base.near.key === 2 ? 2.25 : 2.15) ? 2 : 3, now), edge = whole ? 0 : cut + 6;
+      if (bq.prev < 0) op(T.base.lod[bq.key], bq.key, 0, 0, 0, edge);
+      else { op(T.base.lod[bq.key], bq.key, 0, 0, 1 - bq.k, edge); op(T.base.lod[bq.prev], bq.prev, 0, bq.k, 0, edge); }
+      for (const p of T.pillars) {
         if (Math.hypot(p.cx - ex, p.cz - ez) - cs > cut) continue;
         const pb = p.bounds;
         if (pb && !boxVis(T.ox + pb[0], T.oy + pb[1], T.oz + pb[2], T.ox + pb[3], T.oy + pb[4], T.oz + pb[5])) continue;
         const dMod = Math.max(0, Math.abs(ex - p.cx) / cs - 0.5, Math.abs(ez - p.cz) / cs - 0.5, (ey - p.high) / cs, (p.low - ey) / cs);
         const was = p.near ? p.near.key : 9;
-        let l = slack(dMod, 1.3, was <= 1) ? 1 : slack(dMod, 4.5, was <= 2) ? 2 : 3;
+        let l = slack(dMod, touchMode ? 1.1 : 1.3, was <= 1) ? 1 : slack(dMod, touchMode ? 3.2 : 4.5, was <= 2) ? 2 : 3;
         if (camInRoom && l < 2) l = 2;
         if (l <= 1 && !p.l1) { T.queue.push(p); l = 2; }
         const q = swap(p, 'near', l, now), of = k => k === 1 ? p.l1 : p.ranges[k];
-        if (q.prev < 0) drawMesh(TRU, of(q.key), q.key);
-        else _mixDraw.push({ m: of(q.key), l: q.key, open: 0, a: 0, b: 1 - q.k }, { m: of(q.prev), l: q.prev, open: 0, a: q.k, b: 0 });
+        if (q.prev < 0) op(of(q.key), q.key);
+        else { op(of(q.key), q.key, 0, 0, 1 - q.k); op(of(q.prev), q.prev, 0, q.k, 0); }
       }
-
-      // Pass 2: shells with cut-outs, and the plinth where it runs on past the detailed land
-      bindTempleFrame(tProg, TU, shadowOn, fogNear, fogFar, tNow);
-      bindTempleInst(TU, T, vpM, lvpM, ex, ey, ez);
-      lastL = -1; lastVao = null;
-      if (!whole || bq.prev >= 0) {
-        if (!whole) gl.uniform1f(TU.uMaxD, cut + 6);
-        if (bq.prev < 0) drawMesh(TU, T.base.lod[baseL], baseL);
-        else for (const [k, a, b] of [[baseL, 0, 1 - bq.k], [bq.prev, bq.k, 0]]) { gl.uniform2f(TU.uStip, a, b); drawMesh(TU, T.base.lod[k], k); }
-        gl.uniform2f(TU.uStip, 0, 0); gl.uniform1f(TU.uMaxD, 0);
-      }
-      gl.uniform1f(TU.uCut, 1);
-      for (const e of _extDraw) if (e.open) drawMesh(TU, e.m, e.l);
-      for (const e of _mixDraw) { gl.uniform1f(TU.uCut, e.open); gl.uniform2f(TU.uStip, e.a, e.b); drawMesh(TU, e.m, e.l); }
-      gl.uniform2f(TU.uStip, 0, 0);
+      for (const e of _extDraw) if (e.open) op(e.m, e.l, 1);
+      for (const e of _mixDraw) op(e.m, e.l, e.open, e.a, e.b);
+      paint(T, vpM, lvpM, ex, ey, ez, (prog, U) => bindTempleFrame(prog, U, shadowOn, fogNear, fogFar, tNow));
     }
     if (used) {
       gl.activeTexture(gl.TEXTURE0);
