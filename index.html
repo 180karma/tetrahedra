@@ -7921,10 +7921,10 @@ precision mediump float;in vec4 vC;out vec4 o;void main(){o=vec4(vC.rgb*1.65,vC.
 const CHARVS=`#version 300 es
 precision highp float;
 layout(location=0) in vec3 aP;layout(location=1) in vec4 aN;layout(location=2) in vec2 aUV;layout(location=3) in vec4 aC;layout(location=4) in vec4 aE;
-uniform mat4 uVP,uLVP;uniform vec3 uOrg;uniform mat3 uMdl;uniform mat4 uBones[56];uniform float uSkin,uTime;
+uniform mat4 uVP,uLVP;uniform vec3 uOrg;uniform mat3 uMdl;uniform mat4 uBones[56];uniform float uSkin,uTime;uniform highp int uRuinStone;
 out vec3 vW,vN,vCol;out vec2 vUV,vMat;out float vAO,vSky,vEmi,vRep;out vec4 vL;
 void main(){vec3 ap=aP,an=aN.xyz;if(uSkin>0.5){int b=int(aN.w*127.0+0.5);b=b<0?0:b>55?55:b;mat4 M=uBones[b];ap=(M*vec4(aP,1.0)).xyz;an=mat3(M)*aN.xyz;}
-if(abs(aN.w*127.+119.)<.25){
+if(uRuinStone!=0 && abs(aN.w*127.+119.)<.25){
   vec2 off=(aUV*65535.-32768.)/4096.;
   float angle=uTime*.9,c=cos(angle),s=sin(angle);
   mat2 rot=mat2(c,-s,s,c);ap.xz+=rot*off-off;an.xz=rot*an.xz;ap.y+=.07*sin(uTime*2.);
@@ -7948,7 +7948,7 @@ const CHARFS=`#version 300 es
 precision highp float;precision highp sampler2DShadow;
 in vec3 vW,vN,vCol;in vec2 vUV,vMat;in float vAO,vSky,vEmi,vRep;in vec4 vL;
 uniform vec3 uCam,uSunDir,uSunCol,uSkyCol,uGndCol,uFogCol,uZen,uHor,uGlow;uniform vec2 uFog,uNFade;
-uniform float uTemple;uniform int uShadowOn,uNL,uRuinStone,uShip;uniform sampler2DShadow uShadow;uniform float uTexel,uTime,uUnder,uNight,uSunset,uNormK,uAlpha,uPom,uSkin;
+uniform float uTemple;uniform int uShadowOn,uNL,uShip;uniform highp int uRuinStone;uniform sampler2DShadow uShadow;uniform float uTexel,uTime,uUnder,uNight,uSunset,uNormK,uAlpha,uPom,uSkin;
 uniform float uSuitRain,uSSS;uniform mat4 uLVP;
 uniform bool uOrbitalHull;
 ${BAYER}
@@ -57570,7 +57570,7 @@ function stepAssetLoad(){
 function snapCineCam(){return {pos:CINE.camPos.slice(),tgt:CINE.camTarget.slice(),roll:CINE.camRoll,fov:CINE.fov,blur:CINE.blur,planetPos:CINE.planetPos.slice(),planetRad:CINE.planetRad,sunDir:CINE.sunDir.slice(),ringAlpha:CINE.ringAlpha,lensShift:CINE.lensShift};}
 // Stream spawn terrain after the pursuit. Shared render resources are ready at boot.
 const TERRAIN_LEAD=32;
-const WORLD_LOAD={pct:0,cover:false,linkArmed:false,waitFrames:0,ptJob:null,ibtJob:null};
+const WORLD_LOAD={continuing:false,continueAfter:Infinity,pct:0,cover:false,linkArmed:false,waitFrames:0,ptJob:null,ibtJob:null};
 function kickTerrainCompile(){
   if(PT||WORLD_LOAD.ptJob)return;
   WORLD_LOAD.ptJob=progStart(TVS,mkTFS(),null);
@@ -57673,7 +57673,7 @@ function stepWorldInit(forceSync=false,boot=false){
   terrainLinked=true;
   WORLD_LOAD.waitFrames=0;
   if(WORLD_LOAD.cover){
-    if(P.ready||CINE.active){
+    if(!WORLD_LOAD.continuing&&(P.ready||CINE.active)){
       bootSet(100,'World Online');setBootLoadVisible(false);WORLD_LOAD.cover=false;
     }else{
       bootSet(98,'Shaping spawn terrain…');setBootLoadVisible(true);
@@ -57758,18 +57758,21 @@ function beginNewGamePan(){
 function continueGame(){
   if(!ASSET.ready){ASSET.want='cont';setBootLoadVisible(true);return false;}
   if(!(hasSavedGame||everPlayed))return false;
+  if(WORLD_LOAD.continuing)return false;
   audioInit();
   GAME_FS.userExited=false;
-  GAME_FS.userExited=false;enterGameFullscreen();
-  // Give the loading overlay a frame to paint before restoring the saved world.
+  enterGameFullscreen();
+  WORLD_LOAD.continuing=true;
+  WORLD_LOAD.cover=true;
   bootSet(2,'Loading saved mission…');
   setBootLoadVisible(true);
   closeStartScreen();
   introSeen=true;
-  requestAnimationFrame(()=>{
+  // The browser paints between these callbacks, even for an already cached world.
+  requestAnimationFrame(()=>requestAnimationFrame(()=>{
+    WORLD_LOAD.continueAfter=performance.now()+450;
     play(true);
-    if(terrainLinked&&!WORLD_LOAD.cover)setBootLoadVisible(false);
-  });
+  }));
   return true;
 }
 function startNewGame(){
@@ -59323,7 +59326,10 @@ const budget=(RESPAWN_LOAD.active||WORLD_LOAD.cover||PCINE.kind==='tunnel'&&PCIN
 if(!P.ready){const c=getChunk(Math.floor(P.x)>>4,Math.floor(P.z)>>4);if(c&&c.meshed){if(P.needY){const sp=clearSpot(P.x,P.z);if(sp){P.x=sp[0];P.z=sp[1];P.y=sp[2];P.needY=false;}else{const y=surfaceY(P.x,P.z);if(y>0){P.y=y;P.needY=false;}}}else if(!P.chk){P.chk=true;if(densAt(P.x,P.y+0.9,P.z)>0)P.needY=true;}   // a saved spot the new terrain has buried: climb out to the surface
 if(!P.needY){P.ready=true;camY=P.y+EYE;CHAR.bodyYaw=P.yaw;if(CINE.active)findIntroCrashSpot();setTimeout(prepaintPics,2500);}}}
 pm('far land');
-if(WORLD_LOAD.cover&&(P.ready||++WORLD_LOAD.waitFrames>90)){bootSet(100,'World Online');setBootLoadVisible(false);WORLD_LOAD.cover=false;}
+const canReveal=WORLD_LOAD.cover && (WORLD_LOAD.continuing
+  ? playing && P.ready && performance.now()>=WORLD_LOAD.continueAfter && chunks.get(ck(Math.floor(P.x)>>4,Math.floor(P.z)>>4))?.meshed
+  : P.ready||++WORLD_LOAD.waitFrames>90);
+if(WORLD_LOAD.cover&&canReveal){WORLD_LOAD.continuing=false;WORLD_LOAD.continueAfter=Infinity;bootSet(100,'World Online');setBootLoadVisible(false);WORLD_LOAD.cover=false;}
 }
 }
 if(RESPAWN_LOAD.active){stepRespawnLoad(now);}
