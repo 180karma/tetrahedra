@@ -23920,7 +23920,7 @@ function stepThreats(dt){
     THREAT.tick=.12;const L=[];
     const add=(e,kind,hot)=>{if(e===wildRide||e===SCOUT_RIDE.ship)return;const dx=e.x-P.x,dz=e.z-P.z,d=Math.hypot(dx,dz);if(d<90)L.push({e,kind,hot,d});};
     for(const e of ENEMIES)if(!e.dead&&!e.neutralised&&e.aggro)add(e,e.kind==='scout'?2:e.kind==='drone'?1:0,(e.fireCd||0)<.25||e.meleeMode?1:0);
-    for(const a of wild.animals)if(a.mode==='Wild'&&!a.stored&&!a.sleep&&(a.fightUntil>wild.time&&(a.target===P||wildRide&&a.target===wildRide)||a.aggro&&wildType(a.type).temper==='Aggressive'||a.hitP>wild.time-3))add(a,3,a.striking?1:0);
+    for(const a of wild.animals)if(a.mode==='Wild'&&!a.stored&&!a.sleep&&(a.fightUntil>wild.time&&(wildAim.get(a)===P||wildRide&&wildAim.get(a)===wildRide)||a.aggro&&wildType(a.type).temper==='Aggressive'||a.hitP>wild.time-3))add(a,3,a.striking?1:0);
     L.sort((a,b)=>a.d-b.d);const old=THREAT.list;
     THREAT.list=L.slice(0,8).map(q=>{const o=old.find(x=>x.e===q.e);return {...q,in:o?o.in:0,a:o?o.a:null,el:o?o.el:null};});
   }
@@ -38337,6 +38337,7 @@ function wildTarget(){
   return best||(!NEAR_INTERACT?wildGlider:null);
 }
 // Transient attacker references stay out of save data.
+const wildAim=new WeakMap();
 let wildThreat=null,wildThreatUntil=0,mountWeapon=false;
 function wildAlert(attacker){
   if(!attacker||attacker.dead)return;
@@ -39270,15 +39271,16 @@ function wildStep(dt){
       }
     }
     // Whoever a wild animal is set on is remembered, so a tame it is attacking can turn and fight it.
-    if(!pet)a.target=target&&target.mode?target:null;
-    a.revenge=null;
+    // Kept outside the animal records: those are written to the save as they are, and two animals pointing at each other can't be.
+    if(a.target)a.target=null;if('revenge' in a)delete a.revenge;
+    let revenge=null;if(pet)wildAim.delete(a);else wildAim.set(a,away?null:target);
     if(pet&&a.mode!=='Dead'&&!a.sleep){
       let bd=16;
       for(const w of wild.animals){
-        if(w===a||w.stored||w.mode!=='Wild'||w.target!==a||w.sleep)continue;
-        const g=wildDistance(w,a);if(g<bd&&Math.abs(w.y-a.y)<(t.medium==='air'?14:4)){bd=g;a.revenge=w;}
+        if(w===a||w.stored||w.mode!=='Wild'||wildAim.get(w)!==a||w.sleep)continue;
+        const g=wildDistance(w,a);if(g<bd&&Math.abs(w.y-a.y)<(t.medium==='air'?14:4)){bd=g;revenge=w;}
       }
-      if(a.revenge){target=a.revenge;speed=Math.max(speed,t.speed*1.1);}
+      if(revenge){target=revenge;speed=Math.max(speed,t.speed*1.1);}
     }
     if(pet&&!target&&a.mode!=='Stay'&&d>(a.moving?6.3:7.7)){target=P;speed=6.55;}
     if(escort)speed=target===P?clamp(7+d*.42,9,23):Math.max(speed,9);
@@ -39289,7 +39291,7 @@ function wildStep(dt){
       const phase=wild.time*(m.worm?.085:.22)+a.type;
       target={x:a.hx+4*Math.sin(phase),z:a.hz+4*Math.cos(phase*.83)};speed=Math.min(t.speed*.53,1.55);
     }
-    const gap=target?wildDistance(a,target):0,attack=target&&(!pet&&(t.temper==='Aggressive'||a.fightUntil>wild.time)&&(target===P||wild.animals.includes(target))||pet&&(target===wildThreat||target===a.revenge||airborneFoes.includes(target)));
+    const gap=target?wildDistance(a,target):0,attack=target&&(!pet&&(t.temper==='Aggressive'||a.fightUntil>wild.time)&&(target===P||wild.animals.includes(target))||pet&&(target===wildThreat||revenge&&target===revenge||airborneFoes.includes(target)));
     if(attack&&target===P)a.onP=wild.time;
     const ranged=attack&&breathReady(a)&&gap<=12&&Math.abs(a.y-target.y)<2.4&&
       enemyLineOfSight(a.x,a.y+t.body.height*t.s,a.z,target.x,target.y+.7,target.z);
