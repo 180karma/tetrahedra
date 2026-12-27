@@ -15243,6 +15243,9 @@ gd[g]=d;
 // coarse samples just under the surface take the surface's own material (grass, sand, snow) rather than whatever lies a few blocks down
 gm[g]=d>-1.5*sp?(CR&&y>C.rb+0.5?matAt(wx,(mode>1&&d>0&&rt-y<sp)?rt-0.5:y,wz,rt,CR):matAt(wx,(mode>1&&d>0&&h-y<sp&&!(C.icy&&y===C.iceY))?h-0.5:y,wz,h,C)):0;if(d>0)top=y;}}
 MTOP[j*NC+i]=top;}if((j&3)===3){yield;rp();}}
+// Read the sampled surface, including edits, rather than inferring ice from the biome.
+const seaLayer=(SEA-y0)/sp,seaBase=seaLayer*NN;
+const sheetAt=g=>gd[g]>0&&gm[g]===M_ICE;
 const gS=(x,y,z)=>{x=x<0?0:x>N-0.001?N-0.001:x;y=y<0?0:y>NY-0.001?NY-0.001:y;z=z<0?0:z>N-0.001?N-0.001:z;const x0=x|0,y0i=y|0,z0=z|0,fx=x-x0,fy=y-y0i,fz=z-z0,b=(y0i*NC+z0)*NC+x0;
 const a=gd[b],c1=gd[b+1],c2=gd[b+NN],c3=gd[b+NN+1],c4=gd[b+NC],c5=gd[b+NC+1],c6=gd[b+NN+NC],c7=gd[b+NN+NC+1];
 const x00=a+(c1-a)*fx,x10=c2+(c3-c2)*fx,x01=c4+(c5-c4)*fx,x11=c6+(c7-c6)*fx,y0v=x00+(x10-x00)*fy,y1v=x01+(x11-x01)*fy;return y0v+(y1v-y0v)*fz;};
@@ -15251,7 +15254,13 @@ let o=0,minY=1e9,maxY=-1e9;const tier=treeTier(sp);
 for(let k=0;k<NY;k++){if(k&&(k&1)===0){yield;rp();}for(let j=0;j<N;j++)for(let i=0;i<N;i++){const b=(k*NC+j)*NC+i;let m=0;for(let c=0;c<8;c++)if(gd[b+LCO[c]]>0)m|=1<<c;if(m===0||m===255)continue;const T=MC_TRI[m];stamp++;
 for(let t=0;t<T.length;t+=3){
 for(let q=0;q<3;q++){const e=T[t+q];if(ES[e]===stamp)continue;ES[e]=stamp;const a=MCA[e],w=MCB[e],da=gd[b+LCO[a]],dw=gd[b+LCO[w]],tt=da/(da-dw);
-EX[e]=tx+(i+CXo[a]+(CXo[w]-CXo[a])*tt)*sp;EY[e]=y0+(k+CYo[a]+(CYo[w]-CYo[a])*tt)*sp;EZ[e]=tz+(j+CZo[a]+(CZo[w]-CZo[a])*tt)*sp;EM[e]=gm[b+LCO[da>0?a:w]];}
+EX[e]=tx+(i+CXo[a]+(CXo[w]-CXo[a])*tt)*sp;EY[e]=y0+(k+CYo[a]+(CYo[w]-CYo[a])*tt)*sp;EZ[e]=tz+(j+CZo[a]+(CZo[w]-CZo[a])*tt)*sp;EM[e]=gm[b+LCO[da>0?a:w]];
+// Deep seabeds can pull both zero crossings almost onto the water plane.
+// Give floating ice a minimum half-thickness only on its vertical edges.
+if(EM[e]===M_ICE&&CYo[a]!==CYo[w]&&k+CYo[da>0?a:w]===seaLayer){
+  const side=CYo[da>0?a:w]?-1:1;
+  EY[e]=SEA+side*Math.max(.18,Math.abs(EY[e]-SEA));
+}}
 const e0=T[t],e1=T[t+1],e2=T[t+2],ax=EX[e0],ay=EY[e0],az=EZ[e0],bx=EX[e1],by=EY[e1],bz=EZ[e1],qx=EX[e2],qy=EY[e2],qz=EZ[e2];
 const ux=bx-ax,uy=by-ay,uz=bz-az,vx=qx-ax,vy=qy-ay,vz=qz-az;let nx=uy*vz-uz*vy,ny=uz*vx-ux*vz,nz=ux*vy-uy*vx;const l=Math.hypot(nx,ny,nz);if(l<1e-7)continue;nx/=l;ny/=l;nz/=l;
 const m0=EM[e0]||M_STONE,m1=EM[e1]||m0,m2=EM[e2]||m0,cx=(ax+bx+qx)/3,cy=(ay+by+qy)/3,cz=(az+bz+qz)/3;
@@ -15280,7 +15289,14 @@ let w=0;const W=(x,z,h)=>{if(w+24>ST.byteLength)growT();const K=climAt(x,z);vtx(
 // a run of cells along a row whose corners all carry the same bytes (open sea, mostly) is one quad: it interpolates to
 // exactly what the cells would, with a fraction of the vertices
 const WK=(i,j)=>{const x=tx+i*sp,z=tz+j*sp,K=climAt(x,z);return ((38+Math.round(clamp(K.sw*1.5-0.25,0,1)*200))<<16)|(Math.round(clamp(0.5+K.t*1.35,0,1)*255)<<8)|(clamp((SEA-MH[(j+1)*A+i+1])/10,0,1)*255|0);};
-const wet=(i,j)=>{const q=(j+1)*A+i+1;return Math.min(MH[q],MH[q+1],MH[q+A],MH[q+A+1])<SEA;};
+const wet=(i,j)=>{
+  const q=(j+1)*A+i+1;
+  if(Math.min(MH[q],MH[q+1],MH[q+A],MH[q+A+1])>=SEA)return false;
+  if(seaLayer<0||seaLayer>NY)return true;
+  // Omit the water quad only under continuous ice. Mixed cells still fill the shoreline.
+  const g=seaBase+j*NC+i;
+  return !(sheetAt(g)&&sheetAt(g+1)&&sheetAt(g+NC)&&sheetAt(g+NC+1));
+};
 for(let j=0;j<N;j++)for(let i=0;i<N;i++){if(!wet(i,j))continue;const q=(j+1)*A+i+1,k0=WK(i,j);let i1=i;
 if(WK(i,j+1)===k0&&WK(i+1,j)===k0&&WK(i+1,j+1)===k0)while(i1+1<N&&wet(i1+1,j)&&WK(i1+2,j)===k0&&WK(i1+2,j+1)===k0)i1++;
 const x0=tx+i*sp,z0=tz+j*sp,x1=tx+(i1+1)*sp,z1=z0+sp,r=(j+1)*A+i1+1;W(x0,z0,MH[q]);W(x0,z1,MH[q+A]);W(x1,z1,MH[r+A+1]);W(x0,z0,MH[q]);W(x1,z1,MH[r+A+1]);W(x1,z0,MH[r+1]);i=i1;}
