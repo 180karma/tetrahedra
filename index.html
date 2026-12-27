@@ -2110,7 +2110,7 @@ const TQ=[-0.307,-0.1,0.098,0.307],HQ=[-0.307,-0.099,0.099,0.307];
 // across its tier and falls as a waterfall where it crosses an escarpment onto the tier below
 const DT=12,NTIER=2,CLIFFW=0.17;
 const CL={t:0,hu:0,c:0,m:0,w:0,mm:0,riv:0,mush:0,sw:0,bd:0,ik:0,spk:0,h:0,reef:0,coral:0,berg:0,wl:SEA,pl:0,cyn:0,gor:0,rf:0,rb:0,rt:0,tq:0,dp:0,sm:0,sf:0,nb:0,nst:0,di:0,nk:0};
-const CLN=31,CLS=8192,CLK=new Int32Array(CLS*2),CLV=new Float32Array(CLS*CLN),CLF=['t','hu','c','m','w','mm','riv','mush','sw','bd','ik','spk','h','reef','coral','berg','wl','pl','cyn','gor','rf','rb','rt','tq','dp','sm','sf','nb','nst','di','nk'];let CLGEN=0;const CLG=new Int32Array(CLS);
+const CLN=31,CLS=isTouch?16384:65536,CLK=new Int32Array(CLS*2),CLV=new Float32Array(CLS*CLN),CLF=['t','hu','c','m','w','mm','riv','mush','sw','bd','ik','spk','h','reef','coral','berg','wl','pl','cyn','gor','rf','rb','rt','tq','dp','sm','sf','nb','nst','di','nk'];let CLGEN=0;const CLG=new Int32Array(CLS);
 function climReset(){CLGEN++;plateauBasins.clear();if(typeof TEMPLE_CELL_CACHE!=='undefined')TEMPLE_CELL_CACHE.clear();if(typeof TEMPLE_BIOME!=='undefined'&&TEMPLE_BIOME.reset)TEMPLE_BIOME.reset();}
 function clGet(o){const V=CLV;CL.t=V[o+0];CL.hu=V[o+1];CL.c=V[o+2];CL.m=V[o+3];CL.w=V[o+4];CL.mm=V[o+5];CL.riv=V[o+6];CL.mush=V[o+7];CL.sw=V[o+8];CL.bd=V[o+9];CL.ik=V[o+10];CL.spk=V[o+11];CL.h=V[o+12];CL.reef=V[o+13];CL.coral=V[o+14];CL.berg=V[o+15];CL.wl=V[o+16];CL.pl=V[o+17];CL.cyn=V[o+18];CL.gor=V[o+19];CL.rf=V[o+20];CL.rb=V[o+21];CL.rt=V[o+22];CL.tq=V[o+23];CL.dp=V[o+24];CL.sm=V[o+25];CL.sf=V[o+26];CL.nb=V[o+27];CL.nst=V[o+28];CL.di=V[o+29];CL.nk=V[o+30];}
 function clPut(o){const V=CLV;V[o+0]=CL.t;V[o+1]=CL.hu;V[o+2]=CL.c;V[o+3]=CL.m;V[o+4]=CL.w;V[o+5]=CL.mm;V[o+6]=CL.riv;V[o+7]=CL.mush;V[o+8]=CL.sw;V[o+9]=CL.bd;V[o+10]=CL.ik;V[o+11]=CL.spk;V[o+12]=CL.h;V[o+13]=CL.reef;V[o+14]=CL.coral;V[o+15]=CL.berg;V[o+16]=CL.wl;V[o+17]=CL.pl;V[o+18]=CL.cyn;V[o+19]=CL.gor;V[o+20]=CL.rf;V[o+21]=CL.rb;V[o+22]=CL.rt;V[o+23]=CL.tq;V[o+24]=CL.dp;V[o+25]=CL.sm;V[o+26]=CL.sf;V[o+27]=CL.nb;V[o+28]=CL.nst;V[o+29]=CL.di;V[o+30]=CL.nk;}
@@ -2278,7 +2278,13 @@ function templeNaturalH(nx,nz){
 // nx/nz is a site's centre there, cx/cz the same point in world space, where the player and the building are.
 // Mixing the two put each temple building up to ~14 km from its flattened plinth.
 let templeCellGen=-1;
+// asked for ten cells at every column of land: the last 256 answers are kept by number, ahead of the map
+const TCK=new Int32Array(512),TCG=new Int32Array(256).fill(-1),TCV=new Array(256).fill(null);
 function templeCellInfo(a,b){
+  const s=(Math.imul(a,31)+b)&255;if(TCG[s]===CLGEN&&TCK[s*2]===a&&TCK[s*2+1]===b)return TCV[s];
+  const v=templeCellFind(a,b);TCG[s]=CLGEN;TCK[s*2]=a;TCK[s*2+1]=b;return TCV[s]=v;
+}
+function templeCellFind(a,b){
   if(templeCellGen!==CLGEN){TEMPLE_CELL_CACHE.clear();templeCellGen=CLGEN;}
   const ck=a+','+b;
   if(TEMPLE_CELL_CACHE.has(ck))return TEMPLE_CELL_CACHE.get(ck);
@@ -4226,7 +4232,17 @@ return to;}
 // Open-ocean vertices carry blue 214 (ty>=0.78) so waves and the shoreline SDF run only there.
 // Require continuous water along at least 3 of 8 rays out to open sea (using deterministic terrainAt)
 // so enclosed ponds, swamp pools, pits and narrow inlets stay calm and adjacent chunks always agree.
-function seaBody(px,pz){let far=0;for(let k=0;k<8;k++){const a=k*0.785398163,cs=Math.cos(a),sn=Math.sin(a);if(terrainAt(px+cs*12,pz+sn*12)<SEA-0.25&&terrainAt(px+cs*26,pz+sn*26)<SEA-0.3&&terrainAt(px+cs*52,pz+sn*52)<SEA-0.35&&terrainAt(px+cs*92,pz+sn*92)<SEA-0.4&&terrainAt(px+cs*140,pz+sn*140)<SEA-0.4)far++;}return far>=2;}
+// It is worked out once for each 4 m square, from points on the same 4 m grid, so neighbouring squares share most of the ground they
+// look at.
+const SBK=new Int32Array(8192),SBG=new Int32Array(4096).fill(-1),SBV=new Uint8Array(4096),SBD=[12,26,52,92,140],SBH=[.25,.3,.35,.4,.4];
+const SBO=(()=>{const o=[];for(let k=0;k<8;k++)for(const d of SBD)o.push(Math.round(Math.cos(k*Math.PI/4)*d/4)*4,Math.round(Math.sin(k*Math.PI/4)*d/4)*4);return o;})();
+function seaBody(px,pz){
+  const gx=Math.round(px/4),gz=Math.round(pz/4),s=(Math.imul(gx,73856093)^Math.imul(gz,19349663))&4095;
+  if(SBG[s]===CLGEN&&SBK[s*2]===gx&&SBK[s*2+1]===gz)return SBV[s]===1;
+  let far=0;
+  for(let k=0;k<8&&far<2&&far+8-k>=2;k++){let n=0;while(n<5&&terrainAt(gx*4+SBO[k*10+n*2],gz*4+SBO[k*10+n*2+1])<SEA-SBH[n])n++;if(n===5)far++;}
+  SBG[s]=CLGEN;SBK[s*2]=gx;SBK[s*2+1]=gz;SBV[s]=far>=2?1:0;return far>=2;
+}
 function buildWater(c){const ox=c.cx*16,oz=c.cz*16,ws=SEA>>4,G_=c.gh,obC=new Map();let to=0,lo=SEA-1,hiW=SEA+1;
 // Only natural basins emit sea geometry. Connected floods and runoff draw separately.
 const colSeaH=(px,pz)=>ghAt(px,pz);
@@ -9444,6 +9460,8 @@ precision highp float;in vec2 vQ;flat in vec4 vS;flat in vec3 vCol;out vec4 o;
 void main(){float v;if(vS.x<0.5){float r2=dot(vQ,vQ)/(vS.y*vS.y),h=max(1.0-sqrt(r2)/4.5,0.0);v=exp(-0.5*r2)*1.7+h*h*h*0.16;}
 else{float t=vQ.y/vS.y,g=max(1.0-t*t*0.16,0.0),g2=g*g,s=max(1.0-abs(vQ.x)/vS.z,0.0);v=g2*g2*g2*s*s*(0.6+0.4*s)*vS.w;}
 o=vec4(vCol*v,0.0);}`;
+// taps of the softening over distant land: each reads colour and depth again, which is what costs on a chip without memory of its own
+const FARTAP=isTouch||GPU_LOW?4:6;
 const COFS=`#version 300 es
 precision highp float;in vec2 vU;uniform sampler2D uScene,uBloom,uShaft,uDep;uniform float uBloomK,uShaftOn,uUnder,uTime,uPitch,uGrappleBlur,uDmgFlash;uniform vec3 uRayCol;uniform vec2 uNF,uBlur,uBlurR;out vec4 o;
 // studio camera: depth of field (x on, y focus distance m, z focal length mm, w lens constant in px) with the largest blur radius in uDofM,
@@ -9511,7 +9529,7 @@ if(uTempleBlur.z>0.0&&uUnder<0.5&&uDof.x<0.5&&s0.a>0.55&&s0.a<0.94){
 }
 // distant land softens: a small ring of taps, each weighted by how far it is too, so a near silhouette never bleeds into the
 // distance behind it (sky taps count as far, which softens the skyline; the sky itself is left alone)
-if(!templeBlurred&&uBlurR.x>0.0&&uUnder<0.5&&s0.a>0.5&&uDof.x<0.5){float k=bw(uv);if(k>0.02){vec3 acc=c;float ws=1.0;for(int i=0;i<6;i++){float a=float(i)*1.0472+0.4,r=(i%2==0)?1.0:0.55;vec2 q=uv+vec2(cos(a),sin(a))*uBlurR*(k*r);vec4 t=texture(uScene,q);float w=t.a<0.5?1.0:bw(q);acc+=t.rgb*w;ws+=w;}c=mix(c,acc/ws,k);}}
+if(!templeBlurred&&uBlurR.x>0.0&&uUnder<0.5&&s0.a>0.5&&uDof.x<0.5){float k=bw(uv);if(k>0.02){vec3 acc=c;float ws=1.0;for(int i=0;i<${FARTAP};i++){float a=float(i)*${(6.2832/FARTAP).toFixed(4)}+0.4,r=(i%2==0)?1.0:0.55;vec2 q=uv+vec2(cos(a),sin(a))*uBlurR*(k*r);vec4 t=texture(uScene,q);float w=t.a<0.5?1.0:bw(q);acc+=t.rgb*w;ws+=w;}c=mix(c,acc/ws,k);}}
 // Radial grapple motion blur on screen rim (0 in center, progressively stronger toward edges)
 if(uGrappleBlur>0.004){
   vec2 qm=uv-0.5;float rm=length(qm);
@@ -14856,15 +14874,30 @@ function voiceTake(t,what,take){
   const key=t.id+'/'+what+'/'+take,b=FAUNA.bank.get(key);if(b){FAUNA.bank.delete(key);FAUNA.bank.set(key,b);return b;}
   if(!FAUNA.queue.some(q=>q.key===key))FAUNA.queue.push({key,t,what,take,parts:[]});return null;
 }
+// The voices are worked out in a worker: one takes 5 to 40 ms, too long for a frame. Without workers they are made here, one layer a step.
+const VOICEW={w:null,fail:false,wait:null};
+function voiceSend(p,seed,done){
+  if(VOICEW.fail||typeof Worker==='undefined')return false;
+  try{
+    if(!VOICEW.w){
+      const src='const clamp='+clamp.toString()+';\n'+mulberry32.toString()+'\n'+forgeSynth.toString()+'\nonmessage=e=>{const d=forgeSynth(e.data.p,e.data.seed).data;postMessage(d,[d.buffer]);};',url=URL.createObjectURL(new Blob([src],{type:'text/javascript'}));
+      const w=new Worker(url);w.onmessage=e=>{const f=VOICEW.wait;VOICEW.wait=null;f?.(e.data);};w.onerror=e=>{e.preventDefault();VOICEW.fail=true;VOICEW.wait=null;console.warn('animal voice worker',e.message);};VOICEW.w=w;
+    }
+    VOICEW.wait=done;VOICEW.w.postMessage({p,seed});return true;
+  }catch(e){VOICEW.fail=true;VOICEW.wait=null;return false;}
+}
 function forgeStep(){
-  const q=FAUNA.queue[0];if(!q)return;
+  const q=FAUNA.queue[0];if(!q||VOICEW.wait)return;
   const v=VOX[voiceKind(q.t)],L=v[q.what],i=q.parts.length,R=mulberry32((Math.imul(q.t.id|0,73856093)^(q.take*7919+(q.what==='hurt'?131:17)+i*101))>>>0),pk=voicePitch(q.t);
   const [wave,h0,h1,at,su,de,lv,more]=L[i],j=(a,b)=>a+(b-a)*R(),st=j(.85,1.18)*clamp(Math.pow(q.t.s,.18),.8,1.35),a=h0*pk*j(.94,1.06),b=h1*pk*j(.88,1.1),T=(at+su+de)*st;
   const p={...forgeDefaults(),wave,freq:vHz(a),attack:vSec(at*st),sustain:vSec(su*st),decay:vSec(de*st),volume:.5,slide:Math.cbrt(clamp(Math.log(b/a)/(441*T),-1,1)),...more};
   for(const k of ['vibDepth','vibSpeed','fmRatio','fmDepth','drive'])if(more[k])p[k]=clamp(more[k]*j(.86,1.16),0,1);
-  q.parts.push([forgeSynth(p,(R()*4294967296)>>>0).data,lv*j(.8,1.2),Math.floor(j(0,.03)*44100)]);
-  if(q.parts.length<L.length)return;
-  FAUNA.queue.shift();const n=Math.max(...q.parts.map(([d,,o])=>d.length+o)),mix=new Float32Array(n);
+  const seed=(R()*4294967296)>>>0,gain=lv*j(.8,1.2),late=Math.floor(j(0,.03)*44100),add=d=>{q.parts.push([d,gain,late]);if(q.parts.length>=L.length)forgeMix(q);};
+  if(!voiceSend(p,seed,add))add(forgeSynth(p,seed).data);
+}
+function forgeMix(q){
+  if(FAUNA.queue[0]===q)FAUNA.queue.shift();if(!AC)return;
+  const n=Math.max(...q.parts.map(([d,,o])=>d.length+o)),mix=new Float32Array(n);
   for(const [d,g,o] of q.parts){let e=0;for(let i=0;i<d.length;i++)e+=d[i]*d[i];const k=g*.22/Math.sqrt(e/d.length+1e-9);for(let i=0;i<d.length;i++)mix[i+o]+=d[i]*k;}
   let top=0;for(let i=0;i<n;i++)top=Math.max(top,Math.abs(mix[i]));for(let i=0;i<n;i++)mix[i]*=.9/(top||1);
   const buf=AC.createBuffer(1,n,44100);buf.copyToChannel(mix,0);FAUNA.bank.set(q.key,buf);while(FAUNA.bank.size>72)FAUNA.bank.delete(FAUNA.bank.keys().next().value);
@@ -14936,18 +14969,33 @@ async function faunaRender(sec,fn){const kA=AC,k={...FAUNA};try{AC=new OfflineAu
 // the audio thread, into a few takes of each; playing one is then a single buffer, placed by distance and direction.
 const FXA={ctx:null,bank:new Map(),busy:false,last:new Map(),out:null,lp:null};
 const FXK={};
+// The raw noise and the rooms' echoes are the slow part of building a sound and carry nothing of its own, so all the takes share them.
+const FXN=new Map();
+function fxaNoise(C,sr,kind,sec){
+  const key=sr+kind;let b=FXN.get(key);if(b)return b;b=C.createBuffer(1,Math.ceil(sr*sec),sr);const R=mulberry32(kind.length*7919+kind.charCodeAt(1)),d=b.getChannelData(0);let p=0,q=0,r=0;
+  for(let i=0;i<d.length;i++){const w=R()*2-1;if(kind==='brown'){p=(p+.022*w)/1.022;d[i]=p*3.6;}else if(kind==='pink'){p=.9977*p+w*.099;q=.963*q+w*.2965;r=.57*r+w*1.0527;d[i]=(p+q+r+w*.185)*.2;}else d[i]=w;}
+  FXN.set(key,b);return b;
+}
+function fxaRoom(C,sr,sec,dark){
+  const key=sr+'/'+sec+'/'+dark;let b=FXN.get(key);if(b)return b;const n=Math.ceil(sr*sec),R=mulberry32(n+Math.round(dark*1000)),lead=sr*.006;b=C.createBuffer(2,n,sr);
+  const W=fxaNoise(C,sr,'white',2).getChannelData(0),M=W.length;
+  for(let ch=0;ch<2;ch++){
+    const d=b.getChannelData(ch);let y=0,at=Math.floor(R()*M);
+    for(let i=0;i<n;i+=32){const u=i/n,a=clamp(dark*(1-u*.85),.01,1),v0=Math.pow(1-u,2.6),v1=(Math.pow(Math.max(0,1-(i+32)/n),2.6)-v0)/32;for(let k=0,e=Math.min(32,n-i);k<e;k++){if(++at>=M)at=0;y+=(W[at]-y)*a;d[i+k]=y*(v0+v1*k)*(i+k<lead?(i+k)/lead:1);}}
+    for(let e=0;e<6;e++){const at=Math.floor(sr*(.011+R()*.07));if(at<n)d[at]+=(R()-.5)*1.1;}
+  }
+  FXN.set(key,b);return b;
+}
 function fxaKit(C,sr,seed){
   const R=mulberry32(seed),mix=C.createGain(),wet=C.createGain(),shape=C.createWaveShaper(),comp=C.createDynamicsCompressor();
   const curve=k=>{const a=new Float32Array(1025);for(let i=0;i<1025;i++){const x=i/512-1;a[i]=Math.tanh(x*k)/Math.tanh(k);}return a;};
   shape.curve=curve(2.2);shape.oversample='2x';comp.threshold.value=-14;comp.ratio.value=5;comp.attack.value=.002;comp.release.value=.12;
   mix.connect(shape);shape.connect(comp);comp.connect(C.destination);
-  const noise=(kind,sec=2)=>{const b=C.createBuffer(1,Math.ceil(sr*sec),sr),d=b.getChannelData(0);let p=0,q=0,r=0;for(let i=0;i<d.length;i++){const w=R()*2-1;if(kind==='brown'){p=(p+.022*w)/1.022;d[i]=p*3.6;}else if(kind==='pink'){p=.9977*p+w*.099;q=.963*q+w*.2965;r=.57*r+w*1.0527;d[i]=(p+q+r+w*.185)*.2;}else d[i]=w;}return b;};
-  const NB={white:noise('white'),pink:noise('pink'),brown:noise('brown',4)};
+  const NB={get white(){return fxaNoise(C,sr,'white',2);},get pink(){return fxaNoise(C,sr,'pink',2);},get brown(){return fxaNoise(C,sr,'brown',4);}};
   const K={R,C,mix,wet,
     drive(k){shape.curve=curve(k);},
     // room: a noise impulse that darkens as it dies away
-    room(sec,dark,amount){const n=Math.ceil(sr*sec),b=C.createBuffer(2,n,sr);for(let ch=0;ch<2;ch++){const d=b.getChannelData(ch);let y=0;for(let i=0;i<n;i++){const u=i/n,a=dark*(1-u*.85);y+=(R()*2-1-y)*clamp(a,.01,1);d[i]=y*Math.pow(1-u,2.6)*(i<sr*.006?i/(sr*.006):1);}
-        for(let e=0;e<6;e++){const at=Math.floor(sr*(.011+R()*.07));if(at<n)d[at]+=(R()-.5)*1.1;}}
+    room(sec,dark,amount){const b=fxaRoom(C,sr,sec,dark);
       const cv=C.createConvolver();cv.buffer=b;wet.gain.value=amount;wet.connect(cv);cv.connect(comp);mix.connect(wet);},
     env(g,at,a,hold,d,v){g.gain.setValueAtTime(.0001,at);g.gain.linearRampToValueAtTime(v,at+a);g.gain.setValueAtTime(v,at+a+hold);g.gain.exponentialRampToValueAtTime(.0001,at+a+hold+d);},
     n(kind,at,o){const s=C.createBufferSource(),g=C.createGain();s.buffer=NB[kind];s.loop=true;s.playbackRate.value=o.rate||1;let node=s;
@@ -38656,11 +38704,13 @@ function spawnEnemyGroup(ax,az,count,groupId='g_custom',opts=null){
 
 function ensureEnemySectors(){
   if(!P.ready)return;
-  const psx=Math.floor(P.x/ESEC),psz=Math.floor(P.z/ESEC);
+  const psx=Math.floor(P.x/ESEC),psz=Math.floor(P.z/ESEC);let found=0;
   const sp0=findSpawn();
   for(let dz=-1;dz<=1;dz++)for(let dx=-1;dx<=1;dx++){
     const sx=psx+dx,sz=psz+dz,key=sx+','+sz;
     if(ENEMY_SECTORS.has(key))continue;
+    // a sector costs up to 30 ms to look over, so each gets a frame of its own
+    if(found++){enemySectorTick=17;return;}
     ENEMY_SECTORS.set(key,true);
     // Cleared biome sectors never respawn enemies
     if(LORE.clearedSectors.includes(key))continue;
@@ -41897,13 +41947,14 @@ function mammothCharge(a,t,dt,speed,dx,dz){
 function gaitPace(a){return smooth(.25,3.2,a.gaitSpeed||0);}
 function gaitReach(t,pace){const m=t.anatomy;return t.body.height*(m.pillar?.26:t.body.pairs>2?.24:.31)*(1+.75*pace)*(m.run?1.15:1);}
 const gaitStand=pace=>.66-.18*pace;
+const FOOT_TURN=new Float64Array(3);   // read at once by whoever asked
 function footTurn(phase,front,side,slot,pairs,pace){
   // walk: left hind, left fore, right hind, right fore. The fore feet slide toward the opposite hind foot as it speeds into a trot.
   const off=pairs>2?(((slot>>1)+(slot&1))&1)*.5+(slot>>1)*.06:front?(side<0?.25+.25*pace:.75+.25*pace):side<0?0:.5;
-  const c=((phase/(2*Math.PI)+off)%1+1)%1,st=gaitStand(pace);
-  if(c<st)return [2*c/st-1,0,0];
+  const c=((phase/(2*Math.PI)+off)%1+1)%1,st=gaitStand(pace),o=FOOT_TURN;
+  if(c<st){o[0]=2*c/st-1;o[1]=o[2]=0;return o;}
   const u=(c-st)/(1-st),e=u*u*(3-2*u);
-  return [1-2*e,Math.sin(Math.PI*Math.pow(u,.8)),u];
+  o[0]=1-2*e;o[1]=Math.sin(Math.PI*Math.pow(u,.8));o[2]=u;return o;
 }
 // The lie of the land under an animal: how much it climbs toward the head and toward the right side, eased so the body rolls over
 // bumps instead of snapping to them.
@@ -44199,6 +44250,8 @@ function emitWildAnimal(a,t,time,dist,count,mint,ivory,peripheral=false,level=nu
     const idle=rest>0?animalIdle(a,t,time,rest):null;
     const supple=rig&&(a===wildRide||a.x==null||Math.hypot(a.x-P.x,a.y-P.y,a.z-P.z)<55);
     const priorRep=cbRep,wide=63/(1.2*body.height),low=clamp(Math.round(7+3*Math.log2(Math.max(.05,body.len/body.height))),1,14);
+    const ogX=cbLocal?0:CBORG[0],ogY=cbLocal?0:CBORG[1],ogZ=cbLocal?0:CBORG[2],own192=a===wildRide||a.perched||a===wildGlider?192:64;
+    while(cbo+28*(mesh.vertices.length+1)>CB.byteLength)cbGrow();
     for(const v of mesh.vertices){
       cbRep=-64+Math.round(clamp(v.x*wide,-63,63));
       if(perch){
@@ -44359,7 +44412,7 @@ function emitWildAnimal(a,t,time,dist,count,mint,ivory,peripheral=false,level=nu
           y+=lift*body.height*rough*(.31*w+.11*knee+.16*w*gallop);
         }else if(stepper){
           const front=channel===4&&body.pairs===2,H=body.height,slot=v.legSlot>=0?v.legSlot:-1;
-          const [sw,up,u]=footTurn(phase,front,Math.sign(v.x)||side,slot<0?(side>0?1:0):slot,body.pairs,pace);
+          const T=footTurn(phase,front,Math.sign(v.x)||side,slot<0?(side>0?1:0):slot,body.pairs,pace),sw=T[0],up=T[1],u=T[2];
           const walk=onset*(1-gallop),reach=gaitReach(t,pace)*(1+.5*wallReach),lift=up*rough*H*(body.pairs>2?.33:front?.37:.33)*(1+.35*pace);
           const beat=phase+(channel===4?2.58:0)+(side>0?.64:0),flex=Math.max(0,-Math.cos(beat));
           const knee=Math.max(0,1-Math.abs(w-.47)/.32),hock=Math.max(0,1-Math.abs(w-.73)/.23),toe=smooth(.72,1,w);
@@ -44486,7 +44539,7 @@ function emitWildAnimal(a,t,time,dist,count,mint,ivory,peripheral=false,level=nu
         y-=z*(bound.lean-.27*plant)*weight;
       }
       if(hit){const o=attackVertex(v,hit,body,m,x,y,z,nx,ny,nz);x=o[0];y=o[1];z=o[2];nx=o[3];ny=o[4];nz=o[5];}
-      if(idle)[x,y,z,nx,ny,nz]=idleVertex(v,body,idle,x,y,z,nx,ny,nz);
+      if(idle){const o=idleVertex(v,body,idle,x,y,z,nx,ny,nz);x=o[0];y=o[1];z=o[2];nx=o[3];ny=o[4];nz=o[5];}
       if(bank){
         const dx=x,dy=y-body.height,n=nx;
         x=dx*cbank-dy*sbank;y=body.height+dx*sbank+dy*cbank;
@@ -44567,8 +44620,16 @@ function emitWildAnimal(a,t,time,dist,count,mint,ivory,peripheral=false,level=nu
       if(v.core&&core){
         core.x+=a.x+s*(x*cs+z*sn);core.y+=Y+s*y;core.z+=a.z+s*(z*cs-x*sn);core.n++;
       }
-      cbVtx(a.x+s*(x*cs+z*sn),Y+s*y,a.z+s*(z*cs-x*sn),
-        nx*cs+nz*sn,ny,nz*cs-nx*sn,v.cu??(.5+v.z/(4*body.len)),v.cv??(v.y/(2*body.height)),color[0],color[1],color[2],v.wing?255-127*v.pair:v.coat?v.ab??168:241,skyByte,v.glow||low,flash,(a===wildRide||a.perched||a===wildGlider?192:64)+(v.core?34:v.plate??v.wing??v.card??(v.fam?1+v.fam*6+t.id%6:coatId)));
+      // cbVtx written out: passing it these numbers would make a dozen heap objects for every point of every animal
+      {
+        const q=cbo>>2,h=cbo>>1,o=cbo,un=127*(nx*cs+nz*sn),vn=127*ny,wn=127*(nz*cs-nx*sn),cu=65535*(v.cu??(.5+v.z/(4*body.len))),cv=65535*(v.cv??(v.y/(2*body.height)));
+        CBf[q]=a.x-ogX+s*(x*cs+z*sn);CBf[q+1]=Y-ogY+s*y;CBf[q+2]=a.z-ogZ+s*(z*cs-x*sn);
+        CBi[o+12]=un>127?127:un<-127?-127:Math.round(un);CBi[o+13]=vn>127?127:vn<-127?-127:Math.round(vn);CBi[o+14]=wn>127?127:wn<-127?-127:Math.round(wn);CBi[o+15]=cbRep;
+        CBu16[h+8]=cu>65535?65535:cu<0?0:Math.round(cu);CBu16[h+9]=cv>65535?65535:cv<0?0:Math.round(cv);
+        CBu[o+20]=color[0]|0;CBu[o+21]=color[1]|0;CBu[o+22]=color[2]|0;CBu[o+23]=(v.wing?255-127*v.pair:v.coat?v.ab??168:241)|0;
+        CBu[o+24]=skyByte;CBu[o+25]=(v.glow||low)|0;CBu[o+26]=flash;CBu[o+27]=own192+(v.core?34:v.plate??v.wing??v.card??(v.fam?1+v.fam*6+t.id%6:coatId));
+        cbo=o+28;
+      }
     }
     cbRep=priorRep;
     if(!cbLocal&&!onShoulder&&!down&&Math.abs(tilt)<.01&&!a.tree&&!a.swimming&&!a.tunnel&&!a.freeFall&&
@@ -47128,20 +47189,28 @@ gl.bindBuffer(gl.ARRAY_BUFFER,rboxVBO);gl.bufferData(gl.ARRAY_BUFFER,buf,gl.DYNA
 // it climbs back when there is headroom. A step that doesn't help (a CPU-bound frame, or a screen capped at 30 Hz) is
 // undone and the floor held there for a while, so a capped phone isn't left blurry for nothing.
 // Settings → Screen resolution (S.resI) picks a framebuffer size under that. Native matches the window, the same as before.
-const DRS={s:1,acc:0,n:0,cpu:0,floor:0.55,ceil:1,hold:0,last:null,up:null};
+// Every change of size rebuilds the canvas and all its targets, 50 ms on an integrated chip. So it goes down in one move, to the size
+// the frame time asks for, and the size that worked is where the next session begins.
+const DRS={s:1,acc:0,n:0,cpu:0,floor:0.55,ceil:1,hold:0,last:null,up:null,wait:25,calm:0,key:'tetra.scale'};
+try{const v=JSON.parse(localStorage.getItem(DRS.key)||'null');if(v&&v[0]===GPU_NAME&&v[1]>=.55&&v[1]<=1)DRS.s=v[1];}catch(e){}
+const drsKeep=()=>{if(DRS.saved===DRS.s)return;DRS.saved=DRS.s;try{localStorage.setItem(DRS.key,JSON.stringify([GPU_NAME,DRS.s]));}catch(e){}};
 function drsTick(rdt,cpu){if(!S.autoRes||!playing){if(!S.autoRes)DRS.s=1;DRS.acc=DRS.n=DRS.cpu=0;DRS.last=DRS.up=null;return;}
 DRS.acc+=rdt;DRS.n++;DRS.cpu+=cpu;if(DRS.acc<1.5)return;
 const fps=DRS.n/DRS.acc,cpuF=DRS.cpu/1000/DRS.acc;DRS.acc=DRS.n=DRS.cpu=0;
 if(DRS.hold>0)DRS.hold-=1.5;else{DRS.floor=0.55;DRS.ceil=1;}
 // judge the last step down: if it bought (almost) nothing, take it back and stay at that resolution for a while
-if(DRS.last){const L_=DRS.last;DRS.last=null;if(fps-L_.fps<Math.min(2.5,L_.fps*.05)){DRS.s=L_.s;DRS.floor=L_.s;DRS.hold=25;return;}}
+if(DRS.last){const L_=DRS.last;DRS.last=null;if(fps-L_.fps<Math.min(2.5,L_.fps*.05)){DRS.s=L_.s;DRS.floor=L_.s;DRS.hold=DRS.wait;DRS.wait=Math.min(400,DRS.wait*2);return;}}
+if(++DRS.calm>=3)drsKeep();
 // and a step up that pushed it back under the line: step down again and stay there for a while (no see-sawing)
-if(DRS.up){const u_=DRS.up;DRS.up=null;if(fps<(isTouch?42:48)){DRS.s=u_;DRS.ceil=u_;DRS.hold=25;return;}}
+if(DRS.up){const u_=DRS.up;DRS.up=null;if(fps<(isTouch?42:48)){DRS.s=u_;DRS.ceil=u_;DRS.hold=DRS.wait;DRS.wait=Math.min(400,DRS.wait*2);return;}}
 const lo=isTouch?42:48,hi=isTouch?55:58;
-if(fps<lo&&cpuF<0.75&&DRS.s>DRS.floor+0.001){DRS.last={fps,s:DRS.s};DRS.s=Math.max(DRS.floor,Math.round(DRS.s*(fps<28?0.84:0.91)*20)/20);}
-else if(fps>hi&&DRS.s<DRS.ceil-0.001){DRS.up=DRS.s;DRS.s=Math.min(DRS.ceil,Math.round(DRS.s*1.08*20)/20);}}
+if(fps<lo&&cpuF<0.75&&DRS.s>DRS.floor+0.001){DRS.last={fps,s:DRS.s};DRS.calm=0;DRS.s=Math.max(DRS.floor,Math.round(Math.min(DRS.s-.05,DRS.s*Math.max(.62,Math.sqrt(fps/(lo+6))))*20)/20);}
+else if(fps>hi&&DRS.s<DRS.ceil-0.001){DRS.up=DRS.s;DRS.calm=0;DRS.s=Math.min(DRS.ceil,Math.round(DRS.s*1.08*20)/20);}}
 const dprCap=()=>Math.min(window.devicePixelRatio||1,isTouch?1.5:GPU_LOW?1:1.25);
-function viewDims(){return [Math.max(1,canvas.clientWidth||innerWidth),Math.max(1,canvas.clientHeight||innerHeight)];}
+// The canvas's size on the page. Asking for it makes the browser lay the page out, so it is asked only when it may have changed.
+let viewWH=null;const viewStale=()=>{viewWH=null;};
+addEventListener('resize',viewStale);document.addEventListener('fullscreenchange',viewStale);const viewObs=typeof ResizeObserver==='function'?new ResizeObserver(viewStale):null;viewObs?.observe(canvas);
+function viewDims(){if(viewWH&&viewObs)return viewWH;return viewWH=[Math.max(1,canvas.clientWidth||innerWidth),Math.max(1,canvas.clientHeight||innerHeight)];}
 function nativeBuf(){const c=dprCap(),[vw,vh]=viewDims();return [Math.max(1,Math.floor(vw*c)),Math.max(1,Math.floor(vh*c))];}
 function resize(introSpace=false){let w,h;const menuSpace=typeof spaceMenuDraw!=='undefined'&&spaceMenuDraw&&!CINE.active;const i=menuSpace?0:S.resI|0,pick=i>0?SCR[i]:null,[vw,vh]=viewDims();if(pick){const n=nativeBuf(),fit=Math.min(1,n[0]/pick[0],n[1]/pick[1]);w=Math.max(1,Math.round(pick[0]*fit*DRS.s));h=Math.max(1,Math.round(pick[1]*fit*DRS.s));}
 else{const dpr=menuSpace?Math.min(window.devicePixelRatio||1,2):dprCap()*DRS.s;w=Math.max(1,Math.floor(vw*dpr));h=Math.max(1,Math.floor(vh*dpr));}
@@ -48187,7 +48256,7 @@ const LEVU=new Float32Array(8);
 // the glint slots: two buffers in turn (read one, write the other). Each slot is seven vec4s: four of state (place and
 // birth; life and flare; flicker, tilt and whether it is lit; facet normal and sea) and three worked out each frame for
 // the draw (clip position; colour and core size; spike length, width, tilt and which pieces to draw)
-const STN=isTouch?1200:2800,STS=112;let STB=null,stFlip=0,stFrame=0,stUpd=-1,stDepOK=false,stDepNF=100;const stDepVP=new Float32Array(16);
+const STN=isTouch?1200:GPU_LOW?1500:2800,STS=112;let STB=null,stFlip=0,stFrame=0,stUpd=-1,stDepOK=false,stDepNF=100;const stDepVP=new Float32Array(16);
 function initStars(){const mk=()=>{const b=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,b);gl.bufferData(gl.ARRAY_BUFFER,STN*STS,gl.DYNAMIC_COPY);return b;};
 const vao=(b,draw)=>{const v=gl.createVertexArray();gl.bindVertexArray(v);gl.bindBuffer(gl.ARRAY_BUFFER,b);
 if(draw)for(let i=0;i<3;i++){gl.enableVertexAttribArray(i);gl.vertexAttribPointer(i,4,gl.FLOAT,false,STS,64+i*16);gl.vertexAttribDivisor(i,1);}
@@ -52586,7 +52655,9 @@ if(!shadowOK){$('sShadow').disabled=true;}
 // ===================== The frame profiler =====================
 // pm(name) ends a part of the frame's script time; gp(name) begins a draw pass inside render. While the profiler is on, the calls
 // made to WebGL are counted for the pass they are made in, the functions that do the heavy work are timed, and each pass is timed on
-// the GPU with EXT_disjoint_timer_query_webgl2: one frame in six pass by pass, the others as a whole. Results are read back once they
+// the GPU with EXT_disjoint_timer_query_webgl2: one frame every second and a half pass by pass, the others as a whole. Timing each pass
+// makes the chip finish one before it starts the next, so that frame and the two after it run long: they are left out of the
+// averages and the hitches. Results are read back once they
 // are ready, so nothing waits for them. Off, it costs one test per mark: the counters are taken off the WebGL object again.
 const PROF={on:false,last:0,f0:0,acc:{},ema:{},gpu:-1,ext:null,el:null,shown:0,tick:0,seen:-1,prev:0,log:[],wait:[],pool:[],cur:null,split:0,pass:null,passT:0,now:{},tot:{},fn:{},ev:[],hits:[],tasks:[],more:false,recAt:0,med:16.7,recent:[],heap:0};
 const PROF_MAX=36000,PZERO=()=>({calls:0,tris:0,inst:0,pts:0,prog:0,tex:0,fb:0,upN:0,upB:0,upMs:0,px:0,cpu:0,gpu:0,gpuN:0,n:0,maxT:0});
@@ -52607,7 +52678,7 @@ function profQBegin(pass){const x=PROF.ext;if(!x||PROF.cur||PROF.wait.length>220
 function profQEnd(){if(!PROF.cur)return;gl.endQuery(PROF.ext.TIME_ELAPSED_EXT);PROF.wait.push(PROF.cur);PROF.cur=null;}
 function profGpu(start){
   if(!PROF.on)return;const x=PROF.ext??=gl.getExtension('EXT_disjoint_timer_query_webgl2')||false;
-  if(start){PROF.rec={gpu:null,parts:0};PROF.split=x&&++PROF.frames%6===0?1:0;if(x&&!PROF.split)profQBegin(null);gp('set-up and culling');return;}
+  if(start){PROF.rec={gpu:null,parts:0};{const t=performance.now();PROF.split=x&&t-(PROF.splitAt||0)>1500?1:0;if(PROF.split){PROF.splitAt=t;PROF.probe=3;}}if(x&&!PROF.split)profQBegin(null);gp('set-up and culling');return;}
   gp(null);profQEnd();PROF.split=0;if(!x)return;
   const bad=PROF.wait.length&&gl.getParameter(x.GPU_DISJOINT_EXT);let k=0;
   for(;k<PROF.wait.length;k++){const [q,rec,pass]=PROF.wait[k];if(!gl.getQueryParameter(q,gl.QUERY_RESULT_AVAILABLE))break;const ms=gl.getQueryParameter(q,gl.QUERY_RESULT)/1e6;PROF.pool.push(q);if(bad||ms>4000)continue;
@@ -52660,12 +52731,13 @@ function profEnd(){
   const m=performance.memory,heap=m?m.usedJSHeapSize/1048576:0;let gc=0;if(heap&&PROF.heap-heap>3){gc=PROF.heap-heap;PROF.gcN=(PROF.gcN||0)+1;}PROF.heap=heap;
   if(DRS.s!==PROF.drs){if(PROF.drs!=null)profEvent('Resolution scale '+PROF.drs+' → '+DRS.s);PROF.drs=DRS.s;}
   if(dt>0&&dt<5000&&(playing||CINE.active)){
-    PROF.recent.push(dt);if(PROF.recent.length>240)PROF.recent.shift();if(PROF.log.length%30===0){const a=[...PROF.recent].sort((x,y)=>x-y);PROF.med=a[a.length>>1]||16.7;}
-    const f={t:now,dt,cpu,g:PROF.rec,s:S_,parts:PROF.acc,heap,gc,x:Math.round(P.x),y:Math.round(P.y-YOFF),z:Math.round(P.z),yaw:Math.round((P.yaw*57.3%360+360)%360),W:canvas.width,H:canvas.height,sec:stats.secDrawn,lod:stats.lod,spl:stats.splats,an:wild.animals.length,en:ENEMIES.length};
+    if(!(PROF.probe>0))PROF.recent.push(dt);if(PROF.recent.length>240)PROF.recent.shift();if(PROF.log.length%30===0){const a=[...PROF.recent].sort((x,y)=>x-y);PROF.med=a[a.length>>1]||16.7;}
+    const f={t:now,dt,cpu,g:PROF.rec,s:S_,parts:PROF.acc,heap,gc,x:Math.round(P.x),y:Math.round(P.y-YOFF),z:Math.round(P.z),yaw:Math.round((P.yaw*57.3%360+360)%360),W:canvas.width,H:canvas.height,sec:stats.secDrawn,lod:stats.lod,spl:stats.splats,an:wild.animals.length,en:ENEMIES.length,probe:PROF.probe>0};
+    if(PROF.probe>0)PROF.probe--;
     PROF.log.push(f);if(PROF.log.length>PROF_MAX+2000)PROF.log.splice(0,2000);PROF.nF=(PROF.nF||0)+1;
     for(const k in PROF.now){const a=PROF.now[k];if(!k||!(a.calls||a.upN||a.cpu>.004))continue;const T=PROF.tot[k]||=PZERO();for(const q of ['calls','tris','inst','pts','prog','tex','fb','upN','upB','upMs','cpu'])T[q]+=a[q];T.n++;T.px=a.px||T.px;if(a.tris>T.maxT)T.maxT=a.tris;}
     // a hitch: a frame well over the usual one. What was unusual about it is kept with it
-    if(dt>Math.max(25,PROF.med*1.7)&&PROF.log.length>20){
+    if(!f.probe&&dt>Math.max(25,PROF.med*1.7)&&PROF.log.length>20){
       const big=(o,e)=>Object.entries(o).map(([k,v])=>[k,v,v-(e?e[k]||0:0)]).filter(q=>q[2]>1).sort((a,b)=>b[2]-a[2]).slice(0,4);
       PROF.hits.push({f,med:PROF.med,parts:big(PROF.acc,PROF.ema),pass:big(Object.fromEntries(Object.entries(PROF.now).map(([k,v])=>[k,v.cpu]))),fn:Object.entries(PROF.fn).map(([k,v])=>[k,v[3]]).filter(q=>q[1]>1).sort((a,b)=>b[1]-a[1]).slice(0,4),ev:PROF.fev||'',stall:PROF.stalls||0});if(PROF.hits.length>600)PROF.hits.splice(0,100);
     }
@@ -52681,7 +52753,7 @@ function profHud(){
     const st=document.createElement('style');st.textContent='#profHud{position:fixed;left:8px;top:calc(8px + env(safe-area-inset-top));z-index:9998;font:11px/1.42 ui-monospace,Menlo,Consolas,monospace;color:#dff;background:rgba(6,14,18,.93);border:1px solid rgba(120,236,224,.35);border-radius:10px;padding:7px 9px;max-width:min(560px,calc(100vw - 16px));max-height:calc(100dvh - 90px);overflow:auto;pointer-events:none}#profHud .pfB{display:flex;gap:6px;margin-bottom:6px}#profHud button{pointer-events:auto;min-height:32px;padding:0 11px;border-radius:8px;border:1px solid rgba(120,236,224,.4);background:#0f2329;color:#e6fffb;font:600 12px system-ui,sans-serif;cursor:pointer}#profHud .pfR.on{background:#8c2230;border-color:#ff8d98}#profHud .pfX{margin-left:auto}#profHud .pfG{display:block;width:100%;max-width:300px;height:44px;margin-bottom:5px;background:#061014;border-radius:5px}#profHud pre{margin:0;font:inherit;white-space:pre-wrap}#profHud.more pre{white-space:pre;pointer-events:auto}#profHud.more{pointer-events:auto}@media(max-width:700px){#profHud{font-size:10px}#profHud.more{max-height:62dvh}}';d.append(st);
     for(const e of ['pointerdown','mousedown','touchstart','click','wheel'])d.addEventListener(e,q=>q.stopPropagation(),{passive:true});
     d.querySelector('.pfR').onclick=profRecToggle;d.querySelector('.pfM').onclick=()=>{PROF.more=!PROF.more;profHud();};d.querySelector('.pfX').onclick=()=>setProf(false);document.body.appendChild(d);return d;})();
-  const L=PROF.log,n=L.length,A=L.slice(Math.max(0,n-120)),now=performance.now(),rb=el.querySelector('.pfR'),mb=el.querySelector('.pfM'),set=(b,x)=>{if(b.textContent!==x)b.textContent=x;};
+  const L=PROF.log,n=L.length,A=L.slice(Math.max(0,n-120)).filter((f,i,q)=>!f.probe||q.length<4),now=performance.now(),rb=el.querySelector('.pfR'),mb=el.querySelector('.pfM'),set=(b,x)=>{if(b.textContent!==x)b.textContent=x;};
   set(rb,PROF.recAt?'■ Stop and save '+Math.floor((now-PROF.recAt)/1000)+' s':'● Record log');rb.classList.toggle('on',!!PROF.recAt);set(mb,PROF.more?'Less':'Details');el.classList.toggle('more',PROF.more);
   const T=el.querySelector('.pfT');if(!A.length){set(T,'Waiting for play…');return;}
   const av=g=>A.reduce((a,f)=>a+g(f),0)/A.length,fr=av(f=>f.dt),w=A.reduce((a,f)=>f.dt>a.dt?f:a),cpu=av(f=>f.cpu),g=PROF.gpu,cur=A[A.length-1].s;
@@ -52720,10 +52792,10 @@ function profWhy(h){
   return o.sort((a,b)=>b[0]-a[0]).slice(0,2).map(q=>q[1]).join(' + ')||'spread over the whole frame';
 }
 function profText(){
-  const L=PROF.log,N=L.length,t0=L[0].t,secs=(L[N-1].t-t0)/1000,out=[],w=(...a)=>out.push(a.join('')),head=t=>{w('');w(t.toUpperCase());w('='.repeat(t.length));},R=(v,n,d=2)=>(v==null||Number.isNaN(v)?'–':typeof v==='number'?v.toFixed(d):String(v)).padStart(n),C=(v,n)=>String(v).slice(0,n-1).padEnd(n);
+  const all=PROF.log,L=all.some(f=>!f.probe)?all.filter(f=>!f.probe):all,N=L.length,t0=L[0].t,secs=(L[N-1].t-t0)/1000,out=[],w=(...a)=>out.push(a.join('')),head=t=>{w('');w(t.toUpperCase());w('='.repeat(t.length));},R=(v,n,d=2)=>(v==null||Number.isNaN(v)?'–':typeof v==='number'?v.toFixed(d):String(v)).padStart(n),C=(v,n)=>String(v).slice(0,n-1).padEnd(n);
   const Q=(A,q)=>{const B=A.filter(v=>v!=null).sort((a,b)=>a-b);return B.length?B[Math.min(B.length-1,Math.floor(q*B.length))]:null;},avg=A=>{const B=A.filter(v=>v!=null);return B.length?B.reduce((a,b)=>a+b,0)/B.length:null;},max=A=>A.reduce((a,b)=>b>a?b:a,0),clock=t=>{const s=(t-t0)/1000;return String(Math.floor(s/60)).padStart(2,'0')+':'+(s%60).toFixed(2).padStart(5,'0');};
   const dt=L.map(f=>f.dt),cpu=L.map(f=>f.cpu),gpu=L.map(f=>f.g?.gpu??f.g?.sum??null),fr=avg(dt),mc=avg(cpu),mg=avg(gpu),P_=profPasses(),low=Math.max(1,Math.floor(N*.01)),worst=[...dt].sort((a,b)=>b-a),low1=1000/avg(worst.slice(0,low));
-  w('TETRAHEDRIA CHRONICLES · FRAME LOG');w('Saved ',new Date().toString());w('World ',String(seedStr),' · ',N.toLocaleString(),' frames over ',secs.toFixed(1),' s');
+  w('TETRAHEDRIA CHRONICLES · FRAME LOG');w('Saved ',new Date().toString());w('World ',String(seedStr),' · ',N.toLocaleString(),' frames over ',secs.toFixed(1),' s',all.length>N?' ('+(all.length-N)+' more, slowed by timing each pass, are left out)':'');
   head('What the log says');
   w('Average ',(1000/fr).toFixed(1),' fps (',fr.toFixed(1),' ms a frame) · slowest 1% ',low1.toFixed(1),' fps · worst frame ',max(dt).toFixed(0),' ms');
   w('CPU (scripts) ',mc.toFixed(1),' ms · GPU (drawing) ',mg==null?'not measurable in this browser':mg.toFixed(1)+' ms');w('→ ',profVerdict(fr,mc,mg??-1));
@@ -52738,7 +52810,7 @@ function profText(){
   const set=[];for(const k in S)if(['number','boolean','string'].includes(typeof S[k])&&String(S[k]).length<40)set.push(k+'='+S[k]);for(let i=0;i<set.length;i+=8)w(i?'               ':'Settings       ',set.slice(i,i+8).join('  '));
   head('Frame times in ms');w(C('',22),'average  median     95%     99%   worst');const row=(n,A)=>w(C(n,22),R(avg(A),7),R(Q(A,.5),8),R(Q(A,.95),8),R(Q(A,.99),8),R(A.some(v=>v!=null)?max(A):null,8));row('Whole frame',dt);row('CPU: scripts',cpu);row('GPU: drawing',gpu);row('Left over',L.map(f=>Math.max(0,f.dt-f.cpu)));
   w('');const B=[[0,8.4],[8.4,12],[12,17.5],[17.5,25],[25,34],[34,50],[50,100],[100,1e9]];for(const [a,b] of B){const n=dt.filter(v=>v>=a&&v<b).length;w(C(b>1e8?'over 100 ms':a+' to '+b+' ms',18),R(n/N*100,6,1),'% ','#'.repeat(Math.round(n/N*50)));}
-  head('Everything drawn, average per frame');w('GPU ms: time on the graphics chip, measured one frame in six. CPU ms: script time to prepare and send it. Pixels: size of the image it is drawn into.');
+  head('Everything drawn, average per frame');w('GPU ms: time on the graphics chip, measured on one frame every second and a half. CPU ms: script time to prepare and send it. Pixels: size of the image it is drawn into.');
   w(C('Pass',34),' GPU ms  CPU ms   draws  triangles  most tris  instances  points shaders textures    pixels');for(const p of P_.filter(p=>p.calls>.001))w(C(p.name,34),R(p.gpu,7),R(p.cpu,8),R(p.calls,8,1),R(Math.round(p.tris).toLocaleString('en'),11),R(Math.round(p.maxT).toLocaleString('en'),11),R(Math.round(p.inst).toLocaleString('en'),11),R(Math.round(p.pts).toLocaleString('en'),8),R(p.prog,8,1),R(p.tex,9,1),R(p.px?(p.px/1e6).toFixed(2)+'M':'–',10));
   w(C('All passes',34),R(gs||null,7),R(P_.reduce((a,p)=>a+p.cpu,0),8),R(P_.reduce((a,p)=>a+p.calls,0),8,1),R(Math.round(ts).toLocaleString('en'),11));
   const pre=P_.filter(p=>p.calls<=.001&&p.cpu>.01);if(pre.length){w('');w('Inside render, without drawing:');for(const p of pre.sort((a,b)=>b.cpu-a.cpu))w('  ',C(p.name,34),R(p.cpu,7),' ms');}
@@ -52746,7 +52818,7 @@ function profText(){
   head('Heaviest functions');w('Some run inside others, so these do not add up.');w(C('Work',38),'  calls  total ms  ms a frame  ms a call  longest');for(const [k,v] of Object.entries(PROF.fn).filter(q=>q[1][0]).sort((a,b)=>b[1][1]-a[1][1]))w(C(k,38),R(v[0],7,0),R(v[1],10,1),R(v[1]/N,12,3),R(v[1]/v[0],11,3),R(v[2],9,1));
   head('Data sent to the GPU, average per frame');w(C('When',34),'uploads      size');for(const p of P_.filter(p=>p.upN>.001).sort((a,b)=>b.upB-a.upB))w(C(p.name,34),R(p.upN,7,1),R(profB(p.upB),10));w('Largest in one frame: ',profB(max(L.map(f=>f.s.upB))));
   head('Memory');w('Meshes on the GPU     ',profB(GLMEM.buf),' in ',GLMEM.nb,' buffers');w('Textures on the GPU   ',profB(GLMEM.tex),' in ',GLMEM.nt,' textures and targets (estimated from their size and format)');for(const [k,v] of [...GLMEM.sizes()].slice(0,10))w('    ',C(k,30),R(v[0],4,0),' × · ',profB(v[1]));
-  const hp=L.map(f=>f.heap).filter(Boolean);if(hp.length){let up=0;for(let i=1;i<N;i++)up+=Math.max(0,L[i].heap-L[i-1].heap);w('Script memory         ',hp[0].toFixed(0),' MB at the start, ',hp[hp.length-1].toFixed(0),' MB at the end, ',max(hp).toFixed(0),' MB at most');if(max(hp)-Math.min(...hp.slice(0,60000))<1)w('                      This browser rounds the number, so small changes do not show.');else w('Made and thrown away  ',(up/Math.max(.1,secs)).toFixed(1),' MB a second · ',PROF.gcN||0,' clean-ups');}
+  const hp=L.map(f=>f.heap).filter(Boolean);if(hp.length){let up=0;for(let i=1;i<all.length;i++)up+=Math.max(0,all[i].heap-all[i-1].heap);w('Script memory         ',hp[0].toFixed(0),' MB at the start, ',hp[hp.length-1].toFixed(0),' MB at the end, ',max(hp).toFixed(0),' MB at most');if(max(hp)-Math.min(...hp.slice(0,60000))<1)w('                      This browser rounds the number, so small changes do not show.');else w('Made and thrown away  ',(up/Math.max(.1,secs)).toFixed(1),' MB a second · ',PROF.gcN||0,' clean-ups');}
   head('What is in the scene now');
   try{const tri=m=>m&&m.n?m.n/3:0,sum=(A,g)=>{let a=0;for(const v of A)a+=g(v);return Math.round(a);},cs=[...chunks.values()],ln=(k,v)=>w('  ',C(k,40),v);
     ln('Position',[P.x,P.y-YOFF,P.z].map(v=>v.toFixed(1)).join(', ')+' · time '+clock2(dayT)+' · '+WEATHER.name);ln('Chunks loaded / meshed',cs.length+' / '+sum(cs,c=>c.meshed?1:0));ln('Chunk sections drawn, hidden, off screen',stats.secDrawn+', '+stats.secOccl+', '+stats.secFr);
@@ -62346,13 +62418,16 @@ function estabDraw(ctx,W,H,T,o){
   const nm=T.onsen?'Hot spring village':o.big?'Temple   \u2022   Green room: you   \u2022   \u2191 Up   \u2193 Down   \u2022   Shields: champions':'Temple';ctx.lineWidth=3;ctx.strokeStyle='rgba(4,14,10,.9)';ctx.strokeText(nm,o.big?14:6,o.big?14:5);ctx.fillText(nm,o.big?14:6,o.big?14:5);ctx.restore();
 }
 
+// the minimap's width, asked of the page only when it changes: asking lays the page out again
+let mmWide=0;const mmObs=typeof ResizeObserver==='function'?new ResizeObserver(()=>{mmWide=0;}):null;mmObs?.observe($('minimapBox'));
+const mmWidth=()=>mmWide&&mmObs?mmWide:(mmWide=$('minimapBox').getBoundingClientRect().width);
 function updateMinimap(budgetMs){
   if(!playing||mapOpen||$('minimapWrap').hidden)return;
   const now=performance.now();
   {const ET=estabNear();
    if(ET){
      mmWasEst=true;if(now-mmEstT<45)return;mmEstT=now;
-     const rect=$('minimapBox').getBoundingClientRect(),cssS=Math.max(64,Math.round(rect.width||156)),dpr=Math.min(window.devicePixelRatio||1,2),bufS=Math.round(cssS*dpr);
+     const cssS=Math.max(64,Math.round(mmWidth()||156)),dpr=Math.min(window.devicePixelRatio||1,2),bufS=Math.round(cssS*dpr);
      if(mmCanvas.width!==bufS||mmCanvas.height!==bufS){mmCanvas.width=mmCanvas.height=bufS;}
      mmCtx.save();mmCtx.setTransform(dpr,0,0,dpr,0,0);estabDraw(mmCtx,cssS,cssS,ET,{scale:(ET.onsen?.95:.5)*(cssS<120?1.3:1),rot:1});mmCtx.restore();
      const nEl=$('mmNorth');if(nEl){const ca=Math.cos(P.yaw),sa=Math.sin(P.yaw),nr=cssS*.5-14;nEl.style.left=(cssS*.5+sa*nr).toFixed(1)+'px';nEl.style.top=(cssS*.5-ca*nr).toFixed(1)+'px';nEl.style.transform='translate(-50%,-50%)';}
@@ -62362,8 +62437,7 @@ function updateMinimap(budgetMs){
   }
   const wpKey=(waypoint?waypoint.x+','+waypoint.z+wpCol():'')+'|'+openGoals().length+'|'+mapPins.length+'|'+CRAFTS.filter(c=>c.discovered).length+'|'+RUINS.filter(r=>r.discovered).length+'|'+ENEMIES.filter(e=>e.dead&&e.scanned&&!e.searched).length+'|'+(DISTRESS.active&&!DISTRESS.active.resolved?DISTRESS.active.id:'');
   const moved=Math.abs(P.x-mmLastX)>0.35||Math.abs(P.z-mmLastZ)>0.35||Math.abs(P.yaw-mmLastYaw)>0.015||wpKey!==mmLastWp;
-  const rect=$('minimapBox').getBoundingClientRect();
-  const cssS=Math.max(64,Math.round(rect.width||156));
+  const cssS=Math.max(64,Math.round(mmWidth()||156));
   const dpr=Math.min(window.devicePixelRatio||1,2),bufS=Math.round(cssS*dpr);
   if(mmCanvas.width!==bufS||mmCanvas.height!==bufS){mmCanvas.width=mmCanvas.height=bufS;mmLastX=1e9;}
   if(!moved)return;
@@ -63401,6 +63475,7 @@ function syncLockBtn(){
   const isLocked=!!((AUTO_TARGET.locked||AUTO_TARGET.viewLock)&&AUTO_TARGET.enemy&&!AUTO_TARGET.enemy.dead);
   const near=isLocked?AUTO_TARGET.enemy:findNearestLockEnemy();
   const show=!!(playing&&P.ready&&!DISTRESS.scene.on&&!DEATH.active&&!RESPAWN_LOAD.active&&(isLocked||near));
+  const state=(show?2:0)+(isLocked?1:0);if(b._state===state)return;b._state=state;   // called every frame
   b.classList.toggle('show',show);
   b.classList.toggle('locked',isLocked);
   const lbl=$('tLockLbl'),sub=$('tLockSub'),ico=$('tLockIco');
@@ -63787,7 +63862,10 @@ if(!terrainLinked){
 }else{
 const budget=(RESPAWN_LOAD.active||WORLD_LOAD.cover||PCINE.kind==='tunnel'&&PCINE.on)?26:CINE.active?18:playing?(isTouch?5:7):26;stream(t0,budget);pm('chunks');foliageWork(t0,budget+1.5);pm('foliage');lodPlan(false);rockTilesFlush();lodWork(performance.now(),(playing&&!RESPAWN_LOAD.active&&!WORLD_LOAD.cover)?(isTouch?2:3):10);
 if(!P.ready){const c=getChunk(Math.floor(P.x)>>4,Math.floor(P.z)>>4);if(c&&c.meshed){if(P.needY){const sp=clearSpot(P.x,P.z);if(sp){P.x=sp[0];P.z=sp[1];P.y=sp[2];P.needY=false;}else{const y=surfaceY(P.x,P.z);if(y>0){P.y=y;P.needY=false;}}}else if(!P.chk){P.chk=true;if(densAt(P.x,P.y+0.9,P.z)>0)P.needY=true;}   // a saved spot the new terrain has buried: climb out to the surface
-if(!P.needY){P.ready=true;camY=P.y+EYE;CHAR.bodyYaw=P.yaw;if(CINE.active)findIntroCrashSpot();setTimeout(prepaintPics,2500);}}}
+if(!P.needY){P.ready=true;camY=P.y+EYE;CHAR.bodyYaw=P.yaw;
+// patrols and their ships near by are made while the loading screen still hides the wait
+if(WORLD_LOAD.cover&&!CINE.active&&playing)for(let i=0;i<9;i++)ensureEnemySectors();
+if(CINE.active)findIntroCrashSpot();setTimeout(prepaintPics,2500);}}}
 pm('far land');
 const canReveal=WORLD_LOAD.cover && (WORLD_LOAD.continuing
   ? playing && P.ready && performance.now()>=WORLD_LOAD.continueAfter && chunks.get(ck(Math.floor(P.x)>>4,Math.floor(P.z)>>4))?.meshed
@@ -63824,7 +63902,7 @@ $('under').style.opacity=headWater?1:0;
 updateSky();if(STUDIO.open)studioSky();if(++lightTick>8||STUDIO.open||LASERS.length||ARC_LINKS.length){lightTick=LASERS.length||ARC_LINKS.length?9:0;gatherLights();}else placeLamp();pm('lights');
 if(terrainLinked){fallenStep(dt);rockGravityStep(dt);if(playing){deepWork();creekSplash(dt);}stepWaterFx(dt,(now-time0)/1000);updateTarget();updateAimName();buildParticles(dt);remeshDirty();}pm('terrain fx');
 profGpu(true);render((now-time0)/1000);profGpu(false);pm('render');drsTick(rdt,performance.now()-t0);
-if(playing&&terrainLinked){updateMinimap(isTouch?1.5:2.5);updateCompass();}else if(P.ready&&terrainLinked)warmMinimap(5);
+if(playing&&terrainLinked){updateMinimap(isTouch||stats.fps<45?1.5:2.5);updateCompass();}else if(P.ready&&terrainLinked)warmMinimap(5);
 hudT+=dt;if(hudT>0.25){hudT=0;updateSoil();stackPopups();
 updateInfo();
 if(!playing){if(worldLoadWanted()){const pct=Math.round(stats.meshedIn/Math.max(1,stats.totalIn)*100);$('progbar').style.width=pct+'%';const stTxt=pct<100?`Shaping terrain · ${pct}%`:'World ready';$('status').textContent=stTxt;if($('startProgBar'))$('startProgBar').style.width=pct+'%';if($('startStatus'))$('startStatus').textContent=stTxt;}else if(ASSET.ready){const hold='Planet loads on landing';$('status').textContent=hold;if($('startStatus'))$('startStatus').textContent=hold;if($('startProgBar'))$('startProgBar').style.width='0%';if($('progbar'))$('progbar').style.width='0%';}}}
