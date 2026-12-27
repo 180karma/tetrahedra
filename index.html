@@ -1487,7 +1487,7 @@ body #distressToast{transform:translate(-50%,10px)}body #distressToast.show{tran
       <kbd>Left click</kbd><span>Mine / active multi-tool (fill while the gun is in build)</span><kbd>Right click</kbd><span>Fire / release grapple</span>
       <kbd>Tab / Wheel</kbd><span>Cycle tool mode (Laser · Grapple · Mine · Harvest — Build via Inventory)</span><kbd>V</kbd><span>Toggle 3rd-person / 1st-person</span>
       <kbd>Q</kbd><span>Grapple hook (same as right click)</span><kbd>X</kbd><span>Melee strike (also auto-selected on attack when a drone or soldier is close)</span>
-      <kbd>Shift X</kbd><span>Draw or change melee weapon · right click then blocks</span>
+      <kbd>Shift X</kbd><span>Draw or change melee weapon · right click blocks while a soldier is fighting you hand to hand</span>
       <kbd>Space</kbd><span>Jump (push uphill on steep slopes, run into walls, or jump onto cliffs to climb!); hold in air/water for Jetpack / Sea-Glide</span><kbd>Shift / C</kbd><span>Sprint / fast climb (double-tap Dash); C crouch / slide / drop off cliff</span>
       <kbd>Swimming</kbd><span>Shift to swim faster · C to dive, hold to descend · Space for Sea-Glide</span>
       <kbd>Z</kbd><span>Brush size</span><kbd>R</kbd><span>Cycle Laser · Grapple · Mine · Harvest</span>
@@ -11016,6 +11016,7 @@ function meleePose(kind,u,out){
 function guardPose(out){meleePose('rhook',0,out);out.w=0.92;out.push=0;return out;}
 function meleeSample(){
   if(RIGP.on){rigSampleInto(RIGP.clip,RIGP.u,MELEE_OUT);MELEE_OUT.w=RIGP.w;MELEE_OUT.push=0;return MELEE_OUT;}
+  if(STF.v&&staffOn())return staffBody(MELEE_OUT);
   MELEE_OUT.legW=MELEE.upper?0:1;
   if(!MELEE.on){
     MELEE_OUT.w=0;MELEE_OUT.push=0;
@@ -16464,7 +16465,7 @@ function stepCharacterAnim(dt,time){
 
   // Body yaw aligns cleanly into cliff while climbing, holds during ragdoll, or tracks movement/aim
   // Keep the last facing while orbiting. A visible, holstering gun isn't an aim input.
-  const directing=gunInUse||MELEE.on||JET.active||JET.seaGlide;
+  const directing=gunInUse||MELEE.on||STF.fight||JET.active||JET.seaGlide;
   const moving=spdH>(inAir&&P.vy<-2.5?1.8:0.55)||steerYaw!=null;
   CHAR.interactionT=directing||moving?0:Math.max(0,CHAR.interactionT-dt);
   CHAR.freeLook=!!(S.cam3p&&everPlayed&&!STUDIO.open&&!CINE.active&&!DISTRESS.scene.on&&
@@ -16548,7 +16549,7 @@ function charPoseKey(time,sky,third){
     MELEE.kind,qn(M.w,0.05),qn(M.push,0.05),qn(M.tYaw,0.06),qn(M.tPitch,0.06),qn(M.lunge,0.04),qn(M.hipDrop,0.04),
     qn(M.lAX,0.08),qn(M.rAX,0.08),qn(M.lAY,0.08),qn(M.rAY,0.08),qn(M.lEl,0.08),qn(M.rEl,0.08),
     qn(M.lHip,0.08),qn(M.rHip,0.08),qn(M.lKnee,0.08),qn(M.rKnee,0.08),
-    MELEE_CH.map(c=>qn(M[c],0.06)).join(':'),qn(M.legW,0.1),
+    MELEE_CH.map(c=>qn(M[c],0.06)).join(':'),STF.v?Array.from(STF.v,x=>qn(x,.015)).join(':')+qn(STF.lift[0]+STF.lift[1]*3,.01):'',qn(M.legW,0.1),
     qn(ax-P.x,0.25),qn(ay-P.y,0.25),qn(az-P.z,0.25),
     everPlayed?1:0,qn(attractYaw,0.05),CINE.active?(CINE.phase|0):-1,DEATH.active?1:0,S.pLod?1:0,
     (typeof TEMPLE_BIOME!=='undefined'&&P.ground&&TEMPLE_BIOME.stairFootY(P.x,P.z,P.y)!==null)?(qn(P.x,0.06)+':'+qn(P.y,0.04)+':'+qn(P.z,0.06)):''].join(',');
@@ -16851,7 +16852,8 @@ function buildCharacterMeshes(time,skinOpt){
       }
       if(MELEE_OUT.w>0.02&&MELEE_OUT.legW>0.01){
         const mk=MELEE_OUT.w*MELEE_OUT.legW;
-        if(isL){
+        if(STF.v&&staffOn()){const [h,n,a,z]=staffLeg(root,pelvis,isL);hipRx+=(h-hipRx)*mk;kneeRx+=(n-kneeRx)*mk;ankleRx+=(a-ankleRx)*mk;hipRz+=(z-hipRz)*mk;hipRy*=1-mk;}
+        else if(isL){
           hipRx=hipRx*(1-mk)+MELEE_OUT.lHip*mk;kneeRx=kneeRx*(1-mk)+MELEE_OUT.lKnee*mk;
           ankleRx=ankleRx*(1-mk)+MELEE_OUT.lAnk*mk;hipRz=hipRz*(1-mk)+MELEE_OUT.lHipZ*mk;
         }else{
@@ -17209,6 +17211,7 @@ function buildCharacterMeshes(time,skinOpt){
     }
     const lSh=childFrame(torso,-0.275,0.37,0,lArmX,lArmY,lArmZ);
     const lEl=childFrame(lSh,0,-0.28,0,lElbow,0,0.06);if(STUDIO.open){CJP.shL=lSh;CJP.elL=lEl;}
+    const longArm=STF.v&&staffOn()&&CHAR.climbS<.42&&CHAR.mantleS<.42&&ragW<.25&&!STUDIO.open?staffFrame(root,torso,1.12,true):null;if(longArm&&longArm.lg>.01)gripLauncher(lSh,lEl,longArm.l,-1,longArm.lg);
     if(launcherFrame)gripLauncher(lSh,lEl,xformPt(launcherFrame,-.135,-.052,-.12),-1,smooth(.12,.85,lift));
     emitArm(lSh,lEl,-1,true);
 
@@ -17312,6 +17315,7 @@ function buildCharacterMeshes(time,skinOpt){
     }
     const rSh=childFrame(torso,0.275+0.01*gd,0.37,-0.02*gd,rArmX,rArmY,rArmZ);
     const rEl=childFrame(rSh,0,-0.28+0.01*gd,0,rElbow,0,-0.06-0.04*gd);if(STUDIO.open){CJP.shR=rSh;CJP.elR=rEl;}
+    if(longArm)gripLauncher(rSh,rEl,longArm.r,1,1);
     if(launcherFrame)gripLauncher(rSh,rEl,xformPt(launcherFrame,0,-.078,.026),1,smooth(.04,.48,lift));
     emitArm(rSh,rEl,1,false);
 
@@ -17320,7 +17324,8 @@ function buildCharacterMeshes(time,skinOpt){
     const handPos=xformPt(rEl,0.06,-0.27,-0.08);
     if(stowTool){
       GUN.muzzle=handPos;
-      if(armUp){
+      if(armUp&&longArm){const id=meleeArm().id;emitMeleeArm(longArm.F,id,time,sky,1.12);stTrail(longArm.F,id,1.12);}
+      else if(armUp){
         const w=meleeArm(),F=childFrame(rEl,.012,-.30,-.012,-(Math.PI/2+(MELEE.kind==='thrust'&&MELEE.on?1.35:.42)),0,0),L={baton:.55,staff:1,maul:.75,sword:.95,daggers:.48,axe:.66,pike:1.5}[w.id];
         emitMeleeArm(F,w.id,time,sky,1.12);if(w.pair)emitMeleeArm(childFrame(lEl,-.012,-.30,-.012,-(Math.PI/2+(MELEE.kind==='stabL'&&MELEE.on?1.35:.42)),0,0),w.id,time,sky,1.12);
         MARM.tip=xformPt(F,0,L*1.12,0);MARM.root=xformPt(F,0,L*.45,0);
@@ -17370,9 +17375,10 @@ function buildCharacterMeshes(time,skinOpt){
       const b=BLOCK.on||BLOCK.hit>.05?clamp(BLOCK.w*1.2,0,1):0;
       if(b){const i=BLOCK.i,side=[1,1,-1,1,1,-1,1,-1][i],hi=[0,.16,.02,.02,-.14,.08,-.04,.05][i];x+=(-.16-.05*side-x*.35)*b;y+=(.12+hi)*b;z+=(.03+.10*BLOCK.hit)*b;rz+=(side*(1.15+.12*i%3)-rz)*b;rx+=(.15-rx)*b;ry+=.25*side*b;}
       const off=m3Vec(camR,x,y+bob,z),F={p:[camPos[0]+off[0],camPos[1]+off[1],camPos[2]+off[2]],R:m3Mul(camR,m3Mul(m3Y(ry),m3Mul(m3Z(rz),m3X(rx))))};
+      if(STF.v&&w.two){const v=STF.v,rest=1-STF.bw,q=staffFrame({p:camPos,R:camR},{p:camPos,R:camR},sc),o=m3Vec(camR,.13*rest+.10+v[SI.x]*.55,(v[SI.y]+.10)*.75-.06*rest+bob,-.40-v[SI.f]*.55);const m=(v[SI.hr]+v[SI.hl])*.5*sc;F.R=q.F.R;F.p=[0,1,2].map(i=>camPos[i]+o[i]-q.F.R[1+3*i]*m);if(v[SI.lg]>.5)staffGlove(xformPt(F,0,v[SI.hl]*sc,0),F,camR,-1,sky);staffGlove(xformPt(F,0,v[SI.hr]*sc,0),F,camR,1,sky);}
       emitMeleeArm(F,w.id,time,sky,sc);
       if(w.pair){const o2=m3Vec(camR,-x*.95,y+bob,z);emitMeleeArm({p:[camPos[0]+o2[0],camPos[1]+o2[1],camPos[2]+o2[2]],R:m3Mul(camR,m3Mul(m3Z(-rz*.6),m3X(rx)))},w.id,time,sky,sc);}
-      const L={baton:.55,staff:1,maul:.75,sword:.95,daggers:.48,axe:.66,pike:1.5}[w.id];MARM.tip=xformPt(F,0,L*sc,0);MARM.root=xformPt(F,0,L*sc*.45,0);
+      const L={baton:.55,staff:1,maul:.75,sword:.95,daggers:.48,axe:.66,pike:1.5}[w.id];MARM.tip=xformPt(F,0,L*sc,0);MARM.root=xformPt(F,0,L*sc*.45,0);if(w.two)stTrail(F,w.id,sc);
       GUN.muzzle=F.p;
       if(finishSkin())return;
       if(limbMode!==2){CHAR.triCount=cbo/84;streamUpload(fpGunMesh,CBu.subarray(0,cbo));fpGunMesh.n=cbo/28;}
@@ -34273,12 +34279,12 @@ const armorLine=s=>[['def','Armour','−%'],...Object.keys(ARMOR_BONUS).filter(k
 const MELEE_ARMS=[
   {id:'fists',name:'Bare fists',short:'Fists',ko:1,dmg:24,last:32,rate:1,reach:0,combo:null,hex:'#ffd27a',desc:'Two hooks and a side kick. Always with you.',stats:['24','Knocks out','Close']},
   {id:'baton',name:'Shock Baton',short:'Baton',ko:1,dmg:26,last:37,rate:1.12,reach:.35,stun:.18,combo:['cutR','cutL','over'],two:0,hex:'#7fe8ff',desc:'A charged truncheon. Fast, and each blow freezes its target for a moment.',stats:['26','Knocks out','Short']},
-  {id:'staff',name:'Resonance Staff',short:'Staff',ko:1,dmg:34,last:50,rate:.95,reach:1.1,wide:1,combo:['cutR','cutL','spin'],two:1,bp:'arm_staff',hex:'#c9a8ff',desc:'A long singing staff. Sweeps everyone in front of you.',stats:['34','Knocks out','Long']},
-  {id:'maul',name:'Gravity Maul',short:'Maul',ko:1,dmg:64,last:92,rate:.66,reach:.6,push:1,combo:['over','cutR','over'],two:1,bp:'arm_maul',hex:'#ffb45c',desc:'Slow and enormous. Breaks a guard with a single blow and throws whoever held it.',stats:['64','Knocks out','Medium']},
+  {id:'staff',name:'Resonance Staff',short:'Staff',ko:1,dmg:34,last:50,rate:.95,reach:1.1,wide:1,combo:['stHead','stButt','stThrust','stLow','stWhirl'],two:1,bp:'arm_staff',hex:'#c9a8ff',desc:'A long singing staff. Strikes with both ends and sweeps everyone in front of you.',stats:['34','Knocks out','Long']},
+  {id:'maul',name:'Gravity Maul',short:'Maul',ko:1,dmg:64,last:92,rate:.66,reach:.6,push:1,combo:['hvCutR','hvCutL','hvChop'],two:1,bp:'arm_maul',hex:'#ffb45c',desc:'Slow and enormous. Breaks a guard with a single blow and throws whoever held it.',stats:['64','Knocks out','Medium']},
   {id:'sword',name:'Plasma Edge',short:'Blade',ko:0,dmg:44,last:62,rate:1.05,reach:.6,parry:1,combo:['cutR','cutL','thrust'],two:0,bp:'arm_sword',hex:'#5effc4',desc:'A lit blade. Kills. A well-timed block sends a bolt back where it came from.',stats:['44','Kills','Medium']},
   {id:'daggers',name:'Fang Daggers',short:'Daggers',ko:0,dmg:25,last:38,rate:1.5,reach:.1,pair:1,combo:['cutR','stabL','cutR'],two:0,bp:'arm_daggers',hex:'#ff7da0',desc:'A pair of short blades. Kills. The quickest thing you can hold.',stats:['25','Kills','Close']},
-  {id:'axe',name:'Breaker Axe',short:'Axe',ko:0,dmg:76,last:104,rate:.7,reach:.55,push:.6,combo:['over','cutR','over'],two:1,bp:'arm_axe',hex:'#ff6a4d',desc:'A heavy heated axe. Kills. Bites through drones and ship plating.',stats:['76','Kills','Medium']},
-  {id:'pike',name:'Ion Pike',short:'Pike',ko:0,dmg:50,last:68,rate:.9,reach:1.5,combo:['thrust','cutR','thrust'],two:1,bp:'arm_pike',hex:'#8fb4ff',desc:'A long pike with a burning head. Kills from outside a trooper’s reach.',stats:['50','Kills','Very long']}
+  {id:'axe',name:'Breaker Axe',short:'Axe',ko:0,dmg:76,last:104,rate:.7,reach:.55,push:.6,combo:['hvChop','hvCutR','hvCutL'],two:1,bp:'arm_axe',hex:'#ff6a4d',desc:'A heavy heated axe. Kills. Bites through drones and ship plating.',stats:['76','Kills','Medium']},
+  {id:'pike',name:'Ion Pike',short:'Pike',ko:0,dmg:50,last:68,rate:.9,reach:1.5,combo:['pkThrust','pkCut','pkThrust','pkLunge'],two:1,bp:'arm_pike',hex:'#8fb4ff',desc:'A long pike with a burning head. Kills from outside a trooper’s reach.',stats:['50','Kills','Very long']}
 ];
 for(const w of MELEE_ARMS)if(w.bp)BLUEPRINTS.push({id:w.bp,cat:'recipe',tier:w.ko?2:3,melee:w.id,model:{cat:'melee',id:w.id},name:w.name,desc:'Melee weapon · '+(w.ko?'knocks out':'kills')+'. '+w.desc});
 const MARM={stance:false,show:0,trail:[],tip:null,root:null};
@@ -34289,7 +34295,7 @@ const meleeNow=()=>MARM.stance||autoMeleeActive;
 function setStance(on,quiet){
   if(MARM.stance===!!on)return;MARM.stance=!!on;BLOCK.on=false;if(on){hold.l=false;GUN.useT=0;stowLauncher();}
   $('cross')?.classList.toggle('melee',meleeNow());updateChip();updateAmmoUI();
-  if(on&&!quiet)toast(meleeArm().name+' · '+(meleeArm().ko?'knocks out':'kills')+(touchMode?'':' · Right click blocks'));
+  if(on&&!quiet)toast(meleeArm().name+' · '+(meleeArm().ko?'knocks out':'kills')+(touchMode?'':' · Right click blocks in a fight with a soldier'));
 }
 function equipArm(id,quiet){const w=MELEE_ARMS.find(x=>x.id===id);if(!w||w.bp&&!hasBlueprint(w.bp))return false;LORE.melee=id;saveDirty=true;MARM.stance=false;setStance(true,quiet);if(!quiet)sfx(w.ko?'clank':'blade',0);return true;}
 function cycleArm(){const L=armsKnown(),i=L.indexOf(meleeArm());equipArm(L[MARM.stance?(i+1)%L.length:Math.max(0,i)].id);}
@@ -34362,6 +34368,152 @@ function emitMeleeArm(F,id,time,sky,k=1){
   else if(id==='axe'){rod(-.26,.66,.020,M.WOOD??M.GRIP,[92,62,44]);rod(-.22,.06,.026,M.GRIP,dark);box(0,.56,0,.036,.16,.032,M.METAL,steel);for(let i=0;i<4;i++)box(.06+i*.036,.56,0,.022,.13+i*.062,.022-.0035*i,M.METAL,[150-8*i,154-8*i,164-8*i]);box(.205,.56,0,.010,.36,.007,M.CORE,hot,pulse);box(-.085,.56,0,.05,.05,.018,M.METAL,steel,0,.3);ring(.68,.024,.02,M.TRIM,hot);}
   else if(id==='pike'){rod(-.62,1.10,.017,M.METAL,[78,88,112]);rod(-.14,.16,.022,M.GRIP,dark);ring(1.10,.036,.024,M.TRIM,[214,186,120]);box(0,1.28,0,.034,.30,.010,M.METAL,[214,222,232],0,.7);box(0,1.29,0,.044,.28,.004,M.CORE,hot,pulse,.6);box(0,1.48,0,.022,.11,.008,M.CORE,hot,240,.1);for(const s of [-1,1])box(s*.05,1.13,0,.012,.12,.012,M.METAL,steel);ring(-.62,.026,.02,M.TRIM,hot);}
 }
+// ===================== long arms: staff, pike, maul and axe =====================
+// The weapon is what is animated: where its grip is, which way it points, how far apart the hands are on it. Both arms then reach for the
+// shaft, the feet stand where the stance puts them, and the hips come down as far as the legs need. The moves follow the old staff and pole
+// manuals: a low guard with the point at the opponent's face, the front foot steps while the rear one stays and drives, the front hand is a
+// ring that the shaft slides through on a thrust, a staff strikes with both ends, a pike has a long one-handed thrust that is plucked
+// back, and on a heavy head the upper hand slides down to meet the lower as it falls.
+// x right, y up, f forward of the middle of the shoulders; a, e, r: bearing, height and roll of the shaft; hr, hl: the hands along it; lg: how
+// firmly the left hand holds; ty, tp, lu, dr: trunk turn, lean, weight forward, extra knee bend; lx lf rx rf: the feet; lh rh: heels raised.
+const STAFC=['x','y','f','a','e','r','hr','hl','lg','ty','tp','lu','dr','lx','lf','rx','rf','lh','rh'],SI=Object.fromEntries(STAFC.map((c,i)=>[c,i])),DEG=Math.PI/180;
+const staffPose=(o,base)=>{const v=base?base.slice():new Float64Array(STAFC.length);for(const k in o)v[SI[k]]=k==='a'||k==='e'||k==='r'?o[k]*DEG:o[k];return v;};
+const R_LEAD={lx:-.19,lf:-.33,rx:.13,rf:.27,lh:.03,rh:0},L_LEAD={lx:-.13,lf:.27,rx:.19,rf:-.33,lh:0,rh:.03};
+const ST_GUARD={
+  staff:staffPose({x:-.11,y:-.30,f:.24,a:18,e:22,hr:.28,hl:-.27,lg:1,ty:.42,tp:-.10,dr:.10,...R_LEAD}),
+  pike:staffPose({x:.15,y:-.32,f:.24,a:-15,e:9,hr:-.34,hl:.20,lg:1,ty:-.45,tp:-.10,dr:.11,...L_LEAD}),
+  heavy:staffPose({x:.05,y:-.26,f:.27,a:-24,e:58,r:-90,hr:.24,hl:-.15,lg:1,ty:-.30,tp:-.08,dr:.10,...L_LEAD})
+};
+const stKind=id=>id==='staff'||id==='pike'?id:'heavy';
+// A clip: each key says only what changes from the key before it; the first and last are the guard.
+const stClip=(kind,dur,hit,keys,o={})=>{const G=ST_GUARD[kind],K=[[0,G]];let v=G;for(const [u,q] of keys)K.push([u,v=staffPose(q,v)]);
+  const e=G.slice();for(const c of ['a','e','r']){const i=SI[c],T=Math.PI*2;e[i]+=Math.round((v[i]-e[i])/T)*T;}K.push([1,e]);
+  // slopes that never overshoot a key: the weapon stops only where it turns, and is at its fastest through the target
+  const S=K.map(()=>new Float64Array(STAFC.length));
+  for(let c=0;c<STAFC.length;c++)for(let i=1;i<K.length-1;i++){const h0=K[i][0]-K[i-1][0],h1=K[i+1][0]-K[i][0],d0=(K[i][1][c]-K[i-1][1][c])/h0,d1=(K[i+1][1][c]-K[i][1][c])/h1;S[i][c]=d0*d1>0?3*(h0+h1)/((2*h1+h0)/d0+(h1+2*h0)/d1):0;}
+  return {dur,hit,K,S,link:.76,...o};};
+const ST_CLIPS={
+  // over the right shoulder and down across the head
+  stHead:stClip('staff',.74,.46,[[.26,{x:.13,y:-.02,f:.12,a:-34,e:128,hr:.30,hl:-.24,ty:-.45,tp:.06,lu:-.08,rf:.17}],[.46,{x:-.12,y:-.16,f:.34,a:14,e:10,hr:.32,hl:-.26,ty:.62,tp:-.20,lu:.16,dr:.13,rf:.45,lh:.07}],[.62,{x:-.18,y:-.34,f:.30,a:6,e:-26,ty:.86,tp:-.24,lu:.17}]]),
+  // the left hand drives the other end round into the jaw while the right draws the head back past the hip
+  stButt:stClip('staff',.68,.46,[[.24,{x:-.10,y:-.30,f:.24,a:34,e:4,hr:.26,hl:-.30,ty:.80,tp:-.06,lu:-.04}],[.46,{x:.13,y:-.12,f:.35,a:150,e:-14,hr:.24,hl:-.32,ty:-.55,tp:-.12,lu:.15,dr:.12,rf:.40,lh:.07}],[.62,{x:.19,y:-.06,f:.30,a:160,e:-28,ty:-.82,lu:.13}]],{butt:1}),
+  // drawn back to the left hip, then pushed home through the right hand
+  stThrust:stClip('staff',.70,.47,[[.27,{x:-.19,y:-.28,f:.10,a:13,e:4,hr:.34,hl:-.36,ty:.70,tp:-.02,lu:-.12,dr:.15}],[.47,{x:.02,y:-.12,f:.45,a:2,e:3,hr:-.26,hl:-.70,ty:-.12,tp:-.24,lu:.28,dr:.14,rf:.56,lh:.09}],[.58,{x:.02,y:-.12,f:.44,lu:.27}],[.78,{x:-.13,y:-.27,f:.22,a:15,e:14,hr:.26,hl:-.28,ty:.40,tp:-.10,lu:.05,rf:.36}]]),
+  // both hands go down the shaft and the head scythes round at the knees
+  stLow:stClip('staff',.82,.48,[[.28,{x:.16,y:-.20,f:.10,a:122,e:14,hr:.14,hl:-.40,ty:-.62,tp:-.06,lu:-.06,dr:.18}],[.48,{x:-.11,y:-.40,f:.34,a:14,e:-24,hr:.08,hl:-.44,ty:.42,tp:-.34,lu:.18,dr:.27,rf:.46,lh:.10}],[.64,{x:-.14,y:-.36,f:.22,a:-84,e:-16,ty:.90,tp:-.26,lu:.15,dr:.22}]]),
+  // hands together overhead, one turn of the staff, and it comes down on whoever is left
+  stWhirl:stClip('staff',1.12,.62,[[.15,{x:-.10,y:.16,f:.16,a:-80,e:14,hr:.09,hl:-.09,ty:.55,tp:.02,lu:-.04}],[.28,{x:-.02,y:.36,f:.14,a:-205,e:6,ty:.05,tp:.08}],[.44,{x:.08,y:.30,f:.08,a:-350,e:100,hr:.18,hl:-.18,ty:-.52,tp:.12,lu:-.10,rf:.16}],[.62,{x:-.12,y:-.20,f:.36,a:-346,e:-4,hr:.24,hl:-.28,ty:.40,tp:-.38,lu:.24,dr:.22,rf:.54,lh:.10}],[.75,{x:-.16,y:-.40,f:.32,a:-352,e:-28,ty:.52,tp:-.44,lu:.24,dr:.26}]],{link:.86}),
+  pkThrust:stClip('pike',.72,.46,[[.27,{x:.20,y:-.27,f:.10,a:-12,e:3,hr:-.26,hl:.36,ty:-.70,tp:-.02,lu:-.13,dr:.15}],[.46,{x:.04,y:-.13,f:.44,a:-2,e:2,hr:-.56,hl:-.14,ty:.10,tp:-.24,lu:.28,lf:.56,rh:.09}],[.57,{f:.43,lu:.27}],[.78,{x:.15,y:-.28,f:.22,a:-13,e:7,hr:-.36,hl:.18,ty:-.42,tp:-.10,lu:.05,lf:.36}]]),
+  // the point goes round the other's guard, rises and cuts down
+  pkCut:stClip('pike',.86,.50,[[.14,{x:.10,y:-.24,a:15,e:20,ty:-.55}],[.31,{x:.10,y:.06,f:.16,a:22,e:98,hr:-.30,hl:.24,ty:-.72,tp:.08,lu:-.10,lf:.17}],[.50,{x:.08,y:-.15,f:.40,a:-6,e:2,hr:-.52,hl:-.04,ty:.16,tp:-.24,lu:.18,dr:.14,lf:.47,rh:.07}],[.64,{x:.08,y:-.32,f:.36,a:-14,e:-20,ty:.34,tp:-.28}]]),
+  // the left hand lets go, the right sends the whole length out behind a deep lunge, and it is plucked back
+  pkLunge:stClip('pike',.98,.44,[[.26,{x:.24,y:-.24,f:.02,a:-10,e:2,hr:-.28,hl:.34,ty:-.85,tp:.02,lu:-.17,dr:.18}],[.37,{x:.14,y:-.14,f:.32,a:-6,hr:-.52,hl:-.06,lg:1,ty:-.10,tp:-.18,lu:.18,lf:.52}],[.44,{x:.10,y:-.06,f:.47,a:-2,e:1,hr:-.57,hl:-.12,lg:0,ty:.52,tp:-.30,lu:.38,dr:.22,lf:.68,rh:.13}],[.57,{f:.46,lu:.37}],[.74,{x:.16,y:-.26,f:.22,a:-12,hr:-.36,hl:.12,lg:1,ty:-.38,tp:-.12,lu:.07,lf:.38,rh:.04}]],{link:.84,single:1}),
+  // hauled up behind the shoulder, then the right hand runs down the haft as the head comes over
+  hvChop:stClip('heavy',.80,.50,[[.31,{x:.11,y:.20,f:.04,a:-14,e:158,hr:.34,hl:-.16,ty:-.42,tp:.20,lu:-.12,lf:.15}],[.50,{x:.00,y:-.20,f:.38,a:-2,e:-6,hr:.02,hl:-.18,ty:.12,tp:-.40,lu:.24,dr:.20,lf:.52,rh:.10}],[.64,{x:-.02,y:-.42,f:.32,a:-4,e:-44,ty:.18,tp:-.52,lu:.24,dr:.26}]]),
+  hvCutR:stClip('heavy',.76,.49,[[.29,{x:.18,y:-.08,f:.08,a:134,e:34,r:-165,hr:.30,hl:-.16,ty:-.78,tp:.02,lu:-.10}],[.49,{x:.00,y:-.18,f:.38,a:6,e:0,r:-180,hr:.04,hl:-.18,ty:.40,tp:-.20,lu:.18,dr:.14,lf:.45,rh:.08}],[.66,{x:-.16,y:-.16,f:.22,a:-96,e:12,ty:.92,tp:-.16,lu:.15}]]),
+  hvCutL:stClip('heavy',.78,.49,[[.29,{x:-.16,y:-.06,f:.12,a:-128,e:30,r:-10,hr:.26,hl:-.16,ty:.90,tp:.02,lu:-.08}],[.49,{x:.02,y:-.18,f:.38,a:-4,e:0,r:0,hr:.04,hl:-.18,ty:-.25,tp:-.20,lu:.18,dr:.14,lf:.45,rh:.08}],[.66,{x:.16,y:-.18,f:.22,a:92,e:10,ty:-.80,tp:-.16,lu:.15}]])
+};
+// How the shaft meets a blow, in the order of GUARDS: crossed in front, overhead, stood up on either side, low, hanging, leaning away, side on
+const ST_BLOCKS=(()=>{const f=[
+  {x:.02,y:-.10,f:.36,a:62,e:38,ty:-.05,tp:-.04,dr:.09},{x:0,y:.41,f:.21,a:88,e:3,ty:0,tp:.10,dr:.16},{x:.24,y:-.12,f:.29,a:14,e:82,ty:-.50,tp:-.04,lu:-.05},{x:-.22,y:-.12,f:.30,a:-14,e:80,ty:.60,tp:-.04,lu:-.05},
+  {x:.02,y:-.42,f:.32,a:72,e:-26,tp:-.26,dr:.30},{x:-.06,y:.10,f:.32,a:-46,e:-50,ty:.35,tp:.04,dr:.08},{x:0,y:.04,f:.33,a:84,e:18,tp:.26,lu:-.20,dr:.12},{x:-.12,y:.06,f:.28,a:-72,e:-44,ty:.75,tp:-.02,lu:-.08}];
+  const O={};for(const k of ['staff','pike','heavy'])O[k]=f.map(q=>{q={...q};if(k==='pike'){q.x=-q.x;q.a=-q.a;q.ty=-(q.ty||0);}return staffPose({hr:k==='pike'?-.32:.30,hl:k==='pike'?.30:k==='heavy'?-.17:-.30,...q},ST_GUARD[k]);});return O;})();
+const STF={v:null,from:null,k:'',clip:'',bw:0,leg:0,fight:false,lift:[0,0],push:null,dt:0};
+const staffOn=()=>!!meleeArm().two&&armShown();
+// the nearest way of writing the same direction, so that nothing unwinds
+function stNear(v,t){
+  const T=Math.PI*2,A=SI.a,E=SI.e,Q=SI.r,near=(x,y)=>x+Math.round((y-x)/T)*T;let a0=near(v[A],t[A]),e0=near(v[E],t[E]),a1=near(v[A]+Math.PI,t[A]),e1=near(Math.PI-v[E],t[E]);
+  if(Math.abs(a1-t[A])+Math.abs(e1-t[E])<Math.abs(a0-t[A])+Math.abs(e0-t[E])-.01){a0=a1;e0=e1;v[Q]+=Math.PI;}
+  v[A]=a0;v[E]=e0;v[Q]=near(v[Q],t[Q]);return v;
+}
+function stSample(c,u,out){
+  const {K,S}=c,n=STAFC.length;
+  // the hips lead, the shoulders and hands follow, the weapon comes last
+  for(let i=0;i<n;i++){const w=clamp(u+(i>=9&&i<=12?.035:i<3?.012:0),0,1);let k=0;while(k<K.length-2&&w>K[k+1][0])k++;
+    const h=K[k+1][0]-K[k][0],t=(w-K[k][0])/h,t2=t*t,t3=t2*t;out[i]=(2*t3-3*t2+1)*K[k][1][i]+(t3-2*t2+t)*h*S[k][i]+(3*t2-2*t3)*K[k+1][1][i]+(t3-t2)*h*S[k+1][i];}
+  return out;
+}
+const ST_TMP=new Float64Array(STAFC.length);
+function stepStaff(dt,time){
+  STF.dt+=dt;if(!staffOn()){STF.v=STF.push=null;STF.bw=0;STF.leg=0;STF.fight=false;STF.clip='';return;}
+  const id=meleeArm().id,kind=stKind(id),G=ST_GUARD[kind],c=MELEE.on&&ST_CLIPS[MELEE.kind],still=P.ground&&Math.hypot(P.vx,P.vz)<1;
+  if(!STF.v||STF.k!==kind){STF.v=G.slice();STF.k=kind;STF.clip='';STF.push=null;}
+  const v=STF.v,lx=v[SI.lx],lf=v[SI.lf],rx=v[SI.rx],rf=v[SI.rf];
+  STF.fight=!!c||BLOCK.on||BLOCK.hit>.05||autoMeleeActive||MARM.show>2.6;
+  if(c){
+    if(STF.clip!==MELEE.kind+MELEE.n){STF.clip=MELEE.kind+MELEE.n;STF.from=stNear(v.slice(),c.K[1][1]);}
+    // whatever the last move ended in runs straight into this one's wind-up
+    const u=clamp(MELEE.t/MELEE.dur,0,1),k=smooth(0,c.K[1][0]*.92,u);stSample(c,u,ST_TMP);
+    for(let i=0;i<v.length;i++)v[i]=STF.from[i]+(ST_TMP[i]-STF.from[i])*k;
+  }else{
+    STF.clip='';let T;
+    if(BLOCK.on||BLOCK.hit>.05){T=ST_BLOCKS[kind][BLOCK.i].slice();T[SI.f]-=.09*BLOCK.hit;T[SI.lu]-=.10*BLOCK.hit;T[SI.tp]+=.12*BLOCK.hit;}
+    else if(STF.fight){T=G.slice();T[SI.y]+=.012*Math.sin(time*2.4);T[SI.a]+=.05*Math.sin(time*1.3);T[SI.e]+=.03*Math.sin(time*1.9);}
+    else{
+      // at rest a long shaft stands on the ground beside you; on the move it is carried across the body
+      const run=clamp(CHAR.speedS/5,0,1),bob=Math.sin(CHAR.walkPhase*2)*run,go=CHAR.speedS>.6||!P.ground;
+      if(!go&&kind!=='heavy')T=staffPose({x:.40,y:-.17,f:.17,a:0,e:kind==='pike'?88:87,hr:kind==='pike'?.35:.20,hl:0,lg:0},G);
+      else T=staffPose({x:.05,y:-.34+.014*bob,f:.25,a:kind==='heavy'?-58:62-8*run,e:(kind==='heavy'?52:40-14*run)+2.5*bob,r:-90,hr:kind==='pike'?.30:.20,hl:kind==='heavy'?-.16:-.24},G);
+    }
+    stNear(v,T);const k=1-Math.exp(-dt*(BLOCK.on||BLOCK.hit>.05?20:8));for(let i=0;i<v.length;i++)v[i]+=(T[i]-v[i])*k;
+  }
+  // a foot that is moving is off the ground
+  const up=(i,d)=>{const t=STF.fight?clamp(d/Math.max(dt,.004)*.045,0,.075):0;STF.lift[i]+=(t-STF.lift[i])*(1-Math.exp(-dt*26));};up(0,Math.hypot(v[SI.lx]-lx,v[SI.lf]-lf));up(1,Math.hypot(v[SI.rx]-rx,v[SI.rf]-rf));
+  const k=1-Math.exp(-dt*14);STF.bw+=((STF.fight?1:0)-STF.bw)*k;STF.leg+=((STF.fight&&(still||c&&P.ground)?1:0)-STF.leg)*k;
+}
+function staffBody(o){
+  const v=STF.v,m=(1-CHAR.ragdollS)*(1-CHAR.climbS)*(1-CHAR.mantleS);for(const c of MELEE_CH)o[c]=0;
+  o.tYaw=v[SI.ty];o.tPitch=v[SI.tp];o.lunge=-v[SI.lu];o.hdYaw=-.72*v[SI.ty];o.hdPitch=-.75*v[SI.tp];
+  o.lAX=.35;o.lAZ=-1.0;o.lEl=.65;o.rAX=1;o.rEl=.9;                                       // the free hand is thrown back for balance
+  const need=(x,f,h,j)=>.722-h-Math.sqrt(Math.max(.02,.527-(x-j)**2-(f-v[SI.lu])**2));
+  o.hipDrop=clamp(Math.max(v[SI.dr],need(v[SI.lx],v[SI.lf],v[SI.lh],-.124),need(v[SI.rx],v[SI.rf],v[SI.rh],.124)),0,.42)*STF.leg;
+  o.w=STF.bw*m;o.legW=STF.leg;o.push=0;return o;
+}
+// One leg: from the hip to where this foot stands. Returns hip, knee, ankle and spread.
+function staffLeg(root,pelvis,left){
+  const v=STF.v,s=left?-1:1,h=v[left?SI.lh:SI.rh],lift=STF.lift[left?0:1],foot=xformPt(root,v[left?SI.lx:SI.rx],.098+h+lift,-v[left?SI.lf:SI.rf]),j=xformPt(pelvis,s*.124,-.04,0),d=[foot[0]-j[0],foot[1]-j[1],foot[2]-j[2]],R=pelvis.R;
+  const x=R[0]*d[0]+R[3]*d[1]+R[6]*d[2],y=R[1]*d[0]+R[4]*d[1]+R[7]*d[2],z=R[2]*d[0]+R[5]*d[1]+R[8]*d[2],A=.39,B=.355,D=clamp(Math.hypot(x,y,z),.3,.735);
+  const knee=Math.PI-Math.acos(clamp((A*A+B*B-D*D)/(2*A*B),-1,1)),ly=A+B*Math.cos(knee),lz=B*Math.sin(knee),spread=Math.asin(clamp(x/ly,-.8,.8)),c=ly*Math.cos(spread);
+  const hip=Math.atan2(-z,-y)+Math.atan2(lz,c);
+  return [hip,knee,knee-hip+Math.asin(clamp(R[5],-1,1))-(h+lift*.6)*4.2,spread];
+}
+// The weapon in the world, moved in as far as it takes for both hands to reach it
+function staffFrame(root,torso,k,body=false){
+  const v=STF.v,a=v[SI.a],e=v[SI.e],q=v[SI.r],ca=Math.cos(a),sa=Math.sin(a),ce=Math.cos(e),se=Math.sin(e),cr=Math.cos(q),sr=Math.sin(q);
+  const Y=[sa*ce,se,-ca*ce],X=[ca*cr-sa*se*sr,ce*sr,sa*cr+ca*se*sr],Z=[X[1]*Y[2]-X[2]*Y[1],X[2]*Y[0]-X[0]*Y[2],X[0]*Y[1]-X[1]*Y[0]];
+  const R=m3Mul(root.R,[X[0],Y[0],Z[0],X[1],Y[1],Z[1],X[2],Y[2],Z[2]]),hr=v[SI.hr]*k,hl=v[SI.hl]*k,g=clamp(v[SI.lg],0,1),mid=hr+(hl-hr)*.5*g;
+  const c=xformPt(torso,0,.37,0),o=m3Vec(root.R,v[SI.x],v[SI.y],-v[SI.f]),F={p:[c[0]+o[0]-R[1]*mid,c[1]+o[1]-R[4]*mid,c[2]+o[2]-R[7]*mid],R};
+  const S=[[xformPt(torso,.275,.37,0),hr,1],[xformPt(torso,-.275,.37,0),hl,g]];
+  // The shaft goes round the trunk and head, never through: past the side of the hand that trails, or across the front. The hands have the last word.
+  const M=torso.R,tx=M[0]*R[1]+M[3]*R[4]+M[6]*R[7],tz=M[2]*R[1]+M[5]*R[4]+M[8]*R[7],hz=Math.hypot(tx,tz),sg=v[SI.hr]>v[SI.hl]?1:-1,[y0,y1]=ST_END[STF.k]||ST_END.maul;
+  let nx=hz>.3?sg*tz/hz:0,nz=hz>.3?-sg*tx/hz:-1;if(nz>.5){nx=-nx;nz=-nz;}
+  const at0=F.p.slice(),clear=()=>{let need=0;for(let y=y1;y<=y0;y+=.06){const w=xformPt(F,0,y*k,0),a=w[0]-torso.p[0],b=w[1]-torso.p[1],c=w[2]-torso.p[2],h=M[1]*a+M[4]*b+M[7]*c;if(h<-.22||h>.80)continue;
+      const x=M[0]*a+M[3]*b+M[6]*c,z=M[2]*a+M[5]*b+M[8]*c,body=h<.46,A=body?.205:.155,B=body?.175:.165,fade=Math.min(smooth(-.22,-.10,h),1-smooth(.68,.80,h)),t=x*nz-z*nx,c0=Math.hypot(A*nx,B*nz),c1=Math.hypot(A*nz,B*nx);
+      need=Math.max(need,(c0*Math.sqrt(Math.max(0,1-(t/c1)**2))-(x*nx+z*nz))*fade*(Math.abs(t)<c1?1:0));}
+    if(need>0)for(let i=0;i<3;i++)F.p[i]+=(M[i*3]*nx+M[i*3+2]*nz)*need;};
+  const reach=()=>{for(const [sh,at,w] of S){if(w<.05)continue;const h=xformPt(F,0,at,0),d=[h[0]-sh[0],h[1]-sh[1],h[2]-sh[2]],l=Math.hypot(...d);if(l>.535){const f=(l-.535)/l*w;for(let i=0;i<3;i++)F.p[i]-=d[i]*f;}}};
+  for(let n=0;n<10;n++){if(body)clear();reach();}
+  // eased, so that going from one side of the body to the other is a movement and not a jump
+  if(body){const inv=m3Vec([root.R[0],root.R[3],root.R[6],root.R[1],root.R[4],root.R[7],root.R[2],root.R[5],root.R[8]],F.p[0]-at0[0],F.p[1]-at0[1],F.p[2]-at0[2]);
+    if(STF.push&&STF.dt>0){const q=1-Math.exp(-STF.dt*24);for(let i=0;i<3;i++)STF.push[i]+=(inv[i]-STF.push[i])*q;STF.dt=0;}else if(!STF.push)STF.push=inv;
+    const o=m3Vec(root.R,...STF.push);for(let i=0;i<3;i++)F.p[i]=at0[i]+o[i];for(let n=0;n<4;n++)reach();}
+  return {F,r:xformPt(F,0,hr,0),l:xformPt(F,0,hl,0),lg:smooth(0,1,g)};
+}
+// First person: a glove closed round the shaft and the forearm running back out of view
+function staffGlove(h,F,camR,side,sky){
+  const M=CMAT,k=.60,e=m3Vec(camR,side*.30,-.62,.10),y=[0,1,2].map(i=>camPos[i]+e[i]-h[i]),l=Math.hypot(...y)||1;for(let i=0;i<3;i++)y[i]/=l;
+  const s=[F.R[1],F.R[4],F.R[7]];let z=[s[1]*y[2]-s[2]*y[1],s[2]*y[0]-s[0]*y[2],s[0]*y[1]-s[1]*y[0]];const n=Math.hypot(...z);if(n<.05)z=[camR[2],camR[5],camR[8]];else z=z.map(c=>c/n);
+  const x=[y[1]*z[2]-y[2]*z[1],y[2]*z[0]-y[0]*z[2],y[0]*z[1]-y[1]*z[0]],H={p:h,R:[x[0],y[0],z[0],x[1],y[1],z[1],x[2],y[2],z[2]]};
+  emitChamferBox(H,0,0,0,.050*k,.044*k,.046*k,.042*k,.074*k,.012*k,M.GRIP,WHT,185,235,sky);
+  for(let i=0;i<4;i++)emitChamferBox(H,(-.036+.024*i)*k,-.030*k,.006*k,.011*k,.046*k,.011*k,.044*k,.040*k,.006*k,M.HARNESS,WHT,180,230,sky);
+  emitLathe(H,0,0,0,[[.040*k,.050*k,.052*k,200],[.075*k,.058*k,.060*k,245]],12,'y',M.METAL,WHT,sky);
+  emitLathe(H,0,0,0,[[.075*k,.046*k,.049*k,200],[.18*k,.056*k,.059*k,240],[.40*k,.062*k,.066*k,225],[Math.max(.42*k,l),.068*k,.072*k,215]],12,'y',M.FABRIC,[98,108,102],sky);
+}
+const ST_END={staff:[1.03,-.83],pike:[1.52,-.62],maul:[.82,-.24],axe:[.66,-.26],heavy:[.74,-.26]};
+function stTrail(F,id,k){const q=ST_END[id],b=MELEE.on&&ST_CLIPS[MELEE.kind]?.butt?q[1]:q[0];MARM.tip=xformPt(F,0,b*k,0);MARM.root=xformPt(F,0,b*k*.5,0);}
+// ---- a block needs someone to block: a soldier who is fighting you hand to hand
+const soldierLock=()=>!wildRide&&!GRAPPLE.active&&meleeNow()&&ENEMIES.find(e=>e.kind==='humanoid'&&!e.dead&&!e.neutralised&&!e.kickDown&&e.meleeMode&&Math.abs(e.y-P.y)<2.5&&Math.hypot(e.x-P.x,e.z-P.z)<4.6)||null;
+function raiseBlock(){if(!soldierLock())return false;BLOCK.on=true;BLOCK.held=0;return true;}
 // Fits a set to one species' own body. The tables of how far the hide reaches at each place come from its finished mesh, so a
 // plate lies on the skin whatever the animal's build; every vertex takes the joint and weight of what it sits on.
 function fitArmor(spec,X){
@@ -42778,9 +42930,9 @@ function neutraliseHumanoid(e){
 }
 function startMelee(i){
   // the three combo slots play whatever clips the Rig Animator assigned to them (the built-in hooks and kick by default)
-  const arm=meleeArm(),own=arm.combo&&arm.combo[i%3],cl=own?{name:own,dur:({cutR:.52,cutL:.5,over:.64,thrust:.52,stabL:.42,spin:.7}[own])/arm.rate,hitU:.48,kick:false,upper:Math.hypot(P.vx,P.vz)>2.4&&own!=='spin'}:rigSlotClip(i%3),kind=cl.name;
+  const arm=meleeArm(),n=arm.combo?arm.combo.length:3,own=arm.combo&&arm.combo[i%n],long=own&&ST_CLIPS[own],cl=long?{name:own,dur:long.dur/Math.sqrt(arm.rate),hitU:long.hit,kick:false,upper:!P.ground}:own?{name:own,dur:({cutR:.52,cutL:.5,over:.64,thrust:.52,stabL:.42,spin:.7}[own])/arm.rate,hitU:.48,kick:false,upper:Math.hypot(P.vx,P.vz)>2.4&&own!=='spin'}:rigSlotClip(i%3),kind=cl.name;
   MARM.show=4;MARM.trail.length=0;sfx(arm.ko?'swing':'blade',0);
-  MELEE.on=true;MELEE.kind=kind;MELEE.i=i%3;MELEE.t=0;MELEE.u=0;MELEE.hit=false;MELEE.queue=false;
+  MELEE.on=true;MELEE.n=(MELEE.n||0)+1&1023;MELEE.stop=0;MELEE.link=long?long.link:1;MELEE.last=i%n===n-1;MELEE.kind=kind;MELEE.i=i%n;MELEE.t=0;MELEE.u=0;MELEE.hit=false;MELEE.queue=false;
   MELEE.dur=cl.dur;MELEE.kick=!!cl.kick;MELEE.upper=!!cl.upper;
   MELEE.hitU=cl.hitU;
   MELEE.swingT=MELEE.dur;MELEE.cd=0;MELEE.chainT=0;
@@ -42788,7 +42940,7 @@ function startMelee(i){
   if(!own)burst(P.x+fx*0.45,P.y+(cl.kick?0.85:1.25),P.z+fz*0.45,[255,236,190],5,true);
 }
 function resolveMeleeHit(){
-  const kind=MELEE.kind,kick=!!MELEE.kick,arm=meleeArm(),bare=arm.id==='fists',power=bare?(kick?32:24):MELEE.i===2?arm.last:arm.dmg;let landed=false;
+  const kind=MELEE.kind,kick=!!MELEE.kick,arm=meleeArm(),bare=arm.id==='fists',power=bare?(kick?32:24):MELEE.last?arm.last:arm.dmg;let landed=false;
   const fx=-Math.sin(P.yaw),fz=-Math.cos(P.yaw);
   const ox=P.x+fx*(kick?1.25:1.05),oy=P.y+(kick?0.92:1.28),oz=P.z+fz*(kick?1.25:1.05);
   if(bare)burst(ox,oy,oz,kick?[255,214,140]:[255,228,170],kick?16:12,true,true);
@@ -42858,7 +43010,7 @@ function resolveMeleeHit(){
       }
     }
   }
-  if(landed){sfx(arm.ko?'punch':'slash',0);if(!bare){GUN.recoil=Math.max(GUN.recoil,.3);GUN.hitMarkT=.15;}}
+  if(landed){if(ST_CLIPS[kind])MELEE.stop=arm.push?.085:.055;sfx(arm.ko?'punch':'slash',0);if(!bare){GUN.recoil=Math.max(GUN.recoil,.3);GUN.hitMarkT=.15;}}
   if(!hits&&bare)toast(kick?'Roundhouse kick':kind==='lhook'?'Left hook':'Right hook');
 }
 let autoMeleeActive=false,autoMeleeTarget=null;
@@ -42880,7 +43032,7 @@ function fireMelee(){
   if(wildRide)return mountStrike();
   if(!playing||!P.ready||DEATH.active||RAGDOLL.active||CLIMB.active)return false;
   if(BLOCK.on)return false;
-  if(MELEE.on){if(MELEE.u>0.55)MELEE.queue=true;return false;}
+  if(MELEE.on){if(MELEE.u>(MELEE.link<1?.3:.55))MELEE.queue=true;return false;}
   if(MELEE.chainT>0.9)MELEE.combo=0;
   startMelee(MELEE.combo);
   return true;
@@ -42941,18 +43093,20 @@ function stepCombat(dt,time){
     const cr=$('cross');if(cr)cr.classList.toggle('melee',meleeNow());updateAmmoUI();
   }
   {
-    if(BLOCK.on&&(DEATH.active||RAGDOLL.active||CLIMB.active||wildRide||!meleeNow()||GRAPPLE.active))BLOCK.on=false;
+    if(BLOCK.on&&(DEATH.active||RAGDOLL.active||CLIMB.active||wildRide||!soldierLock()))BLOCK.on=false;
     BLOCK.held=BLOCK.on?BLOCK.held+dt:0;MARM.show=Math.max(0,MARM.show-dt);if(MARM.stance)GUN.useT=0;
     stepGuard(BLOCK,BLOCK.on||autoMeleeActive&&(MARM.stance||MARM.show>0)&&!MELEE.on,dt,null);
     if(BLOCK.on){MELEE.queue=false;P.vx*=Math.exp(-dt*3);P.vz*=Math.exp(-dt*3);}
   }
+  stepStaff(dt,time);
   if(DEATH.active||RAGDOLL.active||CLIMB.active){MELEE.on=false;MELEE.queue=false;MELEE.swingT=0;}
   else if(MELEE.on){
-    MELEE.t+=dt;MELEE.u=MELEE.t/Math.max(0.05,MELEE.dur);MELEE.swingT=Math.max(0,MELEE.dur-MELEE.t);
+    // a long weapon checks for a moment where it lands
+    MELEE.t+=MELEE.stop>0?dt*.12:dt;MELEE.stop=Math.max(0,(MELEE.stop||0)-dt);MELEE.u=MELEE.t/Math.max(0.05,MELEE.dur);MELEE.swingT=Math.max(0,MELEE.dur-MELEE.t);
     if(!MELEE.hit&&MELEE.u>=MELEE.hitU){MELEE.hit=true;resolveMeleeHit();}
-    if(MELEE.t>=MELEE.dur){
+    if(MELEE.t>=MELEE.dur*(MELEE.queue?MELEE.link:1)){
       MELEE.on=false;MELEE.swingT=0;MELEE.chainT=0;
-      const next=(MELEE.i+1)%3;MELEE.combo=next;
+      const next=(MELEE.i+1)%(meleeArm().combo?.length||3);MELEE.combo=next;
       if(MELEE.queue){MELEE.queue=false;startMelee(next);}
     }
   }else if(MELEE.combo){MELEE.chainT+=dt;if(MELEE.chainT>0.9)MELEE.combo=0;}
@@ -44550,7 +44704,7 @@ function buildFxMesh(time){
     }
     if(MELEE.on&&MARM.tip&&armShown()){
       const u=MELEE.t/MELEE.dur,T=MARM.trail,c=meleeArm().hex.match(/\w\w/g).map(h=>parseInt(h,16));
-      if(u>.24&&u<.74)T.push([MARM.root,MARM.tip]);else if(T.length)T.shift();
+      if(ST_CLIPS[MELEE.kind]?Math.abs(u-MELEE.hitU+.03)<.17:u>.24&&u<.74)T.push([MARM.root,MARM.tip]);else if(T.length)T.shift();
       if(T.length>9)T.shift();
       for(let i=1;i<T.length;i++){const a=46*(i-1)/T.length,b=46*i/T.length,[p,q]=T[i-1],[r,w]=T[i];fxVtx(...p,c[0],c[1],c[2],a*.15);fxVtx(...q,c[0],c[1],c[2],a);fxVtx(...w,c[0],c[1],c[2],b);fxVtx(...p,c[0],c[1],c[2],a*.15);fxVtx(...w,c[0],c[1],c[2],b);fxVtx(...r,c[0],c[1],c[2],b*.15);}
     }else MARM.trail.length=0;
@@ -60437,7 +60591,7 @@ canvas.addEventListener('mousedown',e=>{if(touchMode||!playing)return;
 if(warpHold&&e.button===0){if(locked||dragMode)teleportAim();else lockPointer();return;}
 if(!locked&&(!dragMode||lockWorked)){lockPointer();return;}
 if(dragMode&&e.button===0){drag={t:performance.now(),moved:0};return;}
-if(e.button===0){hold.l=true;hold.tl=0;useTool('dig',true);}else if(e.button===2){if(meleeNow()&&!wildRide&&!GRAPPLE.active){BLOCK.on=true;BLOCK.held=0;}else if(wildRide&&wildType(wildRide.type).anatomy.climb)mountGrab();else if(GRAPPLE.active)releaseGrapple();else fireGrapple();}else if(e.button===1){e.preventDefault();if(!tryTapLockEnemy(innerWidth*0.5,innerHeight*0.5))pickBlock();}});
+if(e.button===0){hold.l=true;hold.tl=0;useTool('dig',true);}else if(e.button===2){if(raiseBlock()){}else if(wildRide&&wildType(wildRide.type).anatomy.climb)mountGrab();else if(GRAPPLE.active)releaseGrapple();else fireGrapple();}else if(e.button===1){e.preventDefault();if(!tryTapLockEnemy(innerWidth*0.5,innerHeight*0.5))pickBlock();}});
 addEventListener('mouseup',e=>{if(e.button===0){if(dragMode&&drag&&drag.moved<6&&performance.now()-drag.t<350){if(warpHold)teleportAim();else if(harvestMode||surveyMode||launcherSelected()||!tryTapLockEnemy(e.clientX,e.clientY))useTool('dig',true);}drag=null;hold.l=false;}if(e.button===2){hold.r=false;BLOCK.on=false;}});
 addEventListener('mousemove',e=>{if(!playing||touchMode||PCINE.on)return;if(locked)look(e.movementX,e.movementY);else if(dragMode&&drag){drag.moved+=Math.abs(e.movementX)+Math.abs(e.movementY);look(e.movementX,e.movementY);}});
 canvas.addEventListener('contextmenu',e=>e.preventDefault());
@@ -60639,7 +60793,7 @@ function createRadialButton(cfg){
     const building=!inter&&!melee&&!animal&&!cfg.fixed&&gunPrefMode==='build';
     const acc=animal?animal.acc:melee?'#ffd27a':inter?(inter.accent||'#52f5aa'):building?'#88b6ff':it.color;
     const ico=animal?animal.ico:melee?INTERACT_ICO_MELEE:inter?(inter.kind==='ruin'?INTERACT_ICO_SCAN:(inter.kind==='corpse'||inter.kind==='craft'||inter.kind==='cargo'||inter.kind==='egg')?INTERACT_ICO_SEARCH:(inter.struct&&inter.struct.type==='doorway'?INTERACT_ICO_DOOR:INTERACT_ICO_USE)):building?'<path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z"/><path d="M12 12l8-4.5M12 12v9M12 12L4 7.5"/>':it.icon;
-    const lbl=cfg.fixed&&meleeNow()&&!GRAPPLE.active&&!wildRide?'Block':animal?animal.lbl:melee?'Strike':inter?inter.verb:building?(BUILD.demolish?'Demo':'Build'):(it.getLabel?it.getLabel():it.label);
+    const lbl=cfg.fixed&&soldierLock()?'Block':animal?animal.lbl:melee?'Strike':inter?inter.verb:building?(BUILD.demolish?'Demo':'Build'):(it.getLabel?it.getLabel():it.label);
     const sub=animal?animal.sub:melee?'MELEE':inter?inter.noun:building?'Place':cfg.roleSub;
     if(!open&&lastAcc!==acc){lastAcc=acc;cfg.wrapEl.style.setProperty('--rad-acc',acc);}
     if(cfg.icoEl&&lastIco!==ico){lastIco=ico;cfg.icoEl.innerHTML=ico;}
@@ -60648,7 +60802,7 @@ function createRadialButton(cfg){
   }
 
   function startFire(it){
-    if(cfg.fixed&&meleeNow()&&!wildRide&&!GRAPPLE.active){BLOCK.on=true;BLOCK.held=0;return 'b';}
+    if(cfg.fixed&&raiseBlock())return 'b';
     if(cfg.fixed){setGunMode('warp',true);if(GRAPPLE.active)releaseGrapple(false);else fireGrapple();return null;}
     if(cfg.allowInteract&&animalAction()){wildUse(true);return null;}
     if(cfg.allowInteract&&(autoMeleeActive||MARM.stance&&!NEAR_INTERACT)){
