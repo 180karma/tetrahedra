@@ -12331,6 +12331,13 @@ function fireGrapple(){
   GRAPPLE.active=true;GRAPPLE.x=h.x;GRAPPLE.y=h.y;GRAPPLE.z=h.z;GRAPPLE.nx=h.nx;GRAPPLE.ny=h.ny;GRAPPLE.nz=h.nz;GRAPPLE.t=0;GRAPPLE.dist=h.dist;GRAPPLE.kind=h.kind;
   GRAPPLE.scout=h.scout||null;GRAPPLE.enemy=h.enemy||null;GRAPPLE.lx=h.lx||0;GRAPPLE.ly=h.ly||0;GRAPPLE.lz=h.lz||0;GRAPPLE.lnx=h.lnx||0;GRAPPLE.lny=h.lny!=null?h.lny:1;GRAPPLE.lnz=h.lnz||0;
   GRAPPLE.grip=h.grip||null;
+  GRAPPLE.maul=null;
+  if(!wildRide&&meleeArm().id==='maul'&&(h.kind==='scout'||h.kind==='drone')){
+    startMelee(h.kind==='scout'?2:0);
+    MELEE.hit=true; // Contact with the tether target replaces the normal area hit.
+    GRAPPLE.maul=MELEE.n;
+  }
+  if(h.kind==='drone')h.enemy.batted=null;
   if(h.enemy&&h.kind!=='animal'&&!h.grip)h.enemy.aggro=true;
   GRAPPLE.pull=null;
   if(h.kind==='animal'&&h.enemy.mode!=='Wild'&&!canPerch(wildType(h.enemy.type))){
@@ -12350,6 +12357,8 @@ function fireGrapple(){
 }
 function releaseGrapple(vault){
   if(!GRAPPLE.active)return;
+  if(GRAPPLE.maul===MELEE.n){MELEE.on=false;MELEE.queue=false;MELEE.swingT=0;}
+  GRAPPLE.maul=null;
   if(!P.water&&!wildRide&&GRAPPLE.kind!=='drone'&&!GRAPPLE.pull)LAND.assisted=true;
   GRAPPLE.active=false;GRAPPLE.pull=null;GRAPPLE.scout=null;GRAPPLE.enemy=null;GRAPPLE.grip=null;
   updateGunDockUI();
@@ -12756,13 +12765,17 @@ if(GRAPPLE.active&&GRAPPLE.kind==='drone'){
     releaseGrapple(false);
   }else{
     const f=camFwd();
-    const tx=P.x+f[0]*2.2,tz=P.z+f[2]*2.2;
+    const bat=maulReeling();
+    const tx=P.x+(bat?-Math.sin(P.yaw)*1.45:f[0]*2.2),tz=P.z+(bat?-Math.cos(P.yaw)*1.45:f[2]*2.2);
     const gT=Math.max(SEA+0.4,surfaceY(tx,tz));
     const ty=Math.max(P.y+1.35,gT+0.85);
     const dx=tx-dr.x,dy=ty-dr.y,dz=tz-dr.z,d=Math.hypot(dx,dy,dz);
     const dP=Math.hypot(dr.x-P.x,dr.y-(P.y+1.2),dr.z-P.z);
     GRAPPLE.x=dr.x;GRAPPLE.y=dr.y;GRAPPLE.z=dr.z;GRAPPLE.dist=dP;
-    if(d<1.1||dP<2.55){
+    if(bat&&d<.55){
+      dr.vx=dr.vy=dr.vz=0;
+      if(GRAPPLE.t>=.24){maulContact(dr);releaseGrapple(false);}
+    }else if(!bat&&(d<1.1||dP<2.55)){
       dr.vx*=0.2;dr.vy*=0.2;dr.vz*=0.2;dr.stunT=Math.max(dr.stunT||0,1.35);dr.hitT=0.2;
       burst(dr.x,dr.y,dr.z,[96,238,255],10,true);
       sfx('pick',0);
@@ -12770,6 +12783,10 @@ if(GRAPPLE.active&&GRAPPLE.kind==='drone'){
     }else{
       const pull=22.0+odLevel()*2.2,k=1-Math.exp(-12*dt);
       dr.vx+=(dx/d*pull-dr.vx)*k;dr.vy+=(dy/d*pull-dr.vy)*k;dr.vz+=(dz/d*pull-dr.vz)*k;
+      if(bat&&d<3){
+        const k=Math.min(pull/d,1/Math.max(dt,.001));
+        dr.vx=dx*k;dr.vy=dy*k;dr.vz=dz*k;
+      }
       const nx=dr.x+dr.vx*dt,ny=dr.y+dr.vy*dt,nz=dr.z+dr.vz*dt;
       const gD=Math.max(SEA+0.4,surfaceY(nx,nz));
       if(densAt(nx,ny,nz)<=0){dr.x=nx;dr.y=Math.max(ny,gD+0.65);dr.z=nz;}
@@ -12822,10 +12839,13 @@ else if(GRAPPLE.active&&!GRAPPLE.pull&&GRAPPLE.kind!=='drone'){
       const gx=GRAPPLE.x-P.x,gy=(GRAPPLE.y+0.45)-(P.y+1.0),gz=GRAPPLE.z-P.z,gd=Math.hypot(gx,gy,gz);
       GRAPPLE.dist=gd;
       if(jumpQ){releaseGrapple(true);}
-      else if(gd<2.35){
+      else if(gd<2.35&&maulReeling()&&GRAPPLE.t<.24){
+        P.vx=sc.vx||0;P.vy=sc.vy||0;P.vz=sc.vz||0;
+      }else if(gd<2.35){
         const lx=GRAPPLE.lx,ly=GRAPPLE.ly,lz=GRAPPLE.lz,lny=GRAPPLE.lny;
+        if(maulReeling())maulContact(sc);
         releaseGrapple(false);
-        mountScoutFromGrapple(sc,lx,ly,lz,GRAPPLE.lnx,lny,GRAPPLE.lnz);
+        if(!sc.dead&&sc.hp>0)mountScoutFromGrapple(sc,lx,ly,lz,GRAPPLE.lnx,lny,GRAPPLE.lnz);
         jumpQ=false;wallLow=wallHigh=false;
         updateCamY(dt,17);
         stepAbilities(dt);checkBiomeDiscovery();return;
@@ -34342,7 +34362,7 @@ const MELEE_ARMS=[
   {id:'fists',name:'Bare fists',short:'Fists',ko:1,dmg:24,last:32,rate:1,reach:0,combo:null,hex:'#ffd27a',desc:'Two hooks and a side kick. Always with you.',stats:['24','Knocks out','Close']},
   {id:'baton',name:'Shock Baton',short:'Baton',ko:1,dmg:26,last:37,rate:1.12,reach:.35,stun:.18,combo:['cutR','cutL','over'],two:0,hex:'#7fe8ff',desc:'A charged truncheon. Fast, and each blow freezes its target for a moment.',stats:['26','Knocks out','Short']},
   {id:'staff',name:'Resonance Staff',short:'Staff',ko:1,dmg:34,last:50,rate:.95,reach:1.1,wide:1,combo:['stHead','stButt','stThrust','stLow','stWhirl'],two:1,bp:'arm_staff',hex:'#c9a8ff',desc:'A long singing staff. Strikes with both ends and sweeps everyone in front of you.',stats:['34','Knocks out','Long']},
-  {id:'maul',name:'Gravity Maul',short:'Maul',ko:1,dmg:64,last:92,rate:.66,reach:.6,push:1,combo:['hvCutR','hvCutL','hvChop'],two:1,bp:'arm_maul',hex:'#ffb45c',desc:'Slow and enormous. Breaks a guard with a single blow and throws whoever held it.',stats:['64','Knocks out','Medium']},
+  {id:'maul',name:'Gravity Maul',short:'Maul',ko:1,dmg:64,last:92,rate:.66,reach:.6,push:1,combo:['maulBat','maulReturn','maulSlam'],two:1,bp:'arm_maul',hex:'#ffb45c',desc:'A two-handed hammer. Grapple to smash ships or bat drones away. Breaks a guard with a single blow and throws whoever held it.',stats:['64','Knocks out','Medium']},
   {id:'sword',name:'Plasma Edge',short:'Blade',ko:0,dmg:44,last:62,rate:1.05,reach:.6,parry:1,combo:['cutR','cutL','thrust'],two:0,bp:'arm_sword',hex:'#5effc4',desc:'A lit blade. Kills. A well-timed block sends a bolt back where it came from.',stats:['44','Kills','Medium']},
   {id:'daggers',name:'Fang Daggers',short:'Daggers',ko:0,dmg:25,last:38,rate:1.5,reach:.1,pair:1,combo:['cutR','stabL','cutR'],two:0,bp:'arm_daggers',hex:'#ff7da0',desc:'A pair of short blades. Kills. The quickest thing you can hold.',stats:['25','Kills','Close']},
   {id:'axe',name:'Breaker Axe',short:'Axe',ko:0,dmg:76,last:104,rate:.7,reach:.55,push:.6,combo:['hvChop','hvCutR','hvCutL'],two:1,bp:'arm_axe',hex:'#ff6a4d',desc:'A heavy heated axe. Kills. Bites through drones and ship plating.',stats:['76','Kills','Medium']},
@@ -34455,6 +34475,23 @@ const stClip=(kind,dur,hit,keys,o={})=>{const G=ST_GUARD[kind],K=[[0,G]];let v=G
   for(let c=0;c<STAFC.length;c++)for(let i=1;i<K.length-1;i++){const h0=K[i][0]-K[i-1][0],h1=K[i+1][0]-K[i][0],d0=(K[i][1][c]-K[i-1][1][c])/h0,d1=(K[i+1][1][c]-K[i][1][c])/h1;S[i][c]=d0*d1>0?3*(h0+h1)/((2*h1+h0)/d0+(h1+2*h0)/d1):0;}
   return {dur,hit,K,S,link:.76,...o};};
 const ST_CLIPS={
+  // Load the rear foot, drive the hips first and slide the lead grip down through contact.
+  maulBat:stClip('heavy',.69,.48,[
+    [.28,{x:.21,y:.02,f:.08,a:139,e:23,r:-158,hr:.31,ty:-.94,tp:.05,lu:-.11,dr:.15,lf:.18,lh:.08,rh:0}],
+    [.39,{x:.22,y:-.08,f:.24,a:78,e:4,r:-178,hr:.16,ty:-.18,tp:-.11,lu:.06,lf:.44,lh:0}],
+    [.48,{x:0,y:-.12,f:.42,a:0,e:2,hr:.01,ty:.47,lu:.2,dr:.12,rh:.11}],
+    [.66,{x:-.21,y:.03,f:.16,a:-119,e:27,r:-135,ty:.96,tp:-.06,lu:.14,rh:.15}],
+    [.8,{x:-.14,y:-.06,f:.22,a:-92,e:38,hr:.19,ty:.57,lu:.06,rh:.06}]]),
+  maulReturn:stClip('heavy',.68,.46,[
+    [.24,{x:-.19,y:-.21,f:.11,a:-132,e:-15,r:-24,hr:.26,ty:.85,tp:-.23,dr:.21,lf:.43,rh:.12}],
+    [.46,{x:.02,y:-.15,f:.41,a:0,e:6,r:-7,hr:.03,ty:-.28,tp:-.09,lu:.14,dr:.1,rh:0}],
+    [.65,{x:.2,y:.09,f:.14,a:101,e:47,r:-52,hr:.11,ty:-.89,tp:.13,lu:-.06,dr:.04,lh:.08}]]),
+  maulSlam:stClip('heavy',.79,.5,[
+    [.28,{x:.13,y:.24,f:.03,a:-20,e:155,hr:.35,ty:-.58,tp:.23,lu:-.13,dr:.04,lf:.17,rh:0}],
+    [.4,{x:.07,y:.2,f:.25,a:-8,e:82,hr:.21,ty:-.19,tp:.01,lu:.03,lf:.43}],
+    [.5,{x:0,y:-.18,f:.41,a:0,e:-5,hr:.01,ty:.18,tp:-.37,lu:.23,dr:.19,rh:.12}],
+    [.62,{y:-.43,f:.29,e:-49,ty:.27,tp:-.51,dr:.27}],
+    [.77,{y:-.32,f:.32,e:-22,hr:.17,tp:-.3,lu:.13,dr:.18}]]),
   // over the right shoulder and down across the head
   stHead:stClip('staff',.74,.46,[[.26,{x:.13,y:-.02,f:.12,a:-34,e:128,hr:.30,hl:-.24,ty:-.45,tp:.06,lu:-.08,rf:.17}],[.46,{x:-.12,y:-.16,f:.34,a:14,e:10,hr:.32,hl:-.26,ty:.62,tp:-.20,lu:.16,dr:.13,rf:.45,lh:.07}],[.62,{x:-.18,y:-.34,f:.30,a:6,e:-26,ty:.86,tp:-.24,lu:.17}]]),
   // the left hand drives the other end round into the jaw while the right draws the head back past the hip
@@ -43026,12 +43063,57 @@ function neutraliseHumanoid(e){
   saveDirty=true;
   return true;
 }
+function maulReeling(){
+  return GRAPPLE.active&&GRAPPLE.maul!=null&&GRAPPLE.maul===MELEE.n&&MELEE.on&&meleeArm().id==='maul';
+}
+function maulContact(e){
+  GRAPPLE.maul=null; // Let the swing follow through after the cable releases.
+  MELEE.t=MELEE.dur*MELEE.hitU;MELEE.u=MELEE.hitU;MELEE.stop=.055;
+  const fx=-Math.sin(P.yaw),fz=-Math.cos(P.yaw),ship=e.kind==='scout',arm=meleeArm();
+  hullSparks(GRAPPLE.x,GRAPPLE.y,GRAPPLE.z,-fx,.4,-fz,fx,0,fz,ship?38:24);
+  sfx('hull',0);e.hitT=.22;e.aggro=true;
+  if(ship){
+    e.firedFirst??=false;
+    e.hp-=Math.round(arm.last*4.5);
+    if(e.hp<=0)destroyScoutShip(e,'melee');
+    else toast((e.name||'Airship')+' hull '+Math.ceil(e.hp));
+  }else{
+    // Trade damage for launch speed so a healthy drone survives the first swing.
+    e.hp-=Math.round(arm.dmg*.75);
+    if(e.hp<=0){onEnemyKilled(e,'melee');addXP(45,'Attack Drone shattered');}
+    else{e.batted={roll:0,rest:0};e.stunT=0;}
+    e.vx=fx*19;e.vz=fz*19;e.vy=6;
+  }
+}
+function stepBattedDrone(e,dt){
+  const b=e.batted;
+  if(b.rest>0){
+    b.rest+=dt;b.roll=.98*(1-smooth(.65,1.15,b.rest));
+    if(b.rest>=1.15){e.batted=null;e.vy=3;e.fireCd=Math.max(.75,e.fireCd||0);}
+    return;
+  }
+  b.roll=Math.min(.98,b.roll+dt*4);
+  for(let left=dt;left>0;left-=.016){
+    const h=Math.min(left,.016),x=e.x+e.vx*h,z=e.z+e.vz*h;
+    e.vy-=20*h;
+    const y=e.y+e.vy*h;
+    if(templeBodyBlocked(x,e.y,z)||densAt(x,e.y,z)>0){e.vx=e.vz=0;}
+    else{e.x=x;e.z=z;}
+    const floor=Math.max(SEA+.25,templeFloorY(e.x,e.z,e.y))+.4;
+    e.y=Math.max(floor,y);
+    if(y<=floor){
+      e.vx=e.vy=e.vz=0;b.rest=h;b.roll=.98;
+      burst(e.x,e.y,e.z,[255,166,72],10,true);sfx('hull',0,e);
+      break;
+    }
+  }
+}
 function startMelee(i){
   // the three combo slots play whatever clips the Rig Animator assigned to them (the built-in hooks and kick by default)
   const arm=meleeArm(),n=arm.combo?arm.combo.length:3,own=arm.combo&&arm.combo[i%n],long=own&&ST_CLIPS[own],cl=long?{name:own,dur:long.dur/Math.sqrt(arm.rate),hitU:long.hit,kick:false,upper:!P.ground}:own?{name:own,dur:({cutR:.52,cutL:.5,over:.64,thrust:.52,stabL:.42,spin:.7}[own])/arm.rate,hitU:.48,kick:false,upper:Math.hypot(P.vx,P.vz)>2.4&&own!=='spin'}:rigSlotClip(i%3),kind=cl.name;
   MARM.show=4;MARM.trail.length=0;sfx(arm.ko?'swing':'blade',0);
   MELEE.on=true;MELEE.n=(MELEE.n||0)+1&1023;MELEE.stop=0;MELEE.link=long?long.link:1;MELEE.last=i%n===n-1;MELEE.kind=kind;MELEE.i=i%n;MELEE.t=0;MELEE.u=0;MELEE.hit=false;MELEE.queue=false;
-  MELEE.dur=cl.dur;MELEE.kick=!!cl.kick;MELEE.upper=!!cl.upper;
+  MELEE.dur=cl.dur*(['staff','maul'].includes(arm.id)?.75:1);MELEE.kick=!!cl.kick;MELEE.upper=!!cl.upper;
   MELEE.hitU=cl.hitU;
   MELEE.swingT=MELEE.dur;MELEE.cd=0;MELEE.chainT=0;
   const fx=-Math.sin(P.yaw),fz=-Math.cos(P.yaw);
@@ -43127,6 +43209,7 @@ function findCloseMeleeTarget(){
   return best;
 }
 function fireMelee(){
+  if(maulReeling())return false;
   if(wildRide)return mountStrike();
   if(!playing||!P.ready||DEATH.active||RAGDOLL.active||CLIMB.active)return false;
   if(BLOCK.on)return false;
@@ -43200,7 +43283,13 @@ function stepCombat(dt,time){
   if(DEATH.active||RAGDOLL.active||CLIMB.active){MELEE.on=false;MELEE.queue=false;MELEE.swingT=0;}
   else if(MELEE.on){
     // a long weapon checks for a moment where it lands
-    MELEE.t+=MELEE.stop>0?dt*.12:dt;MELEE.stop=Math.max(0,(MELEE.stop||0)-dt);MELEE.u=MELEE.t/Math.max(0.05,MELEE.dur);MELEE.swingT=Math.max(0,MELEE.dur-MELEE.t);
+    if(maulReeling()){
+      // Hold the loaded pose until the last few metres, even on long reels.
+      const contact=GRAPPLE.kind==='scout'?2.35:2;
+      const strike=smooth(.13,.24,GRAPPLE.t)*(1-smooth(contact,contact+3,GRAPPLE.dist));
+      MELEE.t=MELEE.dur*(.28*Math.min(1,GRAPPLE.t/.13)+(MELEE.hitU-.28)*strike);
+    }else MELEE.t+=MELEE.stop>0?dt*.12:dt;
+    MELEE.stop=Math.max(0,(MELEE.stop||0)-dt);MELEE.u=MELEE.t/Math.max(0.05,MELEE.dur);MELEE.swingT=Math.max(0,MELEE.dur-MELEE.t);
     if(!MELEE.hit&&MELEE.u>=MELEE.hitU){MELEE.hit=true;resolveMeleeHit();}
     if(MELEE.t>=MELEE.dur*(MELEE.queue?MELEE.link:1)){
       MELEE.on=false;MELEE.swingT=0;MELEE.chainT=0;
@@ -43676,6 +43765,7 @@ function stepCombat(dt,time){
       // Attack Drone: while grappled by player, tether pulls it in & suppresses flight/fire; brief stun right after pull
       const beingDragged=GRAPPLE.active&&GRAPPLE.kind==='drone'&&GRAPPLE.enemy===e;
       if(beingDragged)continue;
+      if(e.batted){stepBattedDrone(e,dt);continue;}
       if(e.stunT>0){
         const dm=Math.exp(-dt*4.5);e.vx*=dm;e.vy*=dm;e.vz*=dm;
         const nx=e.x+e.vx*dt,ny=e.y+e.vy*dt,nz=e.z+e.vz*dt;
@@ -44527,10 +44617,10 @@ function buildEnemyMesh(time,list){
       // Attack Drone: active hovering OR downed tilted machine chassis on the ground
       const dark=[58,64,74],deadDark=[44,48,56],red=[238,56,70],deadRed=[136,46,54];
       const colA=hit?flash:dead?deadDark:dark,colR=hit?flash:dead?deadRed:red;
-      const bob=dead?0:Math.sin(time*4.5+e.patrolAng)*0.06;
+      const bob=dead||e.batted?0:Math.sin(time*4.5+e.patrolAng)*0.06;
       const root=dead
         ?{p:[e.x,e.y,e.z],R:m3Mul(m3Y(e.yaw),m3Mul(m3X(0.38),m3Z(e.fallRoll||0.34)))}
-        :{p:[e.x,e.y+bob,e.z],R:m3Y(e.yaw)};
+        :{p:[e.x,e.y+bob,e.z],R:e.batted?m3Mul(m3Y(e.yaw),m3Z(e.batted.roll)):m3Y(e.yaw)};
       emitEllipsoid(root,0,0,0,0.46,0.30,0.48,12,7,M.ARMOR,colA,190,252,sky);
       emitChamferBox(root,0,0.04,0,0.56,0.18,0.56,0.18,0.14,0.03,M.TRIM,colR,200,255,sky);
       const eyeCol=dead?(e.searched?[52,62,72]:[82,238,255]):visorDef;
