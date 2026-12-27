@@ -3530,7 +3530,7 @@ return f;}
 function rockAabb(S_,m=1.42){const E=S_.E,A=S_.ax,c=S_.c,ext=axis=>{let s=0;for(let k=0;k<3;k++){const t=E[k][axis]*A[k];s+=t*t;}return Math.max(0.05,Math.sqrt(s)*m);};
 const hx=ext(0),hy=ext(1),hz=ext(2);return {minX:c[0]-hx,maxX:c[0]+hx,minY:c[1]-hy,maxY:c[1]+hy,minZ:c[2]-hz,maxZ:c[2]+hz};}
 // Cached dug fraction & tight collapsed collision bounds: collapses as rock is dug, turns collision off at >= 65% dug
-function rockColInfo(r){const S_=r.shape,K=S_.cuts,nC=K?K.length:0,drop=(RDROP.get(r.id)||0).toFixed(2),key=nC+'|'+drop;
+function rockColInfo(r){const S_=r.shape,K=S_.cuts,nC=K?K.length:0,key=nC*1e5+Math.round((RDROP.get(r.id)||0)*100);
 if(S_.colInfo&&S_.colInfo.key===key)return S_.colInfo;
 const c=S_.c,E=S_.E,A=S_.ax,ra=S_.ra||(S_.ra=Math.max(A[0],A[1],A[2]));
 if(!nC){const b=rockAabb(S_);return S_.colInfo={key,dugFrac:0,colOff:false,shrink:0,minX:b.minX,minY:b.minY,minZ:b.minZ,maxX:b.maxX,maxY:b.maxY,maxZ:b.maxZ,cx:c[0],cy:c[1],cz:c[2]};}
@@ -8170,10 +8170,12 @@ float animalMarking(float s,vec2 uv,float seed){
 }
 // Multi-scale procedural bump heightfield for ancient ruins (ashlar mortar grooves, chiseled bevels, weathered pitting & carved glyphs)
 // Integer hashes: steady at any distance from the world's origin, where a sine hash breaks into stripes.
-float hI2(vec2 p){uvec2 q=uvec2(ivec2(floor(p)));uint n=q.x*0x8da6b343u^q.y*0xd8163841u;n^=n>>15;n*=0x2c1b3c6du;n^=n>>12;n*=0x297a2d39u;n^=n>>15;return float(n)*2.3283064e-10;}
-float nI2(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);return mix(mix(hI2(i),hI2(i+vec2(1.,0.)),f.x),mix(hI2(i+vec2(0.,1.)),hI2(i+vec2(1.,1.)),f.x),f.y);}
-float hI3(vec3 p){uvec3 q=uvec3(ivec3(floor(p)));uint n=q.x*0x8da6b343u^q.y*0xd8163841u^q.z*0xcb1ab31fu;n^=n>>15;n*=0x2c1b3c6du;n^=n>>12;n*=0x297a2d39u;n^=n>>15;return float(n)*2.3283064e-10;}
-float ruinBumpH(vec2 sp,float isGlyph){
+// They are kept in a table 64 cells wide. Each texel holds the four corners round it, so a 2D sample takes one fetch and a 3D one two,
+// and the slope comes from the same numbers.
+precision highp sampler3D;uniform sampler3D uNoiseT;
+float hI2(vec2 p){ivec2 i=ivec2(floor(p));return texelFetch(uNoiseT,ivec3(i,(i.x>>6)*7+(i.y>>6)*13)&63,0).r;}
+float nI2(vec2 p){vec2 i=floor(p),f=p-i;f=f*f*(3.-2.*f);vec4 t=texelFetch(uNoiseT,ivec3(ivec2(i),29)&63,0);vec2 m=mix(t.xz,t.yw,f.x);return mix(m.x,m.y,f.y);}
+float ruinBumpH(vec2 sp,float isGlyph,bool fine){
   // The same relief drives the normal, parallax and colour passes.
   int style=int(floor(vMat.y*255.+.5))-1;
   if(style==1)sp*=vec2(1.2,1.25);
@@ -8191,8 +8193,9 @@ float ruinBumpH(vec2 sp,float isGlyph){
   float ed=min(min(f.x,1.0-f.x),min(f.y,1.0-f.y));
   float mort=smoothstep(0.015,0.075,ed);
   float bev=smoothstep(0.05,0.16,ed);
-  float pit=nI2(sp*7.5+hB*13.0)*0.58+nI2(sp*19.5-hB*7.0)*0.42;
-  float crack=smoothstep(0.04,0.12,abs(nI2(sp*3.2+vec2(2.7,5.1))-0.5));
+  // the search for the parallax depth does without the pits and cracks
+  float pit=.5,crack=1.;
+  if(fine){pit=nI2(sp*7.5+hB*13.0)*0.58+nI2(sp*19.5-hB*7.0)*0.42;crack=smoothstep(0.04,0.12,abs(nI2(sp*3.2+vec2(2.7,5.1))-0.5));}
   float h=mort*0.56+bev*0.18+hB*0.10+(pit-0.5)*0.28-(1.0-crack)*0.22;
   vec2 q=abs(f-.5);
   if(style==0)h-=.14*smoothstep(.82,.99,cos(25.13*f.x))*bev;
@@ -8214,16 +8217,25 @@ float ruinBumpH(vec2 sp,float isGlyph){
   return h;
 }
 // Standing stone of the ruins. Solid 3D noise, so it has no tiles, no seams and never comes round again.
-float rN3(vec3 p){vec3 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);
-  return mix(mix(mix(hI3(i),hI3(i+vec3(1.,0.,0.)),f.x),mix(hI3(i+vec3(0.,1.,0.)),hI3(i+vec3(1.,1.,0.)),f.x),f.y),mix(mix(hI3(i+vec3(0.,0.,1.)),hI3(i+vec3(1.,0.,1.)),f.x),mix(hI3(i+vec3(0.,1.,1.)),hI3(i+vec3(1.,1.,1.)),f.x),f.y),f.z);}
+float rN3(vec3 p){vec3 i=floor(p),f=p-i;f=f*f*(3.-2.*f);ivec3 c=ivec3(i);
+  vec4 t=mix(texelFetch(uNoiseT,c&63,0),texelFetch(uNoiseT,(c+ivec3(0,0,1))&63,0),f.z);vec2 m=mix(t.xz,t.yw,f.x);return mix(m.x,m.y,f.y);}
+// the same with its slope: xyz the slope, w the value
+vec4 rN3d(vec3 p){vec3 i=floor(p),f=p-i,u=f*f*(3.-2.*f),d=6.*f*(1.-f);ivec3 c=ivec3(i);
+  vec4 a=texelFetch(uNoiseT,c&63,0),b=texelFetch(uNoiseT,(c+ivec3(0,0,1))&63,0),t=mix(a,b,u.z),z=b-a;vec2 m=mix(t.xz,t.yw,u.x),e=mix(z.xz,z.yw,u.x);
+  return vec4(mix(t.y-t.x,t.w-t.z,u.y)*d.x,(m.y-m.x)*d.y,mix(e.x,e.y,u.y)*d.z,mix(m.x,m.y,u.y));}
+// smoothstep of a sample, slope and all
+vec4 ssd(float a,float b,vec4 v){float t=clamp((v.w-a)/(b-a),0.,1.);return vec4(v.xyz*(6.*t*(1.-t)/(b-a)),t*t*(3.-2.*t));}
 // bedding, grain, chips, cracks: how much of each belongs to the stone of the style
 vec4 ruinGrain(int st){return st==0?vec4(.10,.5,.5,.55):st==1?vec4(.12,1.1,.8,.5):st==2?vec4(.55,.7,.5,.3):st==3?vec4(.28,1.2,1.1,.5):st==4?vec4(.12,.45,.4,.8):st==5?vec4(.42,.9,.9,.4):st==6?vec4(.18,1.2,1.,.4):st==7?vec4(.06,.7,.5,.6):st==8?vec4(.05,.8,.8,.9):vec4(.22,.9,.9,.5);}
-float ruinRock(vec3 p,vec4 g,float fine){
-  float lump=rN3(p*1.3),mid=rN3(p*4.1+7.3),bed=rN3(vec3(p.x*.35,p.y*7.+lump*2.4,p.z*.35));
-  float h=.62+.30*(lump-.5)+.26*(mid-.5)*g.z+.42*(bed-.5)*g.x;
-  h-=.42*g.z*smoothstep(.66,.84,rN3(p*2.3+19.));                                                   // broken-out chips
-  h-=.34*g.w*(1.-smoothstep(0.,.045,abs(rN3(p*.9+31.)+.18*mid-.59)))*smoothstep(.4,.62,rN3(p*.55+3.));   // a few long cracks
-  if(fine>.02)h+=fine*g.y*(.20*(rN3(p*13.+2.)-.5)-.20*smoothstep(.70,.86,rN3(p*24.)));                  // grain and pores
+// The height of the stone's surface (w) and its slope (xyz), worked out together: one pass where sampling round the point took four.
+vec4 ruinRock(vec3 p,vec4 g,float fine,float sharp){
+  vec4 lump=rN3d(p*1.3),mid=rN3d(p*4.1+7.3),b=rN3d(vec3(p.x*.35,p.y*7.+lump.w*2.4,p.z*.35));lump.xyz*=1.3;mid.xyz*=4.1;
+  vec4 bed=vec4(vec3(.35,7.,.35)*b.xyz+b.y*2.4*lump.xyz,b.w);
+  vec4 h=.30*lump+.26*g.z*mid+.42*g.x*bed;h.w+=.62-.15-.13*g.z-.21*g.x;
+  vec4 c=rN3d(p*2.3+19.);c.xyz*=2.3;h-=.42*g.z*ssd(.66,.84,c);                                      // broken-out chips
+  vec4 k=rN3d(p*.9+31.),m=rN3d(p*.55+3.);k.xyz=k.xyz*.9+.18*mid.xyz;k.w+=.18*mid.w-.59;if(k.w<0.)k=-k;m.xyz*=.55;
+  k=ssd(0.,.045,k);m=ssd(.4,.62,m);h-=.34*g.w*vec4((m.xyz*(1.-k.w)-k.xyz*m.w)*sharp,(1.-k.w)*m.w);     // a few long cracks
+  if(fine>.02){vec4 a=rN3d(p*13.+2.),q=rN3d(p*24.);a.xyz*=13.;a.w-=.5;q.xyz*=24.;h+=fine*g.y*.20*(a-ssd(.70,.86,q));}   // grain and pores
   return h;
 }
 // Masonry laid by hand: every course has its own height, every block its own length. Returns joint depth and the block's number.
@@ -8582,8 +8594,8 @@ void main(){
       tv=vec3(0.,1.,0.);q=vec2(dot(w,tu),w.y);
       jt=ruinCourses(q,id);off+=jt.y*vec3(23.,11.,31.);
     }
-    vec3 p=w+off;float e=mix(.012,.05,smoothstep(6.,40.,dist)),h=ruinRock(p,g,fine);
-    vec3 gr=vec3(ruinRock(p+vec3(e,0.,0.),g,fine),ruinRock(p+vec3(0.,e,0.),g,fine),ruinRock(p+vec3(0.,0.,e),g,fine))-h;gr=gr/e*.075*rf;
+    vec4 rk=ruinRock(w+off,g,fine,1.-smoothstep(14.,45.,dist));float h=rk.w;
+    vec3 gr=rk.xyz*.075*rf;
     if(laid){float a=ruinCourses(q+vec2(.012,0.),id).x-jt.x,b=ruinCourses(q+vec2(0.,.012),id).x-jt.x;gr+=(tu*a+tv*b)/.012*.022*rf;}
     n=normalize(N-(gr-N*dot(gr,N)));
     float tone=laid?jt.y:id,wide=rN3(w*.23+5.),up=smoothstep(.15,.85,N.y);
@@ -8614,13 +8626,13 @@ void main(){
       vec2 vPl=vec2(dot(V,rTu),dot(V,rTv))/(max(dot(V,N),0.0)+0.35);
       vec2 du=-vPl*(isGl>0.5?0.055:0.078)*rPomF;
       float dL=1.0/6.0;vec2 dP=du*dL,curS=sp,prevS=sp;
-      float curD=1.0-clamp(ruinBumpH(curS,isGl),0.0,1.0),prevD=curD,layer=0.0,prevL=0.0;
-      for(int pi=0;pi<6;pi++){if(layer>=curD)break;prevS=curS;prevD=curD;prevL=layer;curS+=dP;layer+=dL;curD=1.0-clamp(ruinBumpH(curS,isGl),0.0,1.0);}
+      float curD=1.0-clamp(ruinBumpH(curS,isGl,false),0.0,1.0),prevD=curD,layer=0.0,prevL=0.0;
+      for(int pi=0;pi<6;pi++){if(layer>=curD)break;prevS=curS;prevD=curD;prevL=layer;curS+=dP;layer+=dL;curD=1.0-clamp(ruinBumpH(curS,isGl,false),0.0,1.0);}
       float ad=curD-layer,bd=prevD-prevL;
       sp=mix(curS,prevS,clamp(ad/min(ad-bd,-1e-5),0.0,1.0));
     }
     float eps=0.018;
-    float hC=ruinBumpH(sp,isGl),hU=ruinBumpH(sp+vec2(eps,0.0),isGl),hV=ruinBumpH(sp+vec2(0.0,eps),isGl);
+    float hC=ruinBumpH(sp,isGl,true),hU=ruinBumpH(sp+vec2(eps,0.0),isGl,true),hV=ruinBumpH(sp+vec2(0.0,eps),isGl,true);
     float bStr=(isGl>0.5?0.68:0.95)*rFade;
     n=normalize(N-rTu*((hU-hC)/eps*0.032*bStr)-rTv*((hV-hC)/eps*0.032*bStr));
     if(isGl<0.5){
@@ -9828,7 +9840,7 @@ const _WORLD_SH=[
   [BEAMVS,FXFS,null,null,p=>{PBEAM=p;}],
   [GLOWVS,FXFS,null,null,p=>{PGLOW=p;}],
   [RINGVS,FXFS,null,null,p=>{PRING=p;}],
-  [SKINVS,CHARFS,null,['uShadow',1,'uCharAlb',0,'uCharNorm',7,'uCharORM',15],p=>{PSKIN=p;}],
+  [SKINVS,CHARFS,null,['uShadow',1,'uCharAlb',0,'uCharNorm',7,'uCharORM',15,'uNoiseT',28],p=>{PSKIN=p;}],
   [SKINSVS,SFS,null,null,p=>{PSKINS=p;}],
   [STVS,STFS,null,null,p=>{PST=p;}],
   [STUVS,STUFS,['oA','oB','oC','oD','oE','oF','oG'],['uDep',6,'uLevT',11,'uShadow',1],p=>{PSTU=p;}],
@@ -9978,7 +9990,11 @@ function textureSetting(saved){
 }
 try{texINow=textureSetting(JSON.parse(localStorage.getItem('tetrahedria.settings.v2')));}catch(e){}
 let atlasCanvas=null,tileMapCanvas=null;
-_bindU(PCHAR,['uShadow',1,'uCharAlb',0,'uCharNorm',7,'uCharORM',15]);
+_bindU(PCHAR,['uShadow',1,'uCharAlb',0,'uCharNorm',7,'uCharORM',15,'uNoiseT',28]);
+{const n=64,a=new Uint8Array(n*n*n),d=new Uint8Array(n*n*n*4),R=mulberry32(0x57043e);for(let i=0;i<a.length;i++)a[i]=R()*256;
+  for(let z=0,k=0;z<n;z++)for(let y=0;y<n;y++)for(let x=0;x<n;x++){const y1=(y+1)%n,x1=(x+1)%n;d[k++]=a[(z*n+y)*n+x];d[k++]=a[(z*n+y)*n+x1];d[k++]=a[(z*n+y1)*n+x];d[k++]=a[(z*n+y1)*n+x1];}
+  gl.activeTexture(gl.TEXTURE28);gl.bindTexture(gl.TEXTURE_3D,gl.createTexture());for(const [k,v] of [[gl.TEXTURE_MIN_FILTER,gl.NEAREST],[gl.TEXTURE_MAG_FILTER,gl.NEAREST],[gl.TEXTURE_WRAP_S,gl.REPEAT],[gl.TEXTURE_WRAP_T,gl.REPEAT],[gl.TEXTURE_WRAP_R,gl.REPEAT]])gl.texParameteri(gl.TEXTURE_3D,k,v);
+  gl.texStorage3D(gl.TEXTURE_3D,1,gl.RGBA8,n,n,n);gl.texSubImage3D(gl.TEXTURE_3D,0,0,0,0,n,n,n,gl.RGBA,gl.UNSIGNED_BYTE,d);gl.activeTexture(gl.TEXTURE0);}
 _bindU(PCO,['uScene',5,'uShaft',8,'uBloom',9,'uDep',6]);
 
 // ================= matrices =================
@@ -41443,6 +41459,13 @@ function wildEmitShown(a,fn){
   a.x=q[0]+(x-q[0])*u;a.y=q[1]+(y-q[1])*u;a.z=q[2]+(z-q[2])*u;a.yaw=q[3]+wrapAng(yaw-q[3])*u;
   try{return fn();}finally{a.x=x;a.y=y;a.z=z;a.yaw=yaw;}
 }
+// An animal as it was written last time, moved to where it is now
+let wildTurn=0;
+function wildRepeat(a,p,count){
+  while(cbo+p.n>CB.byteLength)cbGrow();const from=cbo,base=from/28,dx=a.x-CBORG[0]-p.x,dy=a.y-CBORG[1]-p.y,dz=a.z-CBORG[2]-p.z;CBu.set(p.v.subarray(0,p.n),from);cbo+=p.n;
+  for(let j=from>>2,e=cbo>>2;j<e;j+=7){CBf[j]+=dx;CBf[j+1]+=dy;CBf[j+2]+=dz;}
+  wildReserve(count+p.m);for(let k=0;k<p.m;k++)wildIndices[count++]=base+p.i[k];return count;
+}
 function wildBuild(time,vp){
   sleepHeads.length=0;wildMesh.shadowCount=0;wildMesh.mix=[];FOOTB.n=0;
   wildMesh.n=0;if(STUDIO.open&&STUDIO.tool==="rig"&&RIGED.subject==="creature"){rigCreaturePreview();return;}if(!playing||!P.ready||STUDIO.open)return;
@@ -41465,18 +41488,25 @@ function wildBuild(time,vp){
   for(let i=0;i<count;i++)wildIndices[i]=i;
   // Animals on one steady model go first. One changing model is written twice, the old and the new, and one at the edge of sight
   // once; those get a draw each, with the share of the 8x8 stipple pattern they may fill.
-  const range=wildFar(),mixed=[];
+  const range=wildFar(),mixed=[];frustum(vp);wildTurn++;
   for(const a of wild.animals){
     const dist=wildDistance(P,a),R=giantId(a.type)?range*1.35:range;
     if(a.stored||dist>R)continue;
     const t=wildType(a.type);let q=wildLods.get(a);
+    {const b=t.body,m=1+t.s*2.2*(b.len+b.width+b.height+(b.tail||0));if(a!==wildRide&&a!==wildGlider&&!a.perched&&dist>12+m&&!boxVis(a.x-m,a.y-m,a.z-m,a.x+m,a.y+m,a.z+m)){if(q)q.pose=null;continue;}}   // out of sight, and too far for its shadow to show
     const want=wildLevel(a,t,dist,wildPeripheral(a,t,vp),q?.level??0);
     if(!q||wild.time-q.seen>1||wild.time<q.seen)wildLods.set(a,q={level:want,prev:-1,t:dist>14?wild.time:-9,seen:0});
     q.seen=wild.time;
     const own=a===wildRide||a===wildGlider||a.perched;
     if(q.level!==want&&wild.time-q.t>=WILD_FADE){q.prev=q.level;q.level=want;q.t=own?-9:wild.time;}
     const u=clamp((wild.time-q.t)/WILD_FADE,0,1),edge=own?1:1-smooth(R*.86,R,dist);
-    if(u>=1&&edge>=1)count=wildEmitShown(a,()=>emitWildAnimal(a,t,time,dist,count,mint,ivory,false,q.level));
+    if(u>=1&&edge>=1){
+      // from 22 m its pose is kept for a second frame, from 45 m for a third: only its place moves on
+      const ps=q.pose,calm=!own&&dist>22&&!a.sleep&&a.mode!=='Dead'&&!(a.hitUntil>wild.time)&&!cbLocal;
+      if(calm&&ps&&ps.level===q.level&&(wildTurn+a.type)%(dist>45?3:2)&&wildTurn-ps.turn<4)count=wildEmitShown(a,()=>wildRepeat(a,ps,count));
+      else{const from=cbo,first=count;count=wildEmitShown(a,()=>{if(calm){const p=q.pose=q.pose?.level===q.level?q.pose:{level:q.level};p.x=a.x-CBORG[0];p.y=a.y-CBORG[1];p.z=a.z-CBORG[2];p.turn=wildTurn;}else q.pose=null;return emitWildAnimal(a,t,time,dist,count,mint,ivory,false,q.level);});
+        if(q.pose){const p=q.pose,n=cbo-from,m=count-first,base=from/28;if(!p.v||p.v.length<n)p.v=new Uint8Array(n);p.v.set(CBu.subarray(from,cbo));p.n=n;if(!p.i||p.i.length<m)p.i=new Uint32Array(m);for(let k=0;k<m;k++)p.i[k]=wildIndices[first+k]-base;p.m=m;}}
+    }
     else mixed.push([a,t,dist,q.level,0,Math.min(u,edge)],...(u<1&&q.prev>=0?[[a,t,dist,q.prev,u,edge]]:[]));
   }
   wildMesh.mix0=count;
@@ -41615,8 +41645,11 @@ function yieldMap(vertices){
   yieldMaps.set(vertices,M={limb,u,parts:9+keys.size});return M;
 }
 function clearAnimalTerrain(a,t,base,count,vertices){
-  const M=yieldMap(vertices),parts=M.parts,want=new Float64Array(parts*4),limit=.42*t.s*t.body.height;
-  let st=yieldState.get(a);if(!st||st.d.length!==parts*3)yieldState.set(a,st={t:wild.time,d:new Float64Array(parts*3),live:false});
+  // Each part takes the average push on it and eases towards it, so a third of a large body's points will do, felt again every second frame,
+  // or every fifth from 18 m
+  const M=yieldMap(vertices),parts=M.parts,limit=.42*t.s*t.body.height;
+  let st=yieldState.get(a);if(!st||st.d.length!==parts*3)yieldState.set(a,st={t:wild.time,d:new Float64Array(parts*3),want:new Float64Array(parts*4),turn:-99,live:false});
+  const want=st.want,step=count>900?3:count>400?2:1,feel=wildTurn-st.turn>=(wildDistance(P,a)>18?5:2);if(feel){want.fill(0);st.turn=wildTurn;}
   const ox=CBORG[0],oy=CBORG[1],oz=CBORG[2];
   const pad=clamp(.018*t.s,.009,.045);
   const solid=(x,y,z)=>densAt(x,y,z)>0||(S.rockHit&&rockSolid(x,y,z,null,true));
@@ -41624,7 +41657,7 @@ function clearAnimalTerrain(a,t,base,count,vertices){
   let lastChunk=null;
   const bounds=[];
   const maxReach=Math.max(2,t.s*(t.body.len+t.body.height+t.body.tail));
-  for(let q=base*7,end=q+count*7;q<end;q+=7){
+  if(feel)for(let q=base*7,end=q+count*7;q<end;q+=7*step){
     const x=CBf[q]+ox,y=CBf[q+1]+oy,z=CBf[q+2]+oz;
     const ix=Math.floor(x),iy=Math.floor(y),iz=Math.floor(z);
     if(ix!==cx||iy!==cy||iz!==cz){
@@ -44718,7 +44751,7 @@ DRS.acc+=rdt;DRS.n++;DRS.cpu+=cpu;if(DRS.acc<1.5)return;
 const fps=DRS.n/DRS.acc,cpuF=DRS.cpu/1000/DRS.acc;DRS.acc=DRS.n=DRS.cpu=0;
 if(DRS.hold>0)DRS.hold-=1.5;else{DRS.floor=0.55;DRS.ceil=1;}
 // judge the last step down: if it bought (almost) nothing, take it back and stay at that resolution for a while
-if(DRS.last){const L_=DRS.last;DRS.last=null;if(fps-L_.fps<2.5){DRS.s=L_.s;DRS.floor=L_.s;DRS.hold=25;return;}}
+if(DRS.last){const L_=DRS.last;DRS.last=null;if(fps-L_.fps<Math.min(2.5,L_.fps*.05)){DRS.s=L_.s;DRS.floor=L_.s;DRS.hold=25;return;}}
 // and a step up that pushed it back under the line: step down again and stay there for a while (no see-sawing)
 if(DRS.up){const u_=DRS.up;DRS.up=null;if(fps<(isTouch?42:48)){DRS.s=u_;DRS.ceil=u_;DRS.hold=25;return;}}
 const lo=isTouch?42:48,hi=isTouch?55:58;
@@ -47893,7 +47926,8 @@ if(structMesh.n||STRUCT_PARTS.some(p=>p.m&&p.m.n)||wildMesh.n||enemyMesh.n||wrec
     if(drewMdl)setCharModel(null);
   }
   if(cineWorld)cineDrawShips(time,fogNear,fogFar,220);
-  gp('ruins');if(ruinMesh.n){setCharU(VP,shadowOn,fogNear,fogFar,time,1.0,ruinMesh.org);if(PCHAR.u.uRuinStone)gl.uniform1i(PCHAR.u.uRuinStone,1);gl.bindVertexArray(ruinMesh.vao);gl.drawArrays(gl.TRIANGLES,0,ruinMesh.n);if(vaultShot){gl.uniformMatrix4fv(PCHAR.u.uVP,false,relVP(vaultMesh.org));gl.uniform3fv(PCHAR.u.uOrg,vaultMesh.org);gl.bindVertexArray(vaultMesh.vao);gl.drawArrays(gl.TRIANGLES,0,vaultMesh.n);}if(PCHAR.u.uRuinStone)gl.uniform1i(PCHAR.u.uRuinStone,0);}
+  gp('ruins');if(ruinMesh.n){if(PS){gl.useProgram(PS.p);if(PS.u.uSkin)gl.uniform1f(PS.u.uSkin,0);if(PS.u.uObj)gl.uniform1i(PS.u.uObj,0);gl.uniformMatrix4fv(PS.u.uLVP,false,relVP(ruinMesh.org));gl.colorMask(false,false,false,false);gl.enable(gl.POLYGON_OFFSET_FILL);gl.polygonOffset(1,2);gl.bindVertexArray(ruinMesh.vao);gl.drawArrays(gl.TRIANGLES,0,ruinMesh.n);gl.disable(gl.POLYGON_OFFSET_FILL);gl.colorMask(true,true,true,true);}
+    setCharU(VP,shadowOn,fogNear,fogFar,time,1.0,ruinMesh.org);if(PCHAR.u.uRuinStone)gl.uniform1i(PCHAR.u.uRuinStone,1);gl.bindVertexArray(ruinMesh.vao);gl.drawArrays(gl.TRIANGLES,0,ruinMesh.n);if(vaultShot){gl.uniformMatrix4fv(PCHAR.u.uVP,false,relVP(vaultMesh.org));gl.uniform3fv(PCHAR.u.uOrg,vaultMesh.org);gl.bindVertexArray(vaultMesh.vao);gl.drawArrays(gl.TRIANGLES,0,vaultMesh.n);}if(PCHAR.u.uRuinStone)gl.uniform1i(PCHAR.u.uRuinStone,0);}
   gl.enable(gl.CULL_FACE);
 }
 // 3rd-person PBR explorer character & transforming multi-tool (opaque when camera is clear; deferred to smooth depth-prepass blend when camera pulls close)
