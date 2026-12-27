@@ -1419,8 +1419,8 @@ body #distressToast{transform:translate(-50%,10px)}body #distressToast.show{tran
         <label class="chk"><input type="checkbox" id="sRockHit"> Rock collision (off: walk through rocks)</label>
         <label class="chk"><input type="checkbox" id="sRockBox"> Show rock hitboxes</label>
         <label class="chk"><input type="checkbox" id="sDbg"> Tint LOD rings</label>
-        <label class="chk"><input type="checkbox" id="sProf"> Frame profiler (CPU time per part of the frame, GPU time, which one limits the frame rate)</label>
-        <div class="row" style="gap:10px;flex-wrap:wrap;align-items:center"><button class="ghost sm" id="bProfSave" type="button">Save profiler log (.json)</button><span class="note" id="profNote" role="status">Turn the profiler on and play for a while first.</span></div>
+        <label class="chk"><input type="checkbox" id="sProf"> Frame profiler (F8): what is drawn, script and GPU time, memory, and what causes each drop</label>
+        <div class="row" style="gap:10px;flex-wrap:wrap;align-items:center"><button class="ghost sm" id="bProfSave" type="button">Save frame log (.txt)</button><span class="note" id="profNote" role="status">Turn the profiler on and play for a while first.</span></div>
       </div>
       <details id="tmap">
         <summary>Texture tile map</summary>
@@ -1837,6 +1837,27 @@ const $=id=>document.getElementById(id);
 const canvas=$('c');
 const isTouch=matchMedia('(pointer: coarse)').matches||(('ontouchstart' in window)&&navigator.maxTouchPoints>0);
 const gl=canvas.getContext('webgl2',{antialias:false,alpha:false,powerPreference:'high-performance'});
+// What the game has put in the GPU's memory: kept as it is made and deleted, for the frame profiler. Meshes are exact, textures are
+// worked out from their size and format.
+const GLMEM={buf:0,tex:0,nb:0,nt:0,b:new WeakMap(),t:new WeakMap(),by:new Map(),hooks:{},sizes(){return [...this.by].filter(q=>q[1][0]>0).sort((a,b)=>b[1][1]-a[1][1]);}};
+function glMemHook(){for(const k in GLMEM.hooks)gl[k]=GLMEM.hooks[k];}
+if(gl){
+  const G=WebGL2RenderingContext.prototype,H=GLMEM.hooks,M=GLMEM,bpp={[gl.R8]:1,[gl.RG8]:2,[gl.RGB8]:3,[gl.R16F]:2,[gl.RG16F]:4,[gl.RGBA16F]:8,[gl.R32F]:4,[gl.RGBA32F]:16,[gl.DEPTH_COMPONENT16]:2,[gl.LUMINANCE]:1,[gl.ALPHA]:1};
+  const note=(o,key,bytes)=>{const old=M.t.get(o);if(old){M.tex-=old[1];const q=M.by.get(old[0]);q[0]--;q[1]-=old[1];}else M.nt++;M.t.set(o,[key,bytes]);M.tex+=bytes;const q=M.by.get(key)||M.by.set(key,[0,0]).get(key);q[0]++;q[1]+=bytes;};
+  const bound=t=>gl.getParameter(t===gl.TEXTURE_2D?gl.TEXTURE_BINDING_2D:t===gl.TEXTURE_2D_ARRAY?gl.TEXTURE_BINDING_2D_ARRAY:t===gl.TEXTURE_3D?gl.TEXTURE_BINDING_3D:gl.TEXTURE_BINDING_CUBE_MAP);
+  const tex=(t,f,w,h,d,mips)=>{const o=bound(t);if(o&&w)note(o,w+'×'+h+(d>1?'×'+d:'')+(mips>1?' with smaller copies':''),w*h*d*(bpp[f]||4)*(mips>1?1.333:1));};
+  H.bufferData=function(t,d,...r){G.bufferData.call(gl,t,d,...r);const o=gl.getParameter(t===gl.ELEMENT_ARRAY_BUFFER?gl.ELEMENT_ARRAY_BUFFER_BINDING:t===gl.UNIFORM_BUFFER?gl.UNIFORM_BUFFER_BINDING:gl.ARRAY_BUFFER_BINDING);if(!o)return;const n=typeof d==='number'?d:d?(r.length>2&&r[2]?r[2]*(d.BYTES_PER_ELEMENT||1):d.byteLength):0,p=M.b.get(o);if(p==null)M.nb++;M.buf+=n-(p||0);M.b.set(o,n);};
+  H.deleteBuffer=function(o){const p=o&&M.b.get(o);if(p!=null){M.buf-=p;M.nb--;M.b.delete(o);}G.deleteBuffer.call(gl,o);};
+  H.texImage2D=function(...a){G.texImage2D.apply(gl,a);if(a[1])return;const im=a.length<9?a[5]:null;tex(a[0],a[2],im?im.width||im.videoWidth:a[3],im?im.height||im.videoHeight:a[4],1,1);};
+  H.texImage3D=function(...a){G.texImage3D.apply(gl,a);if(!a[1])tex(a[0],a[2],a[3],a[4],a[5],1);};
+  H.texStorage2D=function(t,l,f,w,h){G.texStorage2D.call(gl,t,l,f,w,h);tex(t,f,w,h,1,l);};H.texStorage3D=function(t,l,f,w,h,d){G.texStorage3D.call(gl,t,l,f,w,h,d);tex(t,f,w,h,d,l);};
+  H.generateMipmap=function(t){G.generateMipmap.call(gl,t);const o=bound(t),p=o&&M.t.get(o);if(p&&!p[0].endsWith('copies'))note(o,p[0]+' with smaller copies',p[1]*1.333);};
+  H.deleteTexture=function(o){const p=o&&M.t.get(o);if(p){M.tex-=p[1];M.nt--;const q=M.by.get(p[0]);q[0]--;q[1]-=p[1];M.t.delete(o);}G.deleteTexture.call(gl,o);};
+  const rb=(s,f,w,h)=>{const o=gl.getParameter(gl.RENDERBUFFER_BINDING);if(o)note(o,w+'×'+h+' target'+(s>1?', '+s+'× anti-aliased':''),w*h*(bpp[f]||4)*Math.max(1,s));};
+  H.renderbufferStorage=function(t,f,w,h){G.renderbufferStorage.call(gl,t,f,w,h);rb(1,f,w,h);};H.renderbufferStorageMultisample=function(t,s,f,w,h){G.renderbufferStorageMultisample.call(gl,t,s,f,w,h);rb(s,f,w,h);};
+  H.deleteRenderbuffer=function(o){const p=o&&M.t.get(o);if(p){M.tex-=p[1];M.nt--;const q=M.by.get(p[0]);q[0]--;q[1]-=p[1];M.t.delete(o);}G.deleteRenderbuffer.call(gl,o);};
+  glMemHook();
+}
 if(!gl){$('status').textContent='This game needs WebGL2, which this browser has turned off.';$('play').disabled=true;}
 else main();
 
@@ -47612,8 +47633,8 @@ if(cineWorld){
   buildCineScene(CINE.t);
 }
 if(STUDIO.open||STW.hid)studioRestoreWorld();
-if(P.ready){FH.frame++;buildStructMesh();buildWreckMesh();buildRuinMesh();updatePortal();if(typeof TEMPLE_BIOME!=='undefined')TEMPLE_BIOME.update(P.x,P.z);buildEnemyMesh(time);buildDistressMeshes(time);buildCharacterMeshes(time);buildFxMesh(time);if(STUDIO.open)buildStudioMesh(time);}
-if(STUDIO.open)studioHideWorld();
+if(P.ready){FH.frame++;gp('build: structures, wrecks, ruins');buildStructMesh();buildWreckMesh();buildRuinMesh();updatePortal();gp('build: temples');if(typeof TEMPLE_BIOME!=='undefined')TEMPLE_BIOME.update(P.x,P.z);gp('build: enemies');buildEnemyMesh(time);buildDistressMeshes(time);gp('build: player');buildCharacterMeshes(time);gp('build: effects');buildFxMesh(time);if(STUDIO.open)buildStudioMesh(time);}
+if(STUDIO.open)studioHideWorld();gp('set-up and culling');
 if(vaultShot||PCINE.on&&PCINE.hide||STUDIO.open&&STUDIO.hidePlayer){charMesh.n=0;fpGunMesh.n=0;charPoseK=null;}
 if(cineWorld&&CINE.t<CT.AFT){charMesh.n=0;fpGunMesh.n=0;}   // the robot is still aboard until the ship is down
 const rl0=Math.hypot(f[0],f[2]),rl=rl0||1,right=rl0>1e-6?[-f[2]/rl,0,f[0]/rl]:[1,0,0],up=[right[1]*f[2]-right[2]*f[1],right[2]*f[0]-right[0]*f[2],right[0]*f[1]-right[1]*f[0]];
@@ -47621,7 +47642,7 @@ const cRl=Math.hypot(f[2],f[0])||1,cR=rl0>1e-6?[-f[2]/cRl,0,f[0]/cRl]:[1,0,0],cU
 const stCam=STUDIO.open&&STUDIO.camOn,asp=W/H,fov=vaultShot?vaultShot.fov:PCINE.f?PCINE.fov*(asp<1?1.25:1):cineWorld?cineFov(CINE.fov*Math.PI/180,asp):stCam?STUDIO.fov*Math.PI/180:(S.fov+CAM3.fovAdd)*Math.PI/180,nearFar=Math.max(cineWorld?380:0,Math.hypot((S.rd+1.5)*16*1.45,Math.max(0,camPos[1]))+16);
 M4.persp(PM,fov,asp,0.05,nearFar);if(STUDIO.open&&!cineWorld)studioLens(PM);{let ux=0,uy=1,uz=0;if(stCam&&STUDIO.upV){ux=STUDIO.upV[0];uy=STUDIO.upV[1];uz=STUDIO.upV[2];}else if(stCam&&STUDIO.roll){const rl=Math.hypot(f[0],f[2])||1,rx=-f[2]/rl,rz=f[0]/rl,u0x=-f[1]*rz*0+(rz*f[1]-0),u0y=rl,u0z=-rx*f[1];const c=Math.cos(STUDIO.roll),s_=Math.sin(STUDIO.roll);ux=(-f[0]*f[1]/rl)*c+rx*s_;uy=rl*c;uz=(-f[2]*f[1]/rl)*c+rz*s_;}
 STUP[0]=ux;STUP[1]=uy;STUP[2]=uz;M4.look(VM,camPos[0],camPos[1],camPos[2],camPos[0]+f[0],camPos[1]+f[1],camPos[2]+f[2],ux,uy,uz);}M4.mul(VP,PM,VM);M4.inv(IVP,VP);
-if(P.ready)wildBuild(time,VP);
+gp('build: animals');if(P.ready)wildBuild(time,VP);gp('set-up and culling');
 const lodOn=S.lod>0,fogFar=lodOn?S.lod*0.98:S.rd*16*0.98,fogM=FOGM[S.fogI],fogNear=fogM?fogFar*0.42:(lodOn?Math.max(S.rd*16*0.9,fogFar*0.22):fogFar*0.56);fogKv=fogM*(0.0007+2.2/fogFar);if(!headWater&&(WEATHER.wet>0.12||WEATHER.snow>0.12))fogKv*=1+WEATHER.wet*0.75+WEATHER.snow*0.5;updateHaze(fogM,fogFar);
 // haze thickens from close by (a fixed density per metre) as well as with the view distance, and distant land softens
 blurNF[1]=nearFar;blurD[0]=Math.max(56,S.rd*16*0.72);blurD[1]=Math.max(blurD[0]+28,S.rd*16*1.08);blurK=[0,0.28,0.46,0.62][S.fogI]*(S.post?1:0);
@@ -47639,11 +47660,11 @@ let cx=P.x+f[0]*SHR*0.35,cy=camY,cz=P.z+f[2]*SHR*0.35;
 if(STUDIO.open&&STUDIO.camOn){const fd=(STUDIO.dofOn&&STUDIO.dof&&STUDIO.dof[1]>0.4)?Math.min(48,STUDIO.dof[1]):16;cx=camPos[0]+f[0]*fd;cy=camPos[1]+f[1]*fd;cz=camPos[2]+f[2]*fd;}
 const vx=LV[0]*cx+LV[4]*cy+LV[8]*cz+LV[12],vy=LV[1]*cx+LV[5]*cy+LV[9]*cz+LV[13],vz=LV[2]*cx+LV[6]*cy+LV[10]*cz+LV[14];
 const tx=2*SHR/SM,sx=Math.floor(vx/tx)*tx,sy=Math.floor(vy/tx)*tx;M4.ortho(LP,sx-SHR,sx+SHR,sy-SHR,sy+SHR,-vz-170,-vz+170);M4.mul(LVP,LP,LV);
-gl.bindFramebuffer(gl.FRAMEBUFFER,shadowFB);gl.viewport(0,0,SM,SM);gl.depthMask(true);gl.clear(gl.DEPTH_BUFFER_BIT);gl.enable(gl.DEPTH_TEST);gl.disable(gl.CULL_FACE);gl.disable(gl.BLEND);
+gp('shadows: terrain and trunks');gl.bindFramebuffer(gl.FRAMEBUFFER,shadowFB);gl.viewport(0,0,SM,SM);gl.depthMask(true);gl.clear(gl.DEPTH_BUFFER_BIT);gl.enable(gl.DEPTH_TEST);gl.disable(gl.CULL_FACE);gl.disable(gl.BLEND);
 gl.enable(gl.POLYGON_OFFSET_FILL);gl.polygonOffset(1.6,3.0);gl.useProgram(PS.p);gl.uniformMatrix4fv(PS.u.uLVP,false,LVP);if(PS.u.uSkin)gl.uniform1f(PS.u.uSkin,0);if(PS.u.uObj)gl.uniform1i(PS.u.uObj,0);
 const lim=SHR+24,near=[];for(const c of chunks.values()){if(!c.meshed)continue;if(STW.on&&!stwChunk(c))continue;const mx=c.cx*16+8-cx,mz=c.cz*16+8-cz;if(Math.abs(mx)>lim||Math.abs(mz)>lim)continue;near.push(c);for(let s=0;s<NSEC;s++)drawOpaque(c,s,0,0,0,0,0,0,ld[0],ld[1],ld[2],true);if(c.gTr&&c.gTr.n){gl.bindVertexArray(c.gTr.vao);gl.drawArrays(gl.TRIANGLES,0,c.gTr.n);}}
 drawNearTrunks();
-for(const O of DYN)if(O.gO.n&&Math.abs(O.bb[0]-cx)<lim&&Math.abs(O.bb[2]-cz)<lim){dynLeaf(PS.u,O);gl.bindVertexArray(O.gO.vao);gl.drawArrays(gl.TRIANGLES,0,O.gO.n);}dynLeaf(PS.u,null);
+for(const O of DYN)if(O.gO.n&&Math.abs(O.bb[0]-cx)<lim&&Math.abs(O.bb[2]-cz)<lim){dynLeaf(PS.u,O);gl.bindVertexArray(O.gO.vao);gl.drawArrays(gl.TRIANGLES,0,O.gO.n);}dynLeaf(PS.u,null);gp('shadows: creatures and objects');
 if(charMesh.n){gl.uniformMatrix4fv(PS.u.uLVP,false,M4.at(RLVP,LVP,charMesh.org));bindPlayerSkin(PS);gl.bindVertexArray(charMesh.vao);gl.drawArrays(gl.TRIANGLES,0,charMesh.n);if(PS.u.uSkin)gl.uniform1f(PS.u.uSkin,0);gl.uniformMatrix4fv(PS.u.uLVP,false,LVP);}
 drawAnatShadow();
 if(structMesh.n){gl.bindVertexArray(structMesh.vao);gl.drawArrays(gl.TRIANGLES,0,structMesh.n);}
@@ -47656,12 +47677,12 @@ if(distressCharMesh.n){gl.uniformMatrix4fv(PS.u.uLVP,false,M4.at(RLVP,LVP,distre
 if(ENEMIES.length&&!(STUDIO.open&&(STUDIO.hideWorld||STW.hideAll))){for(const e of ENEMIES){if(e.kind!=='scout'||!e.mesh||!e.mesh.n||Math.hypot(e.x-P.x,e.z-P.z)>180)continue;gl.uniformMatrix4fv(PS.u.uLVP,false,M4.atR(RLVP,LVP,[e.x,e.y,e.z],e.R));gl.bindVertexArray(e.mesh.vao);gl.drawArrays(gl.TRIANGLES,0,e.mesh.n);}gl.uniformMatrix4fv(PS.u.uLVP,false,LVP);}
 if(PORTAL.n&&Math.hypot(PORTAL.x-P.x,PORTAL.z-P.z)<SHR+12){gl.uniformMatrix4fv(PS.u.uLVP,false,M4.at(RLVP,LVP,PORTAL.mesh.org));gl.bindVertexArray(PORTAL.mesh.vao);gl.drawArrays(gl.TRIANGLES,0,PORTAL.n);gl.uniformMatrix4fv(PS.u.uLVP,false,LVP);}
 if(ruinMesh.n){gl.uniformMatrix4fv(PS.u.uLVP,false,M4.at(RLVP,LVP,ruinMesh.org));gl.bindVertexArray(ruinMesh.vao);gl.drawArrays(gl.TRIANGLES,0,ruinMesh.n);if(vaultShot){gl.uniformMatrix4fv(PS.u.uLVP,false,M4.at(RLVP,LVP,vaultMesh.org));gl.bindVertexArray(vaultMesh.vao);gl.drawArrays(gl.TRIANGLES,0,vaultMesh.n);}gl.uniformMatrix4fv(PS.u.uLVP,false,LVP);}
-if(typeof TEMPLE_BIOME!=='undefined'&&!(STUDIO.open&&(STUDIO.hideWorld||STW.hideAll)))TEMPLE_BIOME.drawShadow(LVP);
+if(typeof TEMPLE_BIOME!=='undefined'&&!(STUDIO.open&&(STUDIO.hideWorld||STW.hideAll))){gp('shadows: temples');TEMPLE_BIOME.drawShadow(LVP);}
 if(STUDIO.open)drawStudioShadows();
-gl.useProgram(PSF.p);gl.uniformMatrix4fv(PSF.u.uLVP,false,LVP);gl.uniform1f(PSF.u.uTime,time);setFloraU(PSF.u);if(PSF.u.uObj)gl.uniform1i(PSF.u.uObj,0);for(const c of near)if(c.gF&&c.gF.n){gl.bindVertexArray(c.gF.vao);gl.drawArrays(gl.TRIANGLES,0,c.gF.n);}
+gp('shadows: leaves and plants');gl.useProgram(PSF.p);gl.uniformMatrix4fv(PSF.u.uLVP,false,LVP);gl.uniform1f(PSF.u.uTime,time);setFloraU(PSF.u);if(PSF.u.uObj)gl.uniform1i(PSF.u.uObj,0);for(const c of near)if(c.gF&&c.gF.n){gl.bindVertexArray(c.gF.vao);gl.drawArrays(gl.TRIANGLES,0,c.gF.n);}
 for(const O of DYN)if(O.gF&&O.gF.n&&Math.abs(O.bb[0]-cx)<lim&&Math.abs(O.bb[2]-cz)<lim){dynLeaf(PSF.u,O);gl.bindVertexArray(O.gF.vao);gl.drawArrays(gl.TRIANGLES,0,O.gF.n);}dynLeaf(PSF.u,null);
 gl.disable(gl.POLYGON_OFFSET_FILL);}
-gl.bindFramebuffer(gl.FRAMEBUFFER,RT.sFB);gl.viewport(0,0,W,H);gl.clearColor(L.fog[0],L.fog[1],L.fog[2],0);gl.depthMask(true);gl.colorMask(true,true,true,true);gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);   // clear() obeys the depth mask, which post-processing leaves off
+gp('sky and clouds');gl.bindFramebuffer(gl.FRAMEBUFFER,RT.sFB);gl.viewport(0,0,W,H);gl.clearColor(L.fog[0],L.fog[1],L.fog[2],0);gl.depthMask(true);gl.colorMask(true,true,true,true);gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);   // clear() obeys the depth mask, which post-processing leaves off
 // ---- sky (the studio can paint its own backdrop instead: a cyclorama, a 360° panorama or a captured location)
 if(!(STUDIO.open&&!cineWorld&&studioBackdropDraw(f,time,shadowOn))){
 gl.disable(gl.DEPTH_TEST);gl.depthMask(false);gl.disable(gl.CULL_FACE);gl.disable(gl.BLEND);gl.useProgram(PK.p);
@@ -47670,29 +47691,29 @@ M4.look(VSKY,0,0,0,f[0],f[1],f[2],STUP[0],STUP[1],STUP[2]);M4.mul(VPSKY,PM,VSKY)
 gl.uniformMatrix4fv(PK.u.uInv,false,ISKY);gl.uniform3fv(PK.u.uCam,camPos);gl.uniform3fv(PK.u.uSun,L.sun);gl.uniform3fv(PK.u.uZen,L.zen);gl.uniform3fv(PK.u.uHor,headWater?L.fog:L.hor);gl.uniform3fv(PK.u.uGlow,L.glow);
 gl.uniform4fv(PK.u.uFogP,fogP);gl.uniform3fv(PK.u.uLD,L.light);gl.uniform3fv(PK.u.uLC,L.sunCol);gl.uniform1f(PK.u.uNight,L.night);gl.uniform1f(PK.u.uSunset,L.sunset);gl.uniform1f(PK.u.uUnder,headWater?1:0);setSssU(PK.u);if(PK.u.uTime)gl.uniform1f(PK.u.uTime,time);if(PK.u.uCloud)gl.uniform4f(PK.u.uCloud,WEATHER.cloud,WEATHER.storm,WEATHER.build,WEATHER.flash);if(PK.u.uWind)gl.uniform2f(PK.u.uWind,WEATHER.cloudX,WEATHER.cloudZ);gl.bindVertexArray(emptyVAO);gl.drawArrays(gl.TRIANGLES,0,3);}
 // ---- LOD quadtree rings, in their own depth range (near plane pushed out to just inside the first ring); then clear depth for LOD0
-if(lodOn&&!headWater&&!(STW.on&&STW.noLod)){const lnear=clamp((S.rd*16-48)*0.4,1.5,64),lfar=S.lod*1.35;M4.persp(PML,fov,asp,lnear,lfar);M4.mul(VPL,PML,VM);frustum(VPL);const G=lodGroups(VPL),NL=G.length-1;
-gl.enable(gl.DEPTH_TEST);gl.depthFunc(gl.LEQUAL);gl.depthMask(true);gl.enable(gl.CULL_FACE);gl.cullFace(gl.BACK);gl.useProgram(PTS.p);setTerrainU(PTS.u,VPL,true,false,fogNear,fogFar,time,true);
+gp('far land: choosing tiles');if(lodOn&&!headWater&&!(STW.on&&STW.noLod)){const lnear=clamp((S.rd*16-48)*0.4,1.5,64),lfar=S.lod*1.35;M4.persp(PML,fov,asp,lnear,lfar);M4.mul(VPL,PML,VM);frustum(VPL);const G=lodGroups(VPL),NL=G.length-1;
+gp('far land: terrain');gl.enable(gl.DEPTH_TEST);gl.depthFunc(gl.LEQUAL);gl.depthMask(true);gl.enable(gl.CULL_FACE);gl.cullFace(gl.BACK);gl.useProgram(PTS.p);setTerrainU(PTS.u,VPL,true,false,fogNear,fogFar,time,true);
 for(let Lv=1;Lv<=NL;Lv++){const ts=G[Lv].o;if(!ts.length)continue;setFadeU(PTS.u,fadeFor(Lv),Lv);for(const t of ts){gl.bindVertexArray(t.gO.vao);gl.drawArrays(gl.TRIANGLES,0,t.gO.n);stats.lod++;}}
-gl.disable(gl.CULL_FACE);for(let Lv=1;Lv<=NL;Lv++){const ts=G[Lv].s;if(!ts.length)continue;setImpU(VPL,fadeFor(Lv),fogNear,fogFar,Lv);for(const t of ts){gl.bindVertexArray(t.gS.vao);gl.drawArraysInstanced(gl.TRIANGLE_STRIP,0,6,t.gS.n);stats.splats+=t.gS.n;}}
-if(S.grass&&!DBG.noPS)for(let Lv=1;Lv<=NL;Lv++){const ts=G[Lv].p;if(!ts.length)continue;setCardU(VPL,fadeFor(Lv),fogNear,fogFar);for(const t of ts){gl.bindVertexArray(t.gP.vao);gl.drawArraysInstanced(gl.TRIANGLE_STRIP,0,4,t.gP.n);stats.splats+=t.gP.n;}}
+gp('far land: tree cards');gl.disable(gl.CULL_FACE);for(let Lv=1;Lv<=NL;Lv++){const ts=G[Lv].s;if(!ts.length)continue;setImpU(VPL,fadeFor(Lv),fogNear,fogFar,Lv);for(const t of ts){gl.bindVertexArray(t.gS.vao);gl.drawArraysInstanced(gl.TRIANGLE_STRIP,0,6,t.gS.n);stats.splats+=t.gS.n;}}
+gp('far land: plant cards');if(S.grass&&!DBG.noPS)for(let Lv=1;Lv<=NL;Lv++){const ts=G[Lv].p;if(!ts.length)continue;setCardU(VPL,fadeFor(Lv),fogNear,fogFar);for(const t of ts){gl.bindVertexArray(t.gP.vao);gl.drawArraysInstanced(gl.TRIANGLE_STRIP,0,4,t.gP.n);stats.splats+=t.gP.n;}}
 // temples past the detailed land, in the far rings' depth range
-if(!(STUDIO.open&&(STUDIO.hideWorld||STW.hideAll))){TEMPLE_BIOME.drawFar(VPL,S.rd*16,fogNear,fogFar,time);const pd=portalDist();if(pd>S.rd*16-12&&pd<fogFar){drawPortalStone(VPL,true,false,fogNear,fogFar,time);drawPortalLight(VPL,fogNear,fogFar,time);}}
+gp('far temples and portal');if(!(STUDIO.open&&(STUDIO.hideWorld||STW.hideAll))){TEMPLE_BIOME.drawFar(VPL,S.rd*16,fogNear,fogFar,time);const pd=portalDist();if(pd>S.rd*16-12&&pd<fogFar){drawPortalStone(VPL,true,false,fogNear,fogFar,time);drawPortalLight(VPL,fogNear,fogFar,time);}}
 // far reef corals as soft gaussians, drawn before the water so that it covers and tints them
-if(S.grass&&!DBG.noCoral){let set=false;for(let Lv=NL;Lv>=1;Lv--){const ts=G[Lv].c;if(!ts.length)continue;
+gp('far coral');if(S.grass&&!DBG.noCoral){let set=false;for(let Lv=NL;Lv>=1;Lv--){const ts=G[Lv].c;if(!ts.length)continue;
 if(!set){gl.enable(gl.BLEND);gl.blendFuncSeparate(gl.ONE,gl.ONE_MINUS_SRC_ALPHA,gl.ONE,gl.ONE_MINUS_SRC_ALPHA);gl.depthMask(false);gl.disable(gl.CULL_FACE);set=true;}
 setSplatU(VPL,cR,cU,fadeFor(Lv),fogNear,fogFar,Lv);for(const t of ts){gl.bindVertexArray(t.gC.vao);gl.drawArraysInstanced(gl.TRIANGLE_STRIP,0,4,t.gC.n);stats.splats+=t.gC.n;}}if(set){gl.disable(gl.BLEND);gl.depthMask(true);}}
-gl.enable(gl.BLEND);gl.blendFuncSeparate(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA,gl.ONE,gl.ONE_MINUS_SRC_ALPHA);gl.depthMask(false);gl.disable(gl.CULL_FACE);
+gp('far water');gl.enable(gl.BLEND);gl.blendFuncSeparate(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA,gl.ONE,gl.ONE_MINUS_SRC_ALPHA);gl.depthMask(false);gl.disable(gl.CULL_FACE);
 // distant water blends directly over the distant terrain using vertex depth, skipping the full-screen color+depth copy
 for(let Lv=1;Lv<=NL;Lv++){const ts=G[Lv].w;if(!ts.length)continue;setWaterU(VPL,false,fadeFor(Lv),Lv,fogNear,fogFar,time,[lnear,lfar]);for(const t of ts){gl.bindVertexArray(t.gW.vao);gl.drawArrays(gl.TRIANGLES,0,t.gW.n);}}
 // far trees as soft gaussians (premultiplied), farthest ring first, after the water so lakes behind them stay behind
-if(!DBG.noFarSplat){gl.blendFuncSeparate(gl.ONE,gl.ONE_MINUS_SRC_ALPHA,gl.ONE,gl.ONE_MINUS_SRC_ALPHA);
+gp('far trees and vines, soft splats');if(!DBG.noFarSplat){gl.blendFuncSeparate(gl.ONE,gl.ONE_MINUS_SRC_ALPHA,gl.ONE,gl.ONE_MINUS_SRC_ALPHA);
 for(let Lv=NL;Lv>=1;Lv--){const ts=G[Lv].t2;if(!ts.length)continue;setSplatU(VPL,cR,cU,fadeFor(Lv),fogNear,fogFar,Lv);
 for(const t of ts){gl.bindVertexArray(t.gT2.vao);gl.drawArraysInstanced(gl.TRIANGLE_STRIP,0,4,t.gT2.n);stats.splats+=t.gT2.n;}}
 if(vlTex&&S.grass&&!DBG.noVD)for(let Lv=NL;Lv>=1;Lv--){const ts=G[Lv].vd;if(!ts.length)continue;setVineU(PVD,VPL,fadeFor(Lv),fogNear,fogFar,Lv,cR,cU);const dk=vineBudget(VDF);gl.uniform1i(PVD.u.uDK,dk);
 for(const t of ts){gl.bindVertexArray(t.gVD.vao2);gl.drawArraysInstanced(gl.TRIANGLE_STRIP,0,4,t.gVD.n*dk);stats.splats+=t.gVD.n;}}
 gl.blendFuncSeparate(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA,gl.ONE,gl.ONE_MINUS_SRC_ALPHA);}
 gl.disable(gl.BLEND);gl.depthMask(true);gl.clear(gl.DEPTH_BUFFER_BIT);}
-frustum(VP);
+gp('near land: choosing sections');frustum(VP);
 if(STW.cap)studioCapPlug(fogNear,fogFar,time);   // capturing a set's panorama: its own ground still hides what lies under it
 // ---- LOD0: visible sections, last frame's occlusion results, front-to-back order
 const F0=fadeFor(0),bandS=F0.o[0],cutR=F0.o[1];
@@ -47710,30 +47731,30 @@ let e=SECPOOL[secN];if(!e)e=SECPOOL[secN]={};secN++;e.c=c;e.s=s;e.dd=dd;e.hd=dx*
 c.allOccl=!anyVis;visC.push(c);}
 const secs=SECPOOL.slice(0,secN).sort((a,b)=>a.dd-b.dd);
 const cd=c=>Math.hypot(c.cx*16+8-P.x,c.cz*16+8-P.z),trunkDist=c=>Math.hypot(c.cx*16+8-camPos[0],c.cz*16+8-camPos[2]),trOut=[Math.min(TRUNK0,F0.o[0]),Math.min(TRUNK1,F0.o[1])];
-gl.enable(gl.CULL_FACE);gl.cullFace(gl.BACK);gl.useProgram(PT.p);setTerrainU(PT.u,VP,false,shadowOn,fogNear,fogFar,time);
+gp('near terrain');gl.enable(gl.CULL_FACE);gl.cullFace(gl.BACK);gl.useProgram(PT.p);setTerrainU(PT.u,VP,false,shadowOn,fogNear,fogFar,time);
 for(const e of secs){if(e.sq.occl){stats.secOccl++;continue;}stats.secDrawn++;if(!e.band)drawOpaque(e.c,e.s,e.x0,e.y0,e.z0,e.x0+16,e.y1,e.z0+16,camPos[0],camPos[1],camPos[2],false);}
-if(!impForce&&!tlodForce){if(PT.u.uTreeMask)gl.uniform1i(PT.u.uTreeMask,1);for(const c of visC){if(!c.gTr||!c.gTr.n||c.allOccl)continue;if(trunkDist(c)+14<trOut[0]){gl.bindVertexArray(c.gTr.vao);gl.drawArrays(gl.TRIANGLES,0,c.gTr.n);}}
+gp('near trunks');if(!impForce&&!tlodForce){if(PT.u.uTreeMask)gl.uniform1i(PT.u.uTreeMask,1);for(const c of visC){if(!c.gTr||!c.gTr.n||c.allOccl)continue;if(trunkDist(c)+14<trOut[0]){gl.bindVertexArray(c.gTr.vao);gl.drawArrays(gl.TRIANGLES,0,c.gTr.n);}}
 if(PT.u.uTreeMask)gl.uniform1i(PT.u.uTreeMask,0);}
 // (2D card particles are rendered in the translucent billboard pass via PPART below — no 3D polygon particles!)
 // felled trees and flying pieces, textured in their own frame
-if(DYN.length){const u=PT.u;gl.uniform1i(u.uObj,1);if(u.uTreeMask)gl.uniform1i(u.uTreeMask,1);for(const O of DYN){const b=O.bb;if(!O.gO.n||((b[0]+b[3])/2-P.x)**2+((b[2]+b[5])/2-P.z)**2>maxD2||!boxVis(b[0],b[1],b[2],b[3],b[4],b[5]))continue;
+gp('felled trees and pieces');if(DYN.length){const u=PT.u;gl.uniform1i(u.uObj,1);if(u.uTreeMask)gl.uniform1i(u.uTreeMask,1);for(const O of DYN){const b=O.bb;if(!O.gO.n||((b[0]+b[3])/2-P.x)**2+((b[2]+b[5])/2-P.z)**2>maxD2||!boxVis(b[0],b[1],b[2],b[3],b[4],b[5]))continue;
 gl.uniformMatrix3fv(u.uOR,false,O.Rc);gl.uniform4f(u.uOT,O.tp[0],O.tp[1],O.tp[2],O.s);gl.uniform3f(u.uOO,O.oo[0],O.oo[1],O.oo[2]);if(u.uDynC)gl.uniform3fv(u.uDynC,O.c);gl.bindVertexArray(O.gO.vao);gl.drawArrays(gl.TRIANGLES,0,O.gO.n);}gl.uniform1i(u.uObj,0);if(u.uTreeMask)gl.uniform1i(u.uTreeMask,0);}
-drawFlocks(time);
+gp('flocks');drawFlocks(time);
 // Player-built ARK/Rust structures, crashed spacecrafts, ancient ruins & humanoid/drone/scout enemies (PBR shaded with sun shadows)
 const hasScoutOrMsl=ENEMIES.some(e=>e.kind==='scout'&&e.mesh&&e.mesh.n)||MISSILES.length>0;
 if(structMesh.n||STRUCT_PARTS.some(p=>p.m&&p.m.n)||wildMesh.n||enemyMesh.n||wreckMesh.n||ruinMesh.n||distressShipMesh.n||distressCharMesh.n||hasScoutOrMsl||(cineWorld&&(cineMesh.n||CINE.draws.length))||STUDIO.open){
-  gl.disable(gl.CULL_FACE);
+  gp('player-built structures');gl.disable(gl.CULL_FACE);
   if(STRUCT_PARTS.some(p=>p.m&&p.m.n))drawStructParts(VP,shadowOn,fogNear,fogFar,time);
   else if(structMesh.n){setCharU(VP,shadowOn,fogNear,fogFar,time,1.0);gl.bindVertexArray(structMesh.vao);gl.drawArrays(gl.TRIANGLES,0,structMesh.n);}
-  if(wildMesh.n){setCharU(VP,shadowOn,fogNear,fogFar,time,1.0,wildMesh.org);drawWildMesh();}
-  if(enemyMesh.n){setCharU(VP,shadowOn,fogNear,fogFar,time,1.0,enemyMesh.org);gl.bindVertexArray(enemyMesh.vao);gl.drawArrays(gl.TRIANGLES,0,enemyMesh.n);}
+  gp('animals');if(wildMesh.n){setCharU(VP,shadowOn,fogNear,fogFar,time,1.0,wildMesh.org);drawWildMesh();}
+  gp('enemies');if(enemyMesh.n){setCharU(VP,shadowOn,fogNear,fogFar,time,1.0,enemyMesh.org);gl.bindVertexArray(enemyMesh.vao);gl.drawArrays(gl.TRIANGLES,0,enemyMesh.n);}
   if(SKIN_DRAWS.length)drawAnatSkins(VP,shadowOn,fogNear,fogFar,time);
-  if(wreckMesh.n){setCharU(VP,shadowOn,fogNear,fogFar,time,1.0,wreckMesh.org,true,180);gl.bindVertexArray(wreckMesh.vao);gl.drawArrays(gl.TRIANGLES,0,wreckMesh.n);}
+  gp('wrecks and distress sites');if(wreckMesh.n){setCharU(VP,shadowOn,fogNear,fogFar,time,1.0,wreckMesh.org,true,180);gl.bindVertexArray(wreckMesh.vao);gl.drawArrays(gl.TRIANGLES,0,wreckMesh.n);}
   if(distressShipMesh.n){setCharU(VP,shadowOn,fogNear,fogFar,time,1.0,distressShipMesh.org,true,180);gl.bindVertexArray(distressShipMesh.vao);gl.drawArrays(gl.TRIANGLES,0,distressShipMesh.n);}
   if(distressCharMesh.n){setCharU(VP,shadowOn,fogNear,fogFar,time,1.0,distressCharMesh.org);rigU(PCHAR.u);gl.bindVertexArray(distressCharMesh.vao);gl.drawArrays(gl.TRIANGLES,0,distressCharMesh.n);}
   if(STUDIO.open)drawStudioMeshes(VP,shadowOn,fogNear,fogFar,time);
-  if(enemyMesh.n||distressCharMesh.n||STUDIO.actors.length){try{drawFaceHeads(VP,shadowOn,fogNear,fogFar,time);}catch(err){if(!FH.warned){FH.warned=1;console.warn('soldier heads',err);}}}
-  if(hasScoutOrMsl){
+  gp('faces');if(enemyMesh.n||distressCharMesh.n||STUDIO.actors.length){try{drawFaceHeads(VP,shadowOn,fogNear,fogFar,time);}catch(err){if(!FH.warned){FH.warned=1;console.warn('soldier heads',err);}}}
+  gp('airships and missiles');if(hasScoutOrMsl){
     let drewMdl=false;
     for(const e of ENEMIES){
       if(e.kind!=='scout'||!e.mesh||!e.mesh.n||Math.hypot(e.x-P.x,e.z-P.z)>280||(STUDIO.open&&(STUDIO.hideWorld||STW.hideAll)))continue;
@@ -47753,14 +47774,14 @@ if(structMesh.n||STRUCT_PARTS.some(p=>p.m&&p.m.n)||wildMesh.n||enemyMesh.n||wrec
     if(drewMdl)setCharModel(null);
   }
   if(cineWorld)cineDrawShips(time,fogNear,fogFar,220);
-  if(ruinMesh.n){setCharU(VP,shadowOn,fogNear,fogFar,time,1.0,ruinMesh.org);if(PCHAR.u.uRuinStone)gl.uniform1i(PCHAR.u.uRuinStone,1);gl.bindVertexArray(ruinMesh.vao);gl.drawArrays(gl.TRIANGLES,0,ruinMesh.n);if(vaultShot){gl.uniformMatrix4fv(PCHAR.u.uVP,false,relVP(vaultMesh.org));gl.uniform3fv(PCHAR.u.uOrg,vaultMesh.org);gl.bindVertexArray(vaultMesh.vao);gl.drawArrays(gl.TRIANGLES,0,vaultMesh.n);}if(PCHAR.u.uRuinStone)gl.uniform1i(PCHAR.u.uRuinStone,0);}
+  gp('ruins');if(ruinMesh.n){setCharU(VP,shadowOn,fogNear,fogFar,time,1.0,ruinMesh.org);if(PCHAR.u.uRuinStone)gl.uniform1i(PCHAR.u.uRuinStone,1);gl.bindVertexArray(ruinMesh.vao);gl.drawArrays(gl.TRIANGLES,0,ruinMesh.n);if(vaultShot){gl.uniformMatrix4fv(PCHAR.u.uVP,false,relVP(vaultMesh.org));gl.uniform3fv(PCHAR.u.uOrg,vaultMesh.org);gl.bindVertexArray(vaultMesh.vao);gl.drawArrays(gl.TRIANGLES,0,vaultMesh.n);}if(PCHAR.u.uRuinStone)gl.uniform1i(PCHAR.u.uRuinStone,0);}
   gl.enable(gl.CULL_FACE);
 }
 // 3rd-person PBR explorer character & transforming multi-tool (opaque when camera is clear; deferred to smooth depth-prepass blend when camera pulls close)
-const portalNear=portalDist()<(lodOn&&!headWater&&!(STW.on&&STW.noLod)?S.rd*16:fogFar)&&!cineWorld&&!(STUDIO.open&&(STUDIO.hideWorld||STW.hideAll));if(portalNear)drawPortalStone(VP,false,shadowOn,fogNear,fogFar,time);if(!cineWorld&&!STUDIO.open)drawVaults(VP,shadowOn,fogNear,fogFar,time);
-if(typeof TEMPLE_BIOME!=='undefined'&&!(STUDIO.open&&(STUDIO.hideWorld||STW.hideAll)))TEMPLE_BIOME.drawOpaque(VP,shadowOn,fogNear,fogFar,time,lodOn&&!headWater&&!(STW.on&&STW.noLod)?S.rd*16:Infinity);
-if(charMesh.n&&CHAR.alpha>=0.99){gl.disable(gl.CULL_FACE);setCharU(VP,shadowOn,fogNear,fogFar,time,1.0,charMesh.org);bindPlayerSkin(PCHAR);hurtU(1);gl.bindVertexArray(charMesh.vao);gl.drawArrays(gl.TRIANGLES,0,charMesh.n);gl.enable(gl.CULL_FACE);}
-gl.useProgram(PTS.p);setTerrainU(PTS.u,VP,false,shadowOn,fogNear,fogFar,time,true);
+gp('portal, vaults, chests, puzzles');const portalNear=portalDist()<(lodOn&&!headWater&&!(STW.on&&STW.noLod)?S.rd*16:fogFar)&&!cineWorld&&!(STUDIO.open&&(STUDIO.hideWorld||STW.hideAll));if(portalNear)drawPortalStone(VP,false,shadowOn,fogNear,fogFar,time);if(!cineWorld&&!STUDIO.open)drawVaults(VP,shadowOn,fogNear,fogFar,time);
+gp('temples');if(typeof TEMPLE_BIOME!=='undefined'&&!(STUDIO.open&&(STUDIO.hideWorld||STW.hideAll)))TEMPLE_BIOME.drawOpaque(VP,shadowOn,fogNear,fogFar,time,lodOn&&!headWater&&!(STW.on&&STW.noLod)?S.rd*16:Infinity);
+gp('player');if(charMesh.n&&CHAR.alpha>=0.99){gl.disable(gl.CULL_FACE);setCharU(VP,shadowOn,fogNear,fogFar,time,1.0,charMesh.org);bindPlayerSkin(PCHAR);hurtU(1);gl.bindVertexArray(charMesh.vao);gl.drawArrays(gl.TRIANGLES,0,charMesh.n);gl.enable(gl.CULL_FACE);}
+gp('trunks, middle distance');gl.useProgram(PTS.p);setTerrainU(PTS.u,VP,false,shadowOn,fogNear,fogFar,time,true);
 if(!impForce&&!tlodForce){let trSet=false;if(PTS.u.uTreeMask)gl.uniform1i(PTS.u.uTreeMask,1);for(const c of visC){if(!c.gTr||!c.gTr.n||c.allOccl)continue;const dc=trunkDist(c);if(dc+14>=trOut[0]&&dc-14<=trOut[1]){if(!trSet){setFadeU(PTS.u,{i:OFFI,o:trOut,m:0});trSet=true;}gl.bindVertexArray(c.gTr.vao);gl.drawArrays(gl.TRIANGLES,0,c.gTr.n);}}
   if(NEAR_TR.size){
     setFadeU(PTS.u,{i:OFFI,o:TRUNK_FINE,m:0});
@@ -47769,19 +47790,19 @@ if(!impForce&&!tlodForce){let trSet=false;if(PTS.u.uTreeMask)gl.uniform1i(PTS.u.
   }
   if(PTS.u.uTreeMask)gl.uniform1i(PTS.u.uTreeMask,0);
 }
-setFadeU(PTS.u,F0);
+gp('near terrain, outer band');setFadeU(PTS.u,F0);
 // the outer band of near terrain is stippled out where the first far ring is stippled in
 const aF=lodOn&&!headWater&&!fadeStip;if(aF){gl.uniform1i(PTS.u.uAlphaFade,1);gl.enable(gl.BLEND);gl.blendFuncSeparate(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA,gl.ONE,gl.ONE);}
 for(const e of secs){if(e.sq.occl||!e.band)continue;drawOpaque(e.c,e.s,e.x0,e.y0,e.z0,e.x0+16,e.y1,e.z0+16,camPos[0],camPos[1],camPos[2],false);}
 if(aF){gl.disable(gl.BLEND);gl.uniform1i(PTS.u.uAlphaFade,0);}
 // ---- billboard foliage (alpha-tested, two-sided)
-gl.disable(gl.CULL_FACE);gl.useProgram(PF.p);{const u=PF.u;gl.uniformMatrix4fv(u.uVP,false,VP);gl.uniformMatrix4fv(u.uLVP,false,LVP);gl.uniform1f(u.uTime,time);gl.uniform3fv(u.uCam,camPos);gl.uniform3fv(u.uSunDir,L.light);gl.uniform3fv(u.uSunCol,L.sunCol);setOcclU(u);
+gp('near leaves, grass and plants');gl.disable(gl.CULL_FACE);gl.useProgram(PF.p);{const u=PF.u;gl.uniformMatrix4fv(u.uVP,false,VP);gl.uniformMatrix4fv(u.uLVP,false,LVP);gl.uniform1f(u.uTime,time);gl.uniform3fv(u.uCam,camPos);gl.uniform3fv(u.uSunDir,L.light);gl.uniform3fv(u.uSunCol,L.sunCol);setOcclU(u);
 gl.uniform3fv(u.uSkyCol,L.sky);gl.uniform3fv(u.uGndCol,L.gnd);gl.uniform3fv(u.uFogCol,L.fog);gl.uniform2f(u.uFog,fogNear,fogFar);gl.uniform1f(u.uFogK,fogKv);gl.uniform3fv(u.uFogG,fogG);gl.uniform3fv(u.uFogS,L.sun);gl.uniform4fv(u.uFogP,fogP);gl.uniform2f(u.uFadeLeaf,impForce?-2:FOLD-8,impForce?-1:FOLD);gl.uniform2f(u.uFadeTree,impForce||tlodForce?-2:TLOD0,impForce||tlodForce?-1:TLOD1);gl.uniform2f(u.uFadeGrass,GRASSFADE[0],GRASSFADE[1]);gl.uniform2f(u.uFadeOut,F0.o[0],F0.o[1]);
 gl.uniform1i(u.uShadowOn,shadowOn?1:0);gl.uniform1f(u.uTexel,1/SM);gl.uniform1f(u.uUnder,headWater?1:0);gl.uniform4fv(u.uLights,LU);if(u.uLampSrc)gl.uniform4fv(u.uLampSrc,LAMPSRC);gl.uniform3fv(u.uLCol,LCu);gl.uniform1i(u.uNL,nLights);gl.uniform1f(u.uLift,LIFTV[S.gam]);setFloraU(u);setSssU(u);if(u.uObj)gl.uniform1i(u.uObj,0);if(u.uCapR){const ct=Math.max(0,CAP_TILE|0);gl.uniform4f(u.uCapR,(ct%ACOLS)/ACOLS,((ct/ACOLS)|0)/ACOLS,1/ACOLS,0);}}
 let lastVao=null;for(const e of secs){if(DBG.noFol||e.sq.occl||!e.c.gF||!e.c.folBuilt)continue;const n=e.c.fCnt[e.s];if(!n||e.hd>(FOLD+2)**2)continue;if(lastVao!==e.c.gF.vao){lastVao=e.c.gF.vao;gl.bindVertexArray(lastVao);}gl.drawArrays(gl.TRIANGLES,e.c.fFst[e.s],n);}
 for(const O of DYN)if(O.gF&&O.gF.n&&boxVis(O.bb[0],O.bb[1],O.bb[2],O.bb[3],O.bb[4],O.bb[5])){dynLeaf(PF.u,O);gl.bindVertexArray(O.gF.vao);gl.drawArrays(gl.TRIANGLES,0,O.gF.n);}dynLeaf(PF.u,null);
 // ---- mid tree LOD: billboard trunks + single camera-facing leaf cards (copy of LOD 0), handing off to tree impostors
-if(!DBG.noFol&&!impForce){const ok=c=>c.tlBuilt&&!c.allOccl&&((c.gTB&&c.gTB.n)||(c.gTL&&c.gTL.n)),
+gp('trees, middle distance');if(!DBG.noFol&&!impForce){const ok=c=>c.tlBuilt&&!c.allOccl&&((c.gTB&&c.gTB.n)||(c.gTL&&c.gTL.n)),
 tv=tlodForce?[]:visC.filter(c=>ok(c)&&c.folBuilt&&trunkDist(c)+14>Math.min(TLOD0,trOut[0])&&trunkDist(c)-14<TIMP1),
 tb=visC.filter(c=>ok(c)&&(tlodForce||!c.folBuilt)&&trunkDist(c)-14<TIMP1);
 if(tv.length||tb.length){const drawTL=(L,fi)=>{
@@ -47790,14 +47811,14 @@ if(L.some(c=>c.gTL&&c.gTL.n)){setTreeLodU(VP,cR,cU,fi,[TIMP0,TIMP1],F0.o,shadowO
 if(tv.length)drawTL(tv,[TLOD0,TLOD1]);if(tb.length)drawTL(tb,OFFI);}}
 // ---- tree impostors past the single-card mid tree LOD (they fade in exactly where it fades out)
 // chunks whose mid LOD or full leaves are not built yet fall back cleanly so trees never stand bare
-{const ok=c=>c.gS&&c.gS.n&&!c.allOccl,
+gp('tree impostors');{const ok=c=>c.gS&&c.gS.n&&!c.allOccl,
 sv=visC.filter(c=>ok(c)&&(impForce||(c.tlBuilt&&cd(c)+14>TIMP0))),
 sb1=(impForce||tlodForce)?[]:visC.filter(c=>ok(c)&&!c.tlBuilt&&c.folBuilt&&cd(c)+14>TLOD0),
 sb0=impForce?[]:visC.filter(c=>ok(c)&&!c.tlBuilt&&(tlodForce||!c.folBuilt));
 if(!DBG.noImp){const drawI=(L,fi)=>{if(!L.length)return;setImpU(VP,{i:fi,o:F0.o,m:0},fogNear,fogFar);for(const c of L){gl.bindVertexArray(c.gS.vao);gl.drawArraysInstanced(gl.TRIANGLE_STRIP,0,6,c.gS.n);stats.splats+=c.gS.n;}};
 drawI(sv,impForce?OFFI:[TIMP0,TIMP1]);drawI(sb1,[TLOD0,TLOD1]);drawI(sb0,OFFI);}}
 // ---- plants past the billboards: a card per plant out to the tree-model range, then the chunk's cards to the edge of full detail
-if(S.grass&&!DBG.noPS){const cd=c=>Math.hypot(c.cx*16+8-P.x,c.cz*16+8-P.z),cf=gl.isEnabled(gl.CULL_FACE);gl.disable(gl.CULL_FACE);
+gp('plant cards and vines');if(S.grass&&!DBG.noPS){const cd=c=>Math.hypot(c.cx*16+8-P.x,c.cz*16+8-P.z),cf=gl.isEnabled(gl.CULL_FACE);gl.disable(gl.CULL_FACE);
 const pp=visC.filter(c=>c.gPS&&c.gPS.n&&!c.allOccl&&cd(c)+12>GRASSFADE[0]&&cd(c)-12<FOLD),pc=visC.filter(c=>c.gPC&&c.gPC.n&&!c.allOccl&&cd(c)+12>FOLD-8);
 if(pp.length){setCardU(VP,{i:GRASSFADE,o:[FOLD-8,FOLD],m:0},fogNear,fogFar);for(const c of pp){gl.bindVertexArray(c.gPS.vao);gl.drawArraysInstanced(gl.TRIANGLE_STRIP,0,4,c.gPS.n);stats.splats+=c.gPS.n;}}
 if(pc.length){setCardU(VP,{i:[FOLD-8,FOLD],o:F0.o,m:0},fogNear,fogFar);for(const c of pc){gl.bindVertexArray(c.gPC.vao);gl.drawArraysInstanced(gl.TRIANGLE_STRIP,0,4,c.gPC.n);stats.splats+=c.gPC.n;}}
@@ -47809,7 +47830,7 @@ if(vb.length){const cl=r=>r[1]<F0.o[1]?r:F0.o;
   for(const c of vb){const dc=cd(c);if(dc+12<Fi[0]||dc-12>Fo[1])continue;gl.bindVertexArray(c.gV.vao);gl.drawArraysInstanced(gl.TRIANGLE_STRIP,0,4,c.gV.n);stats.splats+=c.gV.n;}}}}
 if(cf)gl.enable(gl.CULL_FACE);}
 // ---- occlusion queries: one box per section, tested against this frame's depth, read next frame
-if(S.occ){gl.useProgram(PB.p);gl.uniformMatrix4fv(PB.u.uVP,false,VP);gl.bindVertexArray(boxVAO);gl.colorMask(false,false,false,false);gl.depthMask(false);
+gp('hidden-section tests');if(S.occ){gl.useProgram(PB.p);gl.uniformMatrix4fv(PB.u.uVP,false,VP);gl.bindVertexArray(boxVAO);gl.colorMask(false,false,false,false);gl.depthMask(false);
 for(const e of secs){if(e.dd<400||e.sq.pending)continue;if(!e.sq.q)e.sq.q=gl.createQuery();gl.beginQuery(gl.ANY_SAMPLES_PASSED_CONSERVATIVE,e.sq.q);
 gl.uniform3f(PB.u.uMin,e.x0-0.1-e.rm,e.y0-0.6,e.z0-0.1-e.rm);gl.uniform3f(PB.u.uSize,16.2+2*e.rm,e.y1-e.y0+1.2,16.2+2*e.rm);gl.drawArrays(gl.TRIANGLES,0,36);gl.endQuery(gl.ANY_SAMPLES_PASSED_CONSERVATIVE);e.sq.pending=true;stats.queries++;}
 gl.colorMask(true,true,true,true);}
@@ -47818,9 +47839,9 @@ gl.colorMask(true,true,true,true);}
 const wSec=SEA>>4;
 let anyWater=false;for(const c of visC)if(c.tCnt[wSec]&&c.gT&&c.gT.n){anyWater=true;break;}
 if(DBG.noWater)anyWater=false;
-if(anyWater){blitScene(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);stDepOK=true;stDepVP.set(VP);stDepNF=nearFar;gl.disable(gl.BLEND);gl.depthMask(true);gl.disable(gl.CULL_FACE);setWaterU(VP,true,F0,0,fogNear,fogFar,time,[0.05,nearFar]);lastVao=null;
+if(anyWater){gp('water: copy of the scene');blitScene(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);gp('water');stDepOK=true;stDepVP.set(VP);stDepNF=nearFar;gl.disable(gl.BLEND);gl.depthMask(true);gl.disable(gl.CULL_FACE);setWaterU(VP,true,F0,0,fogNear,fogFar,time,[0.05,nearFar]);lastVao=null;
 for(const c of visC){const n=c.tCnt[wSec];if(!n||!c.gT||!c.gT.n)continue;if(lastVao!==c.gT.vao){lastVao=c.gT.vao;gl.bindVertexArray(lastVao);}gl.drawArrays(gl.TRIANGLES,c.tFst[wSec],n);}
-{const ms=visC.filter(c=>c.gM&&c.gM.n&&!c.allOccl);if(ms.length&&!DBG.noMist){const u=PMI.u;gl.useProgram(PMI.p);gl.uniformMatrix4fv(u.uVP,false,VP);gl.uniform3fv(u.uCam,camPos);gl.uniform3fv(u.uRight,cR);gl.uniform3fv(u.uUp,cU);gl.uniform1f(u.uTime,time);gl.uniform2f(u.uFadeOut,F0.o[0],F0.o[1]);
+gp('waterfall mist and splashes');{const ms=visC.filter(c=>c.gM&&c.gM.n&&!c.allOccl);if(ms.length&&!DBG.noMist){const u=PMI.u;gl.useProgram(PMI.p);gl.uniformMatrix4fv(u.uVP,false,VP);gl.uniform3fv(u.uCam,camPos);gl.uniform3fv(u.uRight,cR);gl.uniform3fv(u.uUp,cU);gl.uniform1f(u.uTime,time);gl.uniform2f(u.uFadeOut,F0.o[0],F0.o[1]);
 gl.uniform2f(u.uNF,0.05,nearFar);gl.uniform2f(u.uRes,W,H);gl.uniform3fv(u.uSunDir,L.light);gl.uniform3fv(u.uSunCol,L.sunCol);gl.uniform3fv(u.uSkyCol,L.sky);gl.uniform3fv(u.uGndCol,L.gnd);gl.uniform3fv(u.uFogCol,L.fog);gl.uniform2f(u.uFog,fogNear,fogFar);gl.uniform1f(u.uFogK,fogKv);gl.uniform3fv(u.uFogG,fogG);gl.uniform3fv(u.uFogS,L.sun);gl.uniform4fv(u.uFogP,fogP);gl.uniform1f(u.uUnder,headWater?1:0);
 gl.enable(gl.BLEND);gl.blendFunc(gl.ONE,gl.ONE_MINUS_SRC_ALPHA);gl.depthMask(false);for(const c of ms){gl.bindVertexArray(c.gM.vao);gl.drawArraysInstanced(gl.TRIANGLE_STRIP,0,4,c.gM.n);}gl.disable(gl.BLEND);gl.depthMask(true);}}
 // splashes where the falls land: the foam discs and whitewater crowns, then the droplets (premultiplied, over the water)
@@ -47832,13 +47853,13 @@ for(const c of ss)if(c.gFo&&c.gFo.n){gl.bindVertexArray(c.gFo.vao);gl.drawArrays
 gl.useProgram(PDR.p);fx(PDR.u);gl.uniform2f(PDR.u.uFadeOut,FOLD*0.55,FOLD*0.85);gl.uniform1f(PDR.u.uPx,canvas.height/(2*Math.tan(S.fov*Math.PI/360)));
 for(const c of ss)if(c.gSp&&c.gSp.n){gl.bindVertexArray(c.gSp.vao);gl.drawArraysInstanced(gl.TRIANGLE_STRIP,0,4,c.gSp.n*DPS);}
 gl.disable(gl.BLEND);gl.depthMask(true);}}
-if(!DBG.noFloat){gl.useProgram(PF.p);gl.uniform1f(PF.u.uUnder,headWater?1:0);}lastVao=null;const dn=new Set();if(!DBG.noFloat)for(const e of secs){const c=e.c;if(e.sq.occl||!c.flC||!c.folBuilt||!c.tCnt[e.s]||dn.has(c)||e.hd>(FOLD+2)**2)continue;dn.add(c);gl.bindVertexArray(c.gF.vao);gl.drawArrays(gl.TRIANGLES,c.flF,c.flC);}
+gp('floating plants and stars');if(!DBG.noFloat){gl.useProgram(PF.p);gl.uniform1f(PF.u.uUnder,headWater?1:0);}lastVao=null;const dn=new Set();if(!DBG.noFloat)for(const e of secs){const c=e.c;if(e.sq.occl||!c.flC||!c.folBuilt||!c.tCnt[e.s]||dn.has(c)||e.hd>(FOLD+2)**2)continue;dn.add(c);gl.bindVertexArray(c.gF.vao);gl.drawArrays(gl.TRIANGLES,c.flF,c.flC);}
 if(!headWater&&!DBG.noStar)drawStars();}
 // vines past their billboards, as dot clouds out to the edge of full detail (after the water, so a lake behind stays behind)
-if(S.grass&&!DBG.noPS&&!DBG.noVD&&vlTex){const cd=c=>Math.hypot(c.cx*16+8-P.x,c.cz*16+8-P.z),vs=visC.filter(c=>c.gV&&c.gV.n&&!c.allOccl&&cd(c)+12>VLOD2-14);
+gp('vines, far');if(S.grass&&!DBG.noPS&&!DBG.noVD&&vlTex){const cd=c=>Math.hypot(c.cx*16+8-P.x,c.cz*16+8-P.z),vs=visC.filter(c=>c.gV&&c.gV.n&&!c.allOccl&&cd(c)+12>VLOD2-14);
 if(vs.length){const cf=gl.isEnabled(gl.CULL_FACE);gl.disable(gl.CULL_FACE);gl.enable(gl.BLEND);gl.blendFuncSeparate(gl.ONE,gl.ONE_MINUS_SRC_ALPHA,gl.ONE,gl.ONE_MINUS_SRC_ALPHA);gl.depthMask(false);setVineU(PVD,VP,{i:[VLOD2-14,VLOD2],o:F0.o,m:0},fogNear,fogFar,0,cR,cU);const dk=vineBudget(VDK);gl.uniform1i(PVD.u.uDK,dk);
 for(const c of vs){gl.bindVertexArray(c.gV.vao2);gl.drawArraysInstanced(gl.TRIANGLE_STRIP,0,4,c.gV.n*dk);stats.splats+=c.gV.n;}gl.disable(gl.BLEND);gl.depthMask(true);if(cf)gl.enable(gl.CULL_FACE);}}
-gl.enable(gl.BLEND);gl.depthMask(false);
+gp('particles, weather, splashes');gl.enable(gl.BLEND);gl.depthMask(false);
 if(headWater&&S.post!==0){gl.useProgram(PMP.p);gl.blendFunc(gl.SRC_ALPHA,gl.ONE);const u=PMP.u,dk=Math.exp(-Math.max(0,SEA-camPos[1])*0.04);gl.uniformMatrix4fv(u.uVP,false,VP);gl.uniform3fv(u.uCam,camPos);gl.uniform1f(u.uTime,time);gl.uniform1f(u.uPx,H/(2*Math.tan(fov/2)));gl.uniform3fv(u.uLs,LSW);gl.uniform1f(u.uGlow,uwDeep*smooth(SEA-20,SEA-55,camPos[1]));
 gl.uniform3f(u.uCol,(L.sunCol[0]*0.35+L.sky[0]*0.5)*dk+0.02,(L.sunCol[1]*0.45+L.sky[1]*0.6)*dk+0.04,(L.sunCol[2]*0.45+L.sky[2]*0.7)*dk+0.05);gl.bindVertexArray(emptyVAO);gl.drawArrays(gl.POINTS,0,isTouch?1400:2800);}
 // ---- 2D animated foot-splash crown billboards (premultiplied alpha, anchored on water surface around feet)
@@ -47887,7 +47908,7 @@ if(sparkMesh.n){
   gl.bindVertexArray(sparkMesh.vao);gl.drawArraysInstanced(gl.TRIANGLE_STRIP,0,4,sparkMesh.n);
 }
 // ---- smooth close-camera character transparency (depth pre-pass + EQUAL alpha blend prevents internal X-ray overlap)
-if(charMesh.n&&CHAR.alpha<0.99){
+gp('player');if(charMesh.n&&CHAR.alpha<0.99){
   gl.enable(gl.DEPTH_TEST);gl.disable(gl.CULL_FACE);
   setCharU(VP,shadowOn,fogNear,fogFar,time,CHAR.alpha,charMesh.org);bindPlayerSkin(PCHAR);hurtU(1);
   gl.bindVertexArray(charMesh.vao);
@@ -47898,17 +47919,17 @@ if(charMesh.n&&CHAR.alpha<0.99){
   gl.drawArrays(gl.TRIANGLES,0,charMesh.n);
   gl.depthFunc(gl.LEQUAL);gl.depthMask(true);gl.enable(gl.CULL_FACE);
 }
-if(portalNear)drawPortalLight(VP,fogNear,fogFar,time);if(!cineWorld&&!(STUDIO.open&&(STUDIO.hideWorld||STW.hideAll)))drawGates(VP,fogNear,fogFar,time);
-drawThreat(VP,W,H,time);
+gp('portal and gate light');if(portalNear)drawPortalLight(VP,fogNear,fogFar,time);if(!cineWorld&&!(STUDIO.open&&(STUDIO.hideWorld||STW.hideAll)))drawGates(VP,fogNear,fogFar,time);
+gp('energy effects, beams');drawThreat(VP,W,H,time);
 // ---- translucent energy FX: multi-tool beams, grapple tether, thruster plumes, 3D pulse scan dome & pings
 drawFxSolid(VP);
 if(fxMesh.n){gl.useProgram(PFX.p);gl.uniformMatrix4fv(PFX.u.uVP,false,VP);gl.enable(gl.DEPTH_TEST);gl.depthMask(false);gl.disable(gl.CULL_FACE);gl.enable(gl.BLEND);gl.blendFunc(gl.SRC_ALPHA,gl.ONE);gl.bindVertexArray(fxMesh.vao);gl.drawArrays(gl.TRIANGLES,0,fxMesh.n);gl.depthMask(true);}
 drawGpuFx(VP,right,up);
 if(cineWorld&&cineFxMesh.n){gl.useProgram(PFX.p);gl.uniformMatrix4fv(PFX.u.uVP,false,VP);gl.enable(gl.DEPTH_TEST);gl.depthMask(false);gl.disable(gl.CULL_FACE);gl.enable(gl.BLEND);gl.blendFunc(gl.SRC_ALPHA,gl.ONE);gl.bindVertexArray(cineFxMesh.vao);gl.drawArrays(gl.TRIANGLES,0,cineFxMesh.n);gl.depthMask(true);}
 // ---- 1st-person held transforming gun viewmodel (compressed depth range prevents terrain clipping)
-if(!S.cam3p&&playing&&fpGunMesh.n){gl.disable(gl.BLEND);gl.enable(gl.DEPTH_TEST);gl.depthMask(true);gl.disable(gl.CULL_FACE);gl.depthRange(0,0.08);setCharU(VP,shadowOn,fogNear,fogFar,time,1.0,fpGunMesh.org);bindPlayerSkin(PCHAR);hurtU(1);gl.bindVertexArray(fpGunMesh.vao);gl.drawArrays(gl.TRIANGLES,0,fpGunMesh.n);gl.depthRange(0,1);gl.enable(gl.BLEND);gl.depthMask(false);}
+gp('held tool');if(!S.cam3p&&playing&&fpGunMesh.n){gl.disable(gl.BLEND);gl.enable(gl.DEPTH_TEST);gl.depthMask(true);gl.disable(gl.CULL_FACE);gl.depthRange(0,0.08);setCharU(VP,shadowOn,fogNear,fogFar,time,1.0,fpGunMesh.org);bindPlayerSkin(PCHAR);hurtU(1);gl.bindVertexArray(fpGunMesh.vao);gl.drawArrays(gl.TRIANGLES,0,fpGunMesh.n);gl.depthRange(0,1);gl.enable(gl.BLEND);gl.depthMask(false);}
 // ---- brush preview: show terrain reticle for terrain-altering, harvest, and scanner guns (full radius R for harvest & scan)
-gl.blendFuncSeparate(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA,gl.ZERO,gl.ONE);
+gp('markers and outlines');gl.blendFuncSeparate(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA,gl.ZERO,gl.ONE);
 const isScanRet=GUN.lastAction==='scan';
 const showTerrainReticle=target&&playing&&!PCINE.on&&!GRAPPLE.active&&!warpHold&&GUN.lastAction!=='warp'&&((GUN.mode<=2&&(hold.l||hold.r||GUN.beam.active||CHAR.gunDrawS>0.15||surveyMode))||(isScanRet&&CHAR.gunDrawS>0.15));
 if(showTerrainReticle){const h=target,item=S.hot[sel]>=100;let n=0;gl.useProgram(PL.p);gl.uniformMatrix4fv(PL.u.uVP,false,VP);gl.bindVertexArray(lineVAO);gl.bindBuffer(gl.ARRAY_BUFFER,lineVBO);
@@ -47937,7 +47958,7 @@ gl.disable(gl.DEPTH_TEST);gl.uniform4f(PL.u.uCol,lift(cr),lift(cg),lift(cb),0.55
 gl.depthMask(true);gl.disable(gl.BLEND);
 // ---- resolve and post-process
 const templeBlurOn=typeof TEMPLE_BIOME!=='undefined'&&TEMPLE_BIOME.drawn&&!cineWorld;
-blitScene(headWater||blurK>0||STUDIO.dofOn||templeBlurOn?gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT:gl.COLOR_BUFFER_BIT);
+gp('finish: anti-aliasing and copy');blitScene(headWater||blurK>0||STUDIO.dofOn||templeBlurOn?gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT:gl.COLOR_BUFFER_BIT);
 if(cineWorld){
   const pGB=GRAPPLE.blurS,pDF=VITAL.dmgFlash;
   GRAPPLE.blurS=CINE.blur;VITAL.dmgFlash=CINE.dmgFlash;
@@ -47947,7 +47968,7 @@ if(cineWorld){
 }else postFX(time,W,H,f);
 gl.bindVertexArray(null);}
 function postFX(time,W,H,f){gl.disable(gl.DEPTH_TEST);gl.disable(gl.CULL_FACE);gl.disable(gl.BLEND);gl.depthMask(false);gl.bindVertexArray(emptyVAO);
-const fx=S.post;let shaftK=0;
+gp('finish: bloom');const fx=S.post;let shaftK=0;
 if(fx){// bloom: threshold + downsample chain, then tent upsample adding back up the chain
 gl.useProgram(PDN.p);gl.uniform1i(PDN.u.uSrc,7);gl.activeTexture(gl.TEXTURE7);let src=RT.cCol,sw=W,sh=H;
 for(let i=0;i<RT.b.length;i++){const b=RT.b[i];gl.bindFramebuffer(gl.FRAMEBUFFER,b.fb);gl.viewport(0,0,b.w,b.h);gl.bindTexture(gl.TEXTURE_2D,src);gl.uniform2f(PDN.u.uTx,1/sw,1/sh);gl.uniform1f(PDN.u.uThr,i===0?(HDR?1.2:0.88):0);gl.drawArrays(gl.TRIANGLES,0,3);src=b.t;sw=b.w;sh=b.h;}
@@ -47955,7 +47976,7 @@ gl.useProgram(PUP.p);gl.uniform1i(PUP.u.uSrc,7);gl.enable(gl.BLEND);gl.blendFunc
 for(let i=RT.b.length-1;i>0;i--){const s=RT.b[i],d=RT.b[i-1];gl.bindFramebuffer(gl.FRAMEBUFFER,d.fb);gl.viewport(0,0,d.w,d.h);gl.bindTexture(gl.TEXTURE_2D,s.t);gl.uniform2f(PUP.u.uTx,1/s.w,1/s.h);gl.drawArrays(gl.TRIANGLES,0,3);}
 gl.disable(gl.BLEND);
 // sun shafts: march from each pixel toward the sun through the open-sky mask (scene alpha)
-const s=L.sun,facing=f[0]*s[0]+f[1]*s[1]+f[2]*s[2];
+gp('finish: light shafts');const s=L.sun,facing=f[0]*s[0]+f[1]*s[1]+f[2]*s[2];
 if(headWater){const k=(1-L.night*0.7);gl.useProgram(PUW.p);gl.bindFramebuffer(gl.FRAMEBUFFER,RT.shFB);gl.viewport(0,0,RT.b[1].w,RT.b[1].h);const u=PUW.u;
 gl.uniformMatrix4fv(u.uIVP,false,IVP);gl.uniformMatrix4fv(u.uLVP,false,LVP);gl.uniform3fv(u.uCam,camPos);gl.uniform3fv(u.uLs,LSW);gl.uniform1f(u.uTime,time);gl.uniform1f(u.uK,k*(DBG.rayK||1));gl.uniform1i(u.uShadowOn,lastShadow?1:0);
 gl.uniform3f(u.uCol,L.sunCol[0]*0.8+0.02,L.sunCol[1]*1.0+0.04,L.sunCol[2]*0.95+0.05);gl.drawArrays(gl.TRIANGLES,0,3);shaftK=1;}
@@ -47965,7 +47986,7 @@ if(cw>0){const ux=(cx/cw)*0.5+0.5,uy=(cy/cw)*0.5+0.5;shaftK=smooth(0.05,0.5,faci
 if(shaftK>0.01){gl.useProgram(PSH.p);gl.bindFramebuffer(gl.FRAMEBUFFER,RT.shFB);gl.viewport(0,0,RT.b[1].w,RT.b[1].h);gl.bindTexture(gl.TEXTURE_2D,RT.cCol);gl.uniform1i(PSH.u.uSrc,7);
 gl.uniform2f(PSH.u.uSun,ux,uy);gl.uniform1f(PSH.u.uK,shaftK*0.55);gl.uniform1f(PSH.u.uAsp,W/H);gl.uniform3f(PSH.u.uCol,Math.min(1.4,L.sunCol[0]*1.25),Math.min(1.3,L.sunCol[1]*1.15),L.sunCol[2]*0.95);gl.drawArrays(gl.TRIANGLES,0,3);}}}}
 if(STUDIO.open&&STW.cap)studioCapHook(W,H);
-gl.bindFramebuffer(gl.FRAMEBUFFER,null);gl.viewport(0,0,W,H);gl.useProgram(PCO.p);
+gp('finish: colour, fog and blur');gl.bindFramebuffer(gl.FRAMEBUFFER,null);gl.viewport(0,0,W,H);gl.useProgram(PCO.p);
 studioPostU(PCO.u,W,H);
 const wave=!STUDIO.open&&!CINE.active&&SHOCKS.find(s=>s.dive&&s.r<8.3);
 if(wave){
@@ -49964,66 +49985,216 @@ function clock(v){const m=Math.floor(v*1440)%1440;return String(Math.floor(m/60)
 for(const [id,key] of [['sShadow','shadows'],['sCycle','cycle'],['sAuto','autojump'],['sRockHit','rockHit'],['sRockBox','rockBox'],['sSound','sound'],['sGrass','grass'],['sOcc','occ'],['sPost','post'],['sSSS','sss'],['sPom','pom'],['sFaces','faceHeads'],['sFoot','foot'],['sAutoRes','autoRes']]){const el=$(id);el.checked=!!S[key];graphicsControls.push(()=>el.checked=!!S[key]);el.addEventListener('change',()=>{S[key]=el.checked;saveSettings();if(key==='grass')for(const c of chunks.values())c.folBuilt=false;});}
 {const el=$('sPLod');if(el){el.checked=!!S.pLod;graphicsControls.push(()=>el.checked=!!S.pLod);el.addEventListener('change',()=>{S.pLod=el.checked;charPoseK=null;charSkinStruct='';charBoneN=0;charSkinned=false;saveSettings();});}}
 if(!shadowOK){$('sShadow').disabled=true;}
-// The frame profiler. Each part of a frame adds its CPU time (pm marks the end of a part); render is also timed on the GPU
-// with EXT_disjoint_timer_query_webgl2, read back only once the result is ready, so it never stalls the pipeline. The
-// parts also go to the browser's Performance panel as measures named tetra:<part>. Shown top left, four times a second.
-const PROF={on:false,last:0,f0:0,acc:{},ema:{},frame:0,gpu:-1,ext:null,qs:[],cur:null,el:null,shown:0,worst:[0,''],hist:[]};
-function pm(n){if(!PROF.on)return;const t=performance.now();PROF.acc[n]=(PROF.acc[n]||0)+t-PROF.last;try{performance.measure('tetra:'+n,{start:PROF.last,end:t});}catch(_){}PROF.last=t;}
-function profBegin(){if(!PROF.on)return;PROF.f0=PROF.last=performance.now();PROF.acc={};}
+// ===================== The frame profiler =====================
+// pm(name) ends a part of the frame's script time; gp(name) begins a draw pass inside render. While the profiler is on, the calls
+// made to WebGL are counted for the pass they are made in, the functions that do the heavy work are timed, and each pass is timed on
+// the GPU with EXT_disjoint_timer_query_webgl2: one frame in six pass by pass, the others as a whole. Results are read back once they
+// are ready, so nothing waits for them. Off, it costs one test per mark: the counters are taken off the WebGL object again.
+const PROF={on:false,last:0,f0:0,acc:{},ema:{},gpu:-1,ext:null,el:null,shown:0,tick:0,seen:-1,prev:0,log:[],wait:[],pool:[],cur:null,split:0,pass:null,passT:0,now:{},tot:{},fn:{},ev:[],hits:[],tasks:[],more:false,recAt:0,med:16.7,recent:[],heap:0};
+const PROF_MAX=36000,PZERO=()=>({calls:0,tris:0,inst:0,pts:0,prog:0,tex:0,fb:0,upN:0,upB:0,upMs:0,px:0,cpu:0,gpu:0,gpuN:0,n:0,maxT:0});
+const profSum=()=>({calls:0,tris:0,inst:0,pts:0,prog:0,tex:0,fb:0,upN:0,upB:0,upMs:0});
+function profEvent(text){if(!PROF.on)return;PROF.ev.push([performance.now(),text]);if(PROF.ev.length>1500)PROF.ev.splice(0,300);PROF.fev=(PROF.fev?PROF.fev+'; ':'')+text;}
+function pm(n){
+  if(!PROF.on)return;const t=performance.now();PROF.acc[n]=(PROF.acc[n]||0)+t-PROF.last;PROF.last=t;
+  const o=PROF.now['']; if(o&&(o.calls||o.upN)){const k='update: '+n,a=PROF.now[k]||=PZERO();for(const q in o)a[q]+=o[q];}PROF.now['']=PZERO();
+}
+function gp(n){
+  if(!PROF.on)return;const t=performance.now(),o=PROF.pass;if(o!=null){(PROF.now[o]||=PZERO()).cpu+=t-PROF.passT;if(PROF.split)profQEnd();}
+  PROF.pass=n;PROF.passT=t;PROF.c=PROF.now[n??'']||=PZERO();
+}
+function profBegin(){
+  if(!PROF.on)return;PROF.f0=PROF.last=performance.now();PROF.acc={};PROF.now={'':PZERO()};PROF.c=PROF.now[''];PROF.pass=null;
+}
+function profQBegin(pass){const x=PROF.ext;if(!x||PROF.cur||PROF.wait.length>220)return;const q=PROF.pool.pop()||gl.createQuery();gl.beginQuery(x.TIME_ELAPSED_EXT,q);PROF.cur=[q,PROF.rec,pass];}
+function profQEnd(){if(!PROF.cur)return;gl.endQuery(PROF.ext.TIME_ELAPSED_EXT);PROF.wait.push(PROF.cur);PROF.cur=null;}
 function profGpu(start){
-  if(!PROF.on)return;const x=PROF.ext??=gl.getExtension('EXT_disjoint_timer_query_webgl2')||false;if(!x)return;
-  if(start){if(PROF.qs.length>=4)return;const q=gl.createQuery();gl.beginQuery(x.TIME_ELAPSED_EXT,q);PROF.cur=q;return;}
-  if(PROF.cur){gl.endQuery(x.TIME_ELAPSED_EXT);PROF.qs.push(PROF.cur);PROF.cur=null;}
-  const q=PROF.qs[0];if(!q||!gl.getQueryParameter(q,gl.QUERY_RESULT_AVAILABLE))return;
-  PROF.qs.shift();const ns=gl.getQueryParameter(q,gl.QUERY_RESULT);gl.deleteQuery(q);
-  if(!gl.getParameter(x.GPU_DISJOINT_EXT))PROF.gpu=PROF.gpu<0?ns/1e6:PROF.gpu+(ns/1e6-PROF.gpu)*.1;
+  if(!PROF.on)return;const x=PROF.ext??=gl.getExtension('EXT_disjoint_timer_query_webgl2')||false;
+  if(start){PROF.rec={gpu:null,parts:0};PROF.split=x&&++PROF.frames%6===0?1:0;if(x&&!PROF.split)profQBegin(null);gp('set-up and culling');return;}
+  gp(null);profQEnd();PROF.split=0;if(!x)return;
+  const bad=PROF.wait.length&&gl.getParameter(x.GPU_DISJOINT_EXT);let k=0;
+  for(;k<PROF.wait.length;k++){const [q,rec,pass]=PROF.wait[k];if(!gl.getQueryParameter(q,gl.QUERY_RESULT_AVAILABLE))break;const ms=gl.getQueryParameter(q,gl.QUERY_RESULT)/1e6;PROF.pool.push(q);if(bad||ms>4000)continue;
+    if(pass==null){rec.gpu=ms;PROF.gpu=PROF.gpu<0?ms:PROF.gpu+(ms-PROF.gpu)*.1;}else{rec.sum=(rec.sum||0)+ms;const T=PROF.tot[pass]||=PZERO();T.gpu+=ms;(rec.by||={})[pass]=(rec.by[pass]||0)+ms;}}
+  PROF.wait.splice(0,k);
 }
+// ---- counting what WebGL is asked to do
+function profHook(on){
+  const own=['drawArrays','drawElements','drawArraysInstanced','drawElementsInstanced','useProgram','bindTexture','bindFramebuffer','bufferData','bufferSubData','texImage2D','texSubImage2D','texImage3D','texSubImage3D','generateMipmap','linkProgram','compileShader','readPixels','getBufferSubData','finish','viewport','blitFramebuffer'];
+  if(!on){for(const k of own){delete gl[k];}if(MD)delete MD.multiDrawArraysWEBGL;glMemHook();return;}
+  const G=WebGL2RenderingContext.prototype,mode=(m,n)=>m===4?n/3:m===5||m===6?Math.max(0,n-2):0;
+  let vw=canvas.width*canvas.height,fbo=null;
+  const drew=(m,n,i)=>{const c=PROF.c;c.calls++;const t=mode(m,n)*i;if(t)c.tris+=t;else c.pts+=n*i;if(i>1)c.inst+=i;c.px=vw;if(PROF.split&&!PROF.cur&&PROF.pass!=null)profQBegin(PROF.pass);};
+  gl.drawArrays=function(m,f,n){drew(m,n,1);G.drawArrays.call(gl,m,f,n);};
+  gl.drawElements=function(m,n,t,o){drew(m,n,1);G.drawElements.call(gl,m,n,t,o);};
+  gl.drawArraysInstanced=function(m,f,n,i){drew(m,n,i);G.drawArraysInstanced.call(gl,m,f,n,i);};
+  gl.drawElementsInstanced=function(m,n,t,o,i){drew(m,n,i);G.drawElementsInstanced.call(gl,m,n,t,o,i);};
+  if(MD){const X=Object.getPrototypeOf(MD);MD.multiDrawArraysWEBGL=function(m,f,fo,c,co,n){let v=0;for(let i=0;i<n;i++)v+=c[co+i];drew(m,v,1);X.multiDrawArraysWEBGL.call(MD,m,f,fo,c,co,n);};}
+  let lastP=null;gl.useProgram=function(p){if(p!==lastP){PROF.c.prog++;lastP=p;}G.useProgram.call(gl,p);};
+  gl.bindTexture=function(a,t){PROF.c.tex++;G.bindTexture.call(gl,a,t);};
+  gl.bindFramebuffer=function(a,f){if(f!==fbo){PROF.c.fb++;fbo=f;}G.bindFramebuffer.call(gl,a,f);};
+  gl.viewport=function(x,y,w,h){vw=w*h;G.viewport.call(gl,x,y,w,h);};
+  gl.blitFramebuffer=function(...a){PROF.c.calls++;PROF.c.px=vw;if(PROF.split&&!PROF.cur&&PROF.pass!=null)profQBegin(PROF.pass);G.blitFramebuffer.apply(gl,a);};
+  const base=k=>GLMEM.hooks[k]||G[k],size=a=>{let b=0;for(const v of a)if(ArrayBuffer.isView(v)||v instanceof ArrayBuffer)b=Math.max(b,v.byteLength);return b;};
+  for(const k of ['bufferData','bufferSubData','texImage2D','texSubImage2D','texImage3D','texSubImage3D','generateMipmap']){const f=base(k);gl[k]=function(...a){const t=performance.now();f.apply(gl,a);const c=PROF.c;c.upN++;c.upMs+=performance.now()-t;
+    let b=size(a);if(k==='bufferData'&&b&&a.length>3)b=(a[4]||a[1].length-a[3])*(a[1].BYTES_PER_ELEMENT||1);if(k==='bufferSubData'&&b&&a.length>4)b=a[4]*(a[2].BYTES_PER_ELEMENT||1);c.upB+=b;};}
+  // calls that make the script wait for the GPU or the driver
+  for(const k of ['linkProgram','compileShader','readPixels','getBufferSubData','finish'])gl[k]=function(...a){const t=performance.now(),r=G[k].apply(gl,a),d=performance.now()-t;PROF.stalls=(PROF.stalls||0)+d;profEvent('WebGL '+k+' '+d.toFixed(1)+' ms');return r;};
+}
+// ---- timing the functions that do the heavy work
+const PROF_FN=[
+  ['Terrain: streaming chunks in',()=>stream,f=>{stream=f;}],['Terrain: meshing one chunk',()=>meshChunk,f=>{meshChunk=f;}],['Terrain: far land plan',()=>lodPlan,f=>{lodPlan=f;}],['Terrain: far land tiles',()=>lodWork,f=>{lodWork=f;}],
+  ['Plants: queue of leaves and grass',()=>foliageWork,f=>{foliageWork=f;}],['Plants: one chunk of leaves',()=>buildFoliage,f=>{buildFoliage=f;}],['Plants: pushed aside by bodies',()=>gatherFloraPush,f=>{gatherFloraPush=f;}],['Trees: near trunks',()=>updateNearTrunks,f=>{updateNearTrunks=f;}],
+  ['Water: one chunk of surface',()=>buildWater,f=>{buildWater=f;}],['Animals: behaviour',()=>wildStep,f=>{wildStep=f;}],['Animals: posing and mesh',()=>wildBuild,f=>{wildBuild=f;}],['Flocks: movement',()=>stepFlocks,f=>{stepFlocks=f;}],
+  ['Enemies: behaviour and combat',()=>stepCombat,f=>{stepCombat=f;}],['Enemies: mesh',()=>buildEnemyMesh,f=>{buildEnemyMesh=f;}],['Enemies: faces',()=>drawFaceHeads,f=>{drawFaceHeads=f;}],['Player: movement',()=>stepPlayer,f=>{stepPlayer=f;}],['Player: mesh',()=>buildCharacterMeshes,f=>{buildCharacterMeshes=f;}],
+  ['Ruins: mesh',()=>buildRuinMesh,f=>{buildRuinMesh=f;}],['Ruins: finding sites',()=>genRuinSector,f=>{genRuinSector=f;}],['Structures: mesh',()=>buildStructMesh,f=>{buildStructMesh=f;}],['Wrecks: mesh',()=>buildWreckMesh,f=>{buildWreckMesh=f;}],['Distress sites: mesh',()=>buildDistressMeshes,f=>{buildDistressMeshes=f;}],
+  ['Temples: loading',()=>TEMPLE_BIOME.update,f=>{TEMPLE_BIOME.update=f;}],['Temples: vaults, chests, puzzles',()=>stepVaults,f=>{stepVaults=f;}],['Effects: mesh',()=>buildFxMesh,f=>{buildFxMesh=f;}],['Effects: particles',()=>buildParticles,f=>{buildParticles=f;}],
+  ['Light: gathering lamps',()=>gatherLights,f=>{gatherLights=f;}],['Screen: minimap',()=>updateMinimap,f=>{updateMinimap=f;}],['Screen: compass',()=>updateCompass,f=>{updateCompass=f;}],['Saving the world',()=>saveWorld,f=>{saveWorld=f;}]];
+const profOrig=[];
+function profWrap(on){
+  if(!on){for(const [set,f] of profOrig)set(f);profOrig.length=0;return;}
+  for(const [name,get,set] of PROF_FN){let f;try{f=get();}catch(e){}if(typeof f!=='function')continue;profOrig.push([set,f]);const s=PROF.fn[name]=[0,0,0,0];   // calls, total ms, longest ms, ms this frame
+    set(function(...a){const t=performance.now();try{return f.apply(this,a);}finally{const d=performance.now()-t;const q=PROF.fn[name]||s;q[0]++;q[1]+=d;q[3]+=d;if(d>q[2])q[2]=d;if(name==='Saving the world')profEvent('Saved the world, '+d.toFixed(1)+' ms');}});}
+}
+// ---- the end of a frame
 function profEnd(){
-  if(!PROF.on)return;pm('other');const now=performance.now(),tot=now-PROF.f0;
-  for(const k in PROF.acc)PROF.ema[k]=(PROF.ema[k]??PROF.acc[k])+(PROF.acc[k]-(PROF.ema[k]??PROF.acc[k]))*.1;
-  for(const k in PROF.ema)if(!(k in PROF.acc))PROF.ema[k]*=.9;
-  const dt=PROF.prev?now-PROF.prev:16.7;PROF.prev=now;if(playing&&dt<5000)profRecord(now,dt);PROF.hist.push([now,dt,Object.entries(PROF.acc).sort((a,b)=>b[1]-a[1])[0]?.[0]||'']);
-  while(PROF.hist.length&&now-PROF.hist[0][0]>2000)PROF.hist.shift();
-  if(now-PROF.shown<250)return;PROF.shown=now;performance.clearMeasures();profNote();
-  const el=PROF.el??=(()=>{const d=document.createElement('div');d.id='profHud';d.style.cssText='position:fixed;left:8px;top:8px;z-index:9998;pointer-events:none;font:11px/1.45 ui-monospace,Menlo,Consolas,monospace;color:#dff;background:rgba(6,14,18,.78);border:1px solid rgba(120,236,224,.35);border-radius:8px;padding:7px 9px;white-space:pre-wrap;max-width:min(520px,92vw)';document.body.appendChild(d);return d;})();
-  const fr=PROF.hist.reduce((a,h)=>a+h[1],0)/Math.max(1,PROF.hist.length),w=PROF.hist.reduce((a,h)=>h[1]>a[1]?h:a,[0,0,'']);
-  const cpu=Object.values(PROF.ema).reduce((a,b)=>a+b,0),parts=Object.entries(PROF.ema).filter(e=>e[1]>=.05).sort((a,b)=>b[1]-a[1]);
-  const g=PROF.gpu,verdict=g<0?(PROF.ext===false?'no GPU timer in this browser':'GPU timer starting…'):g>cpu*1.15&&g>fr*.6?'GPU-bound: the GPU takes longest':cpu>g*1.15?'CPU-bound: the scripts take longest':'CPU and GPU about even';
-  el.textContent='Frame '+fr.toFixed(1)+' ms ('+Math.round(1000/fr)+' fps) · worst '+w[1].toFixed(1)+' ms (its largest CPU part: '+w[2]+')\n'
-    +'CPU '+cpu.toFixed(1)+' ms: '+parts.map(([k,v])=>k+' '+v.toFixed(1)).join(' · ')+'\n'
-    +'GPU '+(g<0?'–':g.toFixed(1)+' ms')+' · '+verdict;
+  if(!PROF.on)return;pm('other');const now=performance.now(),cpu=now-PROF.f0,cont=PROF.tick===PROF.seen+1&&PROF.prev,dt=cont?now-PROF.prev:0;PROF.seen=PROF.tick;PROF.prev=now;
+  for(const k in PROF.acc)PROF.ema[k]=(PROF.ema[k]??PROF.acc[k])+(PROF.acc[k]-(PROF.ema[k]??PROF.acc[k]))*.1;for(const k in PROF.ema)if(!(k in PROF.acc))PROF.ema[k]*=.9;
+  const S_=profSum();for(const k in PROF.now){const a=PROF.now[k];for(const q in S_)S_[q]+=a[q];}
+  const m=performance.memory,heap=m?m.usedJSHeapSize/1048576:0;let gc=0;if(heap&&PROF.heap-heap>3){gc=PROF.heap-heap;PROF.gcN=(PROF.gcN||0)+1;}PROF.heap=heap;
+  if(DRS.s!==PROF.drs){if(PROF.drs!=null)profEvent('Resolution scale '+PROF.drs+' → '+DRS.s);PROF.drs=DRS.s;}
+  if(dt>0&&dt<5000&&(playing||CINE.active)){
+    PROF.recent.push(dt);if(PROF.recent.length>240)PROF.recent.shift();if(PROF.log.length%30===0){const a=[...PROF.recent].sort((x,y)=>x-y);PROF.med=a[a.length>>1]||16.7;}
+    const f={t:now,dt,cpu,g:PROF.rec,s:S_,parts:PROF.acc,heap,gc,x:Math.round(P.x),y:Math.round(P.y-YOFF),z:Math.round(P.z),yaw:Math.round((P.yaw*57.3%360+360)%360),W:canvas.width,H:canvas.height,sec:stats.secDrawn,lod:stats.lod,spl:stats.splats,an:wild.animals.length,en:ENEMIES.length};
+    PROF.log.push(f);if(PROF.log.length>PROF_MAX+2000)PROF.log.splice(0,2000);PROF.nF=(PROF.nF||0)+1;
+    for(const k in PROF.now){const a=PROF.now[k];if(!k||!(a.calls||a.upN||a.cpu>.004))continue;const T=PROF.tot[k]||=PZERO();for(const q of ['calls','tris','inst','pts','prog','tex','fb','upN','upB','upMs','cpu'])T[q]+=a[q];T.n++;T.px=a.px||T.px;if(a.tris>T.maxT)T.maxT=a.tris;}
+    // a hitch: a frame well over the usual one. What was unusual about it is kept with it
+    if(dt>Math.max(25,PROF.med*1.7)&&PROF.log.length>20){
+      const big=(o,e)=>Object.entries(o).map(([k,v])=>[k,v,v-(e?e[k]||0:0)]).filter(q=>q[2]>1).sort((a,b)=>b[2]-a[2]).slice(0,4);
+      PROF.hits.push({f,med:PROF.med,parts:big(PROF.acc,PROF.ema),pass:big(Object.fromEntries(Object.entries(PROF.now).map(([k,v])=>[k,v.cpu]))),fn:Object.entries(PROF.fn).map(([k,v])=>[k,v[3]]).filter(q=>q[1]>1).sort((a,b)=>b[1]-a[1]).slice(0,4),ev:PROF.fev||'',stall:PROF.stalls||0});if(PROF.hits.length>600)PROF.hits.splice(0,100);
+    }
+  }
+  for(const k in PROF.fn)PROF.fn[k][3]=0;PROF.fev='';PROF.stalls=0;
+  if(now-PROF.shown>250){PROF.shown=now;profHud();profNote();}
 }
-// The log: one row per frame played while the profiler is on, the newest 36,000 of them (10 minutes at 60 fps)
-const PROF_MAX=36000;
-function profNote(){const L=PROF.log||[],el=$('profNote');if(el)el.textContent=L.length?L.length.toLocaleString()+' frames recorded, '+Math.round((L[L.length-1][0]-L[0][0])/1000)+' s'+(PROF.on?' so far':''):PROF.on?'Recording starts when you play.':'Turn the profiler on and play for a while first.';}
-function profRecord(now,dt){
-  const L=PROF.log??=[],r=v=>Math.round(v*100)/100,parts={};for(const k in PROF.acc)if(PROF.acc[k]>=.005)parts[k]=r(PROF.acc[k]);
-  L.push([r(now),r(dt),PROF.gpu<0?null:r(PROF.gpu),parts,Math.round(P.x),Math.round(P.y),Math.round(P.z)]);if(L.length>PROF_MAX+2000)L.splice(0,2000);
+// ---- on screen: a small panel, or with Details everything being drawn
+const profMs=v=>v>=100?v.toFixed(0):v.toFixed(1),profN=v=>v>=1e6?(v/1e6).toFixed(2)+'M':v>=1e4?Math.round(v/1e3)+'k':v>=1e3?(v/1e3).toFixed(1)+'k':Math.round(v)+'',profB=v=>v>=1048576?(v/1048576).toFixed(1)+' MB':Math.round(v/1024)+' KB';
+function profHud(){
+  const el=PROF.el??=(()=>{
+    const d=document.createElement('div');d.id='profHud';d.innerHTML='<div class="pfB"><button type="button" class="pfR"></button><button type="button" class="pfM"></button><button type="button" class="pfX" aria-label="Close the profiler">✕</button></div><canvas class="pfG" width="300" height="44" aria-hidden="true"></canvas><pre class="pfT"></pre>';
+    const st=document.createElement('style');st.textContent='#profHud{position:fixed;left:8px;top:calc(8px + env(safe-area-inset-top));z-index:9998;font:11px/1.42 ui-monospace,Menlo,Consolas,monospace;color:#dff;background:rgba(6,14,18,.93);border:1px solid rgba(120,236,224,.35);border-radius:10px;padding:7px 9px;max-width:min(560px,calc(100vw - 16px));max-height:calc(100dvh - 90px);overflow:auto;pointer-events:none}#profHud .pfB{display:flex;gap:6px;margin-bottom:6px}#profHud button{pointer-events:auto;min-height:32px;padding:0 11px;border-radius:8px;border:1px solid rgba(120,236,224,.4);background:#0f2329;color:#e6fffb;font:600 12px system-ui,sans-serif;cursor:pointer}#profHud .pfR.on{background:#8c2230;border-color:#ff8d98}#profHud .pfX{margin-left:auto}#profHud .pfG{display:block;width:100%;max-width:300px;height:44px;margin-bottom:5px;background:#061014;border-radius:5px}#profHud pre{margin:0;font:inherit;white-space:pre-wrap}#profHud.more pre{white-space:pre;pointer-events:auto}#profHud.more{pointer-events:auto}@media(max-width:700px){#profHud{font-size:10px}#profHud.more{max-height:62dvh}}';d.append(st);
+    for(const e of ['pointerdown','mousedown','touchstart','click','wheel'])d.addEventListener(e,q=>q.stopPropagation(),{passive:true});
+    d.querySelector('.pfR').onclick=profRecToggle;d.querySelector('.pfM').onclick=()=>{PROF.more=!PROF.more;profHud();};d.querySelector('.pfX').onclick=()=>setProf(false);document.body.appendChild(d);return d;})();
+  const L=PROF.log,n=L.length,A=L.slice(Math.max(0,n-120)),now=performance.now(),rb=el.querySelector('.pfR'),mb=el.querySelector('.pfM'),set=(b,x)=>{if(b.textContent!==x)b.textContent=x;};
+  set(rb,PROF.recAt?'■ Stop and save '+Math.floor((now-PROF.recAt)/1000)+' s':'● Record log');rb.classList.toggle('on',!!PROF.recAt);set(mb,PROF.more?'Less':'Details');el.classList.toggle('more',PROF.more);
+  const T=el.querySelector('.pfT');if(!A.length){set(T,'Waiting for play…');return;}
+  const av=g=>A.reduce((a,f)=>a+g(f),0)/A.length,fr=av(f=>f.dt),w=A.reduce((a,f)=>f.dt>a.dt?f:a),cpu=av(f=>f.cpu),g=PROF.gpu,cur=A[A.length-1].s;
+  {const c=el.querySelector('.pfG'),x=c.getContext('2d'),G=L.slice(-150);x.clearRect(0,0,300,44);x.fillStyle='#ffffff22';for(const v of [16.7,33.3])x.fillRect(0,44-v*.88,300,1);G.forEach((f,i)=>{const h=Math.min(44,f.dt*.88),k=Math.min(h,f.cpu*.88);x.fillStyle=f.dt>34?'#ff6f7d':f.dt>20?'#ffc45c':'#57f2c8';x.fillRect(i*2,44-h,1.6,h);x.fillStyle='#06101499';x.fillRect(i*2,44-k,1.6,k);});}
+  const parts=Object.entries(PROF.ema).filter(e=>e[1]>=.05).sort((a,b)=>b[1]-a[1]);
+  let s=Math.round(1000/fr)+' fps · '+fr.toFixed(1)+' ms · worst '+profMs(w.dt)+' ms\nCPU '+cpu.toFixed(1)+' ms · GPU '+(g<0?PROF.ext===false?'not measurable here':'…':g.toFixed(1)+' ms')+'\n'+profVerdict(fr,cpu,g)+'\n'
+    +profN(cur.calls)+' draws · '+profN(cur.tris)+' triangles · '+canvas.width+'×'+canvas.height+(touchMode?'':'\nF9 '+(PROF.recAt?'stops and saves':'records')+' · Shift+F8 '+(PROF.more?'less':'details')+' · F8 closes');
+  if(PROF.more){
+    s+='\n'+profN(cur.prog)+' shader changes · '+profN(cur.tex)+' texture binds · sent to GPU '+profB(av(f=>f.s.upB))+' a frame\nGPU memory '+profB(GLMEM.buf)+' meshes + '+profB(GLMEM.tex)+' textures'+(PROF.heap?' · script memory '+Math.round(PROF.heap)+' MB':'')
+      +'\n\nSCRIPT TIME      ms\n'+parts.slice(0,9).map(([k,v])=>k.padEnd(16)+v.toFixed(1).padStart(5)).join('\n')+'\n\nWHAT IS DRAWN              '+(PROF.ext?'GPU ms ':'')+' draws    tris\n';
+    s+=profPasses().slice(0,26).map(p=>p.name.slice(0,26).padEnd(27)+(PROF.ext?(p.gpu==null?'–':p.gpu.toFixed(2)).padStart(6)+' ':'')+profN(p.calls).padStart(6)+profN(p.tris).padStart(8)).join('\n');
+  }
+  set(T,s);
 }
-function profReport(){
-  const L=PROF.log||[],r=v=>Math.round(v*100)/100,t0=L[0]?.[0]||0,at=(A,q)=>A.length?r(A[Math.min(A.length-1,Math.floor(q*A.length))]):null,
-    stat=A=>{const B=[...A].sort((a,b)=>a-b);return {avg:r(A.reduce((a,b)=>a+b,0)/Math.max(1,A.length)),median:at(B,.5),p95:at(B,.95),p99:at(B,.99),max:B.length?r(B[B.length-1]):null};};
-  const frame=stat(L.map(f=>f[1])),names=new Set(L.flatMap(f=>Object.keys(f[3]))),cpu={};
-  for(const k of names)cpu[k]=stat(L.map(f=>f[3][k]||0));
-  const cpuAll=stat(L.map(f=>Object.values(f[3]).reduce((a,b)=>a+b,0))),gpu=L.filter(f=>f[2]!=null).map(f=>f[2]),row=f=>({t:r(f[0]-t0),frameMs:f[1],gpuMs:f[2],cpuMs:f[3],pos:f.slice(4)});
-  const settings={};for(const k in S)if(['number','boolean','string'].includes(typeof S[k]))settings[k]=S[k];
-  return {game:'Tetrahedria Chronicles',savedAt:new Date().toISOString(),world:String(seedStr),
-    device:{browser:navigator.userAgent,gpu:GPU_NAME,cpuThreads:navigator.hardwareConcurrency||null,memoryGB:navigator.deviceMemory||null,window:[innerWidth,innerHeight],pixelRatio:devicePixelRatio,canvas:[canvas.width,canvas.height],touch:!!touchMode},
-    settings,summary:{frames:L.length,seconds:L.length?r((L[L.length-1][0]-t0)/1000):0,fpsAverage:frame.avg?r(1000/frame.avg):null,frameMs:frame,cpuTotalMs:cpuAll,cpuPartsMs:cpu,gpuMs:gpu.length?stat(gpu):null},
-    slowestFrames:[...L].sort((a,b)=>b[1]-a[1]).slice(0,60).map(row),note:'All times are milliseconds. frames: [t, frameMs, gpuMs (running average), cpuMs per part, x, y, z]',
-    frames:L.map(f=>[r(f[0]-t0),...f.slice(1)])};
+function profVerdict(fr,cpu,g){
+  if(g<0)return cpu>fr*.75?'Limited by scripts (CPU)':'Scripts are not the limit: GPU or screen refresh';
+  if(g>=cpu&&g>fr*.7)return 'Limited by drawing (GPU)';if(cpu>g&&cpu>fr*.7)return 'Limited by scripts (CPU)';
+  return fr<18?'Keeping up: held to the screen’s refresh':'Waiting on the browser: neither scripts nor GPU fill the frame';
 }
+// the passes with their average per frame, the costliest first
+function profPasses(){
+  const n=Math.max(1,PROF.nF||0),sp=Math.max(1,PROF.log.reduce((a,f)=>a+(f.g?.by?1:0),0)),any=PROF.log.some(f=>f.g?.by);
+  return Object.entries(PROF.tot).map(([name,t])=>({name,calls:t.calls/n,tris:t.tris/n,inst:t.inst/n,pts:t.pts/n,prog:t.prog/n,tex:t.tex/n,upB:t.upB/n,upN:t.upN/n,cpu:t.cpu/n,gpu:any&&t.gpu?t.gpu/sp:null,px:t.px,maxT:t.maxT})).filter(p=>p.calls>.001||p.upB>1||p.cpu>.01).sort((a,b)=>(b.gpu||0)-(a.gpu||0)||b.tris-a.tris||b.cpu-a.cpu);
+}
+// ---- the log
+function profNote(){const L=PROF.log,el=$('profNote');if(!el||PROF.note>performance.now())return;el.textContent=L.length?L.length.toLocaleString()+' frames recorded, '+Math.round((L[L.length-1].t-L[0].t)/1000)+' s'+(PROF.on?' so far':''):PROF.on?'Recording starts when you play.':'Turn the profiler on and play for a while first.';}
+function profClear(){PROF.log=[];PROF.tot={};PROF.ev=[];PROF.hits=[];PROF.tasks=[];PROF.nF=0;PROF.gcN=0;for(const k in PROF.fn)PROF.fn[k]=[0,0,0,0];for(const w of PROF.wait)w[2]!=null&&(w[1]={});}
+function profRecToggle(){if(!PROF.on)setProf(true);if(PROF.recAt){PROF.recAt=0;saveProf();}else{profClear();PROF.recAt=performance.now();toast('Recording the frame log');}profHud();}
+function profWhy(h){
+  const f=h.f,o=[],long=PROF.tasks.filter(t=>t.start<f.t&&t.end>f.t-f.dt),over=f.dt-h.med,gpu=f.g?.gpu??f.g?.sum,wait=f.dt-f.cpu;
+  if(h.stall>4)o.push([h.stall,'shader or GPU read-back']);const fn=h.fn[0];if(fn&&fn[1]>over*.3)o.push([fn[1],fn[0]]);
+  if(h.parts[0]&&h.parts[0][2]>over*.35&&!(fn&&fn[1]>h.parts[0][2]*.6))o.push([h.parts[0][2],'script: '+h.parts[0][0]]);
+  if(f.gc>3)o.push([wait>5?wait:3,'memory clean-up ('+Math.round(f.gc)+' MB freed)']);if(f.s.upB>3e6)o.push([f.s.upMs+2,'sending '+profB(f.s.upB)+' to the GPU']);
+  if(gpu>h.med*1.4&&gpu>f.cpu)o.push([gpu,'GPU drawing']);
+  if(!o.length&&wait>over*.6)o.push([wait,long.length?'browser work: '+long[0].what:'outside the game’s scripts (browser, GPU queue or other programs)']);
+  return o.sort((a,b)=>b[0]-a[0]).slice(0,2).map(q=>q[1]).join(' + ')||'spread over the whole frame';
+}
+function profText(){
+  const L=PROF.log,N=L.length,t0=L[0].t,secs=(L[N-1].t-t0)/1000,out=[],w=(...a)=>out.push(a.join('')),head=t=>{w('');w(t.toUpperCase());w('='.repeat(t.length));},R=(v,n,d=2)=>(v==null||Number.isNaN(v)?'–':typeof v==='number'?v.toFixed(d):String(v)).padStart(n),C=(v,n)=>String(v).slice(0,n-1).padEnd(n);
+  const Q=(A,q)=>{const B=A.filter(v=>v!=null).sort((a,b)=>a-b);return B.length?B[Math.min(B.length-1,Math.floor(q*B.length))]:null;},avg=A=>{const B=A.filter(v=>v!=null);return B.length?B.reduce((a,b)=>a+b,0)/B.length:null;},max=A=>A.reduce((a,b)=>b>a?b:a,0),clock=t=>{const s=(t-t0)/1000;return String(Math.floor(s/60)).padStart(2,'0')+':'+(s%60).toFixed(2).padStart(5,'0');};
+  const dt=L.map(f=>f.dt),cpu=L.map(f=>f.cpu),gpu=L.map(f=>f.g?.gpu??f.g?.sum??null),fr=avg(dt),mc=avg(cpu),mg=avg(gpu),P_=profPasses(),low=Math.max(1,Math.floor(N*.01)),worst=[...dt].sort((a,b)=>b-a),low1=1000/avg(worst.slice(0,low));
+  w('TETRAHEDRIA CHRONICLES · FRAME LOG');w('Saved ',new Date().toString());w('World ',String(seedStr),' · ',N.toLocaleString(),' frames over ',secs.toFixed(1),' s');
+  head('What the log says');
+  w('Average ',(1000/fr).toFixed(1),' fps (',fr.toFixed(1),' ms a frame) · slowest 1% ',low1.toFixed(1),' fps · worst frame ',max(dt).toFixed(0),' ms');
+  w('CPU (scripts) ',mc.toFixed(1),' ms · GPU (drawing) ',mg==null?'not measurable in this browser':mg.toFixed(1)+' ms');w('→ ',profVerdict(fr,mc,mg??-1));
+  const why={};for(const h of PROF.hits){const k=profWhy(h).replace(/\(.*?\)|[\d.]+ [KM]B/g,'').replace(/\s+/g,' ').trim(),q=why[k]||=[0,0];q[0]++;q[1]+=h.f.dt-h.med;}
+  w('');w('Most costly to draw',mg==null?' (by triangles, as the GPU cannot be timed here):':':');const gs=P_.reduce((a,p)=>a+(p.gpu||0),0),ts=P_.reduce((a,p)=>a+p.tris,0);P_.slice(0,6).forEach((p,i)=>w('  ',i+1,'. ',p.name,' — ',p.gpu!=null?p.gpu.toFixed(2)+' ms GPU ('+Math.round(p.gpu/gs*100)+'%), ':'',profN(p.tris),' triangles (',Math.round(p.tris/Math.max(1,ts)*100),'%), ',Math.round(p.calls),' draws'));
+  const names=new Set(L.flatMap(f=>Object.keys(f.parts))),parts=[...names].map(k=>{const A=L.map(f=>f.parts[k]||0);return [k,avg(A),Q(A,.95),max(A)];}).sort((a,b)=>b[1]-a[1]);
+  w('Most script time:');parts.slice(0,4).forEach((p,i)=>w('  ',i+1,'. ',p[0],' — ',p[1].toFixed(2),' ms average, ',p[3].toFixed(1),' ms at worst'));
+  w('Hitches: ',PROF.hits.length,PROF.hits.length?', by likely cause:':' (no frame was far over the usual)');Object.entries(why).sort((a,b)=>b[1][1]-a[1][1]).slice(0,8).forEach(([k,v])=>w('  ',String(v[0]).padStart(4),' × ',k,' — ',v[1].toFixed(0),' ms lost'));
+  head('Device and settings');
+  const lim=k=>gl.getParameter(gl[k]);w('Browser        ',navigator.userAgent);w('GPU            ',GPU_NAME||'hidden by the browser');w('CPU threads    ',navigator.hardwareConcurrency||'?',' · memory ',navigator.deviceMemory?navigator.deviceMemory+' GB or more':'not told');
+  w('Window         ',innerWidth,'×',innerHeight,' at pixel ratio ',devicePixelRatio,' · drawn at ',canvas.width,'×',canvas.height,' (',(canvas.width*canvas.height/1e6).toFixed(2),' million pixels), resolution scale ',DRS.s);w('Largest texture ',lim('MAX_TEXTURE_SIZE'),' · anti-aliasing up to ',lim('MAX_SAMPLES'),'× · touch ',touchMode?'yes':'no',' · GPU timer ',PROF.ext?'yes':'no',' · script memory ',performance.memory?'measured':'not measurable');
+  const set=[];for(const k in S)if(['number','boolean','string'].includes(typeof S[k])&&String(S[k]).length<40)set.push(k+'='+S[k]);for(let i=0;i<set.length;i+=8)w(i?'               ':'Settings       ',set.slice(i,i+8).join('  '));
+  head('Frame times in ms');w(C('',22),'average  median     95%     99%   worst');const row=(n,A)=>w(C(n,22),R(avg(A),7),R(Q(A,.5),8),R(Q(A,.95),8),R(Q(A,.99),8),R(A.some(v=>v!=null)?max(A):null,8));row('Whole frame',dt);row('CPU: scripts',cpu);row('GPU: drawing',gpu);row('Left over',L.map(f=>Math.max(0,f.dt-f.cpu)));
+  w('');const B=[[0,8.4],[8.4,12],[12,17.5],[17.5,25],[25,34],[34,50],[50,100],[100,1e9]];for(const [a,b] of B){const n=dt.filter(v=>v>=a&&v<b).length;w(C(b>1e8?'over 100 ms':a+' to '+b+' ms',18),R(n/N*100,6,1),'% ','#'.repeat(Math.round(n/N*50)));}
+  head('Everything drawn, average per frame');w('GPU ms: time on the graphics chip, measured one frame in six. CPU ms: script time to prepare and send it. Pixels: size of the image it is drawn into.');
+  w(C('Pass',34),' GPU ms  CPU ms   draws  triangles  most tris  instances  points shaders textures    pixels');for(const p of P_.filter(p=>p.calls>.001))w(C(p.name,34),R(p.gpu,7),R(p.cpu,8),R(p.calls,8,1),R(Math.round(p.tris).toLocaleString('en'),11),R(Math.round(p.maxT).toLocaleString('en'),11),R(Math.round(p.inst).toLocaleString('en'),11),R(Math.round(p.pts).toLocaleString('en'),8),R(p.prog,8,1),R(p.tex,9,1),R(p.px?(p.px/1e6).toFixed(2)+'M':'–',10));
+  w(C('All passes',34),R(gs||null,7),R(P_.reduce((a,p)=>a+p.cpu,0),8),R(P_.reduce((a,p)=>a+p.calls,0),8,1),R(Math.round(ts).toLocaleString('en'),11));
+  const pre=P_.filter(p=>p.calls<=.001&&p.cpu>.01);if(pre.length){w('');w('Inside render, without drawing:');for(const p of pre.sort((a,b)=>b.cpu-a.cpu))w('  ',C(p.name,34),R(p.cpu,7),' ms');}
+  head('Script time per part of the frame');w(C('Part',24),'average     95%   worst   share');for(const p of parts)w(C(p[0],24),R(p[1],7),R(p[2],8),R(p[3],8),R(p[1]/mc*100,7,1),'%');
+  head('Heaviest functions');w('Some run inside others, so these do not add up.');w(C('Work',38),'  calls  total ms  ms a frame  ms a call  longest');for(const [k,v] of Object.entries(PROF.fn).filter(q=>q[1][0]).sort((a,b)=>b[1][1]-a[1][1]))w(C(k,38),R(v[0],7,0),R(v[1],10,1),R(v[1]/N,12,3),R(v[1]/v[0],11,3),R(v[2],9,1));
+  head('Data sent to the GPU, average per frame');w(C('When',34),'uploads      size');for(const p of P_.filter(p=>p.upN>.001).sort((a,b)=>b.upB-a.upB))w(C(p.name,34),R(p.upN,7,1),R(profB(p.upB),10));w('Largest in one frame: ',profB(max(L.map(f=>f.s.upB))));
+  head('Memory');w('Meshes on the GPU     ',profB(GLMEM.buf),' in ',GLMEM.nb,' buffers');w('Textures on the GPU   ',profB(GLMEM.tex),' in ',GLMEM.nt,' textures and targets (estimated from their size and format)');for(const [k,v] of [...GLMEM.sizes()].slice(0,10))w('    ',C(k,30),R(v[0],4,0),' × · ',profB(v[1]));
+  const hp=L.map(f=>f.heap).filter(Boolean);if(hp.length){let up=0;for(let i=1;i<N;i++)up+=Math.max(0,L[i].heap-L[i-1].heap);w('Script memory         ',hp[0].toFixed(0),' MB at the start, ',hp[hp.length-1].toFixed(0),' MB at the end, ',max(hp).toFixed(0),' MB at most');if(max(hp)-Math.min(...hp.slice(0,60000))<1)w('                      This browser rounds the number, so small changes do not show.');else w('Made and thrown away  ',(up/Math.max(.1,secs)).toFixed(1),' MB a second · ',PROF.gcN||0,' clean-ups');}
+  head('What is in the scene now');
+  try{const tri=m=>m&&m.n?m.n/3:0,sum=(A,g)=>{let a=0;for(const v of A)a+=g(v);return Math.round(a);},cs=[...chunks.values()],ln=(k,v)=>w('  ',C(k,40),v);
+    ln('Position',[P.x,P.y-YOFF,P.z].map(v=>v.toFixed(1)).join(', ')+' · time '+clock2(dayT)+' · '+WEATHER.name);ln('Chunks loaded / meshed',cs.length+' / '+sum(cs,c=>c.meshed?1:0));ln('Chunk sections drawn, hidden, off screen',stats.secDrawn+', '+stats.secOccl+', '+stats.secFr);
+    for(const [k,g] of [['Near terrain triangles loaded','gO'],['Leaf and grass triangles loaded','gF'],['Trunk triangles loaded','gTr'],['Near water triangles loaded','gT']])ln(k,sum(cs,c=>tri(c[g])).toLocaleString('en'));for(const [k,g] of [['Mid-distance leaf cards loaded','gTL'],['Tree impostors loaded','gS'],['Plant cards loaded','gPS'],['Vines loaded','gV']])ln(k,sum(cs,c=>c[g]?.n||0).toLocaleString('en'));
+    const ti=[...tiles.values()];ln('Far land tiles loaded / drawn',ti.length+' / '+stats.lod);ln('Far land triangles loaded',sum(ti,t=>tri(t.gO)).toLocaleString('en'));ln('Cards and splats drawn',stats.splats.toLocaleString('en'));ln('Felled trees and flying pieces',DYN.length);
+    ln('Animals (tame)',wild.animals.length+' ('+wild.animals.filter(a=>a.mode!=='Wild').length+')');ln('Enemies',ENEMIES.length+(ENEMIES.length?' ('+Object.entries(ENEMIES.reduce((a,e)=>{a[e.kind||'soldier']=(a[e.kind||'soldier']||0)+1;return a;},{})).map(q=>q[1]+' '+q[0]).join(', ')+')':''));
+    for(const [k,m] of [['Animal mesh',wildMesh],['Enemy mesh',enemyMesh],['Player mesh',charMesh],['Player-built mesh',structMesh],['Ruin mesh',ruinMesh],['Wreck mesh',wreckMesh],['Distress ship mesh',distressShipMesh],['Vault mesh',VAULT],['Chest and puzzle mesh',CHESTS]])if(m&&m.n)ln(k+' triangles',Math.round(m.n/3).toLocaleString('en'));
+    ln('Ruins known / within 260 m',RUINS.length+' / '+RUINS.filter(r=>Math.hypot(r.x-P.x,r.z-P.z)<260).length);ln('Lights',nLights);ln('Particles, weather, sparks',partMesh.n+', '+wxMesh.n+', '+sparkMesh.n);ln('Sounds ready',FXA.bank.size);ln('Elements on the page',document.getElementsByTagName('*').length);
+  }catch(e){w('  (',e.message,')');}
+  head('Hitches, the worst first');w('A frame counts as a hitch at 1.7 times the usual frame and over 25 ms.');[...PROF.hits].sort((a,b)=>b.f.dt-a.f.dt).slice(0,50).forEach(h=>{const f=h.f,g=f.g?.gpu??f.g?.sum;w('');w(clock(f.t),'  ',f.dt.toFixed(1),' ms (usual ',h.med.toFixed(1),') · CPU ',f.cpu.toFixed(1),' · GPU ',g==null?'–':g.toFixed(1),' · at ',f.x,', ',f.y,', ',f.z);w('    Likely: ',profWhy(h));
+    if(h.parts.length)w('    Scripts over usual: ',h.parts.map(q=>q[0]+' '+q[1].toFixed(1)+' (+'+q[2].toFixed(1)+')').join(', '));if(h.fn.length)w('    Functions: ',h.fn.map(q=>q[0]+' '+q[1].toFixed(1)).join(', '));const by=f.g?.by;if(by)w('    GPU passes: ',Object.entries(by).sort((a,b)=>b[1]-a[1]).slice(0,4).map(q=>q[0]+' '+q[1].toFixed(1)).join(', '));
+    w('    ',Math.round(f.s.calls),' draws, ',profN(f.s.tris),' triangles, ',profB(f.s.upB),' sent',f.gc?', '+f.gc.toFixed(0)+' MB of memory freed':'',h.ev?' · '+h.ev:'');for(const t of PROF.tasks.filter(t=>t.start<f.t&&t.end>f.t-f.dt).slice(0,2))w('    Browser: ',t.what);});
+  head('Second by second');w('  time   fps  worst    CPU    GPU  draws   tris   sent   heap   scale     position        chunks tiles animals enemies');
+  for(let i=0;i<N;){let j=i;const s=Math.floor((L[i].t-t0)/1000);while(j<N&&Math.floor((L[j].t-t0)/1000)===s)j++;const A=L.slice(i,j),e=A[A.length-1];w(R(s,6,0),R(1000/avg(A.map(f=>f.dt)),6,1),R(max(A.map(f=>f.dt)),7,1),R(avg(A.map(f=>f.cpu)),7,1),R(avg(A.map(f=>f.g?.gpu??f.g?.sum??null)),7,1),R(avg(A.map(f=>f.s.calls)),7,0),R(profN(avg(A.map(f=>f.s.tris))),7),R(profB(A.reduce((a,f)=>a+f.s.upB,0)),8),R(e.heap||null,6,0),R(e.W+'×'+e.H,10),R(e.x+','+e.y+','+e.z,18),R(e.sec,7,0),R(e.lod,6,0),R(e.an,8,0),R(e.en,8,0));i=j;}
+  if(PROF.ev.length){head('Events');for(const [t,x] of PROF.ev)if(t>=t0-1000)w(clock(Math.max(t0,t)),'  ',x);}
+  if(PROF.tasks.length){head('Long browser tasks');for(const t of PROF.tasks.slice(-200))w(clock(Math.max(t0,t.start)),'  ',(t.end-t.start).toFixed(0),' ms  ',t.what);}
+  head('Every frame');w('t_s,frame_ms,cpu_ms,gpu_ms,draws,triangles,shader_changes,uploads,upload_kb,heap_mb,x,y,z,facing,',[...parts].map(p=>p[0].replace(/\W+/g,'_')).join(','));const k2=parts.map(p=>p[0]);
+  for(const f of L){const g=f.g?.gpu??f.g?.sum;w(((f.t-t0)/1000).toFixed(3),',',f.dt.toFixed(1),',',f.cpu.toFixed(1),',',g==null?'':g.toFixed(1),',',f.s.calls,',',Math.round(f.s.tris),',',f.s.prog,',',f.s.upN,',',Math.round(f.s.upB/1024),',',f.heap?f.heap.toFixed(0):'',',',f.x,',',f.y,',',f.z,',',f.yaw,',',k2.map(k=>f.parts[k]?f.parts[k].toFixed(2):0).join(','));}
+  return out.join('\n')+'\n';
+}
+function clock2(v){return clock(v);}
 async function saveProf(){
-  if(!PROF.log?.length){profNote();return;}
-  const d=new Date(),z=n=>String(n).padStart(2,'0'),name='tetrahedria-profile-'+d.getFullYear()+z(d.getMonth()+1)+z(d.getDate())+'-'+z(d.getHours())+z(d.getMinutes())+z(d.getSeconds())+'.json';
-  const el=$('profNote'),b=new Blob([JSON.stringify(profReport())],{type:'application/json'}),ns=await stDlReady();
-  if(ns){try{await ns.save({filename:name,data:b});}catch(e){el.textContent=e&&e.code==='declined'?'Save cancelled.':'Could not save the file here. Open the game in a browser and try again.';return;}}
+  if(!PROF.log.length){profNote();toast('Play for a moment first: there are no frames to save');return;}
+  const say=m=>{PROF.note=performance.now()+6000;$('profNote').textContent=m;toast(m);},d=new Date(),z=n=>String(n).padStart(2,'0'),name='tetrahedria-frames-'+d.getFullYear()+z(d.getMonth()+1)+z(d.getDate())+'-'+z(d.getHours())+z(d.getMinutes())+z(d.getSeconds())+'.txt';
+  let text;try{text=profText();}catch(e){console.warn('frame log',e);say('The log could not be written: '+e.message);return;}
+  const b=new Blob([text],{type:'text/plain'}),ns=await stDlReady();PROF.prev=0;
+  if(ns){try{await ns.save({filename:name,data:b});}catch(e){say(e&&e.code==='declined'?'Save cancelled':'Could not save the file here. Open the game in a browser and try again.');return;}}
   else{const a=document.createElement('a');a.href=URL.createObjectURL(b);a.download=name;document.body.appendChild(a);a.click();setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove();},4000);}
-  el.textContent='Saved '+name;
+  say('Saved '+name);
 }
 $('bProfSave').addEventListener('click',saveProf);
-function setProf(v){if(v&&!PROF.on)PROF.log=[];PROF.prev=0;setTimeout(profNote,0);PROF.on=v;$('sProf').checked=v;if(!v){PROF.el?.remove();PROF.el=null;PROF.ema={};PROF.hist=[];PROF.gpu=-1;try{performance.clearMeasures();}catch(_){}}}
+let profObs=null;
+function setProf(v){
+  v=!!v;if(v===PROF.on)return;if(v){profClear();PROF.ema={};PROF.gpu=-1;PROF.frames=0;PROF.recent=[];PROF.now={'':PZERO()};PROF.c=PROF.now[''];PROF.pass=null;}
+  PROF.on=v;PROF.prev=0;PROF.drs=null;PROF.split=0;$('sProf').checked=v;profHook(v);profWrap(v);
+  if(v){profHud();try{const S_=PerformanceObserver.supportedEntryTypes||[],type=S_.includes('long-animation-frame')?'long-animation-frame':S_.includes('longtask')?'longtask':null;
+      if(type){profObs=new PerformanceObserver(l=>{for(const e of l.getEntries()){const s=[...(e.scripts||[])].sort((a,b)=>b.duration-a.duration)[0],lay=e.styleAndLayoutStart?e.startTime+e.duration-e.styleAndLayoutStart:0;
+        PROF.tasks.push({start:e.startTime,end:e.startTime+e.duration,what:(s?(s.invoker||s.sourceFunctionName||'script')+' '+s.duration.toFixed(0)+' ms':type==='longtask'?'long task':'no script')+(lay>4?', page layout and paint '+lay.toFixed(0)+' ms':'')});if(PROF.tasks.length>800)PROF.tasks.splice(0,200);}});profObs.observe({type});}}catch(e){}}
+  else{if(PROF.cur)profQEnd();for(const w of PROF.wait)PROF.pool.push(w[0]);PROF.wait=[];PROF.el?.remove();PROF.el=null;PROF.recAt=0;profObs?.disconnect();profObs=null;}
+  setTimeout(profNote,0);
+}
 $('sProf').addEventListener('change',()=>setProf($('sProf').checked));
+document.addEventListener('visibilitychange',()=>{PROF.prev=0;profEvent(document.hidden?'Page hidden':'Page shown');});
+addEventListener('resize',()=>profEvent('Window '+innerWidth+'×'+innerHeight));
+canvas.addEventListener('webglcontextlost',()=>profEvent('The GPU context was lost'));
+addEventListener('keydown',e=>{if(e.repeat)return;if(e.code==='F8'){e.preventDefault();if(e.shiftKey&&PROF.on){PROF.more=!PROF.more;profHud();}else setProf(!PROF.on);}else if(e.code==='F9'){e.preventDefault();profRecToggle();}},true);
 function setDbg(v){dbgLOD=v;$('sDbg').checked=v;}$('sDbg').addEventListener('change',()=>setDbg($('sDbg').checked));
 $('sSeed').addEventListener('keydown',e=>e.stopPropagation());
 // ---- dev tools: the nearest hot spring village, and any item you like
@@ -60922,6 +61093,7 @@ if(terrainLinked&&_impGen)stepBakeImpostors(6);
 const rdt0=Math.min(0.35,Math.max(0,(now-last)/1000));
 if(elInspect>=0)drawElView(Math.min(0.05,rdt0));
 if(LOOT.length)stepLoot();
+PROF.tick++;
 if(!ASSET.ready)stepAssetLoad();
 if(loreOpen&&vaultShot){
   const saved=camPos.slice();
