@@ -15524,7 +15524,6 @@ function updateCamera(dt){
     CAM3.dist=0;
     camPos[0]=P.x;camPos[1]=camY;camPos[2]=P.z;
     if(typeof TEMPLE_BIOME!=='undefined')TEMPLE_BIOME.clampCamera(camPos,0.18);
-    clampCameraRuins(camPos,0.16);clampCameraStructs(camPos,0.16);
     CAM3.piv[0]=P.x;CAM3.piv[1]=camY;CAM3.piv[2]=P.z;
     return;
   }
@@ -15550,10 +15549,9 @@ function updateCamera(dt){
     }
   }
   // Sweep a padded near plane from the player's eyes. Retract immediately, ease back out.
-  const indoor=raycastStructures(P.x,py,P.z,ux,uy,uz,L,0,.18);
-  const ruinHit=raycastRuins(P.x,py,P.z,ux,uy,uz,L,0.02);
+  const builtD=sweepBuilt(P.x,py,P.z,ux,uy,uz,L,rx,rz,u2x/u2l,u2y/u2l,u2z/u2l);
   const templeD=typeof TEMPLE_BIOME!=='undefined'?TEMPLE_BIOME.sweepCamera(P.x,py,P.z,ux,uy,uz,L,rx,rz,u2x/u2l,u2y/u2l,u2z/u2l):L;
-  const safeD=Math.min(Math.max(.12,hitT-.28),indoor?Math.max(0,indoor.t-.035):L,ruinHit?Math.max(0,ruinHit.t-.035):L,templeD);
+  const safeD=Math.min(Math.max(.12,hitT-.28),builtD,templeD);
   CAM3.targetDist=safeD;
   const camOnStair=typeof TEMPLE_BIOME!=='undefined'&&TEMPLE_BIOME.onStair;
   if(safeD<CAM3.dist){
@@ -15565,7 +15563,7 @@ function updateCamera(dt){
   camPos[1]=py+uy*CAM3.dist;
   camPos[2]=P.z+uz*CAM3.dist;
   if(typeof TEMPLE_BIOME!=='undefined')TEMPLE_BIOME.clampCamera(camPos,0.24);
-  clampCameraRuins(camPos,0.22);clampCameraStructs(camPos,0.22);
+  clampCameraBuilt(camPos,CAM3.piv);
   // Keep camera above terrain floor if near ground
   {const cc=getChunk(Math.floor(camPos[0])>>4,Math.floor(camPos[2])>>4);if(cc&&densAt(camPos[0],camPos[1]-0.20,camPos[2])>0){camPos[1]+=0.22;}}
   // Smoothly fade player down to 10% opacity (90% transparent) as camera pulls close behind the player
@@ -23602,6 +23600,23 @@ function emitRuinColumn(F,order,x,y0,z,h,rad,col,trim,sky){
   }
 }
 
+// A pillar under a raised court, from yTop down into the ground: a flared capital, a banded shaft and a stepped foot. gAt gives the
+// ground in the frame of F. Returns how deep it goes, or 0 where the ground is too close to need one.
+function emitRuinPier(F,st,px,pz,yTop,w,gAt,boxes){
+  const M=CMAT,sky=255,faces=RUIN_FACES;let g=gAt(px,pz);for(const [a,b] of [[1,1],[-1,1],[1,-1],[-1,-1]])g=Math.min(g,gAt(px+a*w*1.5,pz+b*w*1.5));
+  const H=yTop-g;if(H<.5)return 0;
+  const bot=g-1.4,cap=Math.min(w*1.2,H*.3),foot=Math.min(w,H*.22),y1=yTop-cap,y0=g+foot,n=Math.max(1,Math.round((y1-y0)/3.2)),sh=(y1-y0)/n;
+  RUIN_FACES=63;
+  emitChamferBox(F,px,yTop-cap*.2,pz,w*1.6,w*1.6,w*1.75,w*1.75,cap*.4,.04,M.TRIM,st.trim,176,226,sky);
+  emitChamferBox(F,px,yTop-cap*.7,pz,w*1.02,w*1.02,w*1.6,w*1.6,cap*.6,.04,M.ARMOR,st.stone,168,214,sky);
+  for(let k=0;k<n;k++){const y=y0+sh*k;
+    emitChamferBox(F,px,y+sh/2,pz,w,w,w*.96,w*.96,sh,.05,M.ARMOR,k&1?st.stone:st.wall,172,226,sky);
+    if(k)emitChamferBox(F,px,y,pz,w*1.14,w*1.14,w*1.14,w*1.14,.24,.03,M.TRIM,st.trim,186,232,sky);}
+  emitChamferBox(F,px,(bot+y0)/2,pz,w*1.7,w*1.7,w*1.35,w*1.35,y0-bot,.06,M.ARMOR,st.base,160,220,sky);
+  RUIN_FACES=faces;
+  boxes.push({cx:px,cy:(yTop+bot)/2,cz:pz,hx:w*1.05,hy:(yTop-bot)/2,hz:w*1.05},{cx:px,cy:(bot+y0)/2,cz:pz,hx:w*1.55,hy:(y0-bot)/2,hz:w*1.55});
+  return -bot;
+}
 function emitRuinTower(F,st,cx,cz,Ht,half,boxes,sky){
   const M=CMAT,k=st.tower,wall=st.wall,base=st.base,stone=st.stone,trim=st.trim;
   if(k==='tholos'){
@@ -23992,9 +24007,13 @@ function buildPrecinct(r,st,bare,k){
     const g0=(x,z)=>{const h=groundSmooth(x,z);if(h>0)return h;loose=true;return terrainAt(x,z);};
     let y=g0(q.x,q.z),lo=y;if(q.rad<=1.5&&q.k!=='slab')for(let i=0;i<6;i++){const a=i*1.047;y=Math.min(y,g0(q.x+Math.cos(a)*q.rad*.6,q.z+Math.sin(a)*q.rad*.6));}   // small pieces sink into a slope
     if(q.rad>1.5){for(let i=0;i<8;i++){const a=i*.7854,h=g0(q.x+Math.cos(a)*q.rad*.8,q.z+Math.sin(a)*q.rad*.8);y=Math.max(y,Math.min(h,lo+1.2));}lo=y;}
-    const R=mulberry32(q.seed),F={p:[q.x,y,q.z],R:m3Y(q.yaw)},b=[],col=(c,m=1)=>c.map(v=>Math.min(255,v*m));
+    const R=mulberry32(q.seed),F={p:[q.x,y,q.z],R:m3Y(q.yaw)},b=[],piers=[],col=(c,m=1)=>c.map(v=>Math.min(255,v*m));let deep=3;
     const box=(x,y,z,hx,hy,hz,c,solid=true,t=1,f=F)=>{RBT=y<0&&hy<1.01&&hx>.68;
-      if(f===F&&y-hy<.1){RUIN_FACES=31;let lo_=0;for(const [a,b_] of [[-1,-1],[1,-1],[-1,1],[1,1],[0,0]]){const W=xformPt(F,x+a*hx,0,z+b_*hz);lo_=Math.min(lo_,g0(W[0],W[2])-F.p[1]);}const bot=Math.min(y-hy,lo_-.45),tp=y+hy;y=(tp+bot)/2;hy=(tp-bot)/2;}   // down into the ground
+      if(f===F&&y-hy<.1){RUIN_FACES=31;let lo_=0;for(const [a,b_] of [[-1,-1],[1,-1],[-1,1],[1,1],[0,0]]){const W=xformPt(F,x+a*hx,0,z+b_*hz);lo_=Math.min(lo_,g0(W[0],W[2])-F.p[1]);}const tp=y+hy;let bot=Math.min(y-hy,lo_-.45);
+        if(tp-lo_>3.4&&lo_<-2.2){                              // over a drop: a slab on pillars, not a block down to the bottom
+          bot=Math.min(y-hy,-.5);RUIN_FACES=63;const wide=Math.min(hx,hz)>1.3,w=wide?.42:.3,X=hx-.7,Z=hz-.7,gA=(u,v)=>{const W=xformPt(F,u,0,v);return g0(W[0],W[2])-F.p[1];};
+          for(const [u,v] of wide?[[-X,-Z],[X,-Z],[-X,Z],[X,Z]]:hx>1.3?[[-X,0],[X,0]]:hz>1.3?[[0,-Z],[0,Z]]:[[0,0]]){if(piers.some(q=>Math.hypot(q[0]-x-u,q[1]-z-v)<1.25))continue;piers.push([x+u,z+v]);deep=Math.max(deep,emitRuinPier(F,st,x+u,z+v,bot+.02,w,gA,b));}}
+        y=(tp+bot)/2;hy=(tp-bot)/2;deep=Math.max(deep,-bot);}   // down into the ground
      emitChamferBox(f,x,y,z,hx,hz,hx*t,hz*t,hy*2,Math.min(.06,hx*.3,hy*.3,hz*.3),M.ARMOR,c,172,248,sky);RBT=false;RUIN_FACES=63;if(solid&&f===F)b.push({cx:x,cy:y,cz:z,hx,hy,hz});};
     const wall=(x0,z0,x1,z1,t,h0,h1,gap=null)=>{const n=Math.max(1,Math.round(Math.hypot(x1-x0,z1-z0)/1.5)),along=Math.abs(x1-x0)>Math.abs(z1-z0);
       for(let i=0;i<n;i++){const u=(i+.5)/n,x=x0+(x1-x0)*u,z=z0+(z1-z0)*u,l=Math.hypot(x1-x0,z1-z0)/n/2+.01;if(gap&&Math.abs(u-gap[0])<gap[1])continue;
@@ -24023,9 +24042,9 @@ function buildPrecinct(r,st,bare,k){
     else if(q.k==='cache'){box(0,-.6,0,1.7,.75,1.4,st.base);for(const e of [-1,1])box(e*1.3,.15+.95,-.75,.26,.95,.3,st.stone,true,.9);emitChamferBox(childFrame(F,0,2.02,-.35,.22,0,.05),0,0,0,1.85,1.05,1.8,1,.26,.05,M.ARMOR,st.trim,185,248,sky);b.push({cx:0,cy:2.05,cz:-.4,hx:1.8,hy:.2,hz:1});box(0,.95,-1.15,1.4,.8,.18,col(st.wall));
       if(q.chest>=0)r.loot.push({r,bit:q.chest,p:xformPt(F,0,.15,-.3),yaw:q.yaw,seed:q.seed,st,glow});debris(5,2);}
     else{const art=ruinArt(q.type,plan.a,q.seed),ln=q.lean||.03,f=childFrame(F,0,-.08,0,(R()-.5)*ln,0,(R()-.5)*ln);if(q.rad>1.5)box(0,-.72,0,1.9,.72,1.9,st.base);emitRuinArt(f,art,st,k,bare);b.push(...art.boxes);if(art.fire)r.fires.push(xformPt(f,...art.fire));}
-    if(b.length)RUIN_OUT.push({x:q.x,y,z:q.z,yaw:q.yaw,boxes:b,ruin:r});
+    if(b.length)RUIN_OUT.push({x:q.x,y,z:q.z,yaw:q.yaw,boxes:b,ruin:r,deep:deep+.4,reach:Math.max(18,deep+3)});
   }
-  r.loose=loose;
+  r.loose=loose||!!r.early;
 }
 let ruinLamp=-1,ruinTick=0;
 function buildRuinMesh(){
@@ -24051,35 +24070,37 @@ function buildRuinMesh(){
     // Buried plinth (solid, so a slope doesn't let you walk through the stone under the terrace)
     // then three shallow courses you can walk up onto the court
     const E0=halfX+1.52,GR=ruinGround(r.x,r.z,r.yaw,E0+2.4,9),low=Math.min(...GR.h)-r.y;
-    const stilts=low<-7;                                   // perched well above the ground it was placed near
-    const D=stilts?3.1:Math.max(3.1,1.3-low);
-    emitChamferBox(F,0,-D/2,0,E0,E0,E0-.2,E0-.2,D,0.12,M.ARMOR,st.base,165,232,sky);
-    r.boxes.push({cx:0,cy:-D/2,cz:0,hx:E0-.04,hy:D/2,hz:E0-.04});
-    let reach=E0,stiltDeep=0;
-    if(stilts){
-      // A cliff edge or overhang: a few corner stilts down to the real ground under each one, rather than
-      // widening the footprint in ever-bigger courses to chase however far below that ground is
-      const gAt=(lx,lz)=>{const W=xformPt(F,lx,0,lz);let h=surfaceY(W[0],W[2]);if(!(h>0))h=terrainAt(W[0],W[2]);return h-r.y;};
-      const pr=Math.min(0.95,E0*0.14),pIn=E0-pr-0.5;
-      for(const sx of [-1,1])for(const sz of [-1,1]){
-        const px=sx*pIn,pz=sz*pIn,bot=Math.min(-D-0.4,gAt(px,pz)-0.3),ph=-D-bot;if(ph<=0.1)continue;
-        emitChamferBox(F,px,(-D+bot)/2,pz,pr,pr,pr-.05,pr-.05,ph,0.05,M.ARMOR,st.stone,165,232,sky);
-        r.boxes.push({cx:px,cy:(-D+bot)/2,cz:pz,hx:pr,hy:ph/2,hz:pr});
-        stiltDeep=Math.max(stiltDeep,-bot);
-      }
+    // Where the ground drops well away the court is a slab on pillars, as the temples are; otherwise it is a solid footing.
+    const stilts=low<-3.6,D=stilts?1.5:1.3-low>3.1?1.3-low:3.1;
+    const gAt=(lx,lz)=>{const W=xformPt(F,lx,0,lz);let h=surfaceY(W[0],W[2]);if(!(h>0)){h=terrainAt(W[0],W[2]);early=true;}return h-r.y;};
+    let early=false,deep=D,reach=E0;
+    const pier=(px,pz,yTop,w)=>{deep=Math.max(deep,emitRuinPier(F,st,px,pz,yTop,w,gAt,r.boxes));};
+    r.stilts=stilts;
+    if(stilts){RUIN_FACES=63;
+      emitChamferBox(F,0,-.45,0,E0-.1,E0-.1,E0,E0,.9,.08,M.ARMOR,st.base,165,232,sky);
+      emitChamferBox(F,0,-1.2,0,E0-.75,E0-.75,E0-.45,E0-.45,.6,.06,M.ARMOR,st.stone,150,205,sky);RUIN_FACES=31;
+      r.boxes.push({cx:0,cy:-.45,cz:0,hx:E0,hy:.45,hz:E0},{cx:0,cy:-1.2,cz:0,hx:E0-.55,hy:.3,hz:E0-.55});
+      const w=clamp(E0*.085,.55,.95),e=E0-.75-w*1.1;
+      for(const px of [-e,0,e])for(const pz of [-e,0,e])pier(px,pz,-1.45,w);
     }else{
-      // Where the ground falls away the foundation steps out in courses, each a little wider, down past the lowest ground
+      emitChamferBox(F,0,-D/2,0,E0,E0,E0-.2,E0-.2,D,0.12,M.ARMOR,st.base,165,232,sky);
+      r.boxes.push({cx:0,cy:-D/2,cz:0,hx:E0-.04,hy:D/2,hz:E0-.04});
+      // On a gentle fall the footing steps out in courses, each a little wider, down past the lowest ground
       for(let k=1;k<7;k++){const top=-1.6-1.05*(k-1);if(top<low-.15)break;const e=E0+.62*k;reach=e;
         emitChamferBox(F,0,(top-D)/2,0,e,e,e-.08,e-.08,D+top,.07,M.ARMOR,k&1?st.stone:st.base,165,232,sky);r.boxes.push({cx:0,cy:(top-D)/2,cz:0,hx:e,hy:(D+top)/2,hz:e});}
     }
-    // and a stair comes down from the front of the court to the ground
-    { const g=zz=>{const W=xformPt(F,0,0,zz);let h=surfaceY(W[0],W[2]);if(!(h>0))h=terrainAt(W[0],W[2]);return h-r.y;};
-      for(let i=1;i<60;i++){const z0=E0+(i-1)*.36,z1=z0+.36,top=-.2*i;if(top<Math.max(g(z1),g(z1-.36))-.04)break;
-        RUIN_FACES=20;emitChamferBox(F,0,top-.3,(z0+z1)/2,1.65,.18,1.65,.18,.6,.02,M.ARMOR,i&1?st.stone:st.base,170,240,sky);RUIN_FACES=31;r.boxes.push({cx:0,cy:(top-D)/2,cz:(z0+z1)/2,hx:1.65,hy:(D+top)/2,hz:.18});
-        if(i%4===1){RUIN_FACES=23;for(const sx of [-1,1])emitChamferBox(F,sx*1.87,(top+.32-D)/2,z1+.36,.22,.73,.2,.72,D+top+.32,.03,M.ARMOR,st.base,170,236,sky);RUIN_FACES=31;}   // the sides of the stair, one block to every four steps
-        reach=Math.max(reach,z1);}
+    // and a stair comes down from the front of the court to the ground: solid, or on a raised court a flight on pillars of its own
+    { let n=0;const top=i=>-.2*i,z0=i=>E0+(i-1)*.36;
+      for(let i=1;i<60;i++){const z1=z0(i)+.36;if(top(i)<Math.max(gAt(0,z1),gAt(0,z1-.36))-.04)break;n=i;}
+      if(stilts&&n>=59)n=0;                                  // no flight that would end in the air
+      for(let i=1;i<=n;i++){const z=z0(i)+.18,t=top(i),H=stilts?.95:D+t;
+        RUIN_FACES=stilts?63:20;emitChamferBox(F,0,stilts?t-H/2:t-.3,z,1.65,.18,1.65,.18,stilts?H:.6,.02,M.ARMOR,i&1?st.stone:st.base,170,240,sky);RUIN_FACES=31;
+        r.boxes.push({cx:0,cy:t-H/2,cz:z,hx:1.65,hy:H/2,hz:.18});
+        if(i%4===1){RUIN_FACES=stilts?63:23;const h=stilts?1.5:D+t+.32;for(const sx of [-1,1])emitChamferBox(F,sx*1.87,t+.32-h/2,z0(i)+.72,.22,.73,.2,.72,h,.03,M.ARMOR,st.base,170,236,sky);RUIN_FACES=31;}
+        if(stilts&&i%12===8)for(const sx of [-1,1])pier(sx*1.25,z,t-.9,.36);
+        reach=Math.max(reach,z0(i)+.36);}
     }
-    r.reach=reach+2;r.deep=Math.max(D,stiltDeep)+.6;
+    r.reach=Math.max(reach+2,stilts?deep+3:0);r.deep=deep+.6;r.early=early;
     const courses=[[halfX+1.45,0.0,0.10],[halfX+0.82,0.08,0.12],[halfX+0.18,0.20,0.16]];
     for(let ci=0;ci<courses.length;ci++){const [e,y,h]=courses[ci],colr=ci===2?st.stone:st.base;
       emitChamferBox(F,0,y+h*0.5,0,e,e,e-0.05,e-0.05,h,0.03,M.ARMOR,colr,170+ci*12,236,sky);
@@ -31706,39 +31727,45 @@ function collideTemples() { return TEMPLE_BIOME.collide(); }
 function templeSolidAt(x, y, z) { return TEMPLE_BIOME.solidAt(x, y, z); }
 function raycastTemples(ox, oy, oz, dx, dy, dz, maxD, minT = 0.08) { return TEMPLE_BIOME.raycast(ox, oy, oz, dx, dy, dz, maxD, minT); }
 
-// A sphere-vs-box push-out in a yaw-rotated object's own frame, shared by ruins and crafted structures -
-// the same idea as TEMPLE_BIOME.clampCamera, just against their simpler box lists instead of a triangle grid.
-function pushSphereFromYawBoxes(pos,ox,oy,oz,yaw,boxes,radius){
-  if(!boxes||!boxes.length)return;
-  const cy=Math.cos(yaw),sy=Math.sin(yaw);
-  const wx=pos[0]-ox,wy=pos[1]-oy,wz=pos[2]-oz;
-  let lx=wx*cy-wz*sy,ly=wy,lz=wx*sy+wz*cy;
+// ---- the camera against ruins and the player's own buildings, handled as TEMPLE_BIOME handles temple walls ----
+const rampSlabs=()=>rampSlabs.L||=Array.from({length:12},(_,i)=>({cx:0,cy:BH*(i+.5)/12,cz:BSZ*((i+.5)/12-.5),hx:BSZ/2,hy:.17,hz:BSZ/24}));   // a ramp is a sloping deck, not a full block
+const builtRay=(ox,oy,oz,dx,dy,dz,L,minT)=>{const a=raycastRuins(ox,oy,oz,dx,dy,dz,L,minT),b=raycastStructures(ox,oy,oz,dx,dy,dz,a?a.t:L,minT,.001);return b||a;};
+// Five rays from the head to the corners of the padded near plane: how far back the camera may stand.
+function sweepBuilt(ox,oy,oz,ux,uy,uz,L,rx,rz,bx,by,bz){
+  if(!STRUCTS.length&&!ruinSolids().length)return L;
+  let best=L;const pad=.24;
+  for(let i=0;i<5;i++){
+    const k=i===1?pad:i===2?-pad:0,q=i===3?pad:i===4?-pad:0;
+    const ex=ux*L+rx*k+bx*q,ey=uy*L+by*q,ez=uz*L+rz*k+bz*q,el=Math.hypot(ex,ey,ez)||1,h=builtRay(ox,oy,oz,ex/el,ey/el,ez/el,i?Math.min(el,best+.4):el,.02);
+    if(h)best=Math.max(0,Math.min(best,(h.x-ox)*ux+(h.y-oy)*uy+(h.z-oz)*uz-.24));
+  }
+  return best;
+}
+// Pushes a ball of this radius out of a turned object's boxes; true if it moved.
+function pushFromBoxes(pos,ox,oy,oz,yaw,boxes,rad){
+  const cy=Math.cos(yaw),sy=Math.sin(yaw),wx=pos[0]-ox,wz=pos[2]-oz;let lx=wx*cy-wz*sy,ly=pos[1]-oy,lz=wx*sy+wz*cy,hit=false;
   for(const B of boxes){
-    const dx=lx-B.cx,dy=ly-B.cy,dz=lz-B.cz,ex=B.hx+radius,ey=B.hy+radius,ez=B.hz+radius;
-    if(Math.abs(dx)>=ex||Math.abs(dy)>=ey||Math.abs(dz)>=ez)continue;
-    const px=ex-Math.abs(dx),py=ey-Math.abs(dy),pz=ez-Math.abs(dz);
-    if(px<=py&&px<=pz)lx=B.cx+(Math.sign(dx)||1)*ex;
-    else if(py<=pz)ly=B.cy+(Math.sign(dy)||1)*ey;
-    else lz=B.cz+(Math.sign(dz)||1)*ez;
+    const dx=lx-B.cx,dy=ly-B.cy,dz=lz-B.cz,qx=dx-clamp(dx,-B.hx,B.hx),qy=dy-clamp(dy,-B.hy,B.hy),qz=dz-clamp(dz,-B.hz,B.hz),d2=qx*qx+qy*qy+qz*qz;
+    if(d2>=rad*rad)continue;hit=true;
+    if(d2>1e-9){const d=Math.sqrt(d2),k=(rad-d)/d;lx+=qx*k;ly+=qy*k;lz+=qz*k;continue;}
+    const px=B.hx-Math.abs(dx),py=B.hy-Math.abs(dy),pz=B.hz-Math.abs(dz);   // its centre is inside: out by the nearest face
+    if(px<=py&&px<=pz)lx=B.cx+(dx<0?-1:1)*(B.hx+rad);else if(py<=pz)ly=B.cy+(dy<0?-1:1)*(B.hy+rad);else lz=B.cz+(dz<0?-1:1)*(B.hz+rad);
   }
-  pos[0]=ox+lx*cy+lz*sy;pos[1]=oy+ly;pos[2]=oz-lx*sy+lz*cy;
+  if(hit){pos[0]=ox+lx*cy+lz*sy;pos[1]=oy+ly;pos[2]=oz-lx*sy+lz*cy;}
+  return hit;
 }
-// Camera push-out against ruins, the ruin gate, vaults, chests and nearby cargo - everything raycastRuins covers
-function clampCameraRuins(pos,radius=0.22){
-  if(!RUINS.length&&!PORTAL.n&&!VAULT.solids.length&&!CHESTS.solids.length&&!nearCargo.length)return;
-  for(const r of ruinSolids()){
-    if(Math.hypot(pos[0]-r.x,pos[2]-r.z)>(r.reach||18)+1.5)continue;
-    pushSphereFromYawBoxes(pos,r.x,r.y,r.z,r.yaw,r.boxes,radius);
-  }
-}
-// Camera push-out against the player's own crafted buildings
-function clampCameraStructs(pos,radius=0.22){
-  if(!STRUCTS.length)return;
-  for(const st of STRUCTS){
-    if(Math.hypot(pos[0]-st.x,pos[2]-st.z)>BSZ*1.5)continue;
-    const boxes=st.type==='ramp'?[{cx:0,cy:BH*0.5,cz:0,hx:BSZ*0.5,hy:BH*0.5,hz:BSZ*0.5}]:structBoxes(st);
-    pushSphereFromYawBoxes(pos,st.x,st.y,st.z,st.rot,boxes,radius);
-  }
+// Last word on where the camera stands. from: the head. A push may never carry the camera through to the far side of a wall,
+// so if the line from the head to where it ended up is cut, it comes in to the near side of whatever cuts it.
+function clampCameraBuilt(pos,from,rad=.22){
+  let hit=false;
+  for(let pass=0;pass<2;pass++){let any=false;
+    for(const r of ruinSolids())if(Math.hypot(pos[0]-r.x,pos[2]-r.z)<(r.reach||18)+1.5)any=pushFromBoxes(pos,r.x,r.y,r.z,r.yaw,r.boxes,rad)||any;
+    for(const st of STRUCTS)if(Math.hypot(pos[0]-st.x,pos[2]-st.z)<BSZ*1.5)any=pushFromBoxes(pos,st.x,st.y,st.z,st.rot,socketType(st.type)==='ramp'?rampSlabs():structBoxes(st),rad)||any;
+    if(!any)break;hit=true;}
+  if(!hit)return;
+  const dx=pos[0]-from[0],dy=pos[1]-from[1],dz=pos[2]-from[2],d=Math.hypot(dx,dy,dz);if(d<.02)return;
+  const h=builtRay(from[0],from[1],from[2],dx/d,dy/d,dz/d,d,.001);
+  if(h){const t=Math.max(0,h.t-.06);pos[0]=from[0]+dx/d*t;pos[1]=from[1]+dy/d*t;pos[2]=from[2]+dz/d*t;}
 }
 function raycastRuins(ox,oy,oz,dx,dy,dz,maxD,minT=0.12){
   if(!RUINS.length&&!PORTAL.n&&!VAULT.solids.length&&!CHESTS.solids.length&&!nearCargo.length)return null;
