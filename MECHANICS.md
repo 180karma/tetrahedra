@@ -352,7 +352,11 @@ flowchart TD
 - `AR` holds the running trial. While `AR.on`, `AR_SOLID` replaces the temple for collision, rays, camera and drawing, and nothing outside the hall is drawn.
 - `buildHall` / `drawHall` (temple engine) make the hall from `wallBay` modules in loose parts; `arPlace` slides them.
 - `makeWarrior(tier, seed, ...)` bakes the body per bone; poses reuse the long-arm clips (`ST_CLIPS`). Moves are in `AR_MOVES`, tiers in `TRIAL_TIERS`, level scaling in `arHard()`.
-- Boss: break the 4 crystals (`W.weak`), then the heart is open for a few seconds. Three phases.
+- Boss: break the 2 knee crystals and it kneels (`W.kneel`), break the 2 shoulder crystals while it is down, then the heart is open for a few seconds. Three phases.
+- Hand weapons only: `arBars()` / `arNoGuns()` refuse everything fired or thrown, and `arHurt` ignores damage that is not melee. The hand weapon is drawn when the fight starts and put away after.
+- Small warriors keep time (`W.rh`, `makeRhythm`, `stepRhythm`): a seeded phrase of 3-6 beats, 1 = strike, 0 = block, with its own tempo. A blow out of time is parried (`rhParry`) and answered on the next beat. A faultless phrase breaks its guard. Signs: `rhWalls` (walls and over its head), `#arBar`.
+- Champions block about half the blows that land while they wait (`W.blocks`, at most 3 in a row); strike while the weapon is spent.
+- Speech before the fight: `AR_LINES`, `arTalk`. Battle music starts 3 s after the room is entered and fades in over 3 s (`gameMusicFight`).
 - Saved in `LORE.vaults`: `site#(50000+room)` with `s` beaten, `egg` shard taken; `site#60000` with `sh` shards held, `n` shards set, `s` boss beaten.
 
 ## 10. Rendering Pipeline, Atmosphere, Shadows & Post-Processing
