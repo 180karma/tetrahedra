@@ -8885,6 +8885,10 @@ void main(){
     if(uRuinStone==2){baseCol*=vec3(1.75,1.12,.66);metal=0.;}   // a chest is lined with old wood
   }
   vec3 L=normalize(uSunDir),H=normalize(V+L);
+  // Filter subpixel hide detail before it can flash as the camera moves.
+  vec3 normalDx=dFdx(n),normalDy=dFdy(n);
+  float normalVariance=min(.18,.25*(dot(normalDx,normalDx)+dot(normalDy,normalDy)));
+  if(beast)rough=min(1.,sqrt(rough*rough+normalVariance));
   float ndlRaw=dot(n,L);
   // Ships and meteorites are often backlit by the sun behind the planet. A little wrap keeps
   // crater rims and panel bevels from going flat black on the camera side.
@@ -8937,17 +8941,20 @@ void main(){
       diffuse+=sssTrans*sssK.x*(.10+.34*thinEdge*thinEdge)*ambIrr*skyK*ao;
       diffuse+=animalSss(normalize(mix(n,N,.5)),V,L,sunVis,thinVis)*uSunCol*mix(.7,1.,ao);
     }
-    col=diffuse+gloss/(1.+4.*max(gloss.r,max(gloss.g,gloss.b)));
     // Highlights that belong to the hide: wet skin and scales shine, plates and claws have a hard glint, fur a wide soft sheen.
     // They fade out in shadow, and only a trace of the sky's reflection stays there.
     if(beast&&plain&&hideFam>=0.){
       vec2 sp=hideFam==0.?vec2(.55,46.):hideFam==1.?vec2(.62,38.):hideFam==4.?vec2(.50,52.):vec2(.26,26.);
       sp=mix(sp,vec2(.13,9.),hideFur);sp=mix(sp,vec2(.70,80.),hideHard);
-      sp.x*=1.+.7*hideK;
+      float filterScale=1./(1.+sp.y*normalVariance);
+      sp.x*=(1.+.35*hideK)*filterScale;
+      sp.y*=filterScale;
       vec3 tone=mix(vec3(1.),min(baseCol*2.2,vec3(1.2)),mix(.30,.75,hideFur));
-      col+=uSunCol*tone*sp.x*pow(NdotH,sp.y)*smoothstep(0.,.22,ndlRaw)*sunVis*mix(.6,1.,ao);
-      col+=uSkyCol*tone*sp.x*.55*pow(1.-NdotV,4.)*skyK*ao*mix(.12,1.,shd*keyK);
+      gloss+=uSunCol*tone*sp.x*pow(NdotH,sp.y)*smoothstep(0.,.22,ndlRaw)*sunVis*mix(.6,1.,ao);
+      gloss+=uSkyCol*tone*sp.x*.55*pow(1.-NdotV,4.)*skyK*ao*mix(.12,1.,shd*keyK);
     }
+    // Apply one hue-preserving shoulder to the combined reflections.
+    col=diffuse+gloss/(1.+4.*max(gloss.r,max(gloss.g,gloss.b)));
     if(any(isnan(col))||any(isinf(col)))col=vCol*(.35+.65*max(dot(N,L),0.));
   }
   if(isCloth){
@@ -8968,7 +8975,8 @@ void main(){
   // Grazing specular rim so hulls, glass and meteorites catch the key light even when it is behind them
   float fres=pow(1.0-NdotV,uShip==1?2.4:3.2);
   vec3 rimCol=mix(uSkyCol,uSunCol,0.62);
-  col+=rimCol*fres*hullGloss*(uShip==1?0.55:0.22)*mix(0.45,1.15,1.0-rough)*(0.35+0.65*sk)*mix(0.35,1.0,shd);
+  float rimGain=beast?.08:(uShip==1?.55:.22);
+  col+=rimCol*fres*hullGloss*rimGain*mix(0.45,1.15,1.0-rough)*(0.35+0.65*sk)*mix(0.35,1.0,shd);
   if(uFog.y<50000.0&&vW.y<${SEA}.0){col*=uwAtt(vW.y,0.85);col+=baseCol*uSunCol*seaFocus(vW,n,uTime,uSunDir)*shd*smoothstep(.04,.44,sk);}
   vec3 plc=sceneLamps(vW,n,V)*ao;
   float pl=max(plc.r,max(plc.g,plc.b));
