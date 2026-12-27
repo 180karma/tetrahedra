@@ -359,6 +359,16 @@ flowchart TD
 - Speech before the fight: `AR_LINES`, `arTalk`. Battle music starts 3 s after the room is entered and fades in over 3 s (`gameMusicFight`).
 - Saved in `LORE.vaults`: `site#(50000+room)` with `s` beaten, `egg` shard taken; `site#60000` with `sh` shards held, `n` shards set, `s` boss beaten.
 
+- After a small or medium fight `arCloseFilm` draws the hall in, then `AR.phase='blend'` draws hall and temple together with complementary stipple (`TEMPLE_BIOME.stip`). `arCloseSpot` picks the clear place to stand.
+
+### Villages, wading and rain
+
+- `springCell` picks the land of a hot spring village: `gentle`, `slope` or `steep` (`site.land`). `L.st` holds the rise between each pair of rows, `L.bank(q)` the slope of each side of the valley.
+- Pool beds use the river's gravel texture (`MAT.ROCK` with variant 9).
+- `wadeTop` gives the water surface of any kind, shallow streams included. `stepWaders` lets animals and soldiers near the player stir it; rings live in `WAKE_BUF` / `WAKE_Y`.
+- The head lamp goes out inside a village (`vilK` in `gatherLights`).
+- Raindrop rings (`RNFN`) hash whole numbers, so they stay random far from the origin.
+
 ## 10. Rendering Pipeline, Atmosphere, Shadows & Post-Processing
 
 Located at `L5791–8777` and `L42935–45269`.

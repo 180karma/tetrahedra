@@ -2342,20 +2342,26 @@ function springCell(a,b){
   if(springSites.has(key))return springLast=springSites.get(key);
   let site=null;
   if(hash3(a,7123,b)<.24&&!templeCellInfo(a,b)){
-    // the steepest of ten spots: the village climbs its slope from y0, the lowest row of houses, by step per row
-    let best=11;
+    // Ten spots are looked at. Most villages climb the steepest of them; some lie on nearly level ground, with a step or two between their
+    // rows, and where the land falls away sharply enough one may be stacked up a mountainside.
+    const at=[];
     for(let i=0;i<10;i++){
       const nx=(a+.23+.54*hash3(a,7124+2*i,b))*TEMPLE_GRID_S;
       const nz=(b+.23+.54*hash3(a,7125+2*i,b))*TEMPLE_GRID_S;
       const cx=nx-OFX,cz=nz-OFZ,h=templeNaturalH(nx,nz);
       if(h<SEA+9||h>SEA+52||Math.hypot(cx-SPAWN_OX,cz-SPAWN_OZ)<420)continue;
       const south=templeNaturalH(nx,nz+96),north=templeNaturalH(nx,nz-96),lo=Math.min(north,south),dr=Math.abs(north-south);
-      if(dr<=best||lo<SEA+1)continue;
+      if(lo<SEA+1)continue;
       if([0,1,2,3,4,5,6,7].some(k=>Math.abs(wField(nx+70*Math.cos(k*.785),nz+70*Math.sin(k*.785))[0])<.07))continue;   // clear of the great rivers
-      best=dr;
-      const step=clamp(dr*.17,5.6,7.4),y0=Math.max(lo+5,SEA+6);
-      site={key,onsen:true,nx,nz,cx,cz,dir:north>south?1:-1,baseY:Math.round(y0+2*step),y0:Math.round(y0+2*step)-2*step,step,
-        seed:Math.floor(hash3(a,7150,b)*4294967295),R:125,polyR:85,sides:4,grid:5};
+      at.push({nx,nz,cx,cz,h,lo,dr,dir:north>south?1:-1});
+    }
+    if(at.length){
+      const roll=hash3(a,7149,b),steepest=at.reduce((m,q)=>q.dr>m.dr?q:m),flattest=at.reduce((m,q)=>q.dr<m.dr?q:m);
+      const land=roll<.24&&flattest.dr<10||steepest.dr<=11?'gentle':steepest.dr>22&&roll>.45?'steep':'slope',q=land==='gentle'?flattest:steepest,{nx,nz,cx,cz,dr,dir}=q;
+      const step=land==='gentle'?1.1+1.5*hash3(a,7151,b):land==='steep'?clamp(dr*.3,7.9,9.6):clamp(dr*.17,5.6,7.4);
+      const y0=land==='gentle'?Math.max(q.h-2*step,SEA+7.5):Math.max(q.lo+5,SEA+6);
+      site={key,onsen:true,land,nx,nz,cx,cz,dir,baseY:Math.round(y0+2*step),y0:Math.round(y0+2*step)-2*step,step,
+        head:land==='gentle'?3.6+2.4*hash3(a,7152,b):land==='steep'?14:11,seed:Math.floor(hash3(a,7150,b)*4294967295),R:125,polyR:85,sides:4,grid:5};
     }
   }
   if(springSites.size>2048)springSites.clear();
@@ -2371,16 +2377,21 @@ const riverU=(L,v)=>5*Math.sin(v*.041+L.ph)+2.1*Math.sin(v*.093+L.ph*1.7);
 function springLayout(s){
   if(s.L)return s.L;
   const R=mulberry32(s.seed),L=s.L={ph:R()*6.283,pads:[],segs:[],bridges:[],falls:[],gates:[],pools:[],rocks:[],lamps:[]};
-  const Y=VROW.map((_,i)=>s.y0+i*s.step),g=R()<.5?-1:1;L.Y=Y;L.g=g;
-  for(let i=0;i<4;i++)L.falls.push({v:VROW[i]-17.6-2.2*R(),lo:Y[i]-3.4+.6,up:Y[i+1]-3.4-.6});
-  L.falls.push({v:-77,lo:Y[4]-3.1,up:Y[4]+9.9});
+  const g=R()<.5?-1:1,Q=mulberry32((s.seed^0x7a3d11)>>>0),flat=s.land==='gentle';L.g=g;
+  // No two terraces rise alike: each takes its own share of the climb. On level land one may be a single step and the next twice that.
+  const part=[0,1,2,3].map(()=>1+(flat?1.3:.36)*(Q()-.5)),all=part.reduce((a,b)=>a+b,0),st=L.st=part.map(k=>clamp(k*4/all*s.step,.55,9.9)),Y=[s.y0];for(const k of st)Y.push(Y[Y.length-1]+k);L.Y=Y;
+  // the sides of the valley: one bank steeper than the other, both nearly level in the gentle villages
+  const lean=(Q()<.5?-1:1)*(.12+.26*Q()),base=flat?.12:s.land==='steep'?.56:.47;L.bank=q=>base*(1+Math.sign(q)*lean);
+  const drop=i=>Math.min(.6,st[i]*.18);
+  for(let i=0;i<4;i++)L.falls.push({v:VROW[i]-17.6-2.2*R(),lo:Y[i]-3.4+drop(i),up:Y[i+1]-3.4-drop(i)});
+  L.falls.push({v:-77,lo:Y[4]-3.1,up:Y[4]+s.head-1.1});
   // paths: [v, height] along each bank
   const way=(p,o)=>{for(let i=0;i+1<p.length;i++){const a=p[i],b=p[i+1];L.segs.push({a,b,w:1.5,...o});}};
   for(const side of [-1,1]){
     const P=[[78,Y[0]-3]]; // The loop adds the first landing at v=63.
     for(let i=0;i<5;i++){
       P.push([VROW[i]+5,Y[i]],[VROW[i]-5,Y[i]]);
-      if(i<4)P.push([VROW[i]-11.5,Y[i]+s.step*.5],[VROW[i]-17.5,Y[i]+s.step*.5]);
+      if(i<4)P.push([VROW[i]-11.5,Y[i]+st[i]*.5],[VROW[i]-17.5,Y[i]+st[i]*.5]);
     }
     P.push([-67,Y[4]]);
     const pts=[];
@@ -2404,7 +2415,7 @@ function springLayout(s){
   }
   for(let i=0;i<4;i++)for(const side of [-1,1]){
     const n=far[nf++];if(R()<.2&&i!==1)continue;
-    const v=VROW[i]-14.5,y=Y[i]+s.step*.5,q=38.5+R()*3.5,rise=5.4+R()*2.6,u0=riverU(L,v),front=q-9;
+    const v=VROW[i]-14.5,y=Y[i]+st[i]*.5,q=38.5+R()*3.5,rise=(5.4+R()*2.6)*clamp(L.bank(side)/.47,.18,1.3),u0=riverU(L,v),front=q-9;
     pad({kind:'house',n,fl:storeys(n),side,u:u0+side*q,v,y:y+rise,hw:n*3.5+.7,hd:5.1,ang:side*Math.PI/2,far:true});
     const m=(VQ+1.6+front-1)/2,p=k=>u0+side*k;
     way([[p(VQ+1),y,v],[p(VQ+2.4),y,v],[p(m-1.2),y+rise*.5,v],[p(m+1.2),y+rise*.5,v],[p(front-1),y+rise,v],[p(front+1.6),y+rise,v]],{w:1.2,side});
@@ -2440,8 +2451,8 @@ function springBed(L,v){
 // the village's ground at (u,v), before the river's own channel is cut
 function springGround(s,u,v){
   const L=springLayout(s),Y=L.Y,q=u-riverU(L,v),a=Math.abs(q),n=noise2(u*.055+s.seed%91,v*.055-s.seed%57);
-  let h=v>58?Y[0]-.17*(v-58):v>-58?s.y0+(58-v)/29*s.step:Y[4]+11*smooth(-68.5,-76,v+n*1.2*smooth(6,14,a))+Math.max(0,-92-v)*.3;
-  h+=Math.max(0,a-21)*.47*(1-.35*smooth(40,66,a))+n*1.5*smooth(12,30,a);
+  const row=clamp((58-v)/29,0,3.999),ri=row|0;let h=v>58?Y[0]-.17*(v-58):v>-58?Y[ri]+(row-ri)*L.st[ri]:Y[4]+s.head*smooth(-68.5,-76,v+n*1.2*smooth(6,14,a))+Math.max(0,-92-v)*.3;
+  h+=Math.max(0,a-21)*L.bank(q)*(1-.35*smooth(40,66,a))+n*1.5*smooth(12,30,a);
   const bed=springBed(L,v),k=smooth(3.1,8.9,a);h=Math.min(h,bed)+(h-Math.min(h,bed))*k;
   let pd=1e9,py=0,inK=0,inY=null;
   for(const S of L.segs){
@@ -2452,7 +2463,7 @@ function springGround(s,u,v){
     if(Math.abs(u-p.u)>22||Math.abs(v-p.v)>22)continue;
     const [x,z]=padLocal(p,u,v),d=Math.hypot(Math.max(0,Math.abs(x)-p.hw),Math.max(0,Math.abs(z)-p.hd));if(d>5)continue;
     let y=p.y-(p.kind==='bath'?.04:.3);
-    if(p.kind==='bath')for(const o of springPools(p))if(!o.up){const e=Math.hypot((x-o.x)/o.rx,(z-o.z)/o.rz);y-=p.k*(1-smooth(.86,1.12,e));}
+    if(p.kind==='bath')for(const o of springPools(p))if(!o.up){const e=Math.hypot((x-o.x)/o.rx,(z-o.z)/o.rz);y-=p.k*1.35*(1-smooth(1.03,1.22,e));}
     h+=(y-h)*(1-smooth(.3,5,d));
     if(d<1){inK=1-smooth(.35,1,d);inY=y;}
   }
@@ -6394,13 +6405,16 @@ vN=nrm;vNF=nrm;vC=aC.rgb;vB=aC.gb;vAO=aC.a;vSky=aE.x;vW=p;vL=uLVP*vec4(p+nrm*0.0
 // If the terrain shader ever fails to link on this GPU (some drivers give up on its size and lose the context), the page
 // reloads once with this flag set and builds it without the raindrop rings, so the world still loads.
 const TLITE=(()=>{try{return +(localStorage.getItem('tetrahedria.terrainLite')||0);}catch(_){return 0;}})();
-const RAINFN=`uniform vec3 uRain;
-float rnH(vec2 p){return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453);}
-vec4 rainRip(vec2 p,float t){vec2 g=floor(p),acc=vec2(0.0);float sp=0.0,ro=0.0;
- for(int j=-1;j<=1;j++)for(int i=-1;i<=1;i++){vec2 c=g+vec2(float(i),float(j));float h=rnH(c),h2=rnH(c+vec2(17.3,5.1));
-  float ph=fract(t*(1.05+0.65*h)+h2*7.0);vec2 d=p-(c+0.12+0.76*vec2(h,h2));float r=length(d),x=r-ph*0.92,env=exp(-x*x*52.0)*(1.0-ph)*(1.0-ph);
-  env*=1.0-ph;acc+=d/(r+1e-3)*sin(x*36.0)*env;sp+=exp(-r*r*72.0)*(1.0-smoothstep(0.0,0.24,ph))*(0.7+0.3*h);ro+=env;}
+// The hash works on whole numbers: a sine or fraction of a world position tens of kilometres out has no digits left, and the drops then
+// fall in rows. Every cycle a cell draws a new spot, size and whether it takes a drop at all, and the grid itself lies askew.
+const RNFN=`highp vec3 rnD(highp ivec3 c){highp uvec3 v=uvec3(c)*1664525u+1013904223u;v.x+=v.y*v.z;v.y+=v.z*v.x;v.z+=v.x*v.y;v^=v>>16u;v.x+=v.y*v.z;v.y+=v.z*v.x;v.z+=v.x*v.y;return vec3(v>>8u)/16777216.0;}
+vec4 rainRip(highp vec2 p,highp float t){p=mat2(0.8192,0.5736,-0.5736,0.8192)*p;highp vec2 gf=floor(p);highp ivec2 g=ivec2(gf);vec2 f=p-gf,acc=vec2(0.0);float sp=0.0,ro=0.0;
+ for(int k=0;k<9;k++){highp ivec2 o=ivec2(k%3-1,k/3-1),c=g+o;vec3 h=rnD(ivec3(c,7));highp float T=t*(0.8+0.75*h.x)+h.y*13.0,cy=floor(T);float ph=T-cy;vec3 q=rnD(ivec3(c,int(cy)+31));if(q.z<0.32)continue;
+  float sz=0.35+0.95*(q.z-0.32);vec2 d=f-vec2(o)-q.xy;float r=length(d),x=(r-ph*0.92*sz)/sz,env=exp(-x*x*52.0)*(1.0-ph)*(1.0-ph);
+  env*=1.0-ph;acc+=d/(r+1e-3)*sin(x*36.0)*env;sp+=exp(-r*r*72.0/(sz*sz))*(1.0-smoothstep(0.0,0.24,ph))*(0.55+0.45*h.z);ro+=env;}
  return vec4(acc,sp,ro);}`;
+const RAINFN=`uniform vec3 uRain;
+${RNFN}`;
 // Refracted light projected from the surface. Track the two nearest wave
 // cells and widen the focus lines with pixel footprint to avoid shimmer.
 const CAUSTIC_LIGHT=`
@@ -6740,7 +6754,7 @@ if((uRain.x>0.003||uRain.z>0.01)&&vM.x>0&&vW.y>${SEA}.0-0.05&&md!=${M_SNOW}&&md!
  float wk=wetAmt*sk2,fl=smoothstep(0.72,0.93,normalize(vNF).y),pud=fl*smoothstep(0.38,0.66,fbmP2(vW.xz*0.20))*wk*max(uRain.y,uRain.z*0.45);
  alb*=mix(1.0,0.54,wk*por);alb*=1.0-0.24*pud;spec=mix(spec,1.25,clamp(wk*0.72+pud,0.0,1.0));spw=mix(spw,112.0,clamp(wk*0.72+pud,0.0,1.0));
  n=normalize(mix(n,normalize(vNF),pud*0.88));
- ${TLITE?'/*':''}if(uRain.z>0.01&&n.y>0.38&&dist<46.0){float fk=uRain.z*sk2*(1.0-smoothstep(20.0,46.0,dist));vec4 rr=rainRip(vW.xz*1.85,uTime*1.18)*1.25;
+ ${TLITE?'/*':''}if(uRain.z>0.01&&n.y>0.38&&dist<46.0){float fk=uRain.z*sk2*(1.0-smoothstep(20.0,46.0,dist));vec4 rr=rainRip(vW.xz*2.3,uTime*1.18)*1.25;
   n=normalize(n+vec3(rr.x,0.0,rr.y)*(0.55+0.85*pud)*fk);
   float rFl=clamp(rr.z,0.0,1.0)*0.30,rOl=clamp(rr.w*0.8,0.0,1.0)*(0.26+0.22*pud);
   alb=mix(alb,vec3(0.84,0.92,1.0),(1.0-(1.0-rFl)*(1.0-rOl))*fk);
@@ -6811,7 +6825,7 @@ const WVS=`#version 300 es
 precision highp float;
 layout(location=0) in vec3 aP;layout(location=1) in vec4 aN;layout(location=2) in vec4 aC;
 uniform mat4 uVP,uLVP;uniform float uTime;uniform vec3 uCam;
-uniform vec4 uWake[16];uniform vec4 uPWake;uniform vec4 uPWakeDir;
+uniform vec4 uPWake;uniform vec4 uPWakeDir;
 out vec3 vW;centroid out float vD;out float vM;out float vT;out float vK;out vec2 vFd;out float vFo;out float vH;out vec3 vN0;out vec3 vNw;out vec4 vL;out float vCov;out float vOcean;
 void main(){vec3 p=aP;float ty=aC.b,an=aC.r*6.2832;vK=ty<0.2?2.0:ty<0.6?1.0:0.0;vOcean=step(0.78,ty);vFd=vec2(cos(an),sin(an));vH=vK>1.5?(ty*255.0-1.0)*0.5:0.0;vFo=vK>1.5?aC.a:clamp((ty-0.392)/0.157,0.0,1.0);
 if(vK>1.5){float su=dot(p.xz,vec2(-vFd.y,vFd.x));p.xz+=vFd*sin(uTime*3.1+p.y*1.9+su*2.3)*0.035*aC.a;}   // (a falling sheet sways a little)
@@ -6847,7 +6861,7 @@ in vec3 vW;centroid in float vD;in float vM;in float vT;in float vK;in vec2 vFd;
 uniform highp sampler2DShadow uShadow;uniform int uShadowOn;uniform float uTexel;
 uniform vec3 uCam,uSunDir,uSunCol,uSkyCol,uGndCol,uFogCol,uZen,uHor,uGlow,uTint;uniform vec2 uFog,uFadeIn,uFadeOut,uRes,uNF;uniform int uInMask,uHasScene;
 uniform float uTime,uUnder,uNight,uSunset,uLift;uniform sampler2D uScene,uDepth,uWMap,uRipN;uniform mat4 uVP;uniform int uWQ;
-uniform vec4 uWake[16];uniform vec4 uPWake;uniform vec4 uPWakeDir;
+uniform vec4 uWake[24];uniform float uWakeY[24];uniform vec4 uWakeC;uniform vec4 uPWake;uniform vec4 uPWakeDir;
 ${RAINFN}
 ${MASKFN}
 ${BAYER}
@@ -7065,9 +7079,13 @@ if(uPWake.w>0.001){
         }
       }
     }
-    for(int i=0;i<16;i++){
+  }
+}
+// rings spread from every foot, hoof and splash, whoever's they are
+if(uWakeC.w>0.5&&length(p-uWakeC.xy)<uWakeC.z){{
+    for(int i=0;i<24;i++){
       vec4 w=uWake[i];float age=uTime-w.z;
-      if(w.w>0.01&&age>0.0&&age<4.2){
+      if(w.w>0.01&&age>0.0&&age<4.2&&abs(vW.y-uWakeY[i])<0.9){
         vec2 dv=p-w.xy;float r=length(dv),fr=age*2.05+0.28,dr=r-fr;
         float spread=0.34+age*0.12;
         float env=exp(-dr*dr/(spread*spread))*exp(-age*0.48)*w.w*smoothstep(0.0,0.1,r);
@@ -12755,6 +12773,7 @@ const neckThresh=P.wasW?1.18:1.28;
 const inShallow=waterAt(P.x,P.y+0.035,P.z)||waterAt(P.x,P.y+0.25,P.z)||waterAt(P.x,P.y+0.75,P.z);
 P.water=waterAt(P.x,P.y+neckThresh,P.z)||(inShallow&&wDepth>=neckThresh);
 P.waterDepth=P.water||inShallow?wDepth:0;
+if(!P.waterDepth&&!P.fly){const w=wadeTop(P.x,P.z,P.y+.5);if(w>0)P.waterDepth=clamp(w-P.y,0,.34);}   // a shallow stream: wet feet, never swimming
 if(P.water&&wildGlider)releaseShoulderForWater();
 const swim=P.water&&!P.fly&&!wildRide&&!SCOUT_RIDE.ship;
 P.diveT=swim?Math.max(0,(P.diveT||0)-dt):0;
@@ -15393,8 +15412,10 @@ cand.sort((a,b)=>a[0]-b[0]);nLights=Math.min(STUDIO.open?12:11,cand.length);for(
 const depth=colTopAt(Math.floor(P.x),Math.floor(P.z))-camY;
 const hour=(dayT*24)%24;
 // Automatic headlamp schedule. It turns on at 18:00 and switches off at 05:30.
-const nightLamp=(hour>=18||hour<5.5)?1:0;
-const lan=STUDIO.open?0:Math.max(smooth(1,5,depth),headWater?0.35+0.65*(hour>=18||hour<5.5?1:0):0,nightLamp,(TLIT.i||0)*(1-lampOn)*.8);
+// A hot spring village is lit by its own lanterns: the lamp goes out as you walk in, and back on as you leave.
+const vil=springAt(P.x,P.z),vilK=vil&&P.y>vil.baseY-60?1-smooth(0,9,springEdge((P.x-vil.cx)*vil.dir,(P.z-vil.cz)*vil.dir)):0;
+const nightLamp=(hour>=18||hour<5.5)?1-vilK:0;
+const lan=STUDIO.open?0:Math.max(smooth(1,5,depth),headWater?0.35+0.65*(hour>=18||hour<5.5?1:0):0,nightLamp,(TLIT.i||0)*(1-lampOn)*.8*(1-vilK));
 lampI=-1;lampI2=-1;
 if(lan>0.01){
   if(nLights>10)nLights=10;
@@ -27826,34 +27847,8 @@ const TEMPLE_BIOME = (() => {
 #ifndef NO_DISCARD
   ${BAYER}
 #endif
-  // the faint white ring that runs out from each raindrop, the same one the ground has
-  float rainRing(vec2 p, float t) {
-    vec2 g = floor(p); float ro = 0.0;
-    for (int j = -1; j <= 1; j++) for (int i = -1; i <= 1; i++) {
-      vec2 c = g + vec2(float(i), float(j)); float h = h12(c), h2 = h12(c + vec2(17.3, 5.1)), ph = fract(t * (1.05 + 0.65 * h) + h2 * 7.0);
-      float x = length(p - (c + 0.12 + 0.76 * vec2(h, h2))) - ph * 0.92, e = 1.0 - ph;
-      ro += exp(-x * x * 150.0) * e * e;
-    }
-    return clamp(ro * 1.5, 0.0, 1.0);
-  }
-  vec2 rainRippleN(vec2 wp, float t, float rain) {
-    vec2 acc = vec2(0.0);
-    for (int k = 0; k < 2; k++) {
-      float sc = k == 0 ? 1.55 : 2.35;
-      vec2 q = wp * sc + vec2(float(k) * 19.3, float(k) * 7.7);
-      vec2 id = floor(q), f = fract(q);
-      float rnd = h12(id + float(k) * 13.7);
-      float ph = fract(t * (1.25 + 0.55 * rnd) + rnd * 6.1);
-      vec2 ctr = vec2(0.2 + 0.6 * h12(id + 3.1), 0.2 + 0.6 * h12(id + 9.4));
-      vec2 d = f - ctr;
-      float r = length(d);
-      float rad = ph * 0.46;
-      float ring = exp(-pow((r - rad) * 16.0, 2.0)) * (1.0 - ph) * smoothstep(0.02, 0.09, r);
-      float wave = sin((r - rad) * 44.0) * ring;
-      acc += (d / max(r, 1e-4)) * wave;
-    }
-    return acc * rain * 0.55;
-  }
+  // raindrops on stone, the same ones the ground has
+  ${RNFN}
   vec2 rainStreakN(vec2 uv, float t, float rain) {
     vec2 q = vec2(uv.x * 56.0, uv.y * 8.5 + t * (1.35 + rain * 1.4));
     vec2 id = floor(q), f = fract(q);
@@ -28113,9 +28108,11 @@ const TEMPLE_BIOME = (() => {
       // temple gardens: moss and dark soil, then gravel in the river bed; river stones; stepping stones
       bool gar = vUV.x < -0.9 && vUV.x > -1.8; float garT = fract(vUV.y); int garK = !gar ? 0 : vUV.y < 1.5 ? (vUV.y + (vnoise(vW.xz * 2.6) - 0.5) * 0.5 + (vnoise(vW.xz * 9.0) - 0.5) * 0.24 > 0.5 ? 2 : 1) : vUV.y < 3.5 ? 3 : 4;
       if (gar) lay = garK == 1 ? (vnoise(vW.xz * 0.8) + 0.5 * vnoise(vW.xz * 3.1) > 0.62 ? ${TX.MOSS} : ${TX.PODZOL}) : garK == 2 ? ${TX.GRAVEL} : garK == 3 ? ${TX.ANDESITE} : ${TX.LIMESTONE};
-      float K = uCell * ${STONE_REPEAT.toFixed(2)} * (lay == ${TX.CORAL} ? 0.5 : uArch == 5 && im != 6 ? (im == 11 ? 0.3 : 0.42) : 0.3);   // spring buildings carry theirs three times as fine. pattern units to the terrain's texture scale
+      bool bed = uArch == 5 && im == 11 && var > 8.5;   // a pool's bed: the river's stones, washed clean of moss
+      if (bed) lay = ${TX.GRAVEL};
+      float K = bed ? uCell * 0.25 : uCell * ${STONE_REPEAT.toFixed(2)} * (lay == ${TX.CORAL} ? 0.5 : uArch == 5 && im != 6 ? (im == 11 ? 0.3 : 0.42) : 0.3);   // spring buildings carry theirs three times as fine. pattern units to the terrain's texture scale
       vec2 tgx = dFdx(uv) * K, tgy = dFdy(uv) * K;
-      float cdep = ip == 9 ? 0.0 : dep, gd = lay < 0 ? 0.0 : im == 6 ? 0.0075 : im == 11 ? 0.0085 : im == 12 ? 0.001 : uArch == 5 ? (im == 2 ? 0.0004 : 0.0012) : 0.0042;
+      float cdep = ip == 9 ? 0.0 : dep, gd = lay < 0 ? 0.0 : bed ? 0.07 / uCell : im == 6 ? 0.0075 : im == 11 ? 0.0085 : im == 12 ? 0.001 : uArch == 5 ? (im == 2 ? 0.0004 : 0.0012) : 0.0042;
       dep = cdep + gd;
       if ((uFlags & 4) != 0 && ip != 10 && resolved && dep > 0.0 && parallaxFade > 0.08) {
         vec3 Vt = vec3(dot(V, Tt), dot(V, Bt), max(dot(V, Ng), 0.08));
@@ -28172,10 +28169,11 @@ const TEMPLE_BIOME = (() => {
         wetEff = uRain.x * mix(0.55, 1.0, topMask * 0.65 + patchW * 0.35);
         if (rainDist > 0.01) {
           if (topMask > 0.02 && uRain.y > 0.01) {
-            vec2 rn = rainRippleN(vW.xz, uTime, uRain.y) * topMask * rainDist;
+            vec4 rr = rainRip(vW.xz * 2.3, uTime * 1.18);
+            vec2 rn = rr.xy * uRain.y * 0.5 * topMask * rainDist;
             N = normalize(N + vec3(rn.x, 0.0, rn.y));
             float rk = topMask * smoothstep(0.0, 0.35, uRain.y) * (1.0 - smoothstep(24.0, 50.0, camDist));
-            if (rk > 0.01) ringW = rainRing(vW.xz * 1.85, uTime * 1.18) * rk;
+            if (rk > 0.01) ringW = clamp(rr.w * 1.2 + rr.z * 0.4, 0.0, 1.0) * rk;
           }
           if (wallMask > 0.02) {
             vec2 sn = rainStreakN(uv, uTime, uRain.y) * wallMask * uRain.x * rainDist * 0.44;
@@ -28204,7 +28202,8 @@ const TEMPLE_BIOME = (() => {
             : garK == 2 ? tone * mix(vec3(0.34, 0.32, 0.29), vec3(0.48, 0.45, 0.40), n1)
             : garK == 3 ? mix(vec3(1.0), tone, 0.5) * (fract(garT * 7.0) > 0.86 ? vec3(0.42, 0.27, 0.19) : fract(garT * 11.0) > 0.84 ? vec3(0.62, 0.60, 0.55) : mix(vec3(0.17, 0.195, 0.22), vec3(0.47, 0.45, 0.41), fract(garT * 3.0)))
             : tone * mix(vec3(0.30, 0.30, 0.285), vec3(0.40, 0.375, 0.34), garT);
-      } else if (im >= 9) {
+      } else if (bed) alb = tone * mix(vec3(0.50, 0.48, 0.45), vec3(0.72, 0.69, 0.63), fbm(vW.xz * 0.9));
+      else if (im >= 9) {
         alb *= (fineK > 0.0 ? mix(1.0, 0.7 + 0.6 * fbm2(uv * 6.0 + var), fineK) : 1.0) * mix(0.70, 1.0, clamp(h0, 0.0, 1.0));
         if (im == 14) alb *= 0.9 + 0.12 * sin(uv.x * 190.0);
       } else if (im != 3) {
@@ -28235,7 +28234,7 @@ const TEMPLE_BIOME = (() => {
         alb *= mix(vec3(1.),vec3(.69,.73,.66),seep) * (.82+.18*h0);
       }
       if (uArch == 5 && im == 10) alb = mix(vec3(.048,.112,.032), vec3(.16,.26,.059),fract(var*.381));
-      if (im != 3 && im != 13 && im != 14 && !(uArch == 5 && (im == 10 || im == 15))) {
+      if (im != 3 && im != 13 && im != 14 && !bed && !(uArch == 5 && (im == 10 || im == 15))) {
         float up = clamp(Ng.y, 0.0, 1.0), low = 1.0 - smoothstep(0.5, 0.98, vAO);
         float n1 = vnoise(vW.xz * 0.07 + uClime.w), n2 = fbm2(uv * 2.3 + 11.0), run = vnoise(vec2(uv.x * 13.0, uv.y * 1.3 + 5.0));
         float m = 0.50 * n1 + 0.50 * n2 + 0.20 * up + 0.24 * low + (1.0 - up) * (run - 0.5) * 0.30 + (h12(vec2(var, 7.3)) - 0.5) * 0.26 + (uClime.x - 0.5) * 0.62;
@@ -29873,8 +29872,10 @@ const TEMPLE_BIOME = (() => {
     function pool(o,p,k){
       const plan=circlePlan(far?9:14).map(([a,b])=>[a*o.rx,b*o.rz]),n=plan.length;
       if(o.up)mb.ringStack(plan,[[1.12,-1.2],[1.06,.3],[1.06,o.w+.12],[.95,o.w+.12],[.95,o.b]],rock,o.x,o.z);
-      else mb.ringStack(plan,[[1.02,.04],[.97,o.b-.2]],rock,o.x,o.z);
-      for(let i=0;i<n;i++){const a=plan[i],b=plan[(i+1)%n];mb.tri([o.x,o.b,o.z],[o.x+a[0],o.b,o.z+a[1]],[o.x+b[0],o.b,o.z+b[1]],paving);}
+      else mb.ringStack(plan,[[1.24,-.3],[1.2,.03],[1.02,.05],[1,-.12]],rock,o.x,o.z);
+      // the bed is a shallow bowl of river stones: the same rounded cobbles, at the same size, as the river's
+      const cob=mpk(MAT.ROCK,PAT.PLAIN,9),H=o.up?[[.95,o.w-.1],[.86,o.b+.12],[.7,o.b],[0,o.b-.02]]:[[1,-.12],[.9,o.b+.3],[.74,o.b+.05],[.5,o.b],[0,o.b-.02]],at=(q,[k,y])=>[o.x+q[0]*k,y,o.z+q[1]*k];
+      for(let j=0;j+1<H.length;j++)for(let i=0;i<n;i++){const a=plan[i],b=plan[(i+1)%n];if(H[j+1][0])mb.quad(at(a,H[j]),at(b,H[j]),at(b,H[j+1]),at(a,H[j+1]),cob);else mb.tri(at(a,H[j]),at(b,H[j]),at(b,H[j+1]),cob);}
       const m=far?10:19;
       for(let i=0;i<m;i++){
         const a=(i+.3*R())/m*6.283,r=.42+.5*R();if(Math.abs(a-1.571)<.34||o.meet&&Math.cos(a)*(o.up?p.side:-p.side)>.93)continue;   // the way in, and where the pools meet
@@ -30033,7 +30034,7 @@ const TEMPLE_BIOME = (() => {
 
     if(reg.onsen){
       Object.assign(inst,{onsen:reg,arch:5,lights:[],baths:[],pools:[],falls:[],flights:[],covers:[],waters:[],HF:0,rooms:new Map(),
-        unitBins:new Map(),base:{lod:[]},moss:.58,Hmax:50,minY:-28,roomTex:gl.createTexture()});
+        unitBins:new Map(),base:{lod:[]},moss:.58,Hmax:64,minY:-38,roomTex:gl.createTexture()});
       const cs=inst.csW;
       for(const p of springLayout(reg).pads)if(p.kind==='bath')for(const o of springPools(p)){
         const c=Math.cos(p.ang),q=Math.sin(p.ang),scale=p.k,at=(x,z)=>[p.u+scale*(x*c-z*q),p.v+scale*(x*q+z*c)],[u,v]=at(o.x,o.z),y=p.y-reg.baseY;
@@ -30725,7 +30726,8 @@ const TEMPLE_BIOME = (() => {
   // to nothing, and then each pixel is shaded once, for the one surface that shows. Only surfaces that are changing detail
   // need the shader that can leave pixels out; for the rest the depth already says which pixels are theirs.
   const _ops = [];
-  const op = (m, l, open = 0, a = 0, b = 0, maxD = 0) => { if (m && m.count) _ops.push({ m, l, open, a, b, maxD }); };
+  let _sa = 0, _sb = 0;   // a share of the stipple for everything drawn: a whole temple fading in or out
+  const op = (m, l, open = 0, a = 0, b = 0, maxD = 0) => { if (!a && !b) { a = _sa; b = _sb; } if (m && m.count) _ops.push({ m, l, open, a, b, maxD }); };
   function paint(T, vpM, lvpM, ex, ey, ez, frame) {
     if (!_ops.length) return;
     let vao = null; const draw = m => { if (m.vao !== vao) { gl.bindVertexArray(m.vao); vao = m.vao; } gl.drawArrays(gl.TRIANGLES, m.first || 0, m.count); };
@@ -31580,7 +31582,7 @@ const TEMPLE_BIOME = (() => {
 
   return {
     CELL_M, ARCHES,
-    buildHall, freeHall, drawHall, shadowHall,
+    buildHall, freeHall, drawHall, shadowHall, stip(a, b) { _sa = a; _sb = b; },
     flora: TFL, poolAt,
     lights(cand) { for (const T of loaded.values()) if (T.lights && Math.hypot(P.x - T.ox, P.z - T.oz) < T.R) for (const l of T.lights) { const d = (l[0] - P.x) ** 2 + (l[1] - camY) ** 2 * 0.3 + (l[2] - P.z) ** 2; const k = l[3] ? Math.max(.6, lampNight()) : lampNight(); if (d < 1200 && k > .01) cand.push([d * 0.6, l[0], l[1], l[2], 2, [1, .66, .32, 3.4 * k], T.onsen || l[3] ? 0 : 1]); } },
     lampSpot, artTris,
@@ -34886,7 +34888,7 @@ const AR_SOLID={
   drawOpaque(VP,shadowOn,fogNear,fogFar,t){if(AR.hall)TEMPLE_BIOME.drawHall(AR.hall,shadowOn,fogNear,fogFar,t);},
   update(){}
 };
-for(const k in AR_SOLID){const f=TEMPLE_BIOME[k];TEMPLE_BIOME[k]=(...a)=>AR.on?AR_SOLID[k](...a):f(...a);}
+for(const k in AR_SOLID){const f=TEMPLE_BIOME[k];TEMPLE_BIOME[k]=k==='drawOpaque'?(...a)=>{if(AR.on)return AR_SOLID[k](...a);if(AR.phase!=='blend')return f(...a);TEMPLE_BIOME.stip(0,1-AR.fade);f(...a);TEMPLE_BIOME.stip(AR.fade,0);AR_SOLID[k](...a);TEMPLE_BIOME.stip(0,0);}:(...a)=>AR.on?AR_SOLID[k](...a):f(...a);}
 
 // ---- Starting, growing, ending
 function arSpec(q,T){
@@ -34937,14 +34939,14 @@ const arBoom=(k=.4,big=false)=>{AR.shake=Math.min(1.5,AR.shake+k);sfx('explode',
 const AR_CAM={c:[0,0,0],l:[0,0,1],fov:55};
 function arCam(cx,cy,cz,lx,ly,lz,fov){AR_CAM.c=[cx,cy,cz];AR_CAM.l=[lx,ly,lz];AR_CAM.fov=fov;}
 function arCamApply(){
-  const j=AR.shake*.09,r=()=>(Math.random()-.5)*j,c=AR_CAM.c.map(v=>v+r()),l=AR_CAM.l;if(AR.on)AR_SOLID.clampCamera(c,.3);
+  const j=AR.shake*.09,r=()=>(Math.random()-.5)*j,c=AR_CAM.c.map(v=>v+r()),l=AR_CAM.l;if(AR.on)AR_SOLID.clampCamera(c,.3);else if(AR.phase==='blend')TEMPLE_BIOME.clampCamera(c,.3);
   let f=l.map((v,i)=>v-c[i]+r()*.5);const m=Math.hypot(...f)||1;camPos[0]=c[0];camPos[1]=c[1];camPos[2]=c[2];PCINE.f=f.map(v=>v/m);PCINE.fov=AR_CAM.fov*Math.PI/180;CHAR.alpha=1;
 }
 function arTitle(on,name='',sub=''){const e=$('arTitle');if(!e)return;if(on){e.querySelector('b').textContent=name;e.querySelector('i').textContent=sub;}e.classList.toggle('on',!!on);}
 const AR_T={room:{seal:2.7,grow:6.2,rise:1.4,out:4.4},boss:{in:1.1,look:3.4,out:7.2,roar:2.4}};
 function stepArenaFilm(dt){
   const C=PCINE;C.t+=dt;AR.t+=dt;AR.shake=Math.max(0,AR.shake-dt*1.6);const t=C.t;P.vx=P.vy=P.vz=0;
-  if(AR.film==='room')arRoomFilm(t,dt);else if(AR.film==='boss')arBossFilm(t,dt);else if(AR.film==='back')arBackFilm(t,dt);
+  if(AR.film==='room')arRoomFilm(t,dt);else if(AR.film==='boss')arBossFilm(t,dt);else if(AR.film==='back')arBackFilm(t,dt);else if(AR.film==='close')arCloseFilm(t,dt);
   portalFlash();
 }
 const arFrom=()=>{const a=Math.atan2(P.x-AR.x,P.z-AR.z);return Number.isFinite(a)?a:0;};
@@ -35016,6 +35018,7 @@ function arBackFilm(t){
   const b=AR.back;P.x=b.x;P.y=b.y+.05;P.z=b.z;P.yaw=b.yaw+Math.PI;P.pitch=0;camY=P.y+EYE;resetFallState();PCINE.flash=0;portalSound('exit');arEnd(true);
 }
 function skipArena(){
+  if(AR.film==='close'){AR.k=AR.ck=0;{const o=AR.spot||arCloseSpot();P.x=o[0];P.z=o[1];}P.y=AR.y+.05;resetFallState();AR.shardUp=0;arEnd(true);toast('The ways out are open');return;}
   if(AR.film==='room'){const X=AR_T.room;AR.seals.forEach(s=>s.up=1);if(!AR.on)arRaise();AR.k=AR.ck=1;if(!AR.moved)arRoomFilm(X.seal+X.grow*.6,.001);AR.k=AR.ck=1;if(!AR.W)arEntrance(0,.001,X.rise,X.out);const a=AR.W.yaw-Math.PI,S=AR.W.S;AR.W.x=AR.x+Math.sin(a)*1.9*S;AR.W.z=AR.z+Math.cos(a)*1.9*S;AR.W.yaw=a+Math.PI;if(AR.door&&AR.line<0)AR.door.up=AR.door.k=1;arFightOn();}
   else if(AR.film==='boss'&&PCINE.t>AR_T.boss.in+.2){PCINE.flash=0;const s=TRIAL_TIERS.boss.S;if(!AR.W)arBossFilm(AR_T.boss.in+AR_T.boss.look+.1,.001);AR.W.z=AR.z+2;AR.W.yaw=Math.PI;AR.door.up=AR.door.k=1;PCINE.flash=0;portalFlash();arFightOn();}
 }
@@ -35556,11 +35559,58 @@ function stepWon(dt){
   }
   if(AR.tier==='boss'){if(AR.t>5.6){AR.phase='exit';AR.door={x:AR.x,y:AR.y,z:AR.z,yaw:0,r:1.5,up:0,k:0,kick:0,col:AR.glow,exit:1};portalSound('wake');toast('A portal opens back to the gate room');}return;}
   if(q.shard>=0&&AR.t>1.8&&!AR.shardUp){AR.shardUp=1;portalSound('egg',0);}
-  if(AR.t<5.4)return;const u=AR.t-5.4;AR.ck=1-clamp(u/1.5,0,1);const k0=AR.k;AR.k=1-clamp((u-1.0)/4.2,0,1);if(k0===1&&AR.k<1)mechanismSound('stone',.55);
-  if(AR.k<1&&AR.k>0){AR.shake=Math.max(AR.shake,.16);if(Math.random()<dt*9){const w=AR.sides[Math.random()*4|0],d=arSide(w)-.4,o=(Math.random()-.5)*2*d;arDust(AR.x+w.nx*d-w.nz*o,AR.y,AR.z+w.nz*d+w.nx*o,2,1);}if(Math.floor(u*1.4)!==Math.floor((u-dt)*1.4))portalSound('grind');}
-  // nobody is left behind a pillar of the old room
-  if(AR.k<.3){const m=2.7+AR.k*30,dx=P.x-AR.x,dz=P.z-AR.z,ex=q.hx>q.hz+1?6:0,ez=q.hz>q.hx+1?6:0,x=clamp(dx,-m-ex,m+ex),z=clamp(dz,-m-ez,m+ez);P.x=AR.x+x;P.z=AR.z+z;}
-  if(AR.k<=0){P.y=AR.y+.05;AR.shardUp=0;portalSound('stone');arDust(P.x,AR.y,P.z,4,3);arEnd(true);toast('The ways out are open');}
+  if(AR.t<4.6||PCINE.on||DEATH.active||AR.loot)return;
+  // the player watches the hall draw in again
+  startPortalCine('arena',{});AR.film='close';AR.fadeT=0;AR.from=null;AR.said=0;AR.spot=null;
+}
+// The columns go down, the walls come in, and then the hall gives way to the old room through a stipple
+const AR_CLOSE={sink:1.7,draw:1.2,shut:5.6,fade:1.9};
+function arCloseFilm(t,dt){
+  const X=AR_CLOSE,q=AR.trial;
+  if(AR.phase==='blend'){
+    AR.fadeT+=dt;AR.fade=arEase(clamp((AR.fadeT-.15)/X.fade,0,1));arCloseCam(1,AR.fadeT);
+    if(AR.fadeT>X.fade+.5){arEnd(true);toast('The ways out are open');}
+    return;
+  }
+  AR.ck=1-clamp((t-.3)/X.sink,0,1);const k0=AR.k,u=t-X.draw;AR.k=1-clamp(u/(X.shut-X.draw),0,1);
+  if(!AR.said){AR.said=1;mechanismSound('stone',.5);portalSound('grind');}if(k0===1&&AR.k<1)mechanismSound('stone',.55);
+  if(AR.W?.ruin&&t>.5)for(const k in AR.W.ruin){const o=AR.W.ruin[k];o.p[1]-=dt*AR.W.S*.42;}   // what is left of it sinks into the floor
+  if(AR.k<1&&AR.k>0){
+    AR.shake=Math.max(AR.shake,.26);if(Math.random()<dt*22){const w=AR.sides[Math.random()*4|0],d=arSide(w)-.4,o=(Math.random()-.5)*2*d;arDust(AR.x+w.nx*d-w.nz*o,AR.y,AR.z+w.nz*d+w.nx*o,3,1.2);}
+    if(Math.floor(u*1.4)!==Math.floor((u-dt)*1.4)){portalSound('grind');mechanismSound('stone',.5+.12*Math.random());}}
+  if(AR.ck>.02&&AR.ck<.98&&Math.random()<dt*20&&AR.cols.length){const c=AR.cols[Math.random()*AR.cols.length|0];arDust(AR.x+c.x,AR.y,AR.z+c.z,3,1.1);}
+  if(!AR.spot)arCloseKeep();P.y=AR.y;P.vx=P.vy=P.vz=0;
+  if(t<X.draw+1.9){const e=t/(X.draw+1.9),a=arFrom()+2.5-.45*e,d=arSide(AR.sides[0])*.86;arCam(AR.x+Math.sin(a)*d,AR.y+arRoof2()*.60-1.0*e,AR.z+Math.cos(a)*d,AR.x-Math.sin(a)*1.5,AR.y+1.5,AR.z-Math.cos(a)*1.5,68-6*e);}
+  else{
+    if(!AR.spot){const o=AR.spot=arCloseSpot();P.x=o[0];P.z=o[1];AR.from=P.yaw=o[2];CHAR.bodyYaw=P.yaw;P.pitch=0;}   // unseen, at the cut
+    arCloseCam(clamp((t-X.draw-1.9)/(X.shut-X.draw-1.9),0,1),0);}
+  if(AR.k<=0){ // shut: the temple stands again, and both are drawn while one fades into the other
+    P.y=AR.y+.05;P.vy=0;resetFallState();AR.shardUp=0;portalSound('stone');arBoom(.55);arDust(P.x,AR.y,P.z,5,3);arDust(AR.x,AR.y,AR.z,6,4);AR.phase='blend';AR.fade=0;AR.on=false;VAULT.sig=CHESTS.sig='';CHESTS.tick=0;}
+}
+const arRoof2=()=>Math.min(AR.H,arRoof()-AR.y);
+// Where to stand so that nothing of the old room is in the way when it comes back: open floor, room behind for the camera, the longest view
+function arCloseSpot(){
+  const q=AR.trial,on=AR.on,y=AR.y+1.5;let best=[P.x,P.z,P.yaw],top=-1e9;AR.on=false;
+  try{
+    const see=(x,z,a,d)=>{const h=raycastTemples(x,y,z,Math.sin(a),0,Math.cos(a),d);return h?h.t??h.dist??d:d;};
+    for(let i=-3;i<=3;i++)for(let j=-3;j<=3;j++){
+      const x=AR.x+i/3*Math.max(1.5,q.hx-1.2),z=AR.z+j/3*Math.max(1.5,q.hz-1.2);if(!arInside(x,z,1))continue;
+      let near=9;const D=[];for(let k=0;k<12;k++){D[k]=see(x,z,k*Math.PI/6,9);near=Math.min(near,D[k]);}
+      if(near<.75||TEMPLE_BIOME.solidAt(x,AR.y+.7,z)||TEMPLE_BIOME.solidAt(x,AR.y+1.4,z))continue;
+      for(let k=0;k<12;k++){const back=Math.min(D[k],2.7),fwd=D[(k+6)%12],c=back*4+Math.min(fwd,8)+Math.min(D[(k+5)%12],D[(k+7)%12],4)*.5+Math.min(near,2)*1.5-Math.hypot(x-AR.x,z-AR.z)*.15;if(c>top){top=c;best=[x,z,k*Math.PI/6];}}
+    }
+  }finally{AR.on=on;}
+  return best;
+}
+// over the player's shoulder, turning slowly
+function arCloseCam(e,extra){
+  if(AR.from==null){AR.from=P.yaw;}const y=AR.from+.16-.12*e-.05*extra,sx=Math.sin(y),cz=Math.cos(y);
+  arCam(P.x+sx*2.25+cz*.4,AR.y+1.95-.1*e,P.z+cz*2.25-sx*.4,P.x-sx*5,AR.y+1.5,P.z-cz*5,62-4*e);
+}
+function arCloseKeep(){
+  const q=AR.trial;
+  if(AR.k<.3){const m=2.7+AR.k*30,dx=P.x-AR.x,dz=P.z-AR.z,ex=q.hx>q.hz+1?6:0,ez=q.hz>q.hx+1?6:0;P.x=AR.x+clamp(dx,-m-ex,m+ex);P.z=AR.z+clamp(dz,-m-ez,m+ez);}
+  [P.x,P.z]=arClamp(P.x,P.z,PR+.1);P.y=AR.y;P.vx=P.vy=P.vz=0;
 }
 function stepHazards(dt){
   for(let i=AR.haz.length-1;i>=0;i--){const h=AR.haz[i];let end=false;h.t=(h.t||0)+dt;
@@ -35760,7 +35810,7 @@ function arTalk(t,W,dt){
   return [i,u/L[i][1],last];
 }
 // ---- Only what is held in the hand
-const arBars=()=>!!AR.phase&&AR.phase!=='exit'&&AR.phase!=='leave';
+const arBars=()=>!!AR.phase&&AR.phase!=='exit'&&AR.phase!=='leave'&&AR.phase!=='blend';
 function arNoGuns(){if(!arBars())return false;const now=performance.now();if(now-(AR.gunT||0)>2200){AR.gunT=now;toast('No projectiles here. Fight with '+meleeArm().name+'.');sfx('empty',0);}if(AR.phase==='fight'&&!MARM.stance)setStance(true,true);return true;}
 function stoneNear(){
   if(!AR.on||AR.phase!=='fight'||wildRide||GRAPPLE.active)return null;
@@ -47386,10 +47436,36 @@ function drawStars(){if(!STB||stUpd!==frameNo)return;const u=PST.u;gl.useProgram
 gl.enable(gl.BLEND);gl.blendFunc(gl.ONE,gl.ONE);gl.depthMask(false);gl.disable(gl.DEPTH_TEST);gl.bindVertexArray(STB.vd[stFlip]);gl.drawArraysInstanced(gl.TRIANGLES,0,30,STN);
 gl.bindVertexArray(null);gl.enable(gl.DEPTH_TEST);gl.disable(gl.BLEND);gl.depthMask(true);}
 // Interactive water surface wakes, ripples & splashes ring buffer (uploaded to WVS/WFS)
-const N_WAKE=16,WAKE_BUF=new Float32Array(N_WAKE*4);
+const N_WAKE=24,WAKE_BUF=new Float32Array(N_WAKE*4),WAKE_Y=new Float32Array(N_WAKE),WAKE_C=new Float32Array(4);
 for(let i=0;i<N_WAKE;i++)WAKE_BUF[i*4+2]=-99;
 const WATER_FX={idx:0,stepT:0,dirX:0,dirZ:-1,spdS:0,activeS:0,surfY:SEA,footSide:1,wasTouch:false,wasGround:false,stamps:0,lastWalkStep:-999,lastKickIdx:-999};
-function stampWaterWake(x,z,time,strength){
+// the circle that holds every ring still spreading: outside it the water shader has nothing to do
+function wakeBounds(time){
+  let x0=1e9,x1=-1e9,z0=1e9,z1=-1e9;for(let i=0;i<N_WAKE;i++){const age=time-WAKE_BUF[i*4+2];if(WAKE_BUF[i*4+3]<=.01||age>=4.2)continue;const x=WAKE_BUF[i*4],z=WAKE_BUF[i*4+1],r=age*2.05+2.2;x0=Math.min(x0,x-r);x1=Math.max(x1,x+r);z0=Math.min(z0,z-r);z1=Math.max(z1,z+r);}
+  WAKE_C[3]=x1>x0?1:0;WAKE_C[0]=(x0+x1)/2;WAKE_C[1]=(z0+z1)/2;WAKE_C[2]=Math.hypot(x1-x0,z1-z0)/2;return WAKE_C;
+}
+// The water a body wades in, of any kind: sea, river, pool, or a stream too shallow to swim in. -1 where there is none
+function wadeTop(x,z,y,still){
+  const w=waterTop(x,z,y,still);if(w>0)return w;const c=creekWAt(x,z);return c>-1e8&&Math.abs(y-c)<2.6&&c-surfaceY(x,z)>.04?c-.04:-1;
+}
+// Beasts and soldiers near the player stir the water just as the player does
+function stepWaders(dt,time){
+  const see=(e,R,air)=>{
+    const dx=e.x-P.x,dz=e.z-P.z;if(dx*dx+dz*dz>1300){e.wdX=undefined;return;}
+    if(e.wdX===undefined){e.wdX=e.x;e.wdZ=e.z;e.wdT=Math.random()*.3;return;}
+    e.wdT-=dt;if(e.wdT>0)return;const mv=Math.hypot(e.x-e.wdX,e.z-e.wdZ),span=(e.wdS||.3)-e.wdT,v=mv/Math.max(.05,span),fx=e.x-e.wdX,fz=e.z-e.wdZ;e.wdX=e.x;e.wdZ=e.z;e.wdS=e.wdT=clamp(.42-.035*v,.2,.42);
+    if(air||mv>6)return;const top=wadeTop(e.x,e.z,e.y+.4,true),dep=top>0?top-e.y:0;if(dep<.03||dep>R*2.6+.6){e.wdIn=0;return;}
+    if(!e.wdIn){e.wdIn=1;if(v>1)splash(e.x,top,e.z,Math.min(12,3+R*5),true);}
+    if(v<.22){if(Math.random()<.12)stampWaterWake(e.x,e.z,time,.3,top);return;}
+    const l=Math.hypot(fx,fz)||1,side=(e.wdF=-(e.wdF||1))*R*.4,x=e.x+fx/l*R*.5-fz/l*side,z=e.z+fz/l*R*.5+fx/l*side,run=smooth(.35,6,v),big=clamp(R,.3,1.7);
+    stampWaterWake(x,z,time,clamp(.3+.45*run+.35*big,.3,1.5),top);addFootSplash(x,top,z,(.16+.2*run)*(.6+big),(.12+.24*run)*(.6+big),.26,.9);
+    for(let i=0,n=2+Math.round(5*run*big);i<n;i++){const a=Math.random()*6.283,q=.35+Math.random()*(.5+run);addSplashDrop(x,top+.04,z,Math.cos(a)*q+fx/l*.4,.6+Math.random()*(.7+run),Math.sin(a)*q+fz/l*.4,.2+Math.random()*.16,.018+Math.random()*.026,.9);}
+  };
+  for(const a of wild.animals){if(a===wildRide||a.stored||a.mode==='Dead')continue;const t=wildType(a.type);see(a,Math.max(.25,t.s*t.body.len*.5),t.medium==='ocean'&&!t.anatomy.amphibious||a.tree||(a.leap||0)>.05||a.flying&&!a.landed&&a.y-surfaceY(a.x,a.z)>.6);}
+  for(const e of ENEMIES)if(e.kind==='humanoid'&&!e.dead)see(e,.42,false);
+}
+function stampWaterWake(x,z,time,strength,y=WATER_FX.surfY){
+  WAKE_Y[WATER_FX.idx]=y;
   const o=WATER_FX.idx*4;
   WAKE_BUF[o]=x;WAKE_BUF[o+1]=z;WAKE_BUF[o+2]=time;WAKE_BUF[o+3]=clamp(strength,0.1,1.8);
   WATER_FX.idx=(WATER_FX.idx+1)%N_WAKE;
@@ -47493,16 +47569,16 @@ function stepCrashSplash(dt,time){
     }
     if(q.dirt){if(q.i===SPLASH_BEATS.length)CRASH_SPLASH.splice(j,1);continue;}
     // rings of wake go out from the hole for as long as it lasts
-    if((q.w=(q.w||0)-dt)<=0){q.w=.16;const r=(1+q.t*5.2)*q.k,a=Math.random()*6.283;for(let i=0;i<5;i++)stampWaterWake(q.x+Math.cos(a+i*1.257)*r,q.z+Math.sin(a+i*1.257)*r,time,1.8*(1-q.t/2.6));}
+    if((q.w=(q.w||0)-dt)<=0){q.w=.16;const r=(1+q.t*5.2)*q.k,a=Math.random()*6.283;for(let i=0;i<5;i++)stampWaterWake(q.x+Math.cos(a+i*1.257)*r,q.z+Math.sin(a+i*1.257)*r,time,1.8*(1-q.t/2.6),q.y);}
     if(q.t>2.4)CRASH_SPLASH.splice(j,1);}
 }
 function stepWaterFx(dt,time){
   if(CRASH_SPLASH.length)stepCrashSplash(dt,time);
   if(!P.ready){WATER_FX.activeS=0;return;}
-  if(!headWater)streamRockFx(dt);
-  const wSurf=waterTop(P.x,P.z,P.y+1.55);
+  if(!headWater)streamRockFx(dt);stepWaders(dt,time);
+  const wDeep=waterTop(P.x,P.z,P.y+1.55),wSurf=wDeep>0?wDeep:wadeTop(P.x,P.z,P.y+.5);
   const wDepth=wSurf>0?wSurf-P.y:0;
-  const touching=wSurf>0&&wDepth>0.03&&wDepth<1.95&&!P.fly&&!SCOUT_RIDE.ship&&(P.water||waterAt(P.x,P.y+.035,P.z)||waterAt(P.x,P.y+0.12,P.z)||waterAt(P.x,P.y+0.45,P.z));
+  const touching=wSurf>0&&wDepth>0.03&&wDepth<1.95&&!P.fly&&!SCOUT_RIDE.ship&&(P.water||wDeep<=0||waterAt(P.x,P.y+.035,P.z)||waterAt(P.x,P.y+0.12,P.z)||waterAt(P.x,P.y+0.45,P.z));
   const spdH=Math.hypot(P.vx,P.vz);
   if(touching){
     WATER_FX.surfY=wSurf;
@@ -47748,7 +47824,7 @@ function setWaterU(vp,hasScene,F,Lv,fogNear,fogFar,time,nf){const u=PWAT.u;gl.us
 gl.uniform3fv(u.uSunDir,L.light);gl.uniform3fv(u.uSunCol,L.sunCol);gl.uniform3fv(u.uSkyCol,L.sky);gl.uniform3fv(u.uFogCol,L.fog);gl.uniform2f(u.uFog,fogNear,fogFar);gl.uniform1f(u.uFogK,fogKv);gl.uniform3fv(u.uFogG,fogG);gl.uniform3fv(u.uFogS,L.sun);gl.uniform4fv(u.uFogP,fogP);gl.uniform1f(u.uUnder,headWater?1:0);
 gl.uniform3fv(u.uZen,L.zen);gl.uniform3fv(u.uHor,L.hor);gl.uniform3fv(u.uGlow,L.glow);gl.uniform1f(u.uNight,L.night);gl.uniform1f(u.uSunset,L.sunset);gl.uniform2f(u.uMaskO,maskOX,maskOZ);
 gl.uniform1i(u.uHasScene,hasScene?1:0);gl.uniform1i(u.uWQ,S.wq);gl.uniform1f(u.uLift,LIFTV[S.gam]);gl.uniform2f(u.uRes,RT.w,RT.h);gl.uniform2f(u.uNF,nf[0],nf[1]);gl.uniformMatrix4fv(u.uLVP,false,LVP);gl.uniform1i(u.uShadowOn,lastShadow?1:0);gl.uniform1f(u.uTexel,1/SM);
-if(u.uWake)gl.uniform4fv(u.uWake,WAKE_BUF);
+if(u.uWake){gl.uniform4fv(u.uWake,WAKE_BUF);gl.uniform1fv(u.uWakeY,WAKE_Y);gl.uniform4fv(u.uWakeC,wakeBounds(time));}
 if(u.uPWake)gl.uniform4f(u.uPWake,P.x,P.z,WATER_FX.surfY,WATER_FX.activeS);
 if(u.uPWakeDir)gl.uniform4f(u.uPWakeDir,WATER_FX.dirX,WATER_FX.dirZ,WATER_FX.spdS,WATER_FX.activeS);
 setFadeU(u,F,Lv);}
@@ -60709,7 +60785,7 @@ function gameMusicStop(m){try{m.pause();m.removeAttribute('src');m.load();}catch
 function gameMusicEnd(m){if(GMUS.cur!==m)return;gameMusicStop(m);GMUS.cur=null;GMUS.wait=GAME_MUSIC.rest;}
 function battleMusicEnd(m){if(GMUS.bat!==m)return;gameMusicStop(m);GMUS.bat=null;}
 // A fight: something on the threat ring (a trooper, drone or gunship after the player, or an animal attacking), held a few seconds.
-function gameMusicFight(dt){const trial=AR.phase&&AR.phase!=='won'&&AR.phase!=='exit'&&AR.phase!=='leave';if(!trial&&GMUS.trial)GMUS.bt=0;GMUS.trial=trial&&AR.age>=3;const now=trial?GMUS.trial:THREAT.list.length>0;GMUS.bt=now?GAME_MUSIC.battleHold:Math.max(0,GMUS.bt-dt);return GMUS.bt>0;}
+function gameMusicFight(dt){const trial=AR.phase&&AR.phase!=='won'&&AR.phase!=='blend'&&AR.phase!=='exit'&&AR.phase!=='leave';if(!trial&&GMUS.trial)GMUS.bt=0;GMUS.trial=trial&&AR.age>=3;const now=trial?GMUS.trial:THREAT.list.length>0;GMUS.bt=now?GAME_MUSIC.battleHold:Math.max(0,GMUS.bt-dt);return GMUS.bt>0;}
 function gameMusicTick(dt){
  dt=Math.min(.5,Math.max(0,dt));
  // Quiet in menus, the studio, cutscenes, with sound off or in a hidden tab: fade out and hold the place. The clocks stop too.
