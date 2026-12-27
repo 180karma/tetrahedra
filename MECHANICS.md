@@ -346,6 +346,15 @@ flowchart TD
 
 ---
 
+### Stone warriors (trial rooms)
+
+- `planTrials(T)` picks empty single or double chambers after the sealed rooms and chests are placed. Small temples: 1-2 small warriors. Large: 1-3 small and 3 medium (each holds a portal shard), plus a gate room.
+- `AR` holds the running trial. While `AR.on`, `AR_SOLID` replaces the temple for collision, rays, camera and drawing, and nothing outside the hall is drawn.
+- `buildHall` / `drawHall` (temple engine) make the hall from `wallBay` modules in loose parts; `arPlace` slides them.
+- `makeWarrior(tier, seed, ...)` bakes the body per bone; poses reuse the long-arm clips (`ST_CLIPS`). Moves are in `AR_MOVES`, tiers in `TRIAL_TIERS`, level scaling in `arHard()`.
+- Boss: break the 4 crystals (`W.weak`), then the heart is open for a few seconds. Three phases.
+- Saved in `LORE.vaults`: `site#(50000+room)` with `s` beaten, `egg` shard taken; `site#60000` with `sh` shards held, `n` shards set, `s` boss beaten.
+
 ## 10. Rendering Pipeline, Atmosphere, Shadows & Post-Processing
 
 Located at `L5791–8777` and `L42935–45269`.
