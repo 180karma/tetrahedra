@@ -6391,6 +6391,15 @@ function progFinish(job){
 }
 function progTF(vs,fs,vary){return progFinish(progStart(vs,fs,vary));}
 function prog(vs,fs){return progFinish(progStart(vs,fs,null));}
+// Shaders first needed in the middle of play (a temple coming into view, the first attacker) are started while the world loads, so
+// the driver has them ready. One that is asked for too early is waited for, as before.
+const PROG_JOBS=new Map();
+function progLate(src){const j=PROG_JOBS.get(src);PROG_JOBS.delete(src);return progFinish(j||progStart(...src(),null));}
+let progWarmed=false;
+function progWarm(){
+  if(progWarmed)return;progWarmed=true;
+  for(const f of [()=>TEMPLE_BIOME.warm(),()=>PROG_JOBS.set(THREAT_SRC,progStart(...THREAT_SRC(),null)),()=>PROG_JOBS.set(PORTAL_SRC,progStart(...PORTAL_SRC(),null)),()=>PROG_JOBS.set(PORTAL_BEAM_SRC,progStart(...PORTAL_BEAM_SRC(),null)),()=>fhProg(true)])try{f();}catch(e){console.warn('early shader',e);}
+}
 const MASKFN=`uniform highp sampler2D uMask;uniform vec2 uMaskO;
 bool inFull(vec2 p){ivec2 c=ivec2(floor(p/16.0))-ivec2(uMaskO);if(c.x<0||c.y<0||c.x>=48||c.y>=48)return false;return texelFetch(uMask,c,0).r>0.5;}`;
 const BAYER=`float bayer8(vec2 p){ivec2 q=ivec2(p)&7;int xy=q.x^q.y;int v=((xy&1)<<5)|((q.y&1)<<4)|((xy&2)<<2)|((q.y&2)<<1)|((xy&4)>>1)|((q.y&4)>>2);return (float(v)+0.5)/64.0;}`;
@@ -6518,6 +6527,10 @@ float seaFocus(vec3 pos,vec3 normal,float t,vec3 sun){
   return line*(.11/w)*smoothstep(.04,.64,depth)*exp(-depth*.058)*
     max(0.,dot(normal,normalize(vec3(sun.x*.6,1.,sun.z*.6))));
 }`;
+// Ground on a phone or on graphics without memory of its own. From 35 m on a face takes the texture from the sides it really shows, not
+// from all three; filtering along the view reads fewer samples as the texture shrinks below a pixel; and the bumps' depth ends sooner.
+// Past 90 m, where the bump map has faded to nothing, it is no longer read at all (on any device).
+const GROUND_LITE=isTouch||GPU_LOW;
 const mkTFS=()=>`#version 300 es
 precision highp float;precision highp sampler2DShadow;precision highp sampler2DArray;
 in vec3 vN;in vec3 vC;centroid in vec2 vB;in float vAO;in float vSky;in vec3 vW;in vec4 vL;flat in vec3 vNF;flat in int vF;flat in ivec3 vM;
@@ -6534,6 +6547,7 @@ ${OCCLUDE90}
 ${FOGFN}
 ${H21}
 const float TSC=0.3;
+${GROUND_LITE?'void squat(inout vec2 a,inout vec2 b,float R){float x=length(a)+1e-7,y=length(b)+1e-7;b*=max(1.0,x/(y*R));a*=max(1.0,y/(x*R));}':''}
 uniform float uPom;
 // triplanar sample of one material: its top layer on upward faces, side layer elsewhere
 vec3 TW;   // texture-space position: world, or a moving object's own frame (so bark doesn't slide over a falling trunk)
@@ -6642,7 +6656,7 @@ vec2 pomPlane(vec2 uv,vec2 duv,vec2 ddx,vec2 ddy,int lay,int steps,out float hit
   vec2 dP=duv*dL,curUV=uv;
   float curD=1.0-detH1(curUV,ddx,ddy,lay);
   float layer=0.0,prevD=curD,prevL=0.0;vec2 prevUV=curUV;
-  for(int i=0;i<${isTouch?'7':'10'};i++){
+  for(int i=0;i<${GROUND_LITE?'7':'10'};i++){
     if(i>=steps||layer>=curD)break;
     prevUV=curUV;prevD=curD;prevL=layer;
     curUV+=dP;layer+=dL;
@@ -6698,10 +6712,11 @@ if(th<1.0-inK)discard;
 bool emi=(vF&1)!=0;vec3 V=normalize(uCam-vW);float dist=length(vW-uCam);
 vec3 n,alb;float spec=0.0,spw=16.0,metal=0.0,pomSh=1.0,pomH=0.5,pomOn=0.0,trCav=0.0,trComp=0.0,trSh=1.0;bool trPar=false;int md=0;vec3 duskW=vec3(0.0);
 if(vM.x>0){n=normalize(vNF);TW=vW;vec3 nT=n;bool up=n.y>0.0;vec3 vT=V,lT=uSunDir;if(uObj==1){mat3 Rt=transpose(uOR);TW=Rt*(vW-uOT.xyz)/uOT.w+uOO;nT=Rt*n;vT=normalize(Rt*V);lT=normalize(Rt*uSunDir);up=true;}
-vec3 w=pow(abs(nT),vec3(4.0));w/=w.x+w.y+w.z;
+vec3 w=pow(abs(nT),vec3(4.0));w/=w.x+w.y+w.z;${GROUND_LITE?'w=max(w-0.2*smoothstep(35.0,75.0,dist),0.0);w/=w.x+w.y+w.z;':''}
 uvX=TW.zy*TSC;uvZ=TW.xy*TSC;uvY=TW.xz*TSC;
 gxX=dFdx(uvX);gyX=dFdy(uvX);gxZ=dFdx(uvZ);gyZ=dFdy(uvZ);gxY=dFdx(uvY);gyY=dFdy(uvY);
-float pomFade=1.0-smoothstep(14.0,40.0,dist);
+${GROUND_LITE?'{float R=mix(8.0,2.5,smoothstep(14.0,60.0,dist));squat(gxX,gyX,R);squat(gxZ,gyZ,R);squat(gxY,gyY,R);}':''}
+float pomFade=1.0-smoothstep(${GROUND_LITE?'9.0,26.0':'14.0,40.0'},dist);
 bool singleM=(vM.y==vM.x&&vM.z==vM.x);
 vec3 b=vec3(clamp(vB,0.0,1.0),max(1.0-vB.x-vB.y,0.0));
 int pomM=singleM?vM.x:(b.x>=b.y&&b.x>=b.z?vM.x:(b.y>=b.z?vM.y:vM.z));
@@ -6720,8 +6735,8 @@ if(uPom>0.5&&uTrailC.w>0.5&&up&&uObj==0&&w.y>0.5&&vT.y>0.05){
       float s=m*tD,hPrev=top;vec2 xPrev=TW.xz-par*top;float fPrev=trailH(xPrev)*s;
       vec2 xHit=xPrev;float hHit=hPrev;
       if(fPrev<hPrev){
-        for(int i=1;i<=${isTouch?'7':'11'};i++){
-          float h=top-(top+tD)*float(i)/${isTouch?'7.0':'11.0'};vec2 x=TW.xz-par*h;float f=trailH(x)*s;
+        for(int i=1;i<=${GROUND_LITE?'7':'11'};i++){
+          float h=top-(top+tD)*float(i)/${GROUND_LITE?'7.0':'11.0'};vec2 x=TW.xz-par*h;float f=trailH(x)*s;
           xHit=x;hHit=h;
           if(h<=f){
             // Bisect the crossing so steep walls and toe pits land cleanly instead of in steps.
@@ -6746,8 +6761,8 @@ if(pk>0.002){
   // Single unified 3-plane POM pass before albedo & normal lookup (replaces duplicated singleM / multi-material passes)
   ivec2 Lr=rawLay(pomM);int lySide=pickLay(Lr.y),lyTop=(up&&Lr.x!=Lr.y)?pickLay(Lr.x):lySide;
   float hAcc=0.0,wAcc=0.0,shAcc=0.0;
-  float stepHi=pk<0.045?${isTouch?'4.0':'6.0'}:${isTouch?'7.0':'10.0'};
-  float stepLo=pk<0.045?${isTouch?'3.0':'4.0'}:${isTouch?'4.0':'5.0'};
+  float stepHi=pk<0.045?${GROUND_LITE?'4.0':'6.0'}:${GROUND_LITE?'7.0':'10.0'};
+  float stepLo=pk<0.045?${GROUND_LITE?'3.0':'4.0'}:${GROUND_LITE?'4.0':'5.0'};
   int steps=int(mix(stepHi,stepLo,clamp(abs(dot(nT,vT)),0.0,1.0)));
   if(w.x>0.08){float sx=nT.x>=0.0?1.0:-1.0,hh=0.5;vec2 du=(-vT.zy/(max(vT.x*sx,0.0)+0.35))*pk;uvX=pomPlane(uvX,du,gxX,gyX,lySide,steps,hh);hAcc+=hh*w.x;wAcc+=w.x;if(lT.x*sx>0.05){vec2 su=uvX+(lT.zy/(lT.x*sx+0.35))*pk*0.72;float hs=textureGrad(uDet,vec3(su,float(lySide)),gxX,gyX).b;shAcc+=clamp((hs-hh)*2.2,0.0,0.56)*w.x;}}
   if(w.z>0.08){float sz=nT.z>=0.0?1.0:-1.0,hh=0.5;vec2 du=(-vT.xy/(max(vT.z*sz,0.0)+0.35))*pk;uvZ=pomPlane(uvZ,du,gxZ,gyZ,lySide,steps,hh);hAcc+=hh*w.z;wAcc+=w.z;if(lT.z*sz>0.05){vec2 su=uvZ+(lT.xy/(lT.z*sz+0.35))*pk*0.72;float hs=textureGrad(uDet,vec3(su,float(lySide)),gxZ,gyZ).b;shAcc+=clamp((hs-hh)*2.2,0.0,0.56)*w.z;}}
@@ -6771,7 +6786,7 @@ float mac=texture(uTex,vec3(TW.xz*0.021,${TX.MACRO}.0)).r;
 float macK=mix(0.84+0.32*mac,0.95+0.10*mac,isSnow);
 float vcK=mix(vC.r*2.0,1.0+(vC.r*2.0-1.0)*0.28,isSnow);
 alb*=macK*vcK;
-{float fd=1.0-smoothstep(28.0,90.0,dist),k=clamp(mp.w*16.0,0.25,1.35)*fd*(1.0+0.25*pomOn);vec3 nm=triN(md,nT,w,up,k);n=uObj==1?normalize(uOR*nm):nm;
+{float fd=1.0-smoothstep(28.0,90.0,dist),k=clamp(mp.w*16.0,0.25,1.35)*fd*(1.0+0.25*pomOn);vec3 nm=nT;if(fd>0.0||uObj==1)nm=triN(md,nT,w,up,k);else dAO=textureLod(uDet,vec3(uvY,float(rawLay(md).y)),9.0).a;n=uObj==1?normalize(uOR*nm):nm;
 if(uObj==0 && (md==${M_SAND} || md==${M_REDSAND})){
   vec2 p=TW.xz;
   float shore=1.0-smoothstep(0.22,1.12,vW.y-${SEA}.0);
@@ -15462,7 +15477,8 @@ while(lodVisG.length<=V.n)lodVisG.push({o:[],s:[],p:[],c:[],w:[],t2:[],vd:[]});
 lodVisG.length=V.n+1;
 for(let L=1;L<=V.n;L++){const b=lodVisG[L],src=lodActLv[L];b.o.length=b.s.length=b.p.length=b.c.length=b.w.length=b.t2.length=b.vd.length=0;
 for(let i=0;i<src.length;i++){const t=src[i];if(!boxVis(t.x,t.minH,t.z,t.x+t.size,t.maxH,t.z+t.size))continue;
-b.o.push(t);if(t.gS&&t.gS.n)b.s.push(t);if(t.gP&&t.gP.n)b.p.push(t);if(t.gC&&t.gC.n)b.c.push(t);if(t.gW&&t.gW.n)b.w.push(t);if(t.gT2&&t.gT2.n)b.t2.push(t);if(t.gVD&&t.gVD.n)b.vd.push(t);}}
+b.o.push(t);if(t.gS&&t.gS.n)b.s.push(t);if(t.gP&&t.gP.n)b.p.push(t);if(t.gC&&t.gC.n)b.c.push(t);if(t.gW&&t.gW.n)b.w.push(t);if(t.gT2&&t.gT2.n)b.t2.push(t);if(t.gVD&&t.gVD.n)b.vd.push(t);}
+for(const t of b.o)t.near=Math.hypot(t.x+t.size/2-P.x,t.z+t.size/2-P.z);b.o.sort((a,c)=>a.near-c.near);}   // nearest first, so the ground in front saves shading what it covers
 return lodVisG;}
 
 // ================= lights =================
@@ -24708,9 +24724,7 @@ function drawWeakSpot(u,vp,rt,time){
   gl.disable(gl.DEPTH_TEST);gl.uniform1f(u.uK,k*.5);gl.drawArrays(gl.TRIANGLE_STRIP,0,4);
   gl.uniform1f(u.uMode,0);
 }
-function drawThreat(vp,W,H,time){
-  if(THREAT.k<.01&&WEAK.k<.01||STUDIO.open||CINE.active||document.body.classList.contains('hud-off'))return;
-  threatProg??=prog(`#version 300 es
+const THREAT_SRC=()=>[`#version 300 es
 precision highp float;uniform mat4 uVP;uniform vec3 uC,uX,uY;uniform vec2 uClip;out vec2 q;
 void main(){q=(vec2(gl_VertexID&1,gl_VertexID>>1)*2.0-1.0)*1.25;gl_Position=uClip.x>0.0?vec4(q*uClip,0.0,1.0):uVP*vec4(uC+uX*q.x+uY*q.y,1.0);}`,`#version 300 es
 precision highp float;in vec2 q;out vec4 o;uniform float uT,uK,uMode,uYaw,uPop,uNoMark;uniform vec4 uMk;uniform vec4 uE[8];uniform float uKind[8];uniform vec4 uH[4];uniform int uNE,uNH;
@@ -24806,7 +24820,10 @@ void main(){
   if(A<0.004)discard;
   if(uMode>3.5&&uMode<4.5){o=vec4((uMk.z>8.5?gd:rd)*A*uK,A*uK);return;}   // the tether covers what is under it, so it reads red on any ground
   o=vec4(C*uK*1.5,min(A,1.0)*uK*0.6);
-}`);
+}`];
+function drawThreat(vp,W,H,time){
+  if(THREAT.k<.01&&WEAK.k<.01||STUDIO.open||CINE.active||document.body.classList.contains('hud-off'))return;
+  threatProg??=progLate(THREAT_SRC);
   const u=threatProg.u,cf=gl.isEnabled(gl.CULL_FACE),yaw=P.yaw,E=new Float32Array(32),K=new Float32Array(8),Hh=new Float32Array(16),pop=smooth(0,1,THREAT.k);
   // on the ring, up is the way the player looks
   THREAT.list.forEach((q,i)=>{E.set([q.a+yaw,clamp(q.d/70,0,1),q.hot?1:0,q.in],i*4);K[i]=q.kind;});
@@ -24891,8 +24908,7 @@ function drawPortalStone(vp,far,shadowOn,fogNear,fogFar,time){
   if(PORTAL.eggAt.length)setCharModel(null);
   if(cf)gl.enable(gl.CULL_FACE);
 }
-function portalSheet(){
-  portalProg??=prog(`#version 300 es
+const PORTAL_SRC=()=>[`#version 300 es
 precision highp float;uniform mat4 uVP;uniform float uR,uCY;out vec2 vQ;out vec3 vP;
 void main(){vec2 q=vec2(gl_VertexID&1,gl_VertexID>>1)*2.0-1.0;vQ=q;vP=vec3(0.0,uCY+q.y*uR,q.x*uR);gl_Position=uVP*vec4(vP,1.0);}`,`#version 300 es
 precision highp float;in vec2 vQ;in vec3 vP;out vec4 o;uniform vec3 uCol,uEye,uSun,uSunCol,uSky;uniform vec2 uFog;uniform float uTime,uOpen,uKick;
@@ -24916,17 +24932,19 @@ void main(){
   float lip=smoothstep(edge-0.09,edge,r)*(1.0-uOpen);col+=mix(uCol,vec3(1.0),0.7)*(lip*2.5+exp(-uKick*3.0)*0.9);
   float fade=1.0-smoothstep(uFog.x,uFog.y,distance(vP,uEye));
   o=vec4(col*fade,min(0.64+0.28*v+0.2*rim,1.0)*fade);
-}`);
+}`];
+function portalSheet(){
+  portalProg??=progLate(PORTAL_SRC);
   return portalProg;
 }
-const PORTAL_BEAM=()=>prog(`#version 300 es
+const PORTAL_BEAM_SRC=()=>[`#version 300 es
 precision highp float;uniform mat4 uVP;uniform vec3 uA,uB,uEye;uniform float uW;out vec2 vQ;out float vL;
 void main(){vec2 q=vec2(float(gl_VertexID&1)*2.0-1.0,float(gl_VertexID>>1));vec3 d=uB-uA,p=mix(uA,uB,q.y),s=normalize(cross(d,uEye-p)+1e-5);vQ=q;vL=length(d);gl_Position=uVP*vec4(p+s*q.x*uW,1.0);}`,`#version 300 es
 precision highp float;in vec2 vQ;in float vL;out vec4 o;uniform vec3 uCol;uniform float uTime,uAmt;
 ${PORTAL_NOISE}
 void main(){float y=vQ.y*vL,x=vQ.x+0.35*(n(vec2(y*1.6-uTime*5.0,3.0))-0.5)+0.2*(n(vec2(y*5.0-uTime*9.0,8.0))-0.5);
   float k=exp(-x*x*70.0)*1.4+exp(-x*x*9.0)*0.35;k*=0.55+0.75*n(vec2(y*2.5-uTime*7.0,1.0));k*=smoothstep(0.0,0.08,vQ.y)*smoothstep(1.0,0.9,vQ.y)*(1.0-vQ.x*vQ.x);
-  o=vec4(mix(uCol,vec3(1.0),exp(-x*x*60.0)*0.7)*k*uAmt,0.0);}`);
+  o=vec4(mix(uCol,vec3(1.0),exp(-x*x*60.0)*0.7)*k*uAmt,0.0);}`],PORTAL_BEAM=()=>progLate(PORTAL_BEAM_SRC);
 // The same sheet of light in the portals that the player has built
 function drawGates(vp,fogNear,fogFar,time){
   if(!STRUCTS.length)return;let on=false;const cf=gl.isEnabled(gl.CULL_FACE);
@@ -28881,21 +28899,17 @@ const TEMPLE_BIOME = (() => {
 
   let tProg = null, tRoomProg = null, tDepth = null, tDepthCut = null, shProg = null, TU = null, TRU = null, TDU = null, TCU = null, SHU = null;
   function makeProg(vs, fs) {
-    const p = gl.createProgram();
-    const s1 = sh(gl.VERTEX_SHADER, vs), s2 = sh(gl.FRAGMENT_SHADER, fs);
-    gl.attachShader(p, s1); gl.attachShader(p, s2); gl.linkProgram(p);
-    if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
-    gl.deleteShader(s1); gl.deleteShader(s2);
-    return p;
+    return progFinish(progStart(vs, fs, null)).p;
   }
+  let jobs = null;
+  const SHADERS = [[tVS, tFS], [tVS, tFSRoom], [tVS, tFSDepth], [tVS, tFSDepthCut], [shVS, shFS]];
+  function warm() { if (!tProg && !jobs) jobs = SHADERS.map(([v, f]) => progStart(v, f, null)); }
   function getU(p, names) { const o = {}; for (const n of names) o[n] = gl.getUniformLocation(p, n); return o; }
   const TU_NAMES = ['uStone', 'uClothTex', 'uClothId', 'uDrape', 'uLampK', 'uLights', 'uLCol', 'uNL', 'uLampSrc', 'uVP', 'uLightVP', 'uCamPos', 'uSun', 'uSunCol', 'uSkyCol', 'uGndCol', 'uFogCol', 'uFog', 'uFogK', 'uFogG', 'uFogS', 'uFogP', 'uUnder', 'uCam', 'uSunDir', 'uOrg', 'uClime', 'uTrail', 'uTrailC', 'uFar', 'uCut', 'uMaxD', 'uStip', 'uTex', 'uDet', 'uArch', 'uRain', 'uTime', 'uBaseTop', 'uCovN', 'uCovDir', 'uCov', 'uCell', 'uRelief', 'uTexel', 'uLOD', 'uFlags', 'uShadowOn', 'uShadow', 'gridWalk', 'roomData'];
   function ensureShaders() {
     if (tProg) return;
-    tProg = makeProg(tVS, tFS);
-    tRoomProg = makeProg(tVS, tFSRoom);
-    tDepth = makeProg(tVS, tFSDepth); tDepthCut = makeProg(tVS, tFSDepthCut);
-    shProg = makeProg(shVS, shFS);
+    warm();
+    [tProg, tRoomProg, tDepth, tDepthCut, shProg] = jobs.map(j => progFinish(j).p); jobs = null;
     TDU = getU(tDepth, ['uClothTex', 'uClothId', 'uDrape', 'uVP', 'uLampK']); TCU = getU(tDepthCut, ['uClothTex', 'uClothId', 'uDrape', 'uVP', 'uLampK', 'gridWalk', 'roomData', 'uCamPos', 'uCut', 'uMaxD', 'uStip']);
     TU = getU(tProg, TU_NAMES);
     TRU = getU(tRoomProg, TU_NAMES);
@@ -32117,7 +32131,7 @@ const TEMPLE_BIOME = (() => {
     reset,
     update,
     drawShadow,
-    drawFar,
+    drawFar, warm,
     drawOpaque,
     collide,
     isCovered,
@@ -47959,7 +47973,7 @@ function fhSeed(e){const G=e.gear||{},s=String(e.id)+'|'+[G.pal,G.helm,G.torso,G
 function fhWantsFull(e){return e._studio||fhCamDist(e)<FH_LOD0_DIST;}
 function fhModel(e){if(!e._fhSeed)e._fhSeed=fhSeed(e);if(fhWantsFull(e)){const m0=FH.cache.get(e._fhSeed+'|lod0');if(m0&&m0.vao)return m0;if(e._studio)return null;}const m=FH.cache.get(e._fhSeed);return m&&m.vao?m:null;}
 function fhUse(e){return !!((e._studio||S.faceHeads!==false&&Math.hypot(e.x-P.x,e.z-P.z)<FH_DIST)&&fhModel(e));}
-function fhProg(){if(FH.prog)return FH.prog;let shared='';try{shared=FACELAB.glsl();}catch(_){return null;}
+function fhProg(early){if(FH.prog)return FH.prog;let shared='';try{shared=FACELAB.glsl();}catch(_){return null;}
  const VS=`#version 300 es
 precision highp float;
 layout(location=0) in vec3 aP;layout(location=1) in vec3 aN;layout(location=2) in vec2 aUV;layout(location=3) in vec4 aT;layout(location=4) in float aM;layout(location=5) in vec3 aD;
@@ -48030,7 +48044,8 @@ void main(){V=normalize(uCam-vW);SH=uShadowOn==1?shadowF(vL):1.0;
   else col=lit(al,N,1.0,0.12,24.0);}
  col=mix(col,vec3(1.0,0.86,0.86),uFlash*0.55);
  o=vec4(fogApply(col,vW),1.0);}`;
- try{FH.prog=prog(VS,FS);}catch(err){console.warn('soldier head shader',err);FH.prog=false;return null;}
+ if(early){FH.job=progStart(VS,FS,null);return null;}
+ try{const j=FH.job;FH.job=null;FH.prog=progFinish(j||progStart(VS,FS,null));}catch(err){console.warn('soldier head shader',err);FH.prog=false;return null;}
  const u=FH.prog.u;gl.useProgram(FH.prog.p);for(const [k,t] of [['uShadow',1],['tA',20],['tHA',21],['tD1',22],['tD2',23],['tMorph',24]])if(u[k])gl.uniform1i(u[k],t);return FH.prog;}
 function fhTex(src,mip){const t=gl.createTexture();gl.bindTexture(gl.TEXTURE_2D,t);gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL,false);gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL,false);
  if(src.w)gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA8,src.w,src.h,0,gl.RGBA,gl.UNSIGNED_BYTE,src.data);else gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA8,gl.RGBA,gl.UNSIGNED_BYTE,src);
@@ -52656,7 +52671,7 @@ if(!shadowOK){$('sShadow').disabled=true;}
 // pm(name) ends a part of the frame's script time; gp(name) begins a draw pass inside render. While the profiler is on, the calls
 // made to WebGL are counted for the pass they are made in, the functions that do the heavy work are timed, and each pass is timed on
 // the GPU with EXT_disjoint_timer_query_webgl2: one frame every second and a half pass by pass, the others as a whole. Timing each pass
-// makes the chip finish one before it starts the next, so that frame and the two after it run long: they are left out of the
+// makes the chip finish one before it starts the next, so that frame and up to six after it run long: they are left out of the
 // averages and the hitches. Results are read back once they
 // are ready, so nothing waits for them. Off, it costs one test per mark: the counters are taken off the WebGL object again.
 const PROF={on:false,last:0,f0:0,acc:{},ema:{},gpu:-1,ext:null,el:null,shown:0,tick:0,seen:-1,prev:0,log:[],wait:[],pool:[],cur:null,split:0,pass:null,passT:0,now:{},tot:{},fn:{},ev:[],hits:[],tasks:[],more:false,recAt:0,med:16.7,recent:[],heap:0};
@@ -52678,7 +52693,7 @@ function profQBegin(pass){const x=PROF.ext;if(!x||PROF.cur||PROF.wait.length>220
 function profQEnd(){if(!PROF.cur)return;gl.endQuery(PROF.ext.TIME_ELAPSED_EXT);PROF.wait.push(PROF.cur);PROF.cur=null;}
 function profGpu(start){
   if(!PROF.on)return;const x=PROF.ext??=gl.getExtension('EXT_disjoint_timer_query_webgl2')||false;
-  if(start){PROF.rec={gpu:null,parts:0};{const t=performance.now();PROF.split=x&&t-(PROF.splitAt||0)>1500?1:0;if(PROF.split){PROF.splitAt=t;PROF.probe=3;}}if(x&&!PROF.split)profQBegin(null);gp('set-up and culling');return;}
+  if(start){PROF.rec={gpu:null,parts:0};{const t=performance.now();PROF.split=x&&t-(PROF.splitAt||0)>1500?1:0;if(PROF.split){PROF.splitAt=t;PROF.probe=7;}}if(x&&!PROF.split)profQBegin(null);gp('set-up and culling');return;}
   gp(null);profQEnd();PROF.split=0;if(!x)return;
   const bad=PROF.wait.length&&gl.getParameter(x.GPU_DISJOINT_EXT);let k=0;
   for(;k<PROF.wait.length;k++){const [q,rec,pass]=PROF.wait[k];if(!gl.getQueryParameter(q,gl.QUERY_RESULT_AVAILABLE))break;const ms=gl.getQueryParameter(q,gl.QUERY_RESULT)/1e6;PROF.pool.push(q);if(bad||ms>4000)continue;
@@ -63855,6 +63870,7 @@ if(TutorialManager.paused){last=now;return;}   // a tutorial is holding the game
 if(bookOpen||loreOpen||alchOpen||procLogOpen||faceLabOpen){last=now;return;}if(mapOpen){last=now;mapFrame();return;}
 const rdt=Math.min(0.35,Math.max(0,(now-last)/1000)),dt=Math.min(0.05,rdt);last=now;fpsAcc+=Math.max(rdt,1e-3);fpsN++;if(fpsAcc>0.5){stats.fps=Math.round(fpsN/fpsAcc);fpsAcc=0;fpsN=0;}
 if(ASSET.ready)poseSpaceMenu(dt);
+if(worldShadersReady&&terrainLinked)progWarm();
 const t0=performance.now();profBegin();
 if(worldLoadWanted()){
 if(!terrainLinked){
