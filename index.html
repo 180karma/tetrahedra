@@ -15524,6 +15524,7 @@ function updateCamera(dt){
     CAM3.dist=0;
     camPos[0]=P.x;camPos[1]=camY;camPos[2]=P.z;
     if(typeof TEMPLE_BIOME!=='undefined')TEMPLE_BIOME.clampCamera(camPos,0.18);
+    clampCameraRuins(camPos,0.16);clampCameraStructs(camPos,0.16);
     CAM3.piv[0]=P.x;CAM3.piv[1]=camY;CAM3.piv[2]=P.z;
     return;
   }
@@ -15550,8 +15551,9 @@ function updateCamera(dt){
   }
   // Sweep a padded near plane from the player's eyes. Retract immediately, ease back out.
   const indoor=raycastStructures(P.x,py,P.z,ux,uy,uz,L,0,.18);
+  const ruinHit=raycastRuins(P.x,py,P.z,ux,uy,uz,L,0.02);
   const templeD=typeof TEMPLE_BIOME!=='undefined'?TEMPLE_BIOME.sweepCamera(P.x,py,P.z,ux,uy,uz,L,rx,rz,u2x/u2l,u2y/u2l,u2z/u2l):L;
-  const safeD=Math.min(Math.max(.12,hitT-.28),indoor?Math.max(0,indoor.t-.035):L,templeD);
+  const safeD=Math.min(Math.max(.12,hitT-.28),indoor?Math.max(0,indoor.t-.035):L,ruinHit?Math.max(0,ruinHit.t-.035):L,templeD);
   CAM3.targetDist=safeD;
   const camOnStair=typeof TEMPLE_BIOME!=='undefined'&&TEMPLE_BIOME.onStair;
   if(safeD<CAM3.dist){
@@ -15563,6 +15565,7 @@ function updateCamera(dt){
   camPos[1]=py+uy*CAM3.dist;
   camPos[2]=P.z+uz*CAM3.dist;
   if(typeof TEMPLE_BIOME!=='undefined')TEMPLE_BIOME.clampCamera(camPos,0.24);
+  clampCameraRuins(camPos,0.22);clampCameraStructs(camPos,0.22);
   // Keep camera above terrain floor if near ground
   {const cc=getChunk(Math.floor(camPos[0])>>4,Math.floor(camPos[2])>>4);if(cc&&densAt(camPos[0],camPos[1]-0.20,camPos[2])>0){camPos[1]+=0.22;}}
   // Smoothly fade player down to 10% opacity (90% transparent) as camera pulls close behind the player
@@ -31688,6 +31691,40 @@ function collideTemples() { return TEMPLE_BIOME.collide(); }
 function templeSolidAt(x, y, z) { return TEMPLE_BIOME.solidAt(x, y, z); }
 function raycastTemples(ox, oy, oz, dx, dy, dz, maxD, minT = 0.08) { return TEMPLE_BIOME.raycast(ox, oy, oz, dx, dy, dz, maxD, minT); }
 
+// A sphere-vs-box push-out in a yaw-rotated object's own frame, shared by ruins and crafted structures -
+// the same idea as TEMPLE_BIOME.clampCamera, just against their simpler box lists instead of a triangle grid.
+function pushSphereFromYawBoxes(pos,ox,oy,oz,yaw,boxes,radius){
+  if(!boxes||!boxes.length)return;
+  const cy=Math.cos(yaw),sy=Math.sin(yaw);
+  const wx=pos[0]-ox,wy=pos[1]-oy,wz=pos[2]-oz;
+  let lx=wx*cy-wz*sy,ly=wy,lz=wx*sy+wz*cy;
+  for(const B of boxes){
+    const dx=lx-B.cx,dy=ly-B.cy,dz=lz-B.cz,ex=B.hx+radius,ey=B.hy+radius,ez=B.hz+radius;
+    if(Math.abs(dx)>=ex||Math.abs(dy)>=ey||Math.abs(dz)>=ez)continue;
+    const px=ex-Math.abs(dx),py=ey-Math.abs(dy),pz=ez-Math.abs(dz);
+    if(px<=py&&px<=pz)lx=B.cx+(Math.sign(dx)||1)*ex;
+    else if(py<=pz)ly=B.cy+(Math.sign(dy)||1)*ey;
+    else lz=B.cz+(Math.sign(dz)||1)*ez;
+  }
+  pos[0]=ox+lx*cy+lz*sy;pos[1]=oy+ly;pos[2]=oz-lx*sy+lz*cy;
+}
+// Camera push-out against ruins, the ruin gate, vaults, chests and nearby cargo - everything raycastRuins covers
+function clampCameraRuins(pos,radius=0.22){
+  if(!RUINS.length&&!PORTAL.n&&!VAULT.solids.length&&!CHESTS.solids.length&&!nearCargo.length)return;
+  for(const r of ruinSolids()){
+    if(Math.hypot(pos[0]-r.x,pos[2]-r.z)>(r.reach||18)+1.5)continue;
+    pushSphereFromYawBoxes(pos,r.x,r.y,r.z,r.yaw,r.boxes,radius);
+  }
+}
+// Camera push-out against the player's own crafted buildings
+function clampCameraStructs(pos,radius=0.22){
+  if(!STRUCTS.length)return;
+  for(const st of STRUCTS){
+    if(Math.hypot(pos[0]-st.x,pos[2]-st.z)>BSZ*1.5)continue;
+    const boxes=st.type==='ramp'?[{cx:0,cy:BH*0.5,cz:0,hx:BSZ*0.5,hy:BH*0.5,hz:BSZ*0.5}]:structBoxes(st);
+    pushSphereFromYawBoxes(pos,st.x,st.y,st.z,st.rot,boxes,radius);
+  }
+}
 function raycastRuins(ox,oy,oz,dx,dy,dz,maxD,minT=0.12){
   if(!RUINS.length&&!PORTAL.n&&!VAULT.solids.length&&!CHESTS.solids.length&&!nearCargo.length)return null;
   let best=maxD,hit=null;
