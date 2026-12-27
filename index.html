@@ -13353,20 +13353,27 @@ stepAbilities(dt);checkBiomeDiscovery();}
 
 // ================= raycast: march the density field, then props =================
 function matNear(x,y,z){let best=-1e9,m=M_STONE;for(let i=0;i<8;i++){const sx=Math.floor(x)+(i&1),sy=Math.floor(y)+((i>>1)&1),sz=Math.floor(z)+((i>>2)&1);if(sy<0||sy>=CH)continue;const c=getChunk(sx>>4,sz>>4);if(!c)continue;const k=sIdx(sx,sy,sz),d=c.den[k];if(d>best&&c.mat[k]){best=d;m=c.mat[k];}}return m;}
-function raycast(ox,oy,oz,dx,dy,dz,maxD,minT=0.12,plants=false){let hitT=-1;
+function raycast(ox,oy,oz,dx,dy,dz,maxD,minT=0.12,woodPad=0){let hitT=-1;
 const SOL=(x,y,z)=>densAt(x,y,z)>0||rockSolid(x,y,z);if(minT<=0.12&&SOL(ox,oy,oz))hitT=0;else for(let t=Math.max(0.12,minT);t<=maxD;t+=0.12){if(SOL(ox+dx*t,oy+dy*t,oz+dz*t)){let a=Math.max(minT,t-0.12),b=t;for(let i=0;i<7;i++){const m=(a+b)/2;if(SOL(ox+dx*m,oy+dy*m,oz+dz*m))b=m;else a=m;}hitT=b;break;}}
 let best=hitT>=0?hitT:maxD,kind=0,hp=null,hc=null,hl=null,hf=null,hi=-1,hr=0,hx=0,hy=0,hz=0,hpc=null,hpj=-1;
-if(harvestMode||plants){const c0x=Math.floor(ox)>>4,c0z=Math.floor(oz)>>4;for(let a=-2;a<=2;a++)for(let b=-2;b<=2;b++){const c=getChunk(c0x+a,c0z+b);if(!c||!c.plants)continue;const A=c.plants,hv=harvested.get(ck(c.cx,c.cz));
+if(harvestMode&&!woodPad){const c0x=Math.floor(ox)>>4,c0z=Math.floor(oz)>>4;for(let a=-2;a<=2;a++)for(let b=-2;b<=2;b++){const c=getChunk(c0x+a,c0z+b);if(!c||!c.plants)continue;const A=c.plants,hv=harvested.get(ck(c.cx,c.cz));
 for(let j=0;j<A.length;j+=7){if(hv&&hv.has(A[j+6]))continue;const px=A[j],pz=A[j+2];if(Math.abs(px-ox)>maxD+2||Math.abs(pz-oz)>maxD+2)continue;const r=A[j+4],y0=A[j+1]+r*0.6,y1=A[j+1]+Math.max(r*0.6,A[j+3]*0.9-r*0.4);
 const t=capHit(ox,oy,oz,dx,dy,dz,[px,y0,pz],[px,y1,pz],r);if(t>=minT&&t<best){best=t;kind=4;hpc=c;hpj=j;}}}}
-for(const [c,p] of propsNear(ox,oz,maxD+5)){const [r,h]=propCyl(p),fx=ox-p.x,fz=oz-p.z,A=dx*dx+dz*dz,B=2*(fx*dx+fz*dz),C=fx*fx+fz*fz-r*r;let t=-1;
+for(const [c,p] of propsNear(ox,oz,maxD+5)){
+if(woodPad&&p.type==='coral')continue;
+const [base,h]=propCyl(p),wood=woodPad&&p.type==='tree',r=wood?base+woodPad:base,fx=ox-p.x,fz=oz-p.z,A=dx*dx+dz*dz,B=2*(fx*dx+fz*dz),C=fx*fx+fz*fz-r*r;let t=-1;
 if(C<=0)t=0;else if(A>1e-9){const D=B*B-4*A*C;if(D>=0)t=(-B-Math.sqrt(D))/(2*A);}
+// Near a trunk the camera ray may already be inside the wider cutting radius.
+if(wood&&t<minT&&A>1e-9&&-B>=2*A*minT&&C+minT*(B+A*minT)<=0)t=minT;
 if(t>=minT){const y=oy+dy*t;if(y>=p.y-0.5&&y<=p.y+h&&t<best){best=t;kind=1;hp=p;hc=c;}}
 // each leaf cluster is a sphere about the size of its quads
-if(p.type==='tree'){const a=treeLeafList(p),rl=removedLeaves.get(p.id);for(let j=0;j<a.length;j+=5){if(rl&&rl.has(a[j+4]))continue;const t=sphHit(ox,oy,oz,dx,dy,dz,a[j],a[j+1],a[j+2],a[j+3]);
+if(!woodPad&&p.type==='tree'){const a=treeLeafList(p),rl=removedLeaves.get(p.id);for(let j=0;j<a.length;j+=5){if(rl&&rl.has(a[j+4]))continue;const t=sphHit(ox,oy,oz,dx,dy,dz,a[j],a[j+1],a[j+2],a[j+3]);
 if(t>=minT&&t<best){best=t;kind=2;hl={id:p.id,k:a[j+4],c,p,F:null};hr=a[j+3];hx=a[j];hy=a[j+1];hz=a[j+2];}}}}
 for(const F of fallen.values()){if(F.st!==1||!F.lt||Math.hypot(F.x-ox,F.z-oz)>maxD+F.yB+3)continue;const S=pieceSegs(F);
-for(let i=0;i<4;i++){const g=S[i];if(!g)continue;const t=capHit(ox,oy,oz,dx,dy,dz,g.a,g.b,g.r);if(t>=minT&&t<best){best=t;kind=3;hf=F;hi=i;hr=g.r;}}
+for(let i=0;i<4;i++){const g=S[i];if(!g)continue;let t=capHit(ox,oy,oz,dx,dy,dz,g.a,g.b,g.r+woodPad);
+if(woodPad&&t<minT)t=capHit(ox,oy,oz,dx,dy,dz,g.a,g.b,g.r);
+if(t>=minT&&t<best){best=t;kind=3;hf=F;hi=i;hr=g.r+woodPad;}}
+if(woodPad)continue;
 for(let j=0;j<F.lv.length;j+=6){const w=lvWorld(F,j),t=sphHit(ox,oy,oz,dx,dy,dz,w[0],w[1],w[2],F.lv[j+3]);if(t>=minT&&t<best){best=t;kind=2;hl={id:F.id,k:F.lv[j+4],c:null,p:null,F};hr=F.lv[j+3];hx=w[0];hy=w[1];hz=w[2];}}}
 if(kind===4){const A=hpc.plants;return {plant:true,obj:true,chunk:hpc,j:hpj,t:best,x:A[hpj],y:A[hpj+1],z:A[hpj+2],rad:A[hpj+4],nx:0,ny:1,nz:0};}
 if(kind===2)return {leaf:hl,obj:true,t:best,x:hx,y:hy,z:hz,rad:hr,nx:-dx,ny:-dy,nz:-dz};
@@ -13503,7 +13510,9 @@ if(gunPrefMode==='build'&&BUILD.selected!=='terrain'&&!harvestMode&&!surveyMode)
 }
 if(kind==='dig'&&gunPrefMode==='build'&&!harvestMode&&!surveyMode)kind='fill';
 GUN.lastAction=kind==='fill'?'build':(harvestMode||surveyMode)?'harvest':'dig';
-const h=target;if(!h)return;const R=BRUSH[brushI]*(kind==='dig'&&!flatMode?Math.min(1.25,1+odLevel()*0.05):1);
+const h=target;if(!h)return;// A mode switch can leave the previous frame's harvest target under the cursor.
+if(kind==='dig'&&!harvestMode&&!surveyMode&&(h.plant||h.leaf||h.prop?.type==='coral')){updateTarget();return;}
+const R=BRUSH[brushI]*(kind==='dig'&&!flatMode?Math.min(1.25,1+odLevel()*0.05):1);
 spendEnergy(1.4);
 if(kind==='dig'){if(surveyMode){if(first&&!h.obj){GUN.setBeam(1,h.x,h.y,h.z,0.35);doSurvey(h);}return;}
 if(harvestMode){if(first)holdHits=0;GUN.setBeam(1,h.x,h.y,h.z,0.26);GUN.recoil=0.6;
@@ -13512,12 +13521,12 @@ if(first||(++holdHits%2)===0){
   if(!res.total&&first)spawnSampleParticles(h.x,h.y,h.z,[82,245,168]);
 }
 updateTarget();return;}
-if(h.plant){if(first)harvestPlant(h);updateTarget();return;}
+
 if(first){hold.obj=!!h.obj;holdHits=0;}if(!!h.obj!==hold.obj)return;
 GUN.setBeam(0,h.x,h.y,h.z,0.24);GUN.recoil=0.85;
 if(h.obj){if(!first&&(++holdHits%3))return;
 if(h.prop){if(h.prop.type==='tree'){fellTree(h.chunk,h.prop);gainWood(h.prop.T,.4);}else if(first)removeProp(h.chunk,h.prop,true);}
-else if(h.leaf)removeLeaf(h.leaf,h.x,h.y,h.z);else if(h.fallen)snapPiece(h.fallen,h.piece);updateTarget();return;}
+else if(h.fallen)snapPiece(h.fallen,h.piece);updateTarget();return;}
 let dugVol=0;
 if(flatMode){if(first)setFlatPlane();const v=applyBrush(h.x,h.y,h.z,R,2,0);soil=clamp(soil+v,0,SOILMAX);dugVol=Math.abs(v);}
 else{const v=applyBrush(h.x,h.y,h.z,R,0,0,first||(++rockTick%3)===0);soil=clamp(soil+Math.max(0,v),0,SOILMAX);dugVol=Math.max(0,v);}
@@ -62521,13 +62530,14 @@ document.addEventListener('visibilitychange',()=>{if(document.hidden&&everPlayed
 addEventListener('pagehide',()=>{if(everPlayed)saveWorld();});
 function updateTarget(){
   if(!playing){target=null;return;}
-  const f=camFwd(),reach=toolReach(),minePlants=harvestMode||gunPrefMode==='dig';
+  const f=camFwd(),reach=toolReach();
+  const woodPad=gunPrefMode==='dig'&&!harvestMode&&!surveyMode?BRUSH[brushI]*.30:0;
   if(S.cam3p&&CAM3.dist>0.2){
     const minT=Math.max(0.15,CAM3.dist-0.35);
-    const h=raycast(camPos[0],camPos[1],camPos[2],f[0],f[1],f[2],CAM3.dist+reach,minT,minePlants);
+    const h=raycast(camPos[0],camPos[1],camPos[2],f[0],f[1],f[2],CAM3.dist+reach,minT,woodPad);
     target=(h&&Math.hypot(h.x-P.x,h.y-camY,h.z-P.z)<=reach+2.2)?h:null;
   }else{
-    target=raycast(P.x,camY,P.z,f[0],f[1],f[2],reach,0.12,minePlants);
+    target=raycast(P.x,camY,P.z,f[0],f[1],f[2],reach,0.12,woodPad);
   }
 }
 
