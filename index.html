@@ -1189,7 +1189,7 @@ body #distressToast{transform:translate(-50%,10px)}body #distressToast.show{tran
     <div id="ammoHud" title="Equipped Weapon &amp; Ammo (click to open Arsenal / Craft Ammo)"><span id="ammoTxt">Laser</span><b id="ammoCnt">60</b></div>
     <div id="soil"><span id="soiltxt">Soil 0</span><i><b id="soilfill"></b></i></div>
     <div id="jetHud" title="Jetpack / Jump-Boost fuel (requires Energy &gt; 0)"><span id="jetTxt">Jet</span><i><b id="jetFill"></b></i></div>
-    <div id="lampHud" hidden title="Auto Night Headlamp active"><i></i><span>LAMP</span></div>
+    <div id="lampHud" hidden title="Headlamp active (Q)"><i></i><span>LAMP</span></div>
     <div id="rankHud" title="Player level"><span id="rankTxt">Lv 1 · Initiate</span><i><b id="rankFill"></b></i></div>
     <div id="karmaHud" title="Karma — Good deeds raise karma; killing enemies lowers karma and draws more patrols"><span id="karmaTxt">Karma 0</span><i><b id="karmaFill"></b></i></div>
   </div>
@@ -1502,7 +1502,7 @@ body #distressToast{transform:translate(-50%,10px)}body #distressToast.show{tran
       <kbd>W A S D</kbd><span>Move</span><kbd>Mouse</kbd><span>Look</span>
       <kbd>Left click</kbd><span>Mine / active multi-tool (fill while the gun is in build)</span><kbd>Right click</kbd><span>Fire / release grapple</span>
       <kbd>Tab / Wheel</kbd><span>Cycle tool mode (Laser · Grapple · Mine · Harvest — Build via Inventory)</span><kbd>V</kbd><span>Toggle 3rd-person / 1st-person</span>
-      <kbd>Q</kbd><span>Grapple hook (same as right click)</span><kbd>X</kbd><span>Melee strike (also auto-selected on attack when a drone or soldier is close)</span>
+      <kbd>Q</kbd><span>Toggle headlamp</span><kbd>Right click</kbd><span>Grapple or block</span><kbd>X</kbd><span>Melee strike (also auto-selected on attack when a drone or soldier is close)</span>
       <kbd>Shift X</kbd><span>Draw or change melee weapon · right click blocks while a soldier is fighting you hand to hand</span>
       <kbd>Space</kbd><span>Jump (push uphill on steep slopes, run into walls, or jump onto cliffs to climb!); hold in air/water for Jetpack / Sea-Glide</span><kbd>Shift / C</kbd><span>Sprint / fast climb (double-tap Dash); C crouch / slide / drop off cliff</span>
       <kbd>Swimming</kbd><span>Shift to swim faster · C to dive, hold to descend · Space for Sea-Glide</span>
@@ -15421,6 +15421,14 @@ return lodVisG;}
 const LU=new Float32Array(48),LCu=new Float32Array(36),TFLAG=new Uint8Array(12);   // TFLAG: a temple lamp, which the temple's own shader already knows
 let nLights=0,lightTick=0;
 const VENTS=[];   // vent throats near the player, which send up streams of bubbles
+// Manual control lasts until dawn or dusk. Leave environmental lighting independent.
+let lampOverride=null,lampPhase=null;
+const headlampNight=hour=>hour>=18||hour<5.5;
+function toggleHeadlamp(){
+  lampPhase=headlampNight(dayT*24%24);
+  lampOverride=!(lampOverride??(lampK>.01));
+  toast('Headlamp '+(lampOverride?'on':'off'));
+}
 function gatherLights(){const lampOn=lampNight(),pcx=Math.floor(P.x/16),pcz=Math.floor(P.z/16),cand=[];
 const hideW=STUDIO.open&&(STUDIO.hideWorld||STW.hideAll);
 if(!hideW){
@@ -15497,8 +15505,10 @@ const hour=(dayT*24)%24;
 // Automatic headlamp schedule. It turns on at 18:00 and switches off at 05:30.
 // A hot spring village is lit by its own lanterns: the lamp goes out as you walk in, and back on as you leave.
 const vil=springAt(P.x,P.z),vilK=vil&&P.y>vil.baseY-60?1-smooth(0,9,springEdge((P.x-vil.cx)*vil.dir,(P.z-vil.cz)*vil.dir)):0;
-const nightLamp=(hour>=18||hour<5.5)?1-vilK:0;
-const lan=STUDIO.open?0:Math.max(smooth(1,5,depth),headWater?0.35+0.65*(hour>=18||hour<5.5?1:0):0,nightLamp,(TLIT.i||0)*(1-lampOn)*.8*(1-vilK));
+const night=headlampNight(hour);
+if(night!==lampPhase){lampOverride=null;lampPhase=night;}
+const nightLamp=lampOverride===null?(night?1-vilK:0):Number(lampOverride);
+const lan=STUDIO.open?0:lampOverride!==null?nightLamp:Math.max(smooth(1,5,depth),headWater?0.35+0.65*(hour>=18||hour<5.5?1:0):0,nightLamp,(TLIT.i||0)*(1-lampOn)*.8*(1-vilK));
 lampI=-1;lampI2=-1;
 if(lan>0.01){
   if(nLights>10)nLights=10;
@@ -15507,7 +15517,7 @@ if(lan>0.01){
   lampK=lan;lampNightK=nightLamp;
   placeLamp();
 }else{lampK=0;lampNightK=0;LAMPSRC[3]=0;}
-const lh=$('lampHud');if(lh)lh.hidden=!(playing&&nightLamp>0.12);
+const lh=$('lampHud');if(lh)lh.hidden=!(playing&&lan>.01);
 }
 // A dimmer near pool also lights caves and water. Moved every frame.
 let lampI=-1,lampI2=-1,lampK=0,lampNightK=0;const LAMPSRC=new Float32Array(4);   // the lamp itself (xyz) and its first light's index+1 (w, 0 = off)
@@ -16076,7 +16086,7 @@ function emitLathe(F,cx,cy,cz,prof,segs,axis,mat,col=WHT,sky=255,emi=0,cap0=true
   emitArcLathe(F,cx,cy,cz,prof,segs,0,Math.PI*2,axis,mat,col,sky,emi,cap0,cap1,rB,mB);
 }
 // Smooth sculpted ellipsoid (joints, shoulder balls, headlamp, beacons, ear domes)
-function emitEllipsoid(F,cx,cy,cz,rx,ry,rz,segs,rings,mat,col=WHT,aoBot=195,aoTop=252,sky=255,emi=0,rB=128,mB=128){if(RB)RB.push([cbo,RBT?1:0,'E']);
+function emitEllipsoid(F,cx,cy,cz,rx,ry,rz,segs,rings,mat,col=WHT,aoBot=195,aoTop=252,sky=255,emi=0,rB=128,mB=128,tints=null){if(RB)RB.push([cbo,RBT?1:0,'E']);
   if(cutGrab){cutGrabEmit(emitEllipsoid,arguments,mat,col,emi);return;}
   if(limbMode===2){boneTouch(F);return;}
   if(playerLow){segs=Math.max(4,segs>>1);rings=Math.max(2,rings>>1);}
@@ -16095,14 +16105,14 @@ function emitEllipsoid(F,cx,cy,cz,rx,ry,rz,segs,rings,mat,col=WHT,aoBot=195,aoTo
       const x01=cx+s0*cp1*rx,y01=cy+sp1*ry,z01=cz-c0*cp1*rz;
       const x11=cx+s1*cp1*rx,y11=cy+sp1*ry,z11=cz-c1*cp1*rz;
       if(r>0){
-        emitV(F,x00,y00,z00,s0*cp0,sp0,-c0*cp0,mat,u0,v0,col,ao0,sky,emi,rB,mB);
-        emitV(F,x01,y01,z01,s0*cp1,sp1,-c0*cp1,mat,u0,v1,col,ao1,sky,emi,rB,mB);
-        emitV(F,x10,y10,z10,s1*cp0,sp0,-c1*cp0,mat,u1,v0,col,ao0,sky,emi,rB,mB);
+        emitV(F,x00,y00,z00,s0*cp0,sp0,-c0*cp0,mat,u0,v0,tints?tints[r+0][k+0]:col,ao0,sky,emi,rB,mB);
+        emitV(F,x01,y01,z01,s0*cp1,sp1,-c0*cp1,mat,u0,v1,tints?tints[r+1][k+0]:col,ao1,sky,emi,rB,mB);
+        emitV(F,x10,y10,z10,s1*cp0,sp0,-c1*cp0,mat,u1,v0,tints?tints[r+0][k+1]:col,ao0,sky,emi,rB,mB);
       }
       if(r<rings-1){
-        emitV(F,x10,y10,z10,s1*cp0,sp0,-c1*cp0,mat,u1,v0,col,ao0,sky,emi,rB,mB);
-        emitV(F,x01,y01,z01,s0*cp1,sp1,-c0*cp1,mat,u0,v1,col,ao1,sky,emi,rB,mB);
-        emitV(F,x11,y11,z11,s1*cp1,sp1,-c1*cp1,mat,u1,v1,col,ao1,sky,emi,rB,mB);
+        emitV(F,x10,y10,z10,s1*cp0,sp0,-c1*cp0,mat,u1,v0,tints?tints[r+0][k+1]:col,ao0,sky,emi,rB,mB);
+        emitV(F,x01,y01,z01,s0*cp1,sp1,-c0*cp1,mat,u0,v1,tints?tints[r+1][k+0]:col,ao1,sky,emi,rB,mB);
+        emitV(F,x11,y11,z11,s1*cp1,sp1,-c1*cp1,mat,u1,v1,tints?tints[r+1][k+1]:col,ao1,sky,emi,rB,mB);
       }
     }
   }
@@ -23798,6 +23808,37 @@ const EGG_PAL={
 };
 // An egg in the manner of its people, made in six sections: stand, foot, body, belt, shoulder and crown. Each has a few forms of its
 // own, chosen by the seed, and every piece is laid on the shell's true surface.
+// Bake signed-distance inlays into shell-local colour samples. The longitude
+// repeats at the seam and fades to a single colour at each pole.
+const eggFinishes=['','Opal rings','Diamond veil','Honeycomb','Sunburst'];
+const eggFinish=seed=>Math.floor(mulberry32(seed^0x3a78b91)()*7)-2;
+const eggTintCache=new Map();
+function eggTints(seed,kind,body,metal,ink,accent){
+  const key=[seed,body,metal,ink,accent].join('/');
+  if(eggTintCache.has(key))return eggTintCache.get(key);
+  const rng=mulberry32(seed^0x621bc5),phase=rng(),tilt=rng()*.55-.275,flip=rng()<.5;
+  const mix=(a,b,t)=>a.map((c,j)=>Math.round(c+(b[j]-c)*t));
+  const base=mix(body,ink,.69),crown=mix(body,accent,.65);
+  const grid=Array.from({length:25},(_,j)=>Array.from({length:37},(_,i)=>{
+    const v=j/24,a=(i%36)/36,lat=Math.sin(Math.PI*v);
+    const h=(flip?1-v:v)+tilt*lat*Math.sin(6.283185*(a+phase));
+    const color=h<.52?mix(base,body,smooth(0,.52,h)):mix(body,crown,smooth(.52,1,h));
+    const row=(v-.5)*3,lon=(a+phase)*6+Math.round(row)*.5;
+    const x=Math.abs(lon-Math.round(lon)),y=Math.abs(row-Math.round(row)),r=Math.hypot(x,y);
+    const d=kind===1?r-.31:kind===2?(x+y-.39)*.7071:kind===3?Math.max(x,.5*x+.866*y)-.35:
+      r-.31-.11*Math.cos(4*Math.atan2(y,x));
+    const fade=smooth(.08,.64,lat)*(.22+.78*smooth(.03,.87,h));
+    const field=mix(color,ink,.52*fade*(1-smooth(-.12,.04,d)));
+    return mix(field,mix(metal,accent,.32),fade*(1-smooth(.025,.14,Math.abs(d))));
+  }));
+  if(eggTintCache.size>=32)eggTintCache.delete(eggTintCache.keys().next().value);
+  eggTintCache.set(key,grid);return grid;
+}
+function eggShell(F,egg,x,y,z,rx,ry,rz,n,m,body,metal,ink,accent,sky,em){
+  const kind=eggFinish(egg.seed);
+  const tints=kind>0?eggTints(egg.seed,kind,body,metal,ink,accent):null;
+  emitEllipsoid(F,x,y,z,rx,ry,rz,tints?36:n,tints?24:m,CMAT.ARMOR,body,205,255,sky,em,128,128,tints);
+}
 function emitStyledEgg(F,egg,x,y,z,sky){
   const M=CMAT,s=egg.scale||.36,R=mulberry32((egg.seed^0x51f3a7)>>>0),pick=n=>Math.floor(R()*n),art=egg.art,[body,gold,ink,ink2]=EGG_PAL[art][pick(3)],em=egg.glow?120:0,T=Math.PI*2;
   const RX=.7*s,RY=1.0*s,RZ=.66*s,B=y+s*{khmer:.09,indian:.19,aztec:.16,maya:.13,inca:.16,greek:.34,persian:.2}[art],cy=B+RY,E=childFrame(F,x,cy,z),H=[y-cy];                                     // B: the lowest point of the shell
@@ -23814,7 +23855,7 @@ function emitStyledEgg(F,egg,x,y,z,sky){
   const petals=(n,t,w,h,c,lean,off=0)=>round(n,t,f=>{const g=childFrame(f,0,0,.01*s,lean);box(g,0,h*.5,0,w,h,.018,c,M.TRIM,0,.18);},off);   // pointed leaves standing off the shell
   const fig=(f,c)=>{box(f,0,-.03,.02,.045,.12,.02,c,M.TRIM,0,.8);emitEllipsoid(f,0,.055*s,.03*s,.032*s,.036*s,.03*s,6,4,M.TRIM,c,225,255,sky);box(f,0,.1,.02,.02,.05,.012,c,M.TRIM,0,.2);};
   const tri=(f,X,Y,Z,w,h,c)=>box(f,X,Y+h/2,Z,w,h,.014,c,M.TRIM,0,.08);
-  emitEllipsoid(E,0,0,0,RX,RY,RZ,20,14,M.ARMOR,body,205,255,sky,em);
+  eggShell(E,egg,0,0,0,RX,RY,RZ,20,14,body,gold,ink,ink2,sky,em);
   const v=pick(3),v2=pick(3),v3=pick(2);
   if(art==='khmer'){
     base([[0,.5],[.05,.5],[.06,.42],[.1,.4],[.12,.48],[.18,.52]],gold);for(let i=0;i<16;i++){const a=i/16*T;tri(childFrame(E,Math.sin(a)*.46*s,H[0]+.12*s,Math.cos(a)*.46*s,.45,a),0,0,0,.075,.15,i&1?ink:body);}
@@ -23915,7 +23956,7 @@ function emitArtifactEgg(F,egg,x,y,z,sky){
   // The shell itself: a smooth ovoid, a low-poly faceted gem cut, or one fluted like a temple column
   const form=egg.shellForm||'smooth';
   if(form==='faceted')emitEllipsoid(F,x,cy,z,s*0.72,s*1.02,s*0.64,6,4,M.ARMOR,shell,205,255,sky,em);
-  else emitEllipsoid(F,x,cy,z,s*0.72,s*1.02,s*0.64,10,7,M.ARMOR,shell,205,255,sky,em);
+  else eggShell(F,egg,x,cy,z,s*.72,s*1.02,s*.64,10,7,shell,trim,trim,acc,sky,em);
   if(form==='ridged'){
     const nF=5+((egg.seed>>>3)%3);
     for(let i=0;i<nF;i++){const a=i/nF*6.2832,cf=childFrame(F,x,cy,z,0,a,0);emitChamferBox(cf,0,0,s*0.64,s*0.035,s*0.86,s*0.025,s*0.7,0.01,M.TRIM,i%2?acc:trim,215,250,sky,em?50:0);}
@@ -52122,7 +52163,7 @@ function packDetails(row){
     if(r.key)extra=`<div class="tierLine">${tierWindow(offer.current,r.max).map(n=>`<button data-tier="${n}" class="${n===offer.next?'chosen':''}" ${n<=offer.current||tierOffer(r,n).locked?'disabled':''}>Tier ${n}<small>${n<=offer.current?'Installed':n===1?'Starting': 'Level '+TIER_LEVEL[n]}</small></button>`).join('')}</div>`;
     if(!offer.maxed&&!lock)buttons+=action('data-inv-upg="'+r.id+'" data-tier-buy="'+offer.next+'"',r.key?'Install tier '+offer.next:'Repair hull',can);
   }
-  if(egg)extra=`<div class="aaaStats"><div class="aaaStatBox">Design<b>${escHTML(eggDesign(egg))}</b></div><div class="aaaStatBox">Seed<b>${egg.seed>>>0}</b></div></div>`;
+  if(egg)extra=`<div class="aaaStats"><div class="aaaStatBox">Design<b>${escHTML(eggDesign(egg))}</b>${(egg.art||egg.shellForm!=='faceted')&&eggFinish(egg.seed)>0?'<small>'+eggFinishes[eggFinish(egg.seed)]+'</small>':''}</div><div class="aaaStatBox">Seed<b>${egg.seed>>>0}</b></div></div>`;
   if(egg){const w=eggWriting(egg);if(w)extra+=`<div class="eggText"><div class="logTag" style="color:#f0ca72">Inscription ${w.num} · ${w.theme}${egg.ruinName?' · '+escHTML(egg.ruinName):''}</div><h3>${w.title}</h3><p class="note">${w.subtitle}</p><div class="logText">${w.text.map(p=>`<p>${p}</p>`).join('')}</div></div>`;}
   if(row.element!=null)extra='<div class="pkRecipes">'+elementRecipes(row.element)+'</div>';
   const need=row.inputs&&!offer?.maxed?`<div class="pkLabel">${w?'Ammo materials':'Materials'} · owned / required</div><div class="aaaRecipeRow">${invIngPills(row.inputs,row.soil)}</div>`:'';
@@ -61375,7 +61416,7 @@ function newGameGraphics(){
   charPoseK=null;charSkinStruct='';charBoneN=0;charSkinned=false;
   saveSettings();
 }
-function newWorld(seed){if(AR.phase)arEnd(false);deathMark=null;mapPins=[];mapPinSel=-1;newGameGraphics();wildReset();setSeed(seed);rebuildFlora();botany={};harvested.clear();LEDGER.clear();FELLED.clear();MARKS.length=0;worldT=0;showSurvey(false);mods.clear();removed.clear();placed.clear();clearFelled();tmpChunks.clear();ROCKCUT.clear();RDROP.clear();for(const O of RFALL.values())dynFree(O);RFALL.clear();RCHK.length=0;RSET.clear();LEGACYCUT.clear();GIANTC.clear();rockTileQ.clear();W_ACT.clear();resetChunks();for(const t of tiles.values())freeTile(t);tiles.clear();lodPlan(true);const s=findSpawn();BEEN.clear();P.x=s[0];P.z=s[1];setHome(s);trailReset(P.x,P.z);noteBeen(P.x,P.z);P.y=60;P.vx=P.vy=P.vz=0;P.ready=false;P.needY=true;P.fly=false;soil=600;crystals=0;waypoint=null;importProg(null);JET.energy=jetMax();JET.cooldown=false;GRAPPLE.active=false;CLIMB.active=false;CLIMB.mantleT=0;CLIMB.mantleProg=0;CLIMB.topOutT=0;CLIMB.jumpArmed=false;CLIMB.wallPushT=0;CLIMB.slopePushT=0;CLIMB.cd=0;introSeen=false;AUTO_TARGET.manualHoldT=0;AUTO_TARGET.autoSelected=false;AUTO_TARGET.userOff=false;AUTO_TARGET.manualEnemy=null;AUTO_TARGET.enemy=null;AUTO_TARGET.locked=false;AUTO_TARGET.viewLock=false;setGunMode('laser',true);if(typeof priWheel==='object'&&priWheel.selectById){priWheel.selectById('laser',false);secWheel.selectById('warp',false);}resetFallState();stopRagdoll(false);GUN.useT=0;GUN.lastAction='';CHAR.gunDrawS=0;CHAR.alpha=1;CHAR.climbRecover=0;SCAN.active=false;SCAN.pings.length=0;for(let i=0;i<N_WAKE;i++){WAKE_BUF[i*4+2]=-99;WAKE_BUF[i*4+3]=0;}WATER_FX.activeS=0;WATER_FX.wasTouch=false;WATER_FX.wasGround=false;WATER_FX.lastWalkStep=-999;WATER_FX.lastKickIdx=-999;STRUCTS.length=0;structDirty=true;LASERS.length=0;MISSILES.length=0;EXPLOSIONS.length=0;GRENADES.length=0;EMP_MINES.length=0;BARRIERS.length=0;ROCKETS.length=0;ARC_LINKS.length=0;for(const e of ENEMIES)if(e.kind==='scout')freeScoutMesh(e);ENEMIES.length=0;ENEMY_SECTORS.clear();if(SCOUT_RIDE.ship)dismountScout(false);GRAPPLE.scout=null;GRAPPLE.enemy=null;P.slopeSlide=false;DEATH.active=false;DEATH.shown=false;CAM3.photo=null;document.body.classList.remove('death-active');if($('deathOverlay'))$('deathOverlay').classList.remove('show','reveal');importLore(null);VITAL.hp=VITAL.maxHp;VITAL.energy=VITAL.maxEnergy;VITAL.shield=shieldMax();VITAL.dmgFlash=0;VITAL.respawnPos=null;updateVitalsUI();updateJetUI();mapCacheReset();updateMapWpUI();updateSoil();$('sSeed').value=seedStr;saveWorld();updatePlayBtn();toast('New world: '+seedStr);}
+function newWorld(seed){lampOverride=null;if(AR.phase)arEnd(false);deathMark=null;mapPins=[];mapPinSel=-1;newGameGraphics();wildReset();setSeed(seed);rebuildFlora();botany={};harvested.clear();LEDGER.clear();FELLED.clear();MARKS.length=0;worldT=0;showSurvey(false);mods.clear();removed.clear();placed.clear();clearFelled();tmpChunks.clear();ROCKCUT.clear();RDROP.clear();for(const O of RFALL.values())dynFree(O);RFALL.clear();RCHK.length=0;RSET.clear();LEGACYCUT.clear();GIANTC.clear();rockTileQ.clear();W_ACT.clear();resetChunks();for(const t of tiles.values())freeTile(t);tiles.clear();lodPlan(true);const s=findSpawn();BEEN.clear();P.x=s[0];P.z=s[1];setHome(s);trailReset(P.x,P.z);noteBeen(P.x,P.z);P.y=60;P.vx=P.vy=P.vz=0;P.ready=false;P.needY=true;P.fly=false;soil=600;crystals=0;waypoint=null;importProg(null);JET.energy=jetMax();JET.cooldown=false;GRAPPLE.active=false;CLIMB.active=false;CLIMB.mantleT=0;CLIMB.mantleProg=0;CLIMB.topOutT=0;CLIMB.jumpArmed=false;CLIMB.wallPushT=0;CLIMB.slopePushT=0;CLIMB.cd=0;introSeen=false;AUTO_TARGET.manualHoldT=0;AUTO_TARGET.autoSelected=false;AUTO_TARGET.userOff=false;AUTO_TARGET.manualEnemy=null;AUTO_TARGET.enemy=null;AUTO_TARGET.locked=false;AUTO_TARGET.viewLock=false;setGunMode('laser',true);if(typeof priWheel==='object'&&priWheel.selectById){priWheel.selectById('laser',false);secWheel.selectById('warp',false);}resetFallState();stopRagdoll(false);GUN.useT=0;GUN.lastAction='';CHAR.gunDrawS=0;CHAR.alpha=1;CHAR.climbRecover=0;SCAN.active=false;SCAN.pings.length=0;for(let i=0;i<N_WAKE;i++){WAKE_BUF[i*4+2]=-99;WAKE_BUF[i*4+3]=0;}WATER_FX.activeS=0;WATER_FX.wasTouch=false;WATER_FX.wasGround=false;WATER_FX.lastWalkStep=-999;WATER_FX.lastKickIdx=-999;STRUCTS.length=0;structDirty=true;LASERS.length=0;MISSILES.length=0;EXPLOSIONS.length=0;GRENADES.length=0;EMP_MINES.length=0;BARRIERS.length=0;ROCKETS.length=0;ARC_LINKS.length=0;for(const e of ENEMIES)if(e.kind==='scout')freeScoutMesh(e);ENEMIES.length=0;ENEMY_SECTORS.clear();if(SCOUT_RIDE.ship)dismountScout(false);GRAPPLE.scout=null;GRAPPLE.enemy=null;P.slopeSlide=false;DEATH.active=false;DEATH.shown=false;CAM3.photo=null;document.body.classList.remove('death-active');if($('deathOverlay'))$('deathOverlay').classList.remove('show','reveal');importLore(null);VITAL.hp=VITAL.maxHp;VITAL.energy=VITAL.maxEnergy;VITAL.shield=shieldMax();VITAL.dmgFlash=0;VITAL.respawnPos=null;updateVitalsUI();updateJetUI();mapCacheReset();updateMapWpUI();updateSoil();$('sSeed').value=seedStr;saveWorld();updatePlayBtn();toast('New world: '+seedStr);}
 // Fill the viewport in either orientation. Browsers require a user gesture for
 // immersive fullscreen, and some mobile browsers only support installed fullscreen.
 const GAME_FS={active:false,pending:false,requesting:false,userExited:false};
@@ -62887,7 +62928,7 @@ switch(e.code){case 'Space':{jumpQ=true;break;}
 case 'ShiftLeft':case 'ShiftRight':{const n=performance.now();if(n-lastShift<280){triggerDash();lastShift=0;}else lastShift=n;break;}
 case 'KeyV':toggleCamera();break;
 case 'KeyX':if(e.shiftKey)cycleArm();else fireMelee();break;
-case 'KeyQ':{if(GRAPPLE.active)releaseGrapple();else fireGrapple();break;}
+case 'KeyQ':toggleHeadlamp();break;
 case 'KeyO':openInv('wild');break;
 case 'KeyI':openInv();break;
 case 'KeyJ':openJournal();break;
@@ -63887,7 +63928,7 @@ const GUIDE=[
     '[Left click] uses the tool in your hand. [R] or the **mouse wheel** switches between **Laser**, **Grapple**, **Mine** and **Harvest**.\n[E] opens, searches, feeds and reads whatever is in front of you.'},
   {id:'g_grapple',title:'Grapple and melee',text:()=>touchMode?
     'The **small button** is always the **grapple**: aim at a cliff, a ship, a soldier or an animal and it pulls you there.\nUp close to a soldier or an aggressive animal, the big button becomes **Melee**.':
-    '[Right click] or [Q] fires the **grapple**: aim at a cliff, a ship, a soldier or an animal and it pulls you there.\n[X] punches. Keep pressing for the three-hit combo.'},
+    '[Q] toggles your headlamp. [Right click] fires the **grapple**: aim at a cliff, a ship, a soldier or an animal and it pulls you there.\n[X] punches. Keep pressing for the three-hit combo.'},
   {id:'g_inv',title:'Your inventory',sel:'#bOpenInv',text:()=>touchMode?
     '**Tap Inventory** to open your pack. Let’s look inside.':
     'Press [I] for your **inventory**, or [F] to go straight to supplies. Let’s look inside.',after:()=>openInv('crafting')},
