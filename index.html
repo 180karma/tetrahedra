@@ -15690,7 +15690,7 @@ let steerYaw=null;
 function updateCamera(dt){
   if(CAM3.photo&&CAM3.photo.pos){camPos[0]=CAM3.photo.pos[0];camPos[1]=CAM3.photo.pos[1];camPos[2]=CAM3.photo.pos[2];return;}
   // Mobile free move: the view eases behind the body. A stick pulled toward the camera does not spin the view.
-  if(playing&&dt>0&&touchMode&&lookId==null&&!joyLocked&&!RAGDOLL.active&&!(AUTO_TARGET&&AUTO_TARGET.locked)&&!CLIMB.active&&CLIMB.mantleT<=0&&(steerYaw==null||Math.abs(wrapAng(steerYaw-P.yaw))<2.05)){
+  if(playing&&dt>0&&touchMode&&!AUTO_TARGET.breakaway&&lookId==null&&!joyLocked&&!RAGDOLL.active&&!(AUTO_TARGET&&AUTO_TARGET.locked)&&!CLIMB.active&&CLIMB.mantleT<=0&&(steerYaw==null||Math.abs(wrapAng(steerYaw-P.yaw))<2.05)){
     const follow=wrapAng(CHAR.bodyYaw-P.yaw);
     if(Math.abs(follow)>0.004)P.yaw=wrapAng(P.yaw+follow*(1-Math.exp(-Math.min(0.05,dt)*2.4)));
   }
@@ -15700,7 +15700,7 @@ function updateCamera(dt){
   const fastMove=(playing&&(JET.active||(GRAPPLE.active&&GRAPPLE.kind!=='drone')||DASH.t>0||CROUCH.slideT>0||P.slopeSlide||(!P.fly&&spdH>5.4)));
   const sniperZoom=(playing&&gunPrefMode==='laser'&&LORE.weapon==='sniper'&&!S.cam3p)?-32:0;
   // gliding, or carried fast by a tame animal: the view opens with the speed, gently (at most about 12 degrees)
-  const carried=playing&&!P.water&&(wildRide||wildGlider&&!P.ground||JET.seaGlide),vFast=carried?Math.hypot(P.vx,P.vy*.7,P.vz):0;
+  const carried=playing&&!P.water&&(wildRide||wildGlider&&!P.ground||JET.seaGlide||JET.active||P.fly),vFast=carried?Math.hypot(P.vx,P.vy*.7,P.vz):0;
   const warp=carried?12*Math.pow(clamp((vFast-6)/20,0,1),1.15):0;
   const fovWant=Math.max(warp,fastMove?(GRAPPLE.active||DASH.t>0?6.0:3.8):0)+sniperZoom;
   CAM3.fovAdd+=(fovWant-CAM3.fovAdd)*(1-Math.exp(-Math.min(0.1,dt)*(carried?3.2:7)));
@@ -39565,7 +39565,7 @@ function toggleAutoLock(){
     toast(`Auto-locked: ${label}`);
   }else{
     AUTO_TARGET.locked=false;AUTO_TARGET.viewLock=true;AUTO_TARGET.mode='viewlock';
-    softViewLockToPoint(pt.x,pt.y,pt.z,0.05);
+    if(!flightCameraActive())softViewLockToPoint(pt.x,pt.y,pt.z,0.05);
     toast(`Camera locked: ${label}`);
   }
   const cr=$('cross');if(cr){cr.classList.toggle('autolock',AUTO_TARGET.locked);cr.classList.toggle('viewlock',AUTO_TARGET.viewLock);}
@@ -39662,7 +39662,29 @@ function tryTapLockEnemy(clientX,clientY){
   return true;
 }
 
+// Keep selection while yielding camera and weapon tracking to flight controls.
+function flightCameraActive(){
+  return JET.active||P.fly||wildRide?.flying||(!P.ground&&!P.water&&(wildGlider||AUTO_TARGET.coasting));
+}
+function flightLockAssist(x,y,z,dt){
+  AUTO_TARGET.coasting=!!flightCameraActive();
+  const dx=x-P.x,dy=y-P.y-1.1,dz=z-P.z,d=Math.hypot(dx,dy,dz)||1;
+  const v=Math.hypot(P.vx,P.vy,P.vz);
+  const closing=(P.vx*dx+P.vy*dy+P.vz*dz)/d;
+  const forward=-(Math.sin(P.yaw)*dx+Math.cos(P.yaw)*dz);
+  const facing=(forward*Math.cos(P.pitch)+dy*Math.sin(P.pitch))/d;
+  const flying=AUTO_TARGET.coasting;
+  if(flying&&(AUTO_TARGET.lookOverrideT>0||closing<-1||facing<.45))AUTO_TARGET.breakaway=true;
+  if(AUTO_TARGET.breakaway){
+    if(facing>.78&&(!flying||closing>=-.25)&&AUTO_TARGET.lookOverrideT<=0)AUTO_TARGET.breakaway=false;
+    else{AUTO_TARGET.assist=0;AUTO_TARGET.snapT=0;return 0;}
+  }
+  const desired=flying?.65-.45*smooth(2,18,v):1;
+  const old=AUTO_TARGET.assist??desired;
+  return AUTO_TARGET.assist=old+(desired-old)*(1-Math.exp(-dt*5));
+}
 function snapAimToPoint(bx,by,bz,dt,rate,instant=false){
+  if(instant&&(flightCameraActive()||AUTO_TARGET.breakaway||AUTO_TARGET.assist<.95))return;
   const dx=bx-camPos[0],dy=by-camPos[1],dz=bz-camPos[2],dh=Math.hypot(dx,dz)||1;
   const tyaw=Math.atan2(-dx,-dz),tpitch=clamp(Math.atan2(dy,dh),-1.35,1.35);
   const k=instant?1:(1-Math.exp(-dt*rate));
@@ -39675,11 +39697,11 @@ function softViewLockToPoint(bx,by,bz,dt){
   const dx=bx-camPos[0],dy=by-camPos[1],dz=bz-camPos[2],dh=Math.hypot(dx,dz)||1;
   const tyaw=Math.atan2(-dx,-dz),tpitch=clamp(Math.atan2(dy,dh),-1.35,1.35);
   const dyaw=wrapAng(tyaw-P.yaw),dpitch=tpitch-P.pitch;
-  const deadYaw=0.19,deadPitch=0.22; // ~11 deg free-aim zone so player aims headshots/weakpoints freely
+  const free=flightCameraActive()?.16:0,deadYaw=.19+free,deadPitch=.22+free; // ~11 deg free-aim zone so player aims headshots/weakpoints freely
   if(Math.abs(dyaw)>deadYaw){
     const excess=dyaw-Math.sign(dyaw)*deadYaw;
     P.yaw=wrapAng(P.yaw+excess*(1-Math.exp(-dt*7.5)));
-  }else if(AUTO_TARGET.lookOverrideT<=0&&Math.abs(dyaw)>0.03){
+  }else if(!flightCameraActive()&&AUTO_TARGET.lookOverrideT<=0&&Math.abs(dyaw)>0.03){
     P.yaw=wrapAng(P.yaw+dyaw*(1-Math.exp(-dt*1.6)));
   }
   if(Math.abs(dpitch)>deadPitch){
@@ -39695,6 +39717,8 @@ function updateAutoTarget(dt){
     if(AUTO_TARGET.manualHoldT>0)AUTO_TARGET.manualHoldT=Math.max(0,AUTO_TARGET.manualHoldT-dt);
     if(AUTO_TARGET.autoToastCd>0)AUTO_TARGET.autoToastCd=Math.max(0,AUTO_TARGET.autoToastCd-dt);
   }
+  if(P.ground||P.water)AUTO_TARGET.coasting=false;
+  if(!AUTO_TARGET.enemy&&!flightCameraActive()){AUTO_TARGET.breakaway=false;AUTO_TARGET.assist=undefined;}
   const foes=lockFoes();
   // Drop manual lock if enemy died or moved far out of combat range
   if(AUTO_TARGET.manualEnemy){
@@ -39719,13 +39743,14 @@ function updateAutoTarget(dt){
   const duel=playing&&P.ready&&!RAGDOLL.active&&!CLIMB.active&&!AUTO_TARGET.userOff&&(stoneNear()||duelFar());
   if(duel){
     const pt=enemyAimPoint(duel),dx=pt.x-P.x,dz=pt.z-P.z;
-    Object.assign(AUTO_TARGET,pt,{enemy:duel,locked:isMobile,viewLock:!isMobile,mode:isMobile?'autolock':'viewlock',dist:arDist(duel)});
-    if(dt>0&&(AUTO_TARGET.lookOverrideT<=0||BLOCK.on||MELEE.on)){
-      const k=1-Math.exp(-dt*13);
+    const assist=flightLockAssist(pt.x,pt.y,pt.z,dt),track=isMobile&&assist>0;
+    Object.assign(AUTO_TARGET,pt,{enemy:duel,locked:track,viewLock:!track,mode:track?'autolock':'viewlock',dist:arDist(duel)});
+    if(dt>0&&assist>0&&(AUTO_TARGET.lookOverrideT<=0||BLOCK.on||MELEE.on)){
+      const k=1-Math.exp(-dt*13*assist);
       P.yaw=wrapAng(P.yaw+wrapAng(Math.atan2(-dx,-dz)-P.yaw)*k);
       P.pitch+=(clamp(Math.atan2(pt.y-camPos[1],Math.hypot(pt.x-camPos[0],pt.z-camPos[2])),-.85,.85)-P.pitch)*k;
     }
-    const cr=$('cross');if(cr){cr.classList.toggle('autolock',isMobile);cr.classList.toggle('viewlock',!isMobile);}
+    const cr=$('cross');if(cr){cr.classList.toggle('autolock',track);cr.classList.toggle('viewlock',!track);}
     return;
   }
   if(harvestMode||surveyMode||AUTO_TARGET.userOff||mouseFlight){
@@ -39790,15 +39815,15 @@ function updateAutoTarget(dt){
       }
     }
     AUTO_TARGET.enemy=best;
-    AUTO_TARGET.locked=!!best;
-    AUTO_TARGET.viewLock=false;
-    AUTO_TARGET.mode=best?'autolock':'none';
+    const assist=best?flightLockAssist(bx,by,bz,dt):1;
+    AUTO_TARGET.locked=!!best&&assist>0;
+    AUTO_TARGET.viewLock=!!best&&!assist;AUTO_TARGET.mode=best?(assist?'autolock':'viewlock'):'none';
     if(best){
       if(best!==prevEnemy)AUTO_TARGET.snapT=Math.max(AUTO_TARGET.snapT,0.28);
       AUTO_TARGET.x=bx;AUTO_TARGET.y=by;AUTO_TARGET.z=bz;AUTO_TARGET.dist=+bd.toFixed(2);
-      if(dt>0&&!RAGDOLL.active&&(AUTO_TARGET.lookOverrideT<=0||hold.l||AUTO_TARGET.snapT>0)){
+      if(dt>0&&assist>0&&!RAGDOLL.active&&(AUTO_TARGET.lookOverrideT<=0||hold.l||AUTO_TARGET.snapT>0)){
         const rate=(AUTO_TARGET.snapT>0||hold.l)?28:(bd<=AUTO_LASER_RANGE?18:10);
-        snapAimToPoint(bx,by,bz,dt,rate,false);
+        snapAimToPoint(bx,by,bz,dt,rate*assist,false);
       }
     }else AUTO_TARGET.dist=0;
   }else{
@@ -39816,8 +39841,9 @@ function updateAutoTarget(dt){
     AUTO_TARGET.mode=best?'viewlock':'none';
     if(best){
       AUTO_TARGET.x=bx;AUTO_TARGET.y=by;AUTO_TARGET.z=bz;AUTO_TARGET.dist=+bd.toFixed(2);
-      if(dt>0&&AUTO_TARGET.lookOverrideT<=0){
-        softViewLockToPoint(bx,by,bz,dt);
+      const assist=flightLockAssist(bx,by,bz,dt);
+      if(dt>0&&assist>0&&AUTO_TARGET.lookOverrideT<=0){
+        softViewLockToPoint(bx,by,bz,dt*assist);
       }
     }else AUTO_TARGET.dist=0;
   }
