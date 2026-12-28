@@ -1587,6 +1587,7 @@ body #distressToast{transform:translate(-50%,10px)}body #distressToast.show{tran
     <div class="mapHead">
       <div class="mapHeadLeft"><h2>World Map</h2><span id="mapSub"></span></div>
       <div class="mapHeadBtns">
+        <span id="caveLevels" hidden><button class="ghost sm" id="caveDown">Lower</button> <button class="ghost sm" id="caveHere">My depth</button> <button class="ghost sm" id="caveUp">Higher</button></span>
         <button class="ghost sm" id="bMapEst" type="button" hidden>Temple map</button>
         <button class="ghost sm" id="bMapCenter" type="button">Center on Player</button>
         <button class="ghost sm" id="bMapLegend" type="button">Legend</button>
@@ -3232,10 +3233,12 @@ const GY=CH/4+1;
 // tiles fill their own lattice over their area, so both see exactly the same field.
 function makeLat(n){const m=n*n*GY;return {n,A:new Float32Array(m),B:new Float32Array(m),C:new Float32Array(m),D:new Float32Array(m),E:new Float32Array(m),F:new Float32Array(m),G:new Float32Array(m)};}
 function fillLat(L,n,ox,oz,gyLo,gyHi){L.n=n;for(let gy=gyLo;gy<=gyHi;gy++)for(let gz=0;gz<n;gz++)for(let gx=0;gx<n;gx++){const wx=ox+gx*4+OFX,wy=gy*4-YOFF,wz=oz+gz*4+OFZ,i=(gy*n+gz)*n+gx;   // (heights as they were before the deep was added, so caves and overhangs keep their shapes)
-L.A[i]=noise3(wx*0.041,wy*0.068,wz*0.041)*0.72+noise3(wx*0.06+11.1,wy*0.09,wz*0.06)*0.28;
-L.B[i]=noise3(wx*0.021+31.7,wy*0.034,wz*0.021);L.C[i]=noise3(wx*0.021-17.3,wy*0.034+40.1,wz*0.021+9.9);
+// Stretch the cave field in all three axes. D still drives the original cliff profiles.
+const ax=wx/3,ay=wy/3,az=wz/3;
+L.A[i]=noise3(ax*0.041,ay*0.068,az*0.041)*0.72+noise3(ax*0.06+11.1,ay*0.09,az*0.06)*0.28;
+L.B[i]=noise3(ax*0.021+31.7,ay*0.034,az*0.021);L.C[i]=noise3(ax*0.021-17.3,ay*0.034+40.1,az*0.021+9.9);
 L.D[i]=noise3(wx*0.05+7.7,wy*0.065,wz*0.05)*0.7+noise3(wx*0.1,wy*0.12+3.1,wz*0.1)*0.3;
-L.E[i]=noise3(wx*0.034-21.3,wy*0.05+9.1,wz*0.034+4.4);L.F[i]=noise3(wx*0.034+15.9,wy*0.05-30.7,wz*0.034-8.8);L.G[i]=noise3(wx*0.012+3.3,wy*0.02-7.7,wz*0.012+61.1);}}
+L.E[i]=noise3(ax*0.034-21.3,ay*0.05+9.1,az*0.034+4.4);L.F[i]=noise3(ax*0.034+15.9,ay*0.05-30.7,az*0.034-8.8);L.G[i]=noise3(ax*0.012+3.3,ay*0.02-7.7,az*0.012+61.1);}}
 function triL(L,A,gx,gy,gz){const n=L.n,nn=n*n,x0=Math.min(n-2,gx|0),y0=Math.min(GY-2,gy|0),z0=Math.min(n-2,gz|0),fx=gx-x0,fy=gy-y0,fz=gz-z0,i=(y0*n+z0)*n+x0;
 const a=A[i],b=A[i+1],c=A[i+n],d=A[i+n+1],e=A[i+nn],f=A[i+nn+1],g=A[i+nn+n],h=A[i+nn+n+1];
 const x00=a+(b-a)*fx,x10=c+(d-c)*fx,x01=e+(f-e)*fx,x11=g+(h-g)*fx,y0v=x00+(x10-x00)*fz,y1v=x01+(x11-x01)*fz;return y0v+(y1v-y0v)*fy;}
@@ -3330,6 +3333,74 @@ C.carveOK=h>=SEA+1.5&&(C.ent>0.42||(K.mm>0.28&&slope>1.1&&C.ent>0.05))&&bio!==BI
 if(blades){const s=penNear(wx,wz);if(s){C.pf=s;C.pdx=wx-s.x;C.pdz=wz-s.z;}if(CLLX!==wx)climAt(wx,wz);}
 return C;}   // frozen seas: ice sheets with open leads
 // density at one sample (lx,lz relative to the lattice origin). nearCaves: 1 = LOD tiles carve only caves near the surface (mouths), 2 = no caves
+// The underways. Neighbouring halls share passage endpoints across chunk boundaries.
+const DEEP_BIOMES=[
+  {name:'Lantern Grove',rock:M_MOSS,light:[84,255,161],animal:'Lantern moth',hz:510},
+  {name:'Mirror Cistern',rock:M_MARBLE,light:[84,211,255],animal:'Glassfin',hz:850,pool:'water'},
+  {name:'Ember Chasm',rock:M_BASALT,light:[255,102,35],animal:'Ash bat',hz:115,pool:'lava'},
+  {name:'Sunken Archive',rock:M_SANDSTONE,light:[255,202,101],animal:'Vault bat',hz:230,ruin:true},
+  {name:'Violet Cathedral',rock:M_APATITE,light:[202,133,255],animal:'Prism moth',hz:1320},
+  {name:'Drowned Court',rock:M_TERRA_B,light:[75,244,222],animal:'Veilfin',hz:660,pool:'water',ruin:true}
+];
+const HALL_STEP=112,deepHalls=new Map();
+function deepHall(i,j){
+  const key=SEEDN+'/'+i+'/'+j;
+  let h=deepHalls.get(key);if(h)return h;
+  const k=Math.floor(hash3(i,8031,j)*DEEP_BIOMES.length),bio=DEEP_BIOMES[k];
+  const y=154+Math.floor(hash3(i,8032,j)*25);
+  h={key,i,j,x:i*HALL_STEP+56,z:j*HALL_STEP+56,y,k,bio,
+    level:y-1.2-hash3(i,8033,j)*1.7,r:27+hash3(i,8034,j)*6,
+    height:14+hash3(i,8035,j)*10};
+  if(deepHalls.size>512)deepHalls.clear();deepHalls.set(key,h);return h;
+}
+function hallAt(x,z){return deepHall(Math.floor(x/HALL_STEP),Math.floor(z/HALL_STEP));}
+function hallColumn(x,z,h){
+  const a=hallAt(x,z),dx=x-a.x,dz=z-a.z,r=Math.hypot(dx,dz),u=Math.abs(dx),v=Math.abs(dz);
+  if(h<a.y+32)return null;
+  const along=Math.max(u,v),lateral=u>v?dz:dx;
+  if(r>a.r+3&&Math.abs(lateral)>16)return null;
+  const next=u>v?deepHall(a.i+Math.sign(dx),a.j):deepHall(a.i,a.j+Math.sign(dz));
+  // The same bend is evaluated from both ends of a link.
+  const bend=hash3(Math.min(a.x,next.x),u>v?8300:8301,Math.min(a.z,next.z))*18-9;
+  const side=Math.abs(lateral-bend*smooth(12,56,along));
+  const grade=smooth(17,95,along),path=a.y+(next.y-a.y)*grade;
+  const pool=a.bio.pool&&r<16,basin=pool?7*(1-smooth(10,16,r)):0;
+  const floor=a.y-basin,roof=a.y+a.height*Math.sqrt(Math.max(0,1-(r/a.r)**2));
+  // Tapered limestone formations, leaving the paths and the central basin clear.
+  const gx=Math.round(dx/7),gz=Math.round(dz/7),rand=hash3(a.x+gx,8038,a.z+gz);
+  const dist=Math.hypot(dx-gx*7,dz-gz*7),spike=side>6&&r>16&&r<a.r-3&&dist<2.5;
+  const up=spike?Math.max(0,1-dist/2.15)*(1+rand*6):0;
+  const down=spike?Math.max(0,1-dist/2.4)*(9-rand*5):0;
+  const post=a.bio.ruin&&Math.abs(u-18)<2&&v<14;
+  const pillar=post?Math.min(1.35-Math.abs(u-18),1.35-Math.abs(v-9)):0;
+  return {a,r,side,path,floor,roof,up,down,post,pillar,v,u};
+}
+function hallDensity(c,y,d){
+  const {a,r,side,path,floor,roof,up,down,post,pillar,v,u}=c;
+  const t=y-a.y;
+  if(t< -16||t>a.height+3)return d;
+  const passage=Math.max(side-5.2,path-y,y-path-7+.11*side*side);
+  const shell=Math.max(r-a.r,floor-y,y-roof);
+  let out=Math.min(d,passage,shell);
+  // Seal the basin bed and leave a walkable shore even above a natural void.
+  if(t<2||y<path+1){
+    const bed=Math.min(floor-y,t+10,a.r-1-r),road=Math.min(path-y,y-path+3,5.2-side,r-a.r+4);
+    out=Math.max(out,bed,road);
+  }
+  if(up||down)out=Math.max(out,Math.min(floor+up-y,t+2),Math.min(y-roof+down,roof+2-y));
+  if(post){
+    const lintel=Math.min(1.65-Math.abs(u-18),11-v,1.15-Math.abs(t-8));
+    out=Math.max(out,lintel,Math.min(pillar,t+1,8-t));
+  }
+  return out;
+}
+function hallMaterial(c,y,m){
+  if(!c||y<c.a.y-9||y>c.roof+2||c.r>c.a.r+1)return m;
+  if(c.post&&y>=c.a.y&&y<=c.a.y+10)return M_MARBLE;
+  if(m!==M_STONE||hash3(c.a.x+y,44,Math.floor(c.r))<.18)return m;
+  if(c.a.k===4&&(c.up||c.down))return M_CRYSTAL;
+  return c.a.bio.rock;
+}
 function denAt(L,lx,y,lz,h,mm,C,nearCaves){let d=h-y;const gx=lx*0.25,gy=y*0.25,gz=lz*0.25;
 if(C.rt>0)d=Math.max(d,Math.min(y-C.rb,C.rt-y));                  // a river tunnel's roof
 if(mm>0.04&&d>-14&&d<12){const k=C.rt>0?smooth(C.rb+2,C.rb+8,y):1-C.tq;if(k>0)d+=mm*triL(L,L.D,gx,gy,gz)*10*k;}   // overhangs, arches and cliffs in the mountains (kept out of a river tunnel)
@@ -3337,9 +3408,9 @@ if(mm>0.04&&d>-14&&d<12){const k=C.rt>0?smooth(C.rb+2,C.rb+8,y):1-C.tq;if(k>0)d+
 if(y>1&&d>0.2&&nearCaves!==2&&(!nearCaves||h-y<7)){const dep=Math.max(h,C.rt)-y,g=triL(L,L.G,gx,gy,gz);
 // cheese caverns: big open chambers, roomier deep in the rock, with pillars left standing where the slow field peaks
 let cv=(triL(L,L.A,gx,gy,gz)-0.5+0.07*smooth(10,34,dep))*12-smooth(0.48,0.7,g)*10;
-// spaghetti: long winding tunnels (two noise sheets crossing) whose width swells and narrows along them, 2-6 m
+// spaghetti: long winding tunnels (two noise sheets crossing) whose width swells and narrows along them, roughly 6-18 m
 const b=triL(L,L.B,gx,gy,gz),cc=triL(L,L.C,gx,gy,gz),tw=0.034+0.05*smooth(-0.55,0.55,g);cv=Math.max(cv,(tw-Math.max(Math.abs(b),Math.abs(cc)))*60);
-// noodles: a dense web of narrow twisting passages, 1.5-2.5 m, kept a little way under the surface
+// noodles: a dense web of narrow twisting passages, roughly 4.5-7.5 m, kept a little way under the surface
 if(dep>5){const e=triL(L,L.E,gx,gy,gz),f=triL(L,L.F,gx,gy,gz);cv=Math.max(cv,(0.05-Math.max(Math.abs(e),Math.abs(f)))*58-smooth(8,5,dep)*2);}
 if(dep<4.5)cv-=(4.5-dep)*0.75;                // only well-opened caves break the surface: wide mouths, no pinholes
 if(cv>-d&&(C.carveOK||dep>5.5+(C.carveOK?0:smooth(0.2,0.42,C.ent)*-4)))d=-cv;}
@@ -3377,7 +3448,8 @@ let anyCk=false;
 for(let z=0;z<16;z++)for(let x=0;x<16;x++){
 const wx=ox+x,wz=oz+z,hi=(z+1)*18+x+1,h=HH[hi],mm=MMK[hi],slope=Math.max(Math.abs(HH[hi+1]-HH[hi-1]),Math.abs(HH[hi+18]-HH[hi-18]))*0.5,rt=RTK[hi],CR=rt>0?roofCols(wx,wz,rt,slope):null,C=colSetup(wx,wz,h,slope);
 if(creekAt(wx,wz)){if(CKI.d<CKI.hw+2.5)anyCk=true;if(!CKI.fall&&CKI.d<CKI.hw+0.6){C.top=CKI.pond?M_MUD:M_GRAVEL;C.sub=M_GRAVEL;C.subD=1.6;}}   // a creek's bed: gravel (mud in a pond)
-for(let y=yE;y<=yTop;y++){const d=denAt(LATC,x,y,z,h,mm,C,false),i=(y*CS+z)*CS+x;den[i]=Math.max(-127,Math.min(127,Math.round(d*DSCALE)));if(d>-1.5)mat[i]=CR&&y>C.rb+0.5?matAt(wx,y,wz,rt,CR):matAt(wx,y,wz,h,C);}}
+const hall=yE<=205?hallColumn(wx,wz,h):null;
+for(let y=yE;y<=yTop;y++){const raw=denAt(LATC,x,y,z,h,mm,C,false),d=hall?hallDensity(hall,y,raw):raw,i=(y*CS+z)*CS+x;den[i]=Math.max(-127,Math.min(127,Math.round(d*DSCALE)));if(d>-1.5)mat[i]=hallMaterial(hall,y,CR&&y>C.rb+0.5?matAt(wx,y,wz,rt,CR):matAt(wx,y,wz,h,C));}}
 const gh=new Float32Array(256),wl=new Uint8Array(256),roof=new Uint8Array(256);let hasR=false,anyRoof=false;for(let z=0;z<16;z++)for(let x=0;x<16;x++){gh[(z<<4)+x]=HH[(z+1)*18+x+1];if(RTK[(z+1)*18+x+1]>WLK[(z+1)*18+x+1]){roof[(z<<4)+x]=1;anyRoof=true;}const v=WLK[(z+1)*18+x+1]-SEA;wl[(z<<4)+x]=v;if(v>0)hasR=true;}
 const c={cx,cz,den,mat,gh,wl,hasR,roof:anyRoof?roof:null,ck:anyCk,cw:null,deepY:yE,top:new Int16Array(256),surf:new Float32Array(256),maxY:0,meshed:false,dirty:false,gO:null,gT:null,gF:null,gS:null,gTr:null,gTL:null,gTB:null,trY0:1e9,trY1:-1e9,lights:[],props:[],grass:null,
 oFst:new Int32Array(NSEC*NBK),oCnt:new Int32Array(NSEC*NBK),oAx:new Float32Array(NSEC*NBK*3),oSin:new Float32Array(NSEC*NBK),tFst:new Int32Array(NSEC),tCnt:new Int32Array(NSEC),fFst:new Int32Array(NSEC),fCnt:new Int32Array(NSEC),
@@ -3389,7 +3461,8 @@ buildProps(c);return c;}
 // Done in slices (the rock below the slice stays plain until its turn), so going down never stalls a frame for long.
 function deepGen(c,yF=0,remesh=true){const yE=c.deepY;if(!yE||yF>=yE)return;const ox=c.cx*CS,oz=c.cz*CS,den=c.den,mat=c.mat;creekPrep(ox,oz,ox+16,oz+16);fillLat(LATC,5,ox,oz,yF>>2,Math.min(GY-1,(yE>>2)+1));
 for(let z=0;z<16;z++)for(let x=0;x<16;x++){const wx=ox+x,wz=oz+z,h0=terrainAt(wx,wz),mm0=lastMM,h=creekCarve(wx,wz,h0),mm=mm0*(1-FCG),C=colSetup(wx,wz,h,0);
-for(let y=yF;y<yE;y++){const d=denAt(LATC,x,y,z,h,mm,C,false),i=(y*CS+z)*CS+x;den[i]=Math.max(-127,Math.min(127,Math.round(d*DSCALE)));mat[i]=d>-1.5?matAt(wx,y,wz,h,C):0;}}
+const hall=yF<=205?hallColumn(wx,wz,h):null;
+for(let y=yF;y<yE;y++){const raw=denAt(LATC,x,y,z,h,mm,C,false),d=hall?hallDensity(hall,y,raw):raw,i=(y*CS+z)*CS+x;den[i]=Math.max(-127,Math.min(127,Math.round(d*DSCALE)));mat[i]=d>-1.5?hallMaterial(hall,y,matAt(wx,y,wz,h,C)):0;}}
 const m=mods.get(ck(c.cx,c.cz));if(m)for(const [i,v] of m)if(i>=yF*256&&i<yE*256){den[i]=(v&255)-128;mat[i]=v>>8;}
 c.deepY=yF;if(remesh){if(c.meshed)c.dirty=true;for(const [a,b] of [[-1,0],[0,-1],[-1,-1]])markDirty(c.cx+a,c.cz+b);}}
 // underground: solid rock over your head (a cave, a tunnel, a shaft you dug and roofed). Only then is the deep round
@@ -12663,14 +12736,29 @@ function stepAbilities(dt){
   updateJetUI();
 }
 const tPool=(x,z,y)=>TFLORA?TEMPLE_BIOME.poolAt(x,z,y):null;   // the pools of the temples
-function waterAt(x,y,z){{const p=tPool(x,z,y);if(p)return y<p.y-0.05&&y>p.b-0.35;}{const cw=creekWAt(x,z);if(cw>-1e8&&y<cw-0.05&&cw-ghAt(Math.floor(x),Math.floor(z))>0.9)return densAt(x,y,z)<=0;}{const rw=runWaterAt(x,z);if(rw&&y<rw.top-0.05&&densAt(x,y,z)<=0)return true;}if(y<SEA+NTIER*DT){const rx=Math.round(x),rz=Math.round(z),wl=wlAt(rx,rz);if(wl>SEA&&y<wl-0.1&&ghAt(rx,rz)<wl)return densAt(x,y,z)<=0;}
+// Keep perched aquifers separate from ocean, river and player flood levels.
+function caveBasin(x,y,z){
+  if(y<144||y>205)return null;
+  const h=hallAt(x,z);
+  if(!h.bio.pool||y<h.y-7.4||y>h.y+h.height||Math.hypot(x-h.x,z-h.z)>16)return null;
+  return ghAt(Math.floor(x),Math.floor(z))>=h.y+32?h:null;
+}
+function waterAt(x,y,z){
+  const basin=caveBasin(x,y,z);
+  if(basin)return basin.bio.pool==='water'&&y<basin.level-.04&&densAt(x,y,z)<=0;
+  if(y<205&&ghAt(Math.floor(x),Math.floor(z))>=SEA)return y<floodLevel(Math.round(x),y,Math.round(z))&&densAt(x,y,z)<=0;
+  {const p=tPool(x,z,y);if(p)return y<p.y-0.05&&y>p.b-0.35;}{const cw=creekWAt(x,z);if(cw>-1e8&&y<cw-0.05&&cw-ghAt(Math.floor(x),Math.floor(z))>0.9)return densAt(x,y,z)<=0;}{const rw=runWaterAt(x,z);if(rw&&y<rw.top-0.05&&densAt(x,y,z)<=0)return true;}if(y<SEA+NTIER*DT){const rx=Math.round(x),rz=Math.round(z),wl=wlAt(rx,rz);if(wl>SEA&&y<wl-0.1&&ghAt(rx,rz)<wl)return densAt(x,y,z)<=0;}
 if(y>=SEA-0.1||densAt(x,y,z)>0)return false;if(ghAt(Math.floor(x),Math.floor(z))<SEA)return true;const l=floodLevel(Math.round(x),y,Math.round(z));return l>0&&y<l-0.1;}
 // the water's surface height here (with the same waves the water shader draws), or -1 where there is none
-function waterTop(x,z,y,still){{const p=tPool(x,z,y);if(p)return p.y-0.04;}{const cw=creekWAt(x,z);if(cw>-1e8&&cw-ghAt(Math.floor(x),Math.floor(z))>0.9)return cw-0.04;}{const rw=runWaterAt(x,z);if(rw)return rw.top-0.04;}{const rx=Math.round(x),rz=Math.round(z),wl=wlAt(rx,rz);if(wl>SEA&&ghAt(rx,rz)<wl){const t=wTime(),k=!still&&seaBody(x,z)?0.35*(1-smooth(40,160,Math.hypot(x-P.x,z-P.z))):0;return wl-0.12+(Math.sin(x*0.55+t*1.3)*0.05+Math.sin(z*0.7-t*1.1)*0.04+Math.sin((x+z)*1.3+t*2.1)*0.02)*k;}}
+function waterTop(x,z,y,still){
+  const basin=caveBasin(x,y,z);
+  if(basin)return basin.bio.pool==='water'?basin.level-.04:-1;
+  if(y<205&&ghAt(Math.floor(x),Math.floor(z))>=SEA)return floodLevel(Math.round(x),y,Math.round(z));
+  {const p=tPool(x,z,y);if(p)return p.y-0.04;}{const cw=creekWAt(x,z);if(cw>-1e8&&cw-ghAt(Math.floor(x),Math.floor(z))>0.9)return cw-0.04;}{const rw=runWaterAt(x,z);if(rw)return rw.top-0.04;}{const rx=Math.round(x),rz=Math.round(z),wl=wlAt(rx,rz);if(wl>SEA&&ghAt(rx,rz)<wl){const t=wTime(),k=!still&&seaBody(x,z)?0.35*(1-smooth(40,160,Math.hypot(x-P.x,z-P.z))):0;return wl-0.12+(Math.sin(x*0.55+t*1.3)*0.05+Math.sin(z*0.7-t*1.1)*0.04+Math.sin((x+z)*1.3+t*2.1)*0.02)*k;}}
 if(ghAt(Math.floor(x),Math.floor(z))<SEA){const t=wTime(),k=!still&&seaBody(x,z)?(1-smooth(40,160,Math.hypot(x-P.x,z-P.z))):0;return SEA-0.12+(Math.sin(x*0.55+t*1.3)*0.05+Math.sin(z*0.7-t*1.1)*0.04+Math.sin((x+z)*1.3+t*2.1)*0.02)*k;}return floodLevel(Math.round(x),y,Math.round(z));}
 const wTime=()=>(performance.now()-time0)/1000;
 // a slow ocean current: direction and strength wander over hundreds of blocks (none in flooded pits); rivers run downstream
-function currentAt(x,z){{const rw=runWaterAt(x,z);if(rw){const s=Math.min(1,Math.hypot(rw.vx,rw.vz)*0.6)/(Math.hypot(rw.vx,rw.vz)||1);return [rw.vx*s*1.2,rw.vz*s*1.2];}}const rx=Math.round(x),rz=Math.round(z),wl=wlAt(rx,rz);if((wl>SEA&&ghAt(rx,rz)<wl)||(wl===SEA&&climAt(rx,rz).riv>0.3)){const f=flowAt(rx,rz),s=wl>SEA?1.2:0.8;return [f[0]*s,f[1]*s];}
+function currentAt(x,z){if(caveBasin(x,P.y,z))return [0,0];{const rw=runWaterAt(x,z);if(rw){const s=Math.min(1,Math.hypot(rw.vx,rw.vz)*0.6)/(Math.hypot(rw.vx,rw.vz)||1);return [rw.vx*s*1.2,rw.vz*s*1.2];}}const rx=Math.round(x),rz=Math.round(z),wl=wlAt(rx,rz);if((wl>SEA&&ghAt(rx,rz)<wl)||(wl===SEA&&climAt(rx,rz).riv>0.3)){const f=flowAt(rx,rz),s=wl>SEA?1.2:0.8;return [f[0]*s,f[1]*s];}
 if(ghAt(Math.floor(x),Math.floor(z))>=SEA)return [0,0];const a=noise2((x+OFX)*0.004,(z+OFZ)*0.004)*6.2832,s=0.22+0.3*(0.5+0.5*noise2((x+OFX)*0.012+9,(z+OFZ)*0.012));return [Math.cos(a)*s,Math.sin(a)*s];}
 // would a body standing at (x,y,z) be cut into by the ground or a rock? (each of its three spheres, lifted a little so a
 // sloping floor underfoot doesn't count, and only real overlap; brushing a surface is fine)
@@ -14353,6 +14441,27 @@ function stepWeather(simDt){
 // and filter drifting on slow Perlin noise (gusts, squalls), and single drops ticking at random close by
 let ambW=null,ambB=null,rainHi=null,rainHiF=null,windGain=null,windF=null,whistleGain=null,whistleF=null,dropT=0;
 const wxN=(t,a)=>wxNoise3(t,a,a*1.7)*0.62+wxNoise3(t*2.31,a+9.1,a*0.3)*0.38;
+let caveDropAt=0;
+function caveSound(a,t,gust){
+  // The same ambient buses fade back to their surface settings on exit.
+  const heat=a.bio.pool==='lava',wet=a.bio.pool==='water',hz=a.bio.hz;
+  rainHi.gain.setTargetAtTime(0,t,.34);
+  rainGain.gain.setTargetAtTime(heat?.023:wet?.012:.003,t,.4);
+  rainFilt.frequency.setTargetAtTime(heat?1800:740,t,.5);
+  windGain.gain.setTargetAtTime(.055+.025*gust,t,.45);
+  windF.frequency.setTargetAtTime(hz*.35+60+20*gust,t,.4);
+  whistleGain.gain.setTargetAtTime(.006+.004*gust,t,.5);
+  whistleF.frequency.setTargetAtTime(hz*(.94+.12*gust),t,.32);
+  if(t<caveDropAt)return;
+  caveDropAt=t+(wet?.46:heat?.27:2)+Math.random()*(heat?.5:3);
+  const pitch=(heat?96:520+hz)*(.78+.45*Math.random());
+  for(let i=0;i<3;i++){
+    const at=t+i*(a.bio.ruin?.235:.142),g=AC.createGain(),o=AC.createOscillator();
+    o.frequency.setValueAtTime(pitch,at);o.frequency.exponentialRampToValueAtTime(pitch*(heat?.42:1.58),at+.065);
+    g.gain.setValueAtTime(.00001,at);g.gain.exponentialRampToValueAtTime(.026/(1+i*2),at+.004);
+    g.gain.exponentialRampToValueAtTime(.00001,at+.32);o.connect(g);g.connect(AC.destination);o.start(at);o.stop(at+.34);
+  }
+}
 function wxAudio(dt){const t=AC.currentTime,sr=AC.sampleRate;
  if(!ambW){const mk=(sec,brown)=>{const b=AC.createBuffer(1,Math.floor(sr*sec),sr),c=b.getChannelData(0);let v=0;for(let i=0;i<c.length;i++){const w=Math.random()*2-1;if(brown){v=(v+0.02*w)/1.02;c[i]=v*3.5;}else c[i]=w;}
    // crossfade the ends so the loop seam is silent
@@ -14373,6 +14482,7 @@ function wxAudio(dt){const t=AC.currentTime,sr=AC.sampleRate;
  rainHiF.frequency.setTargetAtTime(2800+1400*m2,t,0.2);
  // wind: brown noise whose level, pitch and resonance follow gusts; a faint whistle only in strong wind
  const gust=clamp(0.35+1.1*(g1-0.5)+0.5*(g2-0.5),0,1.2),wl=smooth(0.18,0.9,pw);
+ if(!off&&caveView()){caveSound(hallAt(P.x,P.z),t,gust);return;}
  windGain.gain.setTargetAtTime(off?0:wl*0.075*(0.3+0.9*gust)*(sheltered?0.35:1.0),t,0.18);
  windF.frequency.setTargetAtTime((260+pw*380+gust*320)*(sheltered?0.65:1.0),t,0.2);windF.Q.value=0.7+gust*1.6;
  whistleGain.gain.setTargetAtTime(off||sheltered?0:smooth(0.62,1.0,pw)*0.012*Math.max(0,gust-0.45)*2,t,0.25);
@@ -15549,6 +15659,10 @@ function toggleHeadlamp(){
   toast('Headlamp '+(lampOverride?'on':'off'));
 }
 function gatherLights(){const lampOn=lampNight(),pcx=Math.floor(P.x/16),pcz=Math.floor(P.z/16),cand=[];
+if(caveScene.hall&&caveView())for(const p of caveScene.lights){
+  const d=(p[0]-P.x)**2+(p[1]-P.y)**2+(p[2]-P.z)**2;
+  if(d<400)cand.push([d,...p]);
+}
 const hideW=STUDIO.open&&(STUDIO.hideWorld||STW.hideAll);
 if(!hideW){
 for(let dz=-2;dz<=2;dz++)for(let dx=-2;dx<=2;dx++){const c=chunks.get(ck(pcx+dx,pcz+dz));if(!c||!c.meshed)continue;const Lt=c.lights;for(let i=0;i<Lt.length;i+=4){const x=Lt[i]-P.x,y=Lt[i+1]-camY,z=Lt[i+2]-P.z,d=x*x+y*y+z*z;if(d<1600)cand.push([d,Lt[i],Lt[i+1],Lt[i+2],Lt[i+3]]);}}
@@ -38364,6 +38478,147 @@ function buildStructMesh(){
   if(!groups.length){if(cbo){gl.bindBuffer(gl.ARRAY_BUFFER,structMesh.vbo);gl.bufferData(gl.ARRAY_BUFFER,CBu.subarray(0,cbo),gl.STATIC_DRAW);structMesh.n=cbo/28;}return;}
   for(const g of groups)STRUCT_PARTS.push({m:cutMeshFromSpans(g,[0,0,0]),pbr:g.mat,uv:g.tile||1,para:g.mat?0.038*(g.para==null?1:g.para):0,bump:1.15});
 }
+// Nearby cave life uses small, unrigged creatures like the surface flocks.
+const caveScene={hall:null,lights:[],animals:[],plants:[],clock:0,refresh:0,heat:0,mesh:null,survey:0};
+function caveView(){
+  return P.ready&&!AR.on&&!STUDIO.open&&underground()&&P.y<ghAt(Math.floor(P.x),Math.floor(P.z))-5;
+}
+function stepUnderways(dt){
+  const c=caveScene;
+  if(!caveView()){c.hall=null;c.lights.length=0;return;}
+  const h=hallAt(P.x,P.z),r=Math.hypot(P.x-h.x,P.z-h.z);
+  c.clock+=dt;
+  if(c.clock>=c.survey){c.survey=c.clock+.28;surveyCave();}
+  if(P.y<h.y-10||P.y>h.y+h.height+6||r>h.r+23||ghAt(h.x,h.z)<h.y+32){
+    c.hall=null;c.lights.length=0;return;
+  }
+  if(c.hall!==h){
+    if(c.lastVisit!==h.key){toast(h.bio.name+' / '+h.bio.animal+' habitat');c.lastVisit=h.key;}
+    c.hall=h;c.refresh=0;c.animals.length=0;
+    const fish=h.bio.pool==='water';
+    for(let i=0;i<(fish?10:6);i++){
+      const a=hash3(h.x,i,h.z)*Math.PI*2,d=fish?6:10;
+      c.animals.push({x:h.x+d*Math.cos(a),y:fish?h.level-1.45:h.y+5,z:h.z+d*Math.sin(a),a,phase:i*1.9,size:.65+hash3(h.z,i,h.x)*.56});
+    }
+  }
+  const hot=h.bio.pool==='lava',fish=h.bio.pool==='water';
+  if(hot&&P.y<h.level+.06&&caveBasin(P.x,P.y,P.z)&&c.clock>=c.heat){
+    damagePlayer(16,'Lava');c.heat=c.clock+.5;
+    burst(P.x,P.y+.45,P.z,[255,101,24],8,true);
+  }
+  if(c.clock>=c.refresh){
+    c.refresh=c.clock+1;c.plants.length=c.lights.length=0;
+    const col=h.bio.light.map(v=>v/255);
+    if(hot)for(let i=0;i<4;i++)c.lights.push([h.x+9*Math.cos(i*1.571),h.level+.8,h.z+9*Math.sin(i*1.571),10,[...col,.95]]);
+    for(let i=0;i<(h.k===0?48:22);i++){
+      const angle=i*2.39996,dist=(h.bio.pool?16:4)+hash3(h.x,i+31,h.z)*(h.bio.pool?8:19);
+      const x=h.x+dist*Math.sin(angle),z=h.z+dist*Math.cos(angle),y=h.y;
+      if(densAt(x,y-.4,z)<=0||densAt(x,y+.4,z)>0)continue;
+      const size=.38+hash3(h.z,i+1,h.x)*1.06;
+      c.plants.push({x,y:y-.09,z,size,angle});
+      if(i%4===0)c.lights.push([x,y+size,z,5,[...col,.42]]);
+    }
+  }
+  for(const b of c.animals){
+    const dx=b.x-P.x,dz=b.z-P.z,near=Math.hypot(dx,dz)<5&&Math.abs(b.y-P.y)<4;
+    const tx=b.x-h.x,tz=b.z-h.z,dist=Math.hypot(tx,tz);
+    const steer=dist>(fish?8:14)?Math.atan2(-tz,-tx):near?Math.atan2(dz,dx):Math.atan2(tz,tx)+1.52+.27*Math.sin(c.clock+b.phase);
+    b.a+=clamp(wrapAng(steer-b.a),-1,1)*Math.min(1,dt*5);
+    const step=Math.min(.25,dt*(near?6:fish?1.7:3)),x=b.x+Math.cos(b.a)*step,z=b.z+Math.sin(b.a)*step;
+    const y=(fish?h.level-1.65:h.y+5)+Math.sin(c.clock*1.5+b.phase)*(fish?.75:2.1);
+    if(Math.hypot(x-h.x,z-h.z)<(fish?10:17)&&densAt(x,y,z)<-.35){b.x=x;b.z=z;b.y=y;}
+    else b.a+=Math.PI*.67;
+  }
+}
+function emitCaveLife(c,h){
+  const col=h.bio.light,fish=h.bio.pool==='water',hot=h.bio.pool==='lava',time=c.clock;
+  const frame=(x,y,z,a=0)=>({p:[x,y,z],R:m3Y(a)});
+  const bud=(f,x,y,z,w,b,d,t,e)=>emitEllipsoid(f,x,y,z,w,b,d,6,4,CMAT.ARMOR,t,180,255,125,e);
+  c.poolVerts=0;
+  if(h.bio.pool){
+    // The basin extends into solid banks so the terrain clips the waterline.
+    const f=frame(h.x,h.level,h.z),N=40,rings=8;
+    const vertex=(i,j)=>{
+      const a=i*2*Math.PI/N,r=j*2,x=r*Math.cos(a),z=r*Math.sin(a);
+      const wave=Math.sin(.76*x+time*1.3)+Math.sin(.68*z-time)+Math.sin(.6*x+.84*z+time*.7);
+      const t=hot?[210+wave*14,74+wave*21,18]:[22,106+12*wave,156+16*wave];
+      emitV(f,x,wave*.028,z,0,1,0,CMAT.ARMOR,i/N,j/rings,t,240,126,hot?200+wave*17:65);
+    };
+    for(let i=0;i<N;i++)for(let j=0;j<rings;j++){
+      vertex(i,j);vertex(i+1,j+1);vertex(i,j+1);
+      if(j){vertex(i,j);vertex(i+1,j);vertex(i+1,j+1);}
+    }
+  }
+  if(h.bio.pool)c.poolVerts=cbo/28;
+  // Reliefs sit on the terrain-built arch. Remove their ornaments when mined.
+  if(h.bio.ruin){
+    const stone=fish?[59,118,118]:[167,116,67],gold=[223,177,96];
+    for(const side of [-1,1]){
+      const x=h.x+side*18;
+      if(densAt(x,h.y+8,h.z)>0){
+        const arch=frame(x,h.y+8,h.z,-side*Math.PI/2);
+        for(const j of [-1,1])emitGBox(arch,0,j,1.59,10.5,.10,.16,CMAT.TRIM,gold,170,245,150,36);
+        for(let i=-3;i<=3;i++){
+          const f=childFrame(arch,i*2.65,0,1.71);
+          emitGBox(f,0,0,0,1.04,.91,.12,CMAT.ARMOR,stone,160,240,155,0);
+          emitSymbol(childFrame(f,0,0,.13),(i+4+h.k)%4,1.23,.08,CMAT.CORE,col,174,.52);
+        }
+      }
+      for(const d of [-1,1]){
+        const p=frame(x,h.y,h.z+d*9);
+        for(const y of [.28,.87,6.44,6.93])if(densAt(x,h.y+y,h.z+d*9)>0){
+          emitGBox(p,0,y,0,1.55,.19,1.55,CMAT.ARMOR,stone,180,245,140);
+          emitGBox(p,0,y+.21,0,1.48,.035,1.48,CMAT.TRIM,gold,180,245,140,84);
+        }
+      }
+    }
+  }
+  for(const p of c.plants){
+    const f=frame(p.x,p.y,p.z,p.angle),s=p.size;
+    if(Math.hypot(p.x-P.x,p.z-P.z)>36)continue;
+    for(let j=0;j<3;j++){
+      const leaf=childFrame(f,0,0,0,0,j*2.094,.33+.17*j+.06*Math.sin(time+p.angle));
+      const len=s*(1-j*.16);
+      emitGBox(leaf,0,len*.5,0,.028,len*.5,.028,CMAT.ARMOR,[38,100,85],160,240,120,37);
+      bud(leaf,0,len,0,s*.105,s*(h.k===0?.075:.17),s*.106,col,176);
+    }
+  }
+  for(const b of c.animals){
+    if(densAt(b.x,b.y,b.z)>0)continue;
+    const f=frame(b.x,b.y,b.z,Math.PI/2-b.a),s=b.size,flap=Math.sin(time*(fish?7:15)+b.phase);
+    bud(f,0,0,0,.09*s,.094*s,.29*s,hot?[91,42,39]:[56,72,105],55);
+    for(const side of [-1,1]){
+      const g=childFrame(f,0,0,fish?-.24*s:0,0,fish?flap*.65:0,side*(fish?.58:flap*.85));
+      if(fish)bud(g,0,side*.078*s,-.085*s,.023*s,.09*s,.14*s,col,118);
+      else{
+        bud(g,side*.22*s,0,0,.26*s,.034*s,.17*s,h.bio.ruin||hot?[117,78,73]:col,hot?48:115);
+        bud(g,side*.13*s,0,-.16*s,.135*s,.026*s,.105*s,col,96);
+      }
+      bud(f,.068*s*side,.037*s,.16*s,.023,.025,.024,col,220);
+    }
+  }
+}
+function drawCaveLife(VP,shadowOn,fogNear,fogFar,time){
+  const c=caveScene,h=c.hall;if(!h||!caveView())return;
+  const keep=[cbo,cbRep,cbLocal,...CBORG],org=[h.x,h.y,h.z];
+  try{
+    cbo=cbRep=cbLocal=0;[CBORG[0],CBORG[1],CBORG[2]]=org;
+    emitCaveLife(c,h);if(!cbo)return;
+    const m=c.mesh??=makeCharMesh();streamUpload(m,CBu.subarray(0,cbo));
+    setCharU(VP,shadowOn,fogNear,fogFar,time,1,org);
+    const culled=gl.isEnabled(gl.CULL_FACE);gl.disable(gl.CULL_FACE);
+    gl.bindVertexArray(m.vao);
+    const pool=h.bio.pool==='water'?c.poolVerts:0;
+    gl.drawArrays(gl.TRIANGLES,pool,cbo/28-pool);
+    if(pool){
+      gl.enable(gl.BLEND);gl.blendFunc(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA);
+      gl.uniform1f(PCHAR.u.uAlpha,.66);
+      gl.drawArrays(gl.TRIANGLES,0,pool);
+      gl.uniform1f(PCHAR.u.uAlpha,1);gl.disable(gl.BLEND);
+    }
+    if(culled)gl.enable(gl.CULL_FACE);
+  }finally{[cbo,cbRep,cbLocal,CBORG[0],CBORG[1],CBORG[2]]=keep;}
+}
 function drawStructParts(VP,shadowOn,fogNear,fogFar,time){
   let any=false;
   for(const p of STRUCT_PARTS){
@@ -40092,7 +40347,7 @@ function applySplashDamage(hx,hy,hz,radius,dmg,opts=null){
 // Wildlife. Each 64 m region has two independent habitat patches per biome.
 // Species are regenerated from the world seed. Only individual state is saved.
 const wildMesh=makeCharMesh(), wildSizes=['Tiny','Small','Large','Giant'], wildTraps=['Loop','Basket','Jaw cage','Anchor net'];
-const wildFresh=()=>({flightVersion:2,staminaVersion:1,seen:{},samples:{},crosses:[],animals:[],traps:[],meat:0,plants:{},plantStock:[],saplings:{},flowerGenes:{},pods:0,cool:{},time:0});
+const wildFresh=()=>({caveCharts:{},flightVersion:2,staminaVersion:1,seen:{},samples:{},crosses:[],animals:[],traps:[],meat:0,plants:{},plantStock:[],saplings:{},flowerGenes:{},pods:0,cool:{},time:0});
 let wild=wildFresh(),wildGlider=null,wildRide=null,wildTick=0;
 const wildTypes=new Map(),wildDistance=(a,b)=>Math.hypot(a.x-b.x,a.z-b.z);
 // Where a new game began. The species of that biome round about are peaceful, and so is everything close by.
@@ -40110,6 +40365,7 @@ function wildReset(data){
   geneLab.station=null;geneLab.donors=[];geneLab.strand=false;
   sampleModels.clear();sampleImages.clear();
   wildDrops.length=0;
+  caveScene.hall=null;caveScene.survey=0;caveScene.lights.length=0;
   wild=Object.assign(wildFresh(),data||{});armGrab=null;wildRide=null;wildFocus=null;wildTypes.clear();wildTick=0;
   for(const a of wild.animals)if(a.herd){a.stored=false;delete a.herd;}   // saved half way through a portal
   HERD.list=[];HERD.gate=null;
@@ -51240,6 +51496,7 @@ if(PT.u.uTreeMask)gl.uniform1i(PT.u.uTreeMask,0);}
 gp('felled trees and pieces');if(DYN.length){const u=PT.u;gl.uniform1i(u.uObj,1);if(u.uTreeMask)gl.uniform1i(u.uTreeMask,1);for(const O of DYN){const b=O.bb;if(!O.gO.n||((b[0]+b[3])/2-P.x)**2+((b[2]+b[5])/2-P.z)**2>maxD2||!boxVis(b[0],b[1],b[2],b[3],b[4],b[5]))continue;
 gl.uniformMatrix3fv(u.uOR,false,O.Rc);gl.uniform4f(u.uOT,O.tp[0],O.tp[1],O.tp[2],O.s);gl.uniform3f(u.uOO,O.oo[0],O.oo[1],O.oo[2]);if(u.uDynC)gl.uniform3fv(u.uDynC,O.c);gl.bindVertexArray(O.gO.vao);gl.drawArrays(gl.TRIANGLES,0,O.gO.n);}gl.uniform1i(u.uObj,0);if(u.uTreeMask)gl.uniform1i(u.uTreeMask,0);}
 gp('flocks');drawFlocks(time);
+if(caveScene.hall)drawCaveLife(VP,shadowOn,fogNear,fogFar,time);
 // Player-built ARK/Rust structures, crashed spacecrafts, ancient ruins & humanoid/drone/scout enemies (PBR shaded with sun shadows)
 const hasScoutOrMsl=ENEMIES.some(e=>e.kind==='scout'&&e.mesh&&e.mesh.n)||MISSILES.length>0;
 if(structMesh.n||STRUCT_PARTS.some(p=>p.m&&p.m.n)||wildMesh.n||enemyMesh.n||wreckMesh.n||ruinMesh.n||distressShipMesh.n||distressCharMesh.n||hasScoutOrMsl||(cineWorld&&(cineMesh.n||CINE.draws.length))||STUDIO.open){
@@ -63274,15 +63531,75 @@ function estabDraw(ctx,W,H,T,o){
 // the minimap's width, asked of the page only when it changes: asking lays the page out again
 let mmWide=0;const mmObs=typeof ResizeObserver==='function'?new ResizeObserver(()=>{mmWide=0;}):null;mmObs?.observe($('minimapBox'));
 const mmWidth=()=>mmWide&&mmObs?mmWide:(mmWide=$('minimapBox').getBoundingClientRect().width);
+// Each chart stores eight by eight samples per chunk, grouped by depth.
+const caveBand=()=>Math.floor((P.y+1)/8);
+const chartKey=(cx,cz,band)=>cx+'/'+cz+'/'+band;
+const chartColors=['#18292f','#86bbaf','#4c8388','#b7dcab','#2788d2','#ff6b31','#edbf7c'];
+function surveyCave(){
+  const book=wild.caveCharts,band=caveBand(),y=Math.floor(P.y+1.3);
+  let changed=false;
+  for(let cz=(P.z>>4)-2;cz<=(P.z>>4)+2;cz++)for(let cx=(P.x>>4)-2;cx<=(P.x>>4)+2;cx++){
+    const c=getChunk(cx,cz);if(!c||c.deepY>y-3)continue;
+    const key=chartKey(cx,cz,band),prev=book[key]||'',x0=cx*16,z0=cz*16;
+    let cells='';
+    for(let i=0;i<64;i++){
+      const x=x0+2*(i%8)+1,z=z0+2*(i>>3)+1;
+      let k=denW(x,y,z)<=0?1:denW(x,y+2,z)<=0?3:denW(x,y-2,z)<=0?2:0;
+      const h=hallAt(x,z);
+      if(Math.abs(y-h.y)<10&&ghAt(x,z)>=h.y+32){
+        if(h.bio.pool&&Math.hypot(x-h.x,z-h.z)<13)k=h.bio.pool==='water'?4:5;
+        if(h.bio.ruin&&Math.abs(Math.abs(x-h.x)-18)<2&&Math.abs(z-h.z)<12)k=6;
+      }
+      cells+=k;
+    }
+    if(prev!==cells){book[key]=cells;changed=true;}
+  }
+  if(changed){
+    const list=Object.keys(book);for(let i=0;i<list.length-1536;i++)delete book[list[i]];
+    saveDirty=true;
+  }
+}
+let chartDepth=0;
+function caveChart(ctx,W,H,mini){
+  const band=mini?caveBand():chartDepth,sc=mini?76/W:mapScale,cx=mini?P.x:mapCX,cz=mini?P.z:mapCZ;
+  ctx.save();ctx.fillStyle='#071117';ctx.fillRect(0,0,W,H);ctx.translate(W/2,H/2);
+  if(mini)ctx.rotate(P.yaw);
+  ctx.scale(1/sc,1/sc);ctx.translate(-cx,-cz);
+  const render=(x,z,cells)=>{
+    if(!cells||Math.abs(x-cx)>W*sc*.75+16||Math.abs(z-cz)>H*sc*.75+16)return;
+    if(sc>5){ctx.fillStyle=chartColors[cells.includes('5')?5:cells.includes('4')?4:cells.includes('1')?2:0];ctx.fillRect(x,z,16,16);return;}
+    for(let i=0;i<64;i++){ctx.fillStyle=chartColors[cells[i]];ctx.fillRect(x+2*(i%8),z+2*(i>>3),2+.25*sc,2+.25*sc);}
+  };
+  if(mini){
+    for(let i=(P.x>>4)-4;i<=(P.x>>4)+4;i++)for(let j=(P.z>>4)-4;j<=(P.z>>4)+4;j++)
+      render(i*16,j*16,wild.caveCharts[chartKey(i,j,band)]);
+  }else for(const [key,cells] of Object.entries(wild.caveCharts)){
+    const [i,j,k]=key.split('/').map(Number);if(k===band)render(i*16,j*16,cells);
+  }
+  if(waypoint){ctx.strokeStyle='#ffe079';ctx.lineWidth=sc*2;ctx.beginPath();ctx.arc(waypoint.x,waypoint.z,6*sc,0,6.284);ctx.stroke();}
+  ctx.translate(P.x,P.z);ctx.rotate(-P.yaw);ctx.scale(sc,sc);
+  ctx.beginPath();ctx.moveTo(0,-10);ctx.lineTo(-7,8);ctx.lineTo(0,4);ctx.lineTo(7,8);ctx.closePath();
+  ctx.fillStyle=band===caveBand()?'white':'#718288';ctx.fill();ctx.strokeStyle='#061319';ctx.lineWidth=1.4;ctx.stroke();ctx.restore();
+  ctx.save();ctx.textBaseline='top';ctx.textAlign='left';ctx.font='bold 11px system-ui';
+  ctx.fillStyle='#06131ceb';ctx.fillRect(0,0,W,22);ctx.fillStyle='#c9ffee';
+  ctx.fillText((caveScene.hall?.bio.name||'Underways')+'  Y '+(band*8-YOFF),6,4,W-12);
+  if(!mini){
+    ctx.fillStyle='#06131ceb';ctx.fillRect(0,H-29,W,29);
+    ['Rock','Open','Lower','Higher','Lake','Lava','Ruins'].forEach((name,k)=>{
+      const x=6+k*W/7;ctx.fillStyle=chartColors[k];ctx.fillRect(x,H-19,9,9);ctx.fillStyle='#e3eff0';ctx.fillText(name,x+12,H-21,W/7-16);
+    });
+  }
+  ctx.restore();
+}
 function updateMinimap(budgetMs){
   if(!playing||mapOpen||$('minimapWrap').hidden)return;
   const now=performance.now();
-  {const ET=estabNear();
-   if(ET){
+  {const cave=caveView(),ET=cave?null:estabNear();
+   if(cave||ET){
      mmWasEst=true;if(now-mmEstT<45)return;mmEstT=now;
      const cssS=Math.max(64,Math.round(mmWidth()||156)),dpr=Math.min(window.devicePixelRatio||1,2),bufS=Math.round(cssS*dpr);
      if(mmCanvas.width!==bufS||mmCanvas.height!==bufS){mmCanvas.width=mmCanvas.height=bufS;}
-     mmCtx.save();mmCtx.setTransform(dpr,0,0,dpr,0,0);estabDraw(mmCtx,cssS,cssS,ET,{scale:(ET.onsen?.95:.5)*(cssS<120?1.3:1),rot:1});mmCtx.restore();
+     mmCtx.save();mmCtx.setTransform(dpr,0,0,dpr,0,0);if(cave)caveChart(mmCtx,cssS,cssS,true);else estabDraw(mmCtx,cssS,cssS,ET,{scale:(ET.onsen?.95:.5)*(cssS<120?1.3:1),rot:1});mmCtx.restore();
      const nEl=$('mmNorth');if(nEl){const ca=Math.cos(P.yaw),sa=Math.sin(P.yaw),nr=cssS*.5-14;nEl.style.left=(cssS*.5+sa*nr).toFixed(1)+'px';nEl.style.top=(cssS*.5-ca*nr).toFixed(1)+'px';nEl.style.transform='translate(-50%,-50%)';}
      return;
    }
@@ -63408,6 +63725,12 @@ function updateMapScaleBar(){
 }
 
 function updateMapReadout(wx,wz){
+  if(mapEst&&caveView()){
+    const tile=wild.caveCharts[chartKey(Math.floor(wx/16),Math.floor(wz/16),chartDepth)];
+    const ix=((Math.floor(wz)&15)>>1)*8+((Math.floor(wx)&15)>>1);
+    const label=tile?['Rock','Open passage','Lower passage','Higher passage','Lake','Lava','Ruins'][tile[ix]]:'Unsurveyed';
+    $('mapCursor').textContent='X '+Math.round(wx)+' / Z '+Math.round(wz)+' / '+label;return;
+  }
   const info=bioLabelAt(wx,wz);
   const yDisp=Math.round(info.h-YOFF);
   const wTxt=info.h<info.wl-0.2?` · Depth ${Math.round(info.wl-info.h)} m`:` · Y ${yDisp}`;
@@ -63481,9 +63804,19 @@ function drawMapAnimals(ctx,W,H){
 function mapFrame(){
   if(!mapOpen)return;
   const {cssW,cssH,dpr}=mapResizeCanvas();
+  const cave=caveView();
+  $('caveLevels').hidden=!(cave&&mapEst);
+  if(cave){
+    const b=$('bMapEst');b.hidden=false;b.textContent=mapEst?'World map':'Cave map';
+    if(mapEst){
+      mapCtx.save();mapCtx.setTransform(dpr,0,0,dpr,0,0);caveChart(mapCtx,cssW,cssH,false);mapCtx.restore();
+      $('mapSub').textContent='Surveyed caves / Y '+(chartDepth*8-YOFF)+' to '+(chartDepth*8-YOFF+7);
+      return;
+    }
+  }
   const ET=mapEst?estabNear():null;
   if(mapEst&&!ET)mapEst=false;
-  {const b=$('bMapEst');if(b){const near=!!estabNear();b.hidden=!near;b.textContent=mapEst?'World map':(near&&estabNear().onsen?'Village map':'Temple map');}}
+  if(!cave){const b=$('bMapEst');if(b){const near=!!estabNear();b.hidden=!near;b.textContent=mapEst?'World map':(near&&estabNear().onsen?'Village map':'Temple map');}}
   if(ET){
     mapCtx.save();mapCtx.setTransform(dpr,0,0,dpr,0,0);
     const base=Math.max(.2,(ET.R*2.15)/Math.min(cssW,cssH));estabDraw(mapCtx,cssW,cssH,ET,{scale:base*4/Math.max(1,mapScale)*(ET.onsen?.8:1),cx:ET.ox,cz:ET.oz,big:1});mapCtx.restore();
@@ -63542,7 +63875,7 @@ function openMap(){
   if(pickerOpen)closePicker(false);
   mapOpen=true;
   for(const k in keys)keys[k]=false;hold.l=hold.r=false;setWarp(false);joyX=joyY=0;touchJump=touchDown=touchDive=touchCrouch=false;
-  mapCX=P.x;mapCZ=P.z;mapHasCursor=false;mapEst=false;
+  mapCX=P.x;mapCZ=P.z;mapHasCursor=false;mapEst=caveView();if(mapEst){chartDepth=caveBand();mapScale=.5;surveyCave();}
   $('mapSub').textContent=`Seed: ${seedStr} · You: X ${Math.round(P.x)}, Z ${Math.round(P.z)}`;
   $('mapModal').classList.add('show');
   updateMinimapVis();updateMapWpUI();updateMapReadout(mapCX,mapCZ);
@@ -63701,6 +64034,12 @@ function locateTemple(tiny=false){
   toast((tiny?'Nearest Tiny Temple':'Nearest Temple')+' · '+fmtDist(t.dist));}
 $('bMapTemple').addEventListener('click',()=>locateTemple(false));$('bMapTinyTemple').addEventListener('click',()=>locateTemple(true));
 $('bMapCenter').addEventListener('click',()=>{mapCX=P.x;mapCZ=P.z;mapHasCursor=false;});
+for(const [id,d] of [['caveDown',-1],['caveHere',0],['caveUp',1]])$(id).onclick=()=>{
+  const levels=[...new Set(Object.keys(wild.caveCharts).map(key=>+key.split('/')[2]))].sort((a,b)=>(a-b)*d);
+  const next=d?levels.find(k=>(k-chartDepth)*d>0):caveBand();
+  if(next==null){toast('No surveyed passages in that direction');return;}
+  chartDepth=next;updateMapReadout(mapCX,mapCZ);
+};
 $('bMapEst').addEventListener('click',()=>{mapEst=!mapEst;if(!mapEst)$('mapSub').textContent=`Seed: ${seedStr} · You: X ${Math.round(P.x)}, Z ${Math.round(P.z)}`;});
 $('bMapRecenter').addEventListener('click',()=>{mapCX=P.x;mapCZ=P.z;mapHasCursor=false;});
 $('bMapLegend').addEventListener('click',()=>{mapLegendOpen=!mapLegendOpen;$('mapLegend').hidden=!mapLegendOpen;$('bMapLegend').classList.toggle('on',mapLegendOpen);});
@@ -64754,7 +65093,7 @@ headWater=waterAt(camPos[0],camPos[1],camPos[2]);
 if(STUDIO.open&&STW.hideAll)headWater=false;
 $('under').style.opacity=headWater?1:0;
 updateSky();if(STUDIO.open)studioSky();if(++lightTick>8||STUDIO.open||LASERS.length||ARC_LINKS.length){lightTick=LASERS.length||ARC_LINKS.length?9:0;gatherLights();}else placeLamp();pm('lights');
-if(terrainLinked){fallenStep(dt);rockGravityStep(dt);if(playing){deepWork();creekSplash(dt);}stepWaterFx(dt,(now-time0)/1000);updateTarget();updateAimName();buildParticles(dt);remeshDirty();}pm('terrain fx');
+if(terrainLinked){fallenStep(dt);rockGravityStep(dt);if(playing){deepWork();stepUnderways(dt);creekSplash(dt);}stepWaterFx(dt,(now-time0)/1000);updateTarget();updateAimName();buildParticles(dt);remeshDirty();}pm('terrain fx');
 profGpu(true);render((now-time0)/1000);profGpu(false);pm('render');drsTick(rdt,performance.now()-t0);
 if(playing&&terrainLinked){updateMinimap(isTouch||stats.fps<45?1.5:2.5);updateCompass();}else if(P.ready&&terrainLinked)warmMinimap(5);
 hudT+=dt;if(hudT>0.25){hudT=0;updateSoil();stackPopups();
