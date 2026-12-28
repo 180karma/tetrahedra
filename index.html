@@ -36010,7 +36010,15 @@ const designSets=[
   ['Dune Caravan','linen','d6a578','904534',9,.83],
   ['Midnight Pagoda','slate','424d76','de5251',2,1.02]
 ];
+const heritageSets=[
+  ['Cedar','cedar','b57947','593924',1,.76],
+  ['Slate','slate','8696a9','394858',4,1.15],
+  ['Ivory','marble','fff4d8','be9244',5,1.32],
+  ['Walnut','walnut','935b3c','d89759',9,.92],
+  ['Jade','marble','529482','edc778',2,1.04]
+];
 const designParts=[
+  ['pot','Flower pot'],['well','Tree well'],
   ['wall','Wall'],['foundation','Foundation'],['ceiling','Ceiling'],['pillar','Pillar'],
   ['window','Window'],['doorway','Door'],['ramp','Stairs'],
   ['gable','Gable roof'],['vault','Barrel roof'],['butterfly','Butterfly roof'],['hip','Hip roof'],
@@ -36028,19 +36036,22 @@ function pieceGroup(base){
 }
 function registerDesignSets(){
   const rgb=h=>h.match(/../g).map(v=>parseInt(v,16));
-  for(const [name,mat,body,frame,pattern,rise] of designSets){
+  for(const [name,mat,body,frame,pattern,rise] of [...designSets,...heritageSets]){
     const slug=name.replaceAll(' ',''),bp='home_'+slug;
-    BLUEPRINTS.push({id:bp,cat:'structure',name:name+' set',desc:'Unlocks '+designParts.length+' matching pieces including four roofs, decorations and storage.'});
-    for(const [kind,label] of designParts){
+    // Keep the original eight kit pieces and their individual unlocks intact.
+    const legacy=heritageSets.findIndex(a=>a[0]===name);
+    const parts=designParts.filter(([kind])=>legacy<0||!houseKit.has(kind+'Kit'+legacy));
+    BLUEPRINTS.push({id:bp,cat:'structure',name:name+(legacy<0?' set':' expansion'),desc:'Unlocks '+parts.length+' matching pieces including four roofs, decorations and storage.',model:{cat:'structure',id:slug+'_'+(legacy<0?'wall':'doorway')}});
+    for(const [kind,label] of parts){
       const id=slug+'_'+kind,group=pieceGroup(kind),util=['Decorations','Furniture','Storage'].includes(group)&&kind!=='rail';
       const base=roofKinds.includes(kind)?'ceiling':kind;
       const cost=kind==='cupboard'?8:util?3:5;
       const elems=mat==='clearGlass'?[[E_FE,cost],[E_CA,3],[E_K,1]]:[[mat==='wood_oak'||mat==='linen'?E_WOOD:E_CA,cost],[E_FE,2]];
-      const desc=kind==='cupboard'?'Press E to transfer supplies, ammunition and materials. Holds 48 stacks.':
+      const desc=kind==='pot'?'Press E to plant a flower or change the pot shape. Snap pots together for larger beds.':kind==='well'?'Press E to plant a sapling.':kind==='cupboard'?'Press E to transfer supplies, ammunition and materials. Holds 48 stacks.':
         kind==='doorway'?'Press E to open or close the door.':kind==='bed'?'Press E to set your respawn point.':
         group==='Roofs'?'Snaps to walls, pillars and adjacent roof tiles. Scroll to rotate.':
         name+' collection · '+(mat==='clearGlass'?'Clear glass with a brushed metal frame.':group);
-      architecture.set(id,{kind,mat,body:rgb(body),trim:rgb(frame),pattern,rise});
+      architecture.set(id,{name,kind,mat,body:rgb(body),trim:rgb(frame),pattern,rise});
       homeParts.set(id,base);
       BUILD_TYPES.splice(BUILD_TYPES.length-1,0,{id,label:name+' '+label,bp,desc,util,elems,set:name,group});
     }
@@ -38921,8 +38932,8 @@ function interactStructure(explicitStruct){
 }
 
 let structureFinish='';
-function emitHouseKit({base:b,i},F,sky,st){
-  const [main,trim]=[
+function emitHouseKit({base:b,i},F,sky,st,finish){
+  const [main,trim]=finish||[
     [[174,112,65],[82,50,34]],[[105,118,134],[57,68,82]],[[222,214,185],[192,143,61]],
     [[105,60,42],[176,111,69]],[[61,124,112],[207,178,108]]
   ][i];
@@ -39016,33 +39027,190 @@ function emitHouseKit({base:b,i},F,sky,st){
     }
   }
 }
+// Column profile, roof treatment, joinery, number of floor bays.
+const setDetails={
+  'Crystal Atrium':['bundle','rib','suspended',3],
+  'Solar Court':['flute','crown','plinth',4],
+  'Moon Gate':['round','swept','trestle',6],
+  'Tide Observatory':['drum','vent','suspended',2],
+  'Ember Forge':['pier','vent','trestle',4],
+  'Frost Chapel':['flute','spire','arches',5],
+  'Bamboo Pavilion':['bundle','swept','trestle',9],
+  'Obsidian Keep':['pier','crown','plinth',2],
+  'Coral Arcade':['vase','scallop','arches',3],
+  'Verdant Lodge':['timber','shingle','trestle',6],
+  'Starfall Station':['drum','fin','suspended',3],
+  'Sandstone Hall':['vase','crown','plinth',3],
+  'Lotus Retreat':['round','scallop','arches',4],
+  'Storm Bastion':['pier','fin','plinth',4],
+  'Copper Foundry':['bundle','vent','suspended',5],
+  'Sunken Abbey':['flute','shingle','arches',2],
+  'Aurora Spire':['spire','spire','suspended',6],
+  'Redwood Manor':['timber','shingle','trestle',5],
+  'Ivory Gallery':['round','rib','plinth',2],
+  'Dune Caravan':['timber','scallop','trestle',4],
+  'Midnight Pagoda':['round','swept','arches',5],
+  Cedar:['timber','shingle','trestle',5],Slate:['pier','rib','plinth',3],
+  Ivory:['flute','crown','arches',4],Walnut:['timber','vent','trestle',5],
+  Jade:['vase','swept','arches',4]
+};
 function roofProfile(kind,x){
   const u=Math.min(1,Math.abs(x)/1.5);
   return kind==='vault'?Math.sqrt(1-u*u):kind==='butterfly'?u:1-u;
 }
-function emitCollectionPiece(D,F,sky,open){
+function emitCollectionPiece(D,F,sky,open,st){
   const {kind:k,mat,trim,body,pattern:p,rise}=D,metal=mat==='clearGlass'?'hull_plate':trim[0]>180?'brass':'slate';
   const sides=[-1,1],M=CMAT.ARMOR;
+  if(k==='pot'||k==='well'){
+    emitHouseKit({base:k,i:p%5},F,sky,st,[body,trim]);return;
+  }
   const box=(x,y,z,w,h,d,edge=false,f=F,surface=edge?metal:mat)=>{
     const prev=cutForceMat;cutForceMat={mat:surface,tile:.83,para:surface==='clearGlass'?0:.52};
-    try{emitChamferBox(f,x,y,z,w,d,w,d,h*2,Math.min(.027,w*.32,h*.32,d*.32),M,edge?trim:body,190,250,sky);}
+    try{
+      if(cutGrab&&Math.min(w,h,d)<.05){
+        cutGrabEmit(emitTaperBox,[f,x,y,z,w,d,w,d,h*2,M,edge?trim:body,190,250,sky,0],M,edge?trim:body,0);
+      }else emitChamferBox(f,x,y,z,w,d,w,d,h*2,Math.min(.027,w*.32,h*.32,d*.32),M,edge?trim:body,190,250,sky);
+    }
     finally{cutForceMat=prev;}
   };
-  const bar=(f,x,y,z,l,a=0,r=.033)=>box(0,0,0,l,r,r,true,childFrame(f,x,y,z,0,0,a));
-  // A shared motif continues from the facade onto doors, screens and furniture.
-  function motif(f,r){
-    const line=(x,y,l,a)=>bar(f,x*r,y*r,0,l*r,a,.034*r);
-    if(!p){for(const s of sides)line(s*.82,0,.96,Math.PI/2);return;}
-    if(p===4||p===9){for(const s of sides)line(0,0,1.28,s*Math.PI/4);if(p===4)line(0,0,.9,0);return;}
-    if(p===6||p===3){for(let j=-2;j<=2;j++)line(j*.38,0,.9-Math.abs(j)*.12,Math.PI/2);
-      for(const s of sides)line(0,s*.38,.94,0);return;}
-    const n=[0,12,16,0,0,6,0,4,8,0,10][p];
-    for(let i=0;i<n;i++){
-      const a=i*2*Math.PI/n;
-      line(Math.cos(a)*.67,Math.sin(a)*.67,.67*Math.tan(Math.PI/n)+.025,a+Math.PI/2);
-      if(p===1||p===10||p===8)line(Math.cos(a)*.46,Math.sin(a)*.46,.44,a);
+  const [shaft,eaves,join,bays]=setDetails[D.name];
+  // Local coordinates run from -1 to 1 across a bay. Through-members
+  // expose the same joinery on both faces, including a moving door leaf.
+  function facade(f,w,h,d){
+    const compact=w<.8,full=w>1.35&&h>1;
+    const fill=(x,y,a,b,edge=false,depth=.62,surface)=>box(x*w,y*h,0,a*w,b*h,d*depth,edge,f,surface);
+    const stud=(x,a=.045,y=0,b=1)=>fill(x,y,a,b,true,.94);
+    const sill=(y,b=.045,x=0,a=1)=>fill(x,y,a,b,true,1);
+    const beam=(x,y,X,Y,t=.038,lap=0)=>{
+      const dx=(X-x)*w,dy=(Y-y)*h;
+      box(0,0,0,Math.hypot(dx,dy)/2+lap,t*Math.min(w,h),d*.91,true,
+        childFrame(f,(x+X)*w/2,(y+Y)*h/2,0,0,0,Math.atan2(dy,dx)));
+    };
+    const arc=(cx,cy,a,b,n)=>{
+      for(let j=0;j<n;j++){
+        const u=j*Math.PI/n,v=(j+1)*Math.PI/n;
+        beam(cx+a*Math.cos(u),cy+b*Math.sin(u),cx+a*Math.cos(v),cy+b*Math.sin(v),.048,.03*Math.min(w,h));
+      }
+    };
+    const posts=(x=.94,a=.06)=>{for(const s of sides)stud(s*x,a);};
+    const base=(surface=mat)=>fill(0,0,1,1,false,.47,surface);
+    const repeat=(n,fn)=>{for(let i=0;i<n;i++)fn((2*i+1)/n-1,1/n,i);};
+    const courses=(n,cols)=>{
+      repeat(n,(y,b,j)=>{
+        for(let i=0;i<cols+(j&1);i++){
+          const x=Math.max(-1,(2*i-(j&1))/cols-1),X=Math.min(1,(2*i+2-(j&1))/cols-1);
+          fill((x+X)/2,y,(X-x)/2,b,false,.62+.09*((i+2*j)%4));
+        }
+      });
+    };
+    switch(D.name){
+      case 'Crystal Atrium':
+        base();posts(.97,.03);sill(.96,.04);sill(-.96,.04);sill(.57,.019);
+        if(full)for(const s of sides)stud(.45*s,.014);
+        break;
+      case 'Solar Court':
+        base();sill(-.87,.13);sill(.91,.09);
+        repeat(full?3:1,(x,a)=>{arc(x,.22,a*.83,.54,6);for(const s of sides)stud(x+s*a*.83,.04,-.26,.48);});
+        break;
+      case 'Moon Gate':
+        base('linen');sill(-.73,.057);sill(.89,.05);posts();
+        repeat(compact?3:7,(x,a)=>stud(x,.014,.08,.76));
+        for(const y of [-.34,.08,.5])sill(y,.015);
+        fill(0,-.88,1,.12,false,.76,'walnut');break;
+      case 'Tide Observatory':
+        posts(.96,.04);fill(0,.32,.92,.37,false,.29,'clearGlass');
+        fill(0,-.52,.92,.48);fill(0,.84,.92,.16);
+        sill(.69,.061);sill(-.04,.062);
+        for(const y of [-.68,-.49,-.3])sill(y,.027,-.25,.52);
+        if(full)beam(.37,-.04,.69,.7,.055);break;
+      case 'Ember Forge':
+        courses(compact?4:6,full?3:1);posts(.91,.09);
+        for(const s of sides){sill(s*.71,.055);beam(s*.88,.68,s*.54,.96,.077);}
+        break;
+      case 'Frost Chapel':
+        base();posts(.95,.05);sill(-.91,.09);
+        repeat(full?3:1,(x,a)=>{
+          for(const s of sides){
+            const X=x+a*s*.73;
+            stud(X,.033,-.28,.5);beam(X,.22,x,.86,.046);
+          }
+          stud(x,.014,-.04,.74);
+        });break;
+      case 'Bamboo Pavilion':
+        repeat(compact?5:12,(x,a,i)=>fill(x,0,a,1,false,.54+.13*(i%3)));
+        for(const y of [-.74,.54,.69])sill(y,.038);
+        posts(.951,.049);break;
+      case 'Obsidian Keep':
+        base();fill(0,-.72,1,.28,true,.77);
+        for(const s of sides){
+          stud(s*.83,.17);stud(s*.65,.033);
+          for(let j=0;j<3;j++)sill(.39+j*.23,.116,s*(.86-j*.07),.14+j*.07);
+        }
+        sill(-.39,.032);break;
+      case 'Coral Arcade':
+        base();sill(-.8,.07);
+        repeat(full?3:1,(x,a,i)=>{
+          const y=i===1?.45:.15;arc(x,y,a*.91,.45,7);
+          for(const s of sides)stud(x+s*a*.91,.025,(y-.75)/2,(y+.75)/2);
+          sill(y,.04,x,a*.95);
+        });break;
+      case 'Verdant Lodge':
+        base('plaster');posts(.926,.074);sill(-.36,.061);sill(.93,.07);
+        for(const s of sides)beam(s*.89,-.34,s*.18,.93,.066);
+        stud(0,.063);fill(0,-.708,1,.29,false,.72,'wood_oak');break;
+      case 'Starfall Station':
+        base();fill(-.32,.05,.53,.77,false,.73);stud(.31,.056);
+        for(const s of sides){sill(.91*s,.09);beam(-.96,.52*s,-.6,.88*s,.079);}
+        for(let j=0;j<5;j++)sill(.08*j-.64,.02,.64,.18);
+        break;
+      case 'Sandstone Hall':
+        courses(4,full?2:1);sill(-.92,.08);sill(.94,.06);
+        repeat(full?7:3,(x,a)=>sill(.785,.088,x,a*.58));break;
+      case 'Lotus Retreat':
+        base();posts();sill(-.62,.046);sill(.86,.057);
+        repeat(full?5:2,(x,a,i)=>{
+          const y=.04+.15*(i%2);arc(x,y,a*.82,.39,5);
+          stud(x,.018,(y-.62)/2,(y+.62)/2);
+        });break;
+      case 'Storm Bastion':
+        repeat(3,(x,a,i)=>fill(x,0,a,1,false,i===1?.52:.78));
+        for(const s of sides){stud(.33*s,.042);sill(.78*s,.075);}
+        fill(0,0,.235,.55,true,.67);break;
+      case 'Copper Foundry':
+        base();posts();sill(.76,.048);sill(-.76,.048);
+        repeat(compact?2:4,(x,a,i)=>{
+          stud(x,.058);for(const s of sides)sill(s*(i%2?.36:.53),.056,x,.103);
+        });break;
+      case 'Sunken Abbey':
+        base();arc(0,.03,.81,.83,10);arc(0,.03,.65,.66,10);
+        for(const s of sides){stud(.73*s,.12,-.48,.5);sill(.02,.058,s*.73,.2);}
+        sill(-.87,.13);break;
+      case 'Aurora Spire':
+        base();repeat(compact?3:6,(x,a,i)=>{
+          const t=.8-.48*Math.abs(x);
+          fill(x,t-1,a*.73,t,i%2===0,.65+.14*(i%3));
+        });sill(-.95,.05);break;
+      case 'Redwood Manor':
+        repeat(compact?5:8,(y,b,i)=>fill(0,y,1,b,false,.65+.19*(i%2)));
+        posts(.91,.09);sill(.935,.065);sill(-.935,.065);break;
+      case 'Ivory Gallery':
+        base();fill(0,-.76,1,.24,false,.81);sill(-.49,.024);
+        for(const s of sides){stud(s*.82,.013);stud(s*.88,.013);}
+        sill(.95,.05);break;
+      case 'Dune Caravan':
+        repeat(compact?4:8,(x,a,i)=>fill(x,0,a,1,false,i%2?.5:.76));
+        for(const s of sides){beam(s*.94,-.88,s*.73,.92,.044);sill(.89*s,.056);}
+        sill(.56,.058);break;
+      case 'Midnight Pagoda':
+        base();posts(.92,.08);sill(.9,.1);sill(-.86,.08);
+        for(const s of sides)for(let j=0;j<3;j++)sill(.42+j*.15,.065,s*(.84-j*.09),.16+j*.09);
+        stud(0,.042,-.22,.58);sill(.33,.034);break;
+      case 'Cedar':base();posts();beam(-.9,-.86,.9,.86,.06);sill(-.88);sill(.88);break;
+      case 'Slate':courses(5,2);break;
+      case 'Ivory':base();posts(.76,.04);sill(.72);sill(-.72);break;
+      case 'Walnut':base();sill(.35);sill(-.35);posts();stud(0,.026);break;
+      case 'Jade':base();sill(.84);sill(-.84);posts(.84,.04);arc(0,.14,.56,.52,8);break;
     }
-    if(p===5||p===7)for(const s of sides)line(s*.34,0,.34,Math.PI/2);
   }
   const panel=(f,w,h,d)=>{
     box(0,0,0,w-.075,h-.075,d*.5,false,f);
@@ -39055,43 +39223,89 @@ function emitCollectionPiece(D,F,sky,open){
     const h=k==='foundation'?.26:.14;
     box(0,h,0,1.42,h,1.42);
     for(const s of sides){box(0,h,s*1.46,1.5,h,.04,true);box(s*1.46,h,0,.04,h,1.42,true);}
-    for(const s of sides)box(s*.65,h,0,.035,h+.002,1.42,true);
-    box(0,h,0,1.42,h+.004,.038,true);return;
+    const grid=join==='plinth'||join==='arches',along=join==='trestle';
+    const seam=grid?.012:along?.021:.034;
+    for(let j=1;j<bays;j++){
+      const u=2.84*j/bays-1.42;
+      if(!along)box(u,h,0,seam,h+.002,1.42,true);
+      if(grid||along)box(0,h,u,1.42,h+.004,seam,true);
+    }
+    if(join==='suspended')for(const s of sides)box(0,h,s*.98,1.42,h+.005,.032,true);
+    if(k==='foundation')for(const s of sides)for(const t of sides)
+      box(s*1.38,.19,t*1.38,.126,.19,.126,true);
+    return;
   }
   if(k==='wall'){
-    panel(childFrame(F,0,BH/2,0),1.5,BH/2,.125);
-    for(const s of sides)motif(childFrame(F,0,BH/2,s*.098),1.2);return;
+    facade(childFrame(F,0,BH/2,0),1.5,BH/2,.15);return;
   }
   if(k==='doorway'||k==='window'){
     const door=k==='doorway',gap=door?.58:.66;
     for(const s of sides)panel(childFrame(F,s*(1.5+gap)/2,BH/2,0),(1.5-gap)/2,BH/2,.14);
     panel(childFrame(F,0,BH-.30,0),gap,.30,.14);
+    for(const s of sides){
+      if(join==='trestle')box(s*(gap+.07),1.37,0,.063,1.37,.15,true);
+      if(join==='plinth')for(let i=0;i<4;i++)box(s*(gap+.13),.27+i*.55,0,.12,.263,.15,true);
+      if(join==='suspended')for(let j=0;j<4;j++)box(s*(gap+.38),.3+j*.11,0,.22,.023,.146,true);
+      if(join==='arches')for(let i=0;i<5;i++){
+        const a=(i+.5)*Math.PI/10;
+        box(0,0,0,.105,.046,.15,true,childFrame(F,s*gap*Math.cos(a),2.255+.42*Math.sin(a),0,0,s*Math.atan2(.42*Math.cos(a),-gap*Math.sin(a))));
+      }
+    }
+    if(eaves==='swept')for(let i=0;i<3;i++)box(0,2.44+i*.13,0,1.04+i*.2,.046,.15,true);
     if(door){
       const leaf=childFrame(childFrame(F,-gap,1.1,0,0,open?-Math.PI/2:0),gap,0,0);
-      panel(leaf,gap,1.1,.08);motif(childFrame(leaf,0,.22,.061),.49);
+      facade(leaf,gap,1.1,.08);
       box(.39,-.1,.105,.045,.13,.06,true,leaf);
     }else{
       panel(childFrame(F,0,.5,0),gap,.5,.14);
       box(0,1.6,0,gap,.6,.018,false,F,'clearGlass');
-      box(0,1.6,0,.032,.6,.055,true);box(0,1,0,.83,.05,.23,true);
+      const lights=join==='suspended'?1:join==='arches'?3:join==='plinth'?2:4;
+      for(let i=1;i<lights;i++)box(gap*(2*i/lights-1),1.6,0,.022,.6,.055,true);
+      if(join==='trestle'||join==='arches')box(0,1.9,0,gap,.028,.063,true);
+      box(0,1,0,.83,.05,.19,true);
     }
     return;
   }
   if(k==='pillar'){
-    const n=4+p%5;
-    box(0,BH/2,0,.15,BH/2,.15);
-    for(let i=0;i<n;i++)box(0,BH/2,.17,.03,BH/2,.03,true,childFrame(F,0,0,0,0,i*6.283/n));
-    for(const y of [.1,.29,BH-.29,BH-.1])box(0,y,0,.22,.07,.22,true);return;
+    const profiles={
+      round:[[0,.21],[.24,.21],[.32,.145],[2.51,.145],[2.58,.21],[BH,.21]],
+      vase:[[0,.2],[.25,.14],[.65,.19],[2.1,.12],[2.55,.206],[BH,.18]],
+      flute:[[0,.21],[.15,.18],[.35,.153],[2.45,.128],[2.64,.21],[BH,.21]],
+      drum:[[0,.2],[.38,.2],[.48,.132],[2.32,.132],[2.42,.2],[BH,.2]],
+      spire:[[0,.21],[.55,.21],[2.2,.095],[BH,.21]]
+    };
+    const prof=profiles[shaft];
+    if(prof){
+      const prev=cutForceMat;cutForceMat={mat,tile:.8,para:.34};
+      try{emitLathe(F,0,0,0,prof.map(([y,r])=>[y,r,r,229]),shaft==='spire'?5:12,'y',M,body,sky);}
+      finally{cutForceMat=prev;}
+      if(shaft==='flute')for(let j=0;j<8;j++)box(0,1.4,.149,.018,1.06,.015,true,childFrame(F,0,0,0,0,j*Math.PI/4));
+    }else if(shaft==='pier'){
+      for(let i=0;i<7;i++)box(0,.2+i*.4,0,.209,.2,.209,i===1||i===5);
+    }else if(shaft==='bundle'){
+      for(const x of sides)for(const z of sides)box(x*.109,1.4,z*.109,.085,1.4,.085,x===z);
+    }else{
+      box(0,1.4,0,.148,1.4,.148);
+      for(const s of sides)box(s*.17,2.46,0,.044,.265,.16,true);
+    }
+    const rings=shaft==='drum'?[.4,.57,2.23,2.4]:shaft==='bundle'?[.28,.42,2.38,2.52]:[.08,2.72];
+    for(const y of rings)box(0,y,0,.22,.047,.22,true);
+    return;
   }
   if(k==='ramp'){
-    const n=11+p%4;
+    const n=10+bays%5;
     for(let i=1;i<=n;i++){
       const y=BH*i/n,z=3*((i-.5)/n-.5);
-      box(0,y-.06,z,1.46,.06,1.5/n);box(0,y-.055,z-1.5/n,1.48,.055,.025,true);
+      const thick=join==='plinth'?y:join==='arches'?BH/n:.12;
+      box(0,y-thick/2,z,1.46,thick/2,1.5/n);box(0,y-.055,z-1.5/n,1.48,.055,.025,true);
     }
     for(const s of sides)for(const h of [-.09,.75]){
       box(0,0,0,.06,.06,2.05,true,childFrame(F,s*1.38,BH/2+h,0,-Math.atan2(BH,3)));
-      if(h>0)for(let i=0;i<=4;i++)box(s*1.38,BH*i/4+.36,3*i/4-1.5,.036,.43,.036,true);
+      if(h>0){
+        const n=join==='arches'?9:join==='suspended'?2:4;
+        for(let i=0;i<=n;i++)box(s*1.38,BH*i/n+.36,3*i/n-1.5,.036,.43,.036,true);
+        if(join==='suspended'||join==='plinth')box(0,0,0,.026,.27,2,false,childFrame(F,s*1.38,BH*.5+.36,0,-Math.atan2(BH,3)));
+      }
     }
     return;
   }
@@ -39108,53 +39322,110 @@ function emitCollectionPiece(D,F,sky,open){
         const x=i*3/n-1.5,u=x+3/n,a=rise*roofProfile(k,x),b=rise*roofProfile(k,u);
         const f=childFrame(F,(x+u)/2,.22+(a+b)/2,0,0,0,Math.atan2(b-a,u-x)),w=Math.hypot(u-x,b-a)/2;
         box(0,0,0,w+.008,.06,1.49,false,f);
-        for(const z of [-1.45,0,1.45])box(0,0,z,w,.084,.04,true,f);
+        const spacing=eaves==='rib'?bays:eaves==='fin'?4:1;
+        for(let j=0;j<=spacing;j++)box(0,0,2.9*j/spacing-1.45,w,eaves==='fin'?.123:.084,.04,true,f);
+        if(eaves==='shingle'&&n===2)for(let j=1;j<6;j++)box(w*(j/3-1),.065,0,.023,.024,1.49,true,f);
       }
       box(0,.23+rise*roofProfile(k,0),0,.08,.09,1.5,true);
+    }
+    const top=.25+rise*(k==='hip'?1:roofProfile(k,0));
+    for(const s of sides){
+      if(eaves==='swept'){
+        for(const t of sides)for(let i=0;i<3;i++)box(t*(1.18+i*.112),.31+i*i*.059,s*1.422,.091,.11,.073,true);
+        box(0,top+.093,s*1.36,.11,.117,.137,true);
+      }else if(eaves==='crown'){
+        for(let i=-3;i<=3;i++)box(i*.445,.28,s*1.448,.135,.149,.057,true);
+      }else if(eaves==='spire'){
+        for(let i=0;i<3;i++)box(0,top+i*.126,s*(k==='hip'?.13:1.4),.105-i*.032,.078,.087,true);
+      }else if(eaves==='vent'){
+        for(let j=0;j<3;j++)box(0,top+j*.103,s*(k==='hip'?.145:.94),.186,.036,.139,true);
+        box(0,top+.08,s*(k==='hip'?.145:.94),.097,.13,.082);
+      }else if(eaves==='scallop'){
+        for(let j=-4;j<=4;j++)box(0,0,0,.113,.1,.042,true,childFrame(F,j*.32,.187,s*1.464,0,0,Math.PI/4));
+      }else if(k==='hip'){
+        for(let j=0;j<2;j++)box(0,0,0,.044,.049,Math.hypot(1.5,rise)/2,true,
+          childFrame(F,j?s*.75:0,.2+rise/2,j?0:s*.75,s*Math.atan2(rise,1.5),j?Math.PI/2:0));
+      }
     }
     return;
   }
   if(k==='cupboard'){
     for(const s of sides)box(s*.79,1,0,.055,1,.42,true);
+    if(join==='arches'){
+      for(let i=0;i<3;i++)box(0,1.83+i*.06,0,.84-i*.07,.03,.46,true);
+    }else if(join==='trestle'){
+      for(const s of sides)box(0,0,0,.029,.94,.048,true,childFrame(F,s*.827,1,0,.38));
+    }else if(join==='plinth'){
+      box(0,.102,0,.85,.101,.466,true);
+    }else for(const s of sides)box(s*.78,1,.441,.032,.96,.024,false,F,'hull_plate');
     for(const y of [.08,.56,1,1.46,1.93])box(0,y,0,.74,.055,.42,true);
     box(0,1,-.39,.74,.92,.03);
     for(const s of sides){
       const f=childFrame(F,s*.365,1,.4);
-      panel(f,.36,.86,.055);motif(childFrame(f,0,.3,.066),.31);
-      box(s*.105,1,.505,.033,.16,.04,true);
+      facade(f,.36,.86,.055);
+      if(join==='trestle')box(s*.35,.72,.49,.19,.028,.04,true);
+      else box(s*.105,1,.505,.033,join==='plinth'?.052:.16,.04,true);
     }
   }else if(k==='bed'){
-    box(0,.19,0,.56,.19,1.05,true);box(0,.46,0,.54,.08,.98,false,F,'linen');
-    box(0,.61,-.7,.42,.09,.19,true,F,'linen');panel(childFrame(F,0,.53,-1),.56,.53,.06);
+    if(join==='plinth')box(0,.19,0,.56,.19,1.05,true);
+    else{
+      box(0,.31,0,.56,.07,1.05,true);
+      for(const x of sides)for(const z of sides){
+        const h=join==='arches'?(z<0?.62:.34):.19;
+        box(x*.5,h,z*.98,.053,h,.053,true);
+      }
+    }
+    box(0,.46,0,.54,.08,.98,false,F,'linen');
+    box(0,.55,.43,.53,.017,.43,true,F,'linen');
+    box(0,.61,-.7,.42,.09,.19,true,F,'linen');facade(childFrame(F,0,.53,-1),.56,.53,.06);
   }else if(k==='chair'||k==='table'){
     const chair=k==='chair',w=chair?.35:1,d=chair?.35:.55,h=chair?.48:.8;
     panel(childFrame(F,0,h-.06,0,Math.PI/2),w,d,.06);
-    for(const x of sides)for(const z of sides)box(x*(w-.07),h/2,z*(d-.07),.046,h/2,.046,true);
-    if(chair){panel(childFrame(F,0,.84,-.31),w,.36,.045);motif(childFrame(F,0,.84,-.25),.28);}
+    if(join==='plinth'){
+      box(0,h*.42,0,w*.38,h*.42,d*.5);box(0,.04,0,w*.81,.04,d*.82,true);
+    }else if(join==='suspended'){
+      for(const s of sides)box(s*w*.78,h*.46,0,.027,h*.46,d*.84);
+      box(0,.03,0,w*.79,.03,d*.85,true);
+    }else for(const x of sides)for(const z of sides){
+      const a=join==='trestle'?x*.32:0;
+      box(0,0,0,.046,h*.48,.046,true,childFrame(F,x*(w-.07-h*.16),h*.46,z*d*.75,0,0,a));
+    }
+    if(chair){facade(childFrame(F,0,.84,-.31),w,.36,.045);}
   }else if(k==='rail'){
-    for(let j=-4;j<=4;j++)box(j*.35,.48,0,.04,.48,.04,j%2===0);
+    if(join==='suspended')box(0,.51,0,1.42,.4,.025,false,F,'clearGlass');
+    const n=join==='suspended'?2:bays+2;
+    for(let j=0;j<=n;j++)box(2.84*j/n-1.42,.48,0,join==='plinth'?.093:.04,.48,.04,j%2===0);
     for(const y of [.09,.94])box(0,y,0,1.5,.055,.08,true);
   }else if(k==='screenPanel'){
     for(let j=-1;j<=1;j++){
       const f=childFrame(F,j*.74,.91,.08*Math.abs(j),0,-.24*j);
-      panel(f,.38,.91,.05);motif(childFrame(f,0,.18,.066),.37);
+      facade(f,.38,.91,.05);
     }
   }else if(k==='crest'){
     box(0,.09,0,.55,.09,.33,true);box(0,.52,0,.079,.43,.079);
-    motif(childFrame(F,0,1.1,.08),.58);
+    const n=3+p%6;
+    for(let i=0;i<n;i++){
+      const a=(i+.5)*2*Math.PI/n;
+      box(0,.42,0,.42*Math.tan(Math.PI/n),.052,.075,true,childFrame(F,0,1.1,.08,0,0,a));
+    }
     box(0,1.1,.08,.14,.14,.14);
   }else if(k==='urn'){
-    const profile=[[0,.24],[.12,.19],[.38,.34],[.6,.27+p*.007],[.87,.115+p*.01],[.98,.21],[1,.16],[.88,.1]];
+    const profile={
+      arches:[[0,.2],[.1,.13],[.3,.32],[.56,.34],[.76,.11],[.96,.12],[1,.19],[1,.13],[.92,.08]],
+      plinth:[[0,.3],[.16,.3],[.2,.23],[.72,.3],[.82,.34],[1,.34],[1,.25],[.8,.24]],
+      suspended:[[0,.17],[.24,.15],[.65,.32],[.75,.32],[1,.13],[1,.1],[.74,.24]],
+      trestle:[[0,.19],[.14,.22],[.44,.325],[.69,.305],[.9,.214],[1,.245],[1,.193],[.83,.17]]
+    }[join];
     const prev=cutForceMat;cutForceMat={mat,tile:1,para:.32};
     try{emitLathe(F,0,0,0,profile.map(([y,r])=>[y,r,r,225]),8+p,'y',M,body,sky);}
     finally{cutForceMat=prev;}
-    for(const y of [.06,.88])box(0,y,0,.22,.02,.22,true);
+    if(join==='arches')for(const s of sides)box(s*.265,.65,0,.037,.18,.042,true);
   }
 }
 function emitGameStruct(t,F,sky=255,open=false,st=null){
   const previous=structureFinish;
   structureFinish=t;
-  try{if(architecture.has(t))emitCollectionPiece(architecture.get(t),F,sky,open);else if(houseKit.has(t))emitHouseKit(houseKit.get(t),F,sky,st);else emitStructurePieces(t,F,sky,open);}finally{structureFinish=previous;}
+  try{if(architecture.has(t))emitCollectionPiece(architecture.get(t),F,sky,open,st);else if(houseKit.has(t))emitHouseKit(houseKit.get(t),F,sky,st);else emitStructurePieces(t,F,sky,open);}finally{structureFinish=previous;}
 }
 function emitStructurePieces(t,F,sky,open){
   const M=CMAT,wood=[196,144,92],darkWood=[136,96,60],stone=[176,174,168],steel=[196,204,212],forge=[92,228,255],bedCol=[94,174,232];
