@@ -25273,6 +25273,7 @@ function endPortalCine(){
 }
 function portalFlash(){const e=$('portalFlash');e.style.opacity=PCINE.flash.toFixed(3);if(PCINE.on)e.style.background='rgb('+PCINE.col[PCINE.kind==='exit'?1:0].map(v=>200+55*v|0)+')';}
 function skipPortalCine(){
+  if(PCINE.kind==='summit')return finishSummit();
   if(PCINE.kind==='arena')return skipArena();
   if(PCINE.kind==='enter'&&PCINE.t<4.9)PCINE.t=4.9;
   else if(PCINE.kind==='exit')PCINE.t=Math.max(PCINE.t,PCINE.end||6);
@@ -25284,6 +25285,7 @@ function portalWalk(x,dir){   // stand the robot at x on the axis, walking towar
   P.x=PORTAL.x+x;P.z=PORTAL.z;P.y=portalStand(x);P.vx=dir*PORTAL_WALK;P.vy=P.vz=0;P.ground=true;P.fly=false;P.water=false;P.yaw=dir<0?Math.PI/2:-Math.PI/2;P.pitch=0;CHAR.bodyYaw=P.yaw;camY=P.y+EYE;
 }
 function stepPortalCine(dt){
+  if(PCINE.kind==='summit')return stepSummit(dt);
   if(PCINE.kind==='arena')return stepArenaFilm(dt);
   const C=PCINE;C.t+=dt;const t=C.t;
   if(C.kind==='wake'){
@@ -25346,7 +25348,7 @@ function stepPortalCine(dt){
 }
 // Called after the game's own camera has been placed; it blends back into that at the end of the exit.
 function portalCineCam(){
-  if(PCINE.kind==='arena')return arCamApply();
+  if(PCINE.kind==='arena'||PCINE.kind==='summit')return arCamApply();
   if(PCINE.gate)return;   // a built portal keeps the game's own camera
   const C=PCINE,t=C.t,ox=PORTAL.x,oy=PORTAL.y,oz=PORTAL.z,s=C.s,px=P.x-ox,py=P.y-oy,own=camPos.slice(),ownF=camFwd();
   const mix=(a,b,k)=>a.map((v,i)=>v+(b[i]-v)*k),e=(a,b)=>smooth(a,b,t);let c,l,fov=48;
@@ -28482,7 +28484,116 @@ const TEMPLE_BIOME = (() => {
     }
   }
 
+  // Use the generated exterior, not the storey count. Spires and stepped crowns
+  // can add more height than all the occupied floors below them.
+  function addSummit(T) {
+    if (T.tiny || T.onsen || T.summit) return;
+    let roof, peak = -Infinity;
+    for (const u of T.units) {
+      const c = u.c;
+      if (c.court || c.filler || (c.block && c.block.anchor !== c) || u.high < peak) continue;
+      for (const mesh of [u.extTri, u.keepTri]) for (let j = 1; j < mesh.length; j += 3) {
+        if (mesh[j] > peak) { roof = u; peak = mesh[j]; }
+      }
+    }
+    if (!roof) return;
+    // Project a balcony from the shoulder of the crown. Favor open sky in
+    // front of it so that both the landing and the camera approach stay clear.
+    const {cx,cz,c} = roof, deck = c.deck ? c.roofY + .1 : peak - Math.min(4.6,(peak-T.HF-c.F*T.csW)*.22);
+    let best = Infinity;
+    for (let d = 0; d < 4; d++) {
+      const yaw = d*Math.PI/2, dx = Math.round(Math.sin(yaw)), dz = Math.round(Math.cos(yaw));
+      let edge = 0;
+      // Clip the roof edges at deck height. A broad pitched roof can cross
+      // the entire terrace without a single vertex inside its footprint.
+      for (const mesh of [roof.extTri,roof.keepTri]) for (let j=0;j<mesh.length;j+=9) {
+        for(let k=0;k<9;k+=3){
+          const i=j+k,h=mesh[i+1]-deck+.35;
+          if(h<0)continue;
+          const at=(mesh[i]-cx)*dx+(mesh[i+2]-cz)*dz;
+          edge=Math.max(edge,at);
+          for(const off of [3,6]){
+            const b=j+(k+off)%9,low=mesh[b+1]-deck+.35;
+            if(low<0)edge=Math.max(edge,at+((mesh[b]-mesh[i])*dx+(mesh[b+2]-mesh[i+2])*dz)*h/(h-low));
+          }
+        }
+      }
+      const x=cx+dx*(edge+3.4),z=cz+dz*(edge+3.4);
+      let score=Math.hypot(x+dx*9,z+dz*9);
+      for (const u of T.units) {
+        if (u===roof || u.high<deck-2) continue;
+        const a=(u.cx-x)*dx+(u.cz-z)*dz,b=(u.cx-x)*dz-(u.cz-z)*dx;
+        const w=T.csW*.5*(u.c.block?.k||1);
+        if (a>-w-2 && a<w+16 && Math.abs(b)<w+7) score+=100+Math.max(0,u.high-deck);
+      }
+      if (score<best) { best=score; T.summit={x,y:deck,z,yaw,reach:edge+3.4,peak}; }
+    }
+    // A separate unit keeps all original tower geometry and room cuts intact.
+    const a=T.summit, index=T.units.length, rad=a.reach+15;
+    const cell={summit:a,wx:a.x,wz:a.z,F:(a.y-T.HF)/T.csW,st:1,var:c.var,court:true,roomTri:new Float32Array(0)};
+    const u={index,c:cell,cx:a.x,cy:a.y,cz:a.z,rad,l1:null,room:{vao:null,count:0},ranges:[]};
+    const ch={cx:a.x,cy:a.y,cz:a.z,rad,lod:[],units:[u]};
+    T.Hmax=Math.max(T.Hmax,a.y+12);
+    T.units.push(u);T.chunks.push(ch);
+    for (const lod of [4,3,2]) chunkLod(T,ch,lod);
+  }
+  function summitGeo(mb,lod,c) {
+    const a=c.summit,M=kit(c.var,KEEP),fine=lod<=2;
+    mb.xf(a.x,a.y,a.z,1,-a.yaw);mb.floor=-1;
+    const box=(x,y,z,w,h,d,m)=>mb.box(x-w,y-h,z-d,x+w,y+h,z+d,m,true);
+    const beam=(x,y,w,lo,hi,h,m)=>box(x,y,(lo+hi)/2,w,h,(hi-lo)/2,m);
+    // Mortised brackets, stepped cornice and a paved approach with an open landing.
+    const tie=Math.min(8,Math.max(4.6,a.reach+.4));
+    beam(0,-.34,6.4,-4,8,.34,M.P);
+    beam(0,-.83,6.5,-4,8.1,.15,M.FR);
+    beam(0,-1.19,6,-3.8,7.6,.21,M.LOT);
+    beam(0,-.52,1.9,-tie,-3.95,.46,M.S);
+    for(const s of [-1,1]){
+      for(let i=0;i<4;i++)beam(s*1.45,-1.78-i*.74,.69,-tie,6.8-i*2.25,.38,i%2?M.FR:M.S);
+      beam(s*6.1,.27,.24,-3.8,7.8,.27,M.BL);
+      beam(s*6.1,.61,.31,-3.8,7.8,.07,M.LOT);
+      for(const z of [-3.65,3.6,7.7]){
+        box(s*6.1,.55,z,.39,.55,.39,M.DV);
+        box(s*6.1,1.14,z,.45,.1,.45,M.BR);
+      }
+      box(s*4.65,.33,7.66,1.2,.33,.26,M.FR);
+      // Fluted sentinels and tiered gold finials.
+      const x=s*5.13;
+      box(x,.39,0,.83,.39,.94,M.LOT);box(x,2.59,0,.56,1.83,.59,M.TW);
+      box(x,4.54,0,.76,.15,.78,M.FR);
+      mb.lathe(x,0,[[.62,4.69],[.42,5.12],[.53,5.21],[.08,6.25]],fine?8:4,M.BR);
+      if(fine){
+        for(const t of [-1,1])box(x+t*.45,2.55,.61,.055,1.76,.05,M.BR);
+        for(const y of [.88,3.99,4.26])box(x,y,0,.63,.065,.66,M.BR);
+        beam(s*2.8,.009,.052,1,7.94,.009,M.BR);
+      }
+    }
+    // Keep the aperture empty. Only the ring and plinth are solid.
+    box(0,.135,0,4.6,.135,1.28,M.LOT);box(0,.385,0,4.25,.115,.92,M.FR);
+    const n=32,cy=3.62;
+    function band(r,R,z,Z,m,i){
+      const pt=(j,h,k)=>[Math.sin(j*2*Math.PI/n)*h,cy+Math.cos(j*2*Math.PI/n)*h,k];
+      const A=pt(i,r,z),B=pt(i+1,r,z),C=pt(i+1,R,z),D=pt(i,R,z);
+      const E=pt(i,r,Z),F=pt(i+1,r,Z),G=pt(i+1,R,Z),H=pt(i,R,Z);
+      mb.quad(A,B,C,D,m);mb.quad(E,H,G,F,m);mb.quad(A,E,F,B,m);mb.quad(D,C,G,H,m);
+      if(R>4.2){
+        if(i%4===3)mb.quad(pt(i,4.19,z),D,H,pt(i,4.19,Z),m);
+        if(i%4===0)mb.quad(pt(i+1,4.19,z),pt(i+1,4.19,Z),G,C,m);
+      }
+    }
+    for(let i=0;i<n;i++){
+      band(3.31,4.19+(i%4===0||i%4===3?.15:0),-.56,.56,i%2?M.DV:M.FR,i);
+      if(lod<4)band(3.29,3.43,-.61,.61,M.BR,i);
+      if(fine)band(4,4.09,.55,.63,M.BR,i);
+    }
+    for(let j=-2;j<=2;j++){
+      const h=1.55-.42*Math.abs(j);
+      box(j*.45,7.65+h*.5,0,.19,h*.5,.45,M.LOT);
+      box(j*.45,7.65+h,0,.2,.09,.49,M.BR);
+    }
+  }
   function cellGeo(mb, lod, c, list) {
+    if(c.summit)return summitGeo(mb,lod,c);
     if (!c.deck) { shellGeo(mb, lod, c, list); if (c.loft) loftRoof(mb, lod, c); return; }
     c.st--; try { shellGeo(mb, lod, c, list); deckGeo(mb, lod, c); } finally { c.st++; }
   }
@@ -31224,6 +31335,7 @@ const TEMPLE_BIOME = (() => {
     for (const ch of T.chunks) { chunkLod(T, ch, 3); yield; }
     baseLod(T, 2); yield; pillarLod(T, 2); yield;
     for (const ch of T.chunks) { chunkLod(T, ch, 2); yield; }
+    addSummit(T);
     // O(1) per-cell spatial index of units (single modules, multi-cell towers and bridges)
     const bins = new Map(), gox = T.gridO[0] / T.cs, goz = T.gridO[1] / T.cs, inv = 1 / T.csW;
     for (const u of T.units) {
@@ -36110,7 +36222,7 @@ function raiseBlock(){if(!soldierLock())return false;BLOCK.on=true;BLOCK.held=0;
 // Some chambers of the temples keep a shrine. Someone who has read it and given it four shards sees every way out close and the walls draw
 // back, piece by piece the same stone, into a hall; a portal opens in it and a warrior of stone steps through. Small temples keep
 // only the small kind. Large ones keep four champions, one for each symbol: circle, wave, cross and star. Each gives up its symbol when it
-// falls, and the four symbols wake a small portal in the gate room, which leads to the great hall of the temple's heart and to the giant.
+// falls, and the four symbols wake a rooftop portal in the rooftop terrace, which leads to the great hall of the temple's heart and to the giant.
 const TRIAL_TIERS={
   small:{S:1.12,hp:320,dmg:11,speed:4.1,turn:4.2,half:14.6,H:9.4,levels:2,xp:140,pace:.72,label:'Stone Warrior'},
   medium:{S:1.95,hp:860,dmg:20,speed:3.5,turn:2.6,half:18.4,H:14.0,levels:3,xp:320,pace:.80,label:'Stone Champion'},
@@ -36191,21 +36303,10 @@ function planTrials(T){
     }
   }
   T.shards=slot;
-  if(T.shards){
-    const height=c=>c.F+.34*(c.st-1-(c.loft|0));
-    const towers=L.filter(c=>!c.court&&!c.under&&!c.bridge&&c.st>=1&&(!c.atr||c.stair))
-      .sort((a,b)=>height(b)-height(a)||Number(!!b.deck)-Number(!!a.deck));
-    let g;
-    for(const c of towers){
-      const y=T.oy+(.506+height(c))*cs;
-      for(const [u,v] of [[0,0],[-.16,-.14],[.16,-.14],[-.16,.14]]){
-        const p=[T.ox+c.wx+cs*u,y,T.oz+c.wz+cs*v];
-        if(!chest(p)&&bare(p,1.6)){g=p;break;}
-      }
-      if(g)break;
-    }
-    g??=out.find(q=>q.tier==='medium').p;
-    T.gate={p:g,key:site+'#'+AR_KEY.gate,seed:(T.seed^0x77aa31)>>>0};}
+  if(T.shards&&T.summit){
+    const a=T.summit;
+    T.gate={p:[T.ox+a.x,T.oy+a.y,T.oz+a.z],yaw:a.yaw,count:slot,arch:T.arch|0,key:site+'#'+AR_KEY.gate,seed:(T.seed^0x77aa31)>>>0};
+  }
 }
 
 // ---- The hall as something solid. While it stands it takes the place of the temple for everything that asks about stone.
@@ -36351,7 +36452,7 @@ function arFightOn(){
 }
 function arBossFilm(t,dt){
   const X=AR_T.boss,D=TRIAL_TIERS.boss;arFinishJob(14);
-  if(t<X.in){PCINE.flash=smooth(0,.7,t);const g=AR.T.gate?.p||[P.x,P.y,P.z];arCam(P.x+(P.x-g[0])*.5,P.y+1.7,P.z+(P.z-g[2])*.5,g[0],P.y+1.5,g[2],60);return;}
+  if(t<X.in){PCINE.flash=smooth(0,.7,t);const g=AR.T.gate;arCam(...summitPoint(g,0,3,8-5*smooth(0,X.in,t)),...summitPoint(g,0,3.62,0),60);return;}
   if(!AR.on){arRaise();AR.k=AR.ck=1;P.x=AR.x;P.z=AR.z+29;P.y=AR.y;P.yaw=0;P.pitch=0;P.needY=false;CHAR.bodyYaw=0;camY=P.y+EYE;resetFallState();portalSound('exit');AR.phase='portal';}
   PCINE.flash=1-smooth(X.in+.1,X.in+1.1,t);const s=D.S,u=t-X.in;
   if(u<X.look){const e=arEase(clamp(u/X.look,0,1)),b=.2+.75*e,g=1-e;arCam(AR.x+Math.sin(b)*(9+8*e),AR.y+2.2+5*e,AR.z+Math.cos(b)*(9+8*e),AR.x-Math.sin(b)*(10+18*e),AR.y+30*g*g+8,AR.z-Math.cos(b)*(10+18*e),68);}
@@ -37122,8 +37223,78 @@ function arReward(W){
 }
 function takeShard(T,q,at=[q.at[0],q.at[1]+1.6,q.at[2]],quiet=false){
   const g=trialState(T.gate.key),s=trialState(q.key),y=SYMBOLS[symOf(q)];if(s.egg)return popBits(g.sh);s.egg=1;g.sh|=1<<q.shard;saveDirty=true;VAULT.sig='';portalSound('egg',q.shard%3);burst(at[0],at[1],at[2],y.col,24,true,true);
-  const n=popBits(g.sh);if(n<T.shards){if(!quiet)toast('The '+y.name+' is yours · '+n+' of '+T.shards+' symbols for the gate');}else{if(!quiet)toast('All four symbols are yours · take them to the gate room');waypoint={x:T.gate.p[0],z:T.gate.p[2],name:'Temple gate'};updateMapWpUI();}
+  const n=popBits(g.sh);if(n<T.shards){if(!quiet)toast('The '+y.name+' is yours · '+n+' of '+T.shards+' symbols for the gate');}else{if(!quiet)toast('All four symbols are yours · take them to the rooftop terrace');waypoint={x:T.gate.p[0],z:T.gate.p[2],name:'Rooftop portal'};updateMapWpUI();}
   return n;
+}
+// The four champions' keys sit in the same order as the shrine symbols.
+// Gate-local +Z faces away from the tower, across the paved approach.
+function summitPoint(g,x,y,z){
+  const c=Math.cos(g.yaw),s=Math.sin(g.yaw);
+  return [g.p[0]+x*c+z*s,g.p[1]+y,g.p[2]-x*s+z*c];
+}
+function summitSocket(i){
+  const angle=[-2.24,-.9,.9,2.24][i];
+  return [3.8*Math.sin(angle),3.62+3.8*Math.cos(angle),.9];
+}
+const keyStart=i=>.65+i*1.12;
+function summitKey(g,i,t){
+  const [x,y,z]=summitSocket(i),u=clamp((t-keyStart(i))/1.04,0,1),k=smooth(0,1,u);
+  return {p:summitPoint(g,x*k,1.9+(y-1.9)*k+1.2*Math.sin(Math.PI*u),z+3.5*(1-k)),k};
+}
+function beginSummit(T){
+  if(PCINE.on||AR.phase||DEATH.active||!T?.gate||!P.ground||wildRide)return;
+  const g=T.gate,s=trialState(g.key);
+  if(s.n>=T.shards||popBits(s.sh)<T.shards)return;
+  startPortalCine('summit',{summit:g,hide:true,col:[PORTAL_GLOW[T.arch|0],PORTAL_GLOW[T.arch|0]],hits:0,woken:false});
+  portalSound('grind');stepSummit(0);
+}
+function finishSummit(){
+  const g=PCINE.summit;
+  trialState(g.key).n=g.count;saveDirty=true;
+  if(g.o)g.o.k=1;
+  PCINE.summit=null;endPortalCine();
+  toast('The rooftop portal is open · Enter the heart of the temple');
+}
+function stepSummit(dt){
+  const C=PCINE,g=C.summit;C.t+=dt;const t=C.t;
+  if(t>=8.3)return finishSummit();
+  while(C.hits<g.count&&t>=keyStart(C.hits)+1.04){
+    const i=C.hits++,p=summitPoint(g,...summitSocket(i));
+    portalSound('note',i);sfx('clank',0);burst(...p,SYMBOLS[i].col,18,true,true);
+  }
+  if(t>=5.2&&!C.woken){C.woken=true;portalSound('wake');portalSound('stone');}
+  const wide=smooth(4.8,7.8,t),pan=smooth(0,5,t);
+  const aspect=canvas.width/Math.max(1,canvas.height);
+  const distance=Math.max(9.7+4.2*wide,(9.3+2*wide)/Math.max(.38,aspect));
+  const eye=summitPoint(g,-3.1+6.2*pan-3*wide,2.5+1.8*pan+1.4*wide,distance);
+  arCam(...eye,...summitPoint(g,0,3.65+.55*wide,0),53-5*wide);
+  C.flash=.27*smooth(6.45,6.8,t)*(1-smooth(6.8,7.4,t));portalFlash();
+}
+function drawSummit(D,g,time){
+  const s=trialState(g.key),live=PCINE.on&&PCINE.kind==='summit'&&PCINE.summit===g;
+  const t=live?PCINE.t:s.n>=g.count?20:0;
+  const o=g.o??={x:g.p[0],y:g.p[1],z:g.p[2],yaw:g.yaw,r:3.42,up:1,col:PORTAL_GLOW[g.arch]};
+  o.k=smooth(5.25,7.05,t);o.kick=live?Math.max(0,t-5.25):9;
+  if(o.k>0)AR_PH.push(o);
+  const f={p:g.p,R:m3Y(g.yaw)},gold=[226,164,66];
+  for(let i=0;i<g.count;i++){
+    const [x,y]=summitSocket(i),socket=childFrame(f,x,y,.65,0,0,Math.PI/4);
+    D.g(socket,0,0,0,.63,.63,.1,gold,0);
+    D.g(socket,0,0,.1,.55,.55,.09,[31,30,38],0);
+    if(t<keyStart(i))continue;
+    const key=summitKey(g,i,t),size=.99*smooth(0,.18,t-keyStart(i));
+    if(size>.01){
+      const m=cbo;
+      emitSymbol({p:key.p,R:m3Y(g.yaw+(1-key.k)*Math.PI*2)},i,size,.12,CMAT.CORE,SYMBOLS[i].col,220,.65);
+      D.plain.push([m,cbo]);
+    }
+  }
+  for(let i=0;i<32;i++){
+    const a=(i+.5)*Math.PI/16,b=childFrame(f,3.7*Math.sin(a),3.62+3.7*Math.cos(a),.58,0,0,-a);
+    const lit=smooth(4.98,5.98,t-Math.abs(i-15.5)*.04);
+    D.g(b,0,0,0,i%2?.055:.10,i%2?.14:.23,.035,lit>0?D.hot:gold,lit*(175+50*Math.sin(time*2+i*.4)));
+  }
+  AR.lamps.push([...summitPoint(g,0,3.6,1.25),1+o.k*3]);
 }
 function arenaInteract(){
   const a=AR.relic;
@@ -37141,9 +37312,9 @@ function arenaInteract(){
     if(q.shard>=0&&s?.s&&!s.egg)return {kind:'vault',struct:null,verb:'Take',name:'the '+y.name,noun:'SYMBOL',accent:y.hex,dist:+d.toFixed(2),act:()=>takeShard(T,q)};
     return {kind:'vault',struct:null,verb:'Read',name:'the shrine of the '+y.name,noun:'SHRINE',accent:y.hex,dist:+d.toFixed(2),act:()=>openShrine(q,T)};
   }
-  if(!g||!T.shards)return null;const d=Math.hypot(P.x-g.p[0],P.z-g.p[2]);if(d>3.6||Math.abs(P.y-g.p[1])>2.4)return null;
+  if(!g||!T.shards)return null;const d=Math.hypot(P.x-g.p[0],P.z-g.p[2]);if(d>4.6||Math.abs(P.y-g.p[1])>2.4)return null;
   const s=trialState(g.key),have=popBits(s.sh),it={kind:'vault',struct:null,accent:'rgb('+PORTAL_GLOW[T.arch|0].map(v=>v*255|0)+')',noun:'GATE',dist:+d.toFixed(2)};
-  if(have>s.n)return {...it,verb:'Set',name:'the symbol'+(have-s.n>1?'s':'')+' in the gate',act:()=>{s.n=have;saveDirty=true;portalSound('egg',(have-1)%3);if(have>=T.shards){portalSound('wake');AR.gateKick=0;toast('The gate to the heart of the temple is open');}else toast(have+' of '+T.shards+' symbols set');}};
+  if(s.n<T.shards&&have>=T.shards)return {...it,verb:'Open',name:'the rooftop portal',act:()=>beginSummit(T)};
   if(s.n>=T.shards)return {...it,verb:'Enter',name:s.s?'the great hall again':'the heart of the temple',act:()=>startTrial({tier:'boss',key:g.key,seed:s.s?(g.seed^Math.floor(Math.random()*1e9))>>>0:g.seed,p:[T.ox,T.oy+(T.Hmax||60)+260,T.oz],doors:[]},T)};
   return {...it,verb:'Gate asleep ·',name:(T.shards-have)+' symbol'+(T.shards-have>1?'s':'')+' missing',act:()=>toast('The gate wants all four symbols. The warriors of this temple keep them, each at a shrine of its own.')};
 }
@@ -37264,11 +37435,13 @@ function stepArena(dt){
   if(T?.trials&&!T.loose&&!AR.phase&&!T.onsen&&P.ready){T.shardJob??=planShards(T);try{const t0=performance.now();while(performance.now()-t0<2){const q=T.shardJob.next();if(q.done){T.loose=q.value;T.shardJob=null;break;}}}catch(err){T.loose=[];T.shardJob=null;console.warn('temple shards',err);}}
   if(T?.trials)for(const q of T.trials){const to=AR.phase&&AR.trial===q&&!AR.on&&AR.phase==='seal'?1:0;if((q.sink||0)!==to){q.sink=to?Math.min(1,(q.sink||0)+dt/1.5):0;if(to&&Math.random()<dt*22)arDust(q.at[0],q.at[1],q.at[2],2,1.4);}}
   if(AR.open){AR.open.k-=dt/1.6;if(AR.open.k<=0)AR.open=null;}
-  if(AR.gateKick!=null)AR.gateKick+=dt;
+
   if(AR.phase&&DEATH.active)AR.died=true;
   if(AR.phase&&AR.died&&!DEATH.active){AR.died=false;arEnd(false);return arMesh(dt);}
   if(AR.on&&!PCINE.on&&!DEATH.active&&(Math.hypot(P.x-AR.x,P.z-AR.z)>AR.half+30||Math.abs(P.y-AR.y)>60)){arEnd(false);return arMesh(dt);}
   if(!AR.phase&&T?.trials&&playing&&!PCINE.on&&!DEATH.active&&!STUDIO.open&&!wildRide&&P.ground){
+    const p=T.gate?.p;
+    if(p&&Math.abs(P.y-p[1])<1.2&&Math.hypot(P.x-p[0],P.z-p[2])<4.6)beginSummit(T);
     for(const q of T.trials){
       if(!trialReady(q))continue;
       const s=LORE.vaults[q.key];if(Math.abs(P.y-q.at[1])>1.6)continue;
@@ -37296,7 +37469,7 @@ function stepWon(dt){
     const a=AR.relic;a.announced=true;
     if(!a.read)showLogCard('ruin','Temple artifact · Saved to Ancient Ruins',a.w.title,a.w.subtitle,()=>openLore('ruins',a.w.id));
   }
-  if(AR.tier==='boss'){if(AR.t>5.6){AR.phase='exit';AR.door={x:AR.x,y:AR.y,z:AR.z,yaw:0,r:1.5,up:0,k:0,kick:0,col:AR.glow,exit:1};portalSound('wake');toast('A portal opens back to the gate room');}return;}
+  if(AR.tier==='boss'){if(AR.t>5.6){AR.phase='exit';AR.door={x:AR.x,y:AR.y,z:AR.z,yaw:0,r:1.5,up:0,k:0,kick:0,col:AR.glow,exit:1};portalSound('wake');toast('A portal opens back to the rooftop terrace');}return;}
   const gift=q.shard>=0&&!trialState(q.key).egg;
   if(AR.t<(gift?3.4:4.6)||PCINE.on||DEATH.active||AR.loot)return;
   if(gift)arTakeStart();else arCloseStart();
@@ -37354,7 +37527,7 @@ function arTakeFilm(t,dt){
   }
   G.k=smooth(.4,1.6,t)*(1+1.1*Math.exp(-Math.max(0,t-X.lift)*1.6)*(t>X.lift?1:0))*(1-smooth(X.down+.3,X.down+.8,t));
   once(1,()=>arDust(g[0],AR.y,g[1],8,2));if(t>X.walk+.1)once(2,()=>portalSound('egg',1));if(t>X.fly+.3)once(3,()=>{sfx('clank',0);burst(G.p[0],G.p[1],G.p[2],col,14,true);});
-  if(t>X.lift)once(4,()=>{const y=SYMBOLS[G.sym],n=takeShard(AR.T,AR.trial,G.p,true),all=AR.T.shards;AR.ringT=t;arTitle(true,'The '+y.name,n<all?y.mean+' · '+n+' of '+all+' symbols for the gate':'All four symbols are yours · Take them to the gate room');});
+  if(t>X.lift)once(4,()=>{const y=SYMBOLS[G.sym],n=takeShard(AR.T,AR.trial,G.p,true),all=AR.T.shards;AR.ringT=t;arTitle(true,'The '+y.name,n<all?y.mean+' · '+n+' of '+all+' symbols for the gate':'All four symbols are yours · Take them to the rooftop terrace');});
   if(t>X.down-.2)arTitle(false);if(t>X.down+.55)once(5,()=>{burst(G.p[0],G.p[1],G.p[2],col,10,true);portalSound('note',3);});
   const n=arTall();
   // five shots, all from the same side of the line between the two
@@ -37454,11 +37627,10 @@ function arWarriorMesh(W,time){
   }
 }
 // The ring of a portal in loose voussoirs; up: how far it has come out of the floor
-function arRing(D,o,sockets){
+function arRing(D,o){
   const R=o.r,n=14,cy=o.y+R*1.06-(1-arEase(clamp(o.up,0,1)))*(R*2.6),F={p:[o.x,cy,o.z],R:m3Y(o.yaw)},w=R*Math.PI/n*1.04,k=o.k;
   for(let i=0;i<n;i++){const a=(i+.5)/n*Math.PI*2,g=childFrame(F,Math.sin(a)*R*1.12,Math.cos(a)*R*1.12,0,0,0,-a),j=i%2;D.b(g,0,0,0,w*.96,R*.125,R*(j?.17:.145),j?D.st.trim:D.st.stone,1.0,.03*R);if(j)for(const s of [-1,1])D.g(g,0,0,s*R*.172,w*.30,R*.05,.012*R,k>.02?D.hot:D.cold,k>.02?120+115*k:0);}
   const base={p:[o.x,o.y-(1-clamp(o.up,0,1))*1.2*R,o.z],R:F.R};D.b(base,0,R*.03,0,R*1.0,R*.05,R*.42,D.st.base,.94,.02*R);D.b(base,0,R*.10,0,R*.8,R*.035,R*.30,D.st.trim,.94,.02*R);
-  if(sockets)for(let i=0;i<sockets.n;i++){const x=(i-(sockets.n-1)/2)*R*.42,g=childFrame(base,x,R*.16,R*.34,-.5),on=i<sockets.set;D.b(g,0,0,0,R*.15,R*.03,R*.12,D.st.stone,.9,.01);if(on)D.symbol(childFrame(g,0,R*.16,0,-.35),i,R*.24);else D.g(g,0,R*.034,0,R*.05,.004,R*.07,D.cold,0);}
 }
 const AR_PH=[];
 function arMesh(dt){
@@ -37476,7 +37648,7 @@ function arMesh(dt){
     emitSymbol(childFrame(g,0,0,.067),sym,1.4,.085,CMAT.CORE,SYMBOLS[sym].col,205,.65);D.plain.push([b,cbo]);}}
   const rings=[];if(AR.on&&AR.door)rings.push(AR.door);for(const W of AR.on?AR.helpers:[])if(W.door)rings.push(W.door);
   for(const o of rings){arRing(D,o);if(AR.phase==='exit'&&o.exit){o.up=Math.min(1,o.up+dt);o.k=o.up<1?0:Math.min(1,o.k+dt);o.kick+=dt;}if(o.k>0)AR_PH.push(o);if(o.k>.05)AR.lamps.push([o.x,o.y+o.r,o.z+.8,o.r>4?4:1.6]);}
-  if(gate){const s=trialState(gate.key),open=s.n>=T.shards;gate.o??={x:gate.p[0],y:gate.p[1],z:gate.p[2],yaw:(gate.seed&3)*Math.PI/2,r:1.32,up:1,k:open?1:0,kick:9,col:PORTAL_GLOW[A]};gate.o.k=clamp(gate.o.k+(open?dt:-dt),0,1);gate.o.kick=AR.gateKick??9;arRing(D,gate.o,{n:T.shards,set:s.n});if(gate.o.k>0)AR_PH.push(gate.o);AR.lamps.push([gate.p[0],gate.p[1]+1.8,gate.p[2],open?1.6:.5]);}
+  if(gate)drawSummit(D,gate,time);
   for(const q of sh){const p=[q.at[0],q.at[1]+2.62,q.at[2]];p[1]+=.08*Math.sin(time*1.7);D.symbol({p,R:m3Y(time*.9)},symOf(q),.62);AR.lamps.push([p[0],p[1]+.25,p[2],1.4]);}
   if(AR.gift&&AR.gift.s>.02){const G=AR.gift,c=SYMBOLS[G.sym].col;D.symbol({p:G.p,R:m3Y(G.yaw)},G.sym,G.s,70+22*Math.min(2,G.k));AR.lamps.push([G.p[0],G.p[1]+.2,G.p[2],.34*G.k,c.map(v=>v/255)]);}
   if(AR.on){
@@ -63610,7 +63782,7 @@ function openGoals(){
   if(deathMark)L.push({kind:'death',x:deathMark.x,z:deathMark.z,name:'Where you fell'});
   if(DISTRESS.active&&!DISTRESS.active.resolved)L.push({kind:'sos',x:DISTRESS.active.x,z:DISTRESS.active.z,name:'SOS · '+DISTRESS.active.profile.shortName,pulse:1});
   for(const c of CRAFTS)if(c.discovered&&!c.looted)L.push({kind:'ship',x:c.coreX,z:c.coreZ,name:c.name});
-  {const T=VAULT.T;if(!AR.on&&T?.trials){for(const q of T.trials){const s=LORE.vaults[q.key];if(!s?.s&&trialReady(q))L.push({kind:'champion',n:symOf(q)+1,x:q.at[0],z:q.at[2],name:'Shrine of the '+SYMBOLS[symOf(q)].name});if(q.shard>=0&&s?.s&&!s.egg)L.push({kind:'key',x:q.at[0],z:q.at[2],name:'The '+SYMBOLS[symOf(q)].name});}if(T.gate&&T.shards&&popBits(trialState(T.gate.key).sh)>=T.shards&&!trialState(T.gate.key).s)L.push({kind:'key',x:T.gate.p[0],z:T.gate.p[2],name:'Temple gate'});}}
+  {const T=VAULT.T;if(!AR.on&&T?.trials){for(const q of T.trials){const s=LORE.vaults[q.key];if(!s?.s&&trialReady(q))L.push({kind:'champion',n:symOf(q)+1,x:q.at[0],z:q.at[2],name:'Shrine of the '+SYMBOLS[symOf(q)].name});if(q.shard>=0&&s?.s&&!s.egg)L.push({kind:'key',x:q.at[0],z:q.at[2],name:'The '+SYMBOLS[symOf(q)].name});}if(T.gate&&T.shards&&popBits(trialState(T.gate.key).sh)>=T.shards&&!trialState(T.gate.key).s)L.push({kind:'key',x:T.gate.p[0],z:T.gate.p[2],name:'Rooftop portal'});}}
   for(const [p] of looseLeft(VAULT.T))if(Math.hypot(p[0]-P.x,p[2]-P.z)<34&&Math.abs(p[1]-P.y)<4)L.push({kind:'key',x:p[0],z:p[2],name:'Temple shard'});
   for(const r of RUINS)if(r.discovered&&!eggHeld(r))L.push({kind:'ruin',x:r.monX,z:r.monZ,name:r.name});
   for(const m of LORE.maps)if(m.read&&!m.found){const I=mapSite(m);if(I){const p=templePortal(I);L.push({kind:'map',x:p.x,z:p.z,name:mapName(m)});}}
