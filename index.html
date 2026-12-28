@@ -28534,7 +28534,10 @@ const TEMPLE_BIOME = (() => {
     if (!roof) return;
     // Project a balcony from the shoulder of the crown. Favor open sky in
     // front of it so that both the landing and the camera approach stay clear.
-    const {cx,cz,c} = roof, deck = c.deck ? c.roofY + .1 : peak - Math.min(4.6,(peak-T.HF-c.F*T.csW)*.22);
+    const {cx,cz,c} = roof, tower=c.block||c;
+    // Align the extension with the shoulder below the roof, not the spire.
+    const shoulder=tower.F+(tower.design===2&&!T.arch?tower.H*.72:bodyH(tower.st));
+    const deck=c.deck?c.roofY+.006*T.csW:Math.min(peak,T.HF+shoulder*T.csW)+.04;
     let best = Infinity;
     for (let d = 0; d < 4; d++) {
       const yaw = d*Math.PI/2, dx = Math.round(Math.sin(yaw)), dz = Math.round(Math.cos(yaw));
@@ -28554,17 +28557,30 @@ const TEMPLE_BIOME = (() => {
         }
       }
       const x=cx+dx*(edge+3.4),z=cz+dz*(edge+3.4);
-      let score=Math.hypot(x+dx*9,z+dz*9);
+      let score=Math.hypot(x+dx*9,z+dz*9),clear=deck;
       for (const u of T.units) {
         if (u===roof || u.high<deck-2) continue;
         const a=(u.cx-x)*dx+(u.cz-z)*dz,b=(u.cx-x)*dz-(u.cz-z)*dx;
         const w=T.csW*.5*(u.c.block?.k||1);
-        if (a>-w-2 && a<w+16 && Math.abs(b)<w+7) score+=100+Math.max(0,u.high-deck);
+        if(a < -w-6 || a>w+18 || Math.abs(b)>w+10)continue;
+        for(const mesh of [u.extTri,u.keepTri])for(let j=0;j<mesh.length;j+=9){
+          const top=Math.max(mesh[j+1],mesh[j+4],mesh[j+7]);
+          if(top<clear-.14)continue;
+          let lo=Infinity,hi=-Infinity,left=Infinity,right=-Infinity;
+          for(let i=j;i<j+9;i+=3){
+            const X=mesh[i]-x,Z=mesh[i+2]-z,h=X*dx+Z*dz,v=X*dz-Z*dx;
+            lo=Math.min(lo,h);hi=Math.max(hi,h);left=Math.min(left,v);right=Math.max(right,v);
+          }
+          if(hi>=-3.2&&lo<=12.2&&right>=-6.5&&left<=6.5)clear=top+.15;
+        }
       }
-      if (score<best) { best=score; T.summit={x,y:deck,z,yaw,reach:edge+3.4,peak}; }
+      score+=100*(clear-deck);
+      if (score<best) { best=score; T.summit={x,y:clear,rise:clear-deck,z,yaw,reach:edge+3.4,peak}; }
     }
     // A separate unit keeps all original tower geometry and room cuts intact.
-    const a=T.summit, index=T.units.length, rad=a.reach+15;
+    const a=T.summit, index=T.units.length, rad=a.reach+17;
+    a.gateX=a.x+Math.sin(a.yaw)*gateOffset;
+    a.gateZ=a.z+Math.cos(a.yaw)*gateOffset;
     const cell={summit:a,wx:a.x,wz:a.z,F:(a.y-T.HF)/T.csW,st:1,var:c.var,court:true,roomTri:new Float32Array(0)};
     const u={index,c:cell,cx:a.x,cy:a.y,cz:a.z,rad,l1:null,room:{vao:null,count:0},ranges:[]};
     const ch={cx:a.x,cy:a.y,cz:a.z,rad,lod:[],units:[u]};
@@ -28572,6 +28588,7 @@ const TEMPLE_BIOME = (() => {
     T.units.push(u);T.chunks.push(ch);
     for (const lod of [4,3,2]) chunkLod(T,ch,lod);
   }
+  const gateOffset=10.2; // 1.8 m of terrace beyond the ring centre
   function summitGeo(mb,lod,c) {
     const a=c.summit,M=kit(c.var,KEEP),fine=lod<=2;
     mb.xf(a.x,a.y,a.z,1,-a.yaw);mb.floor=-1;
@@ -28579,19 +28596,33 @@ const TEMPLE_BIOME = (() => {
     const beam=(x,y,w,lo,hi,h,m)=>box(x,y,(lo+hi)/2,w,h,(hi-lo)/2,m);
     // Mortised brackets, stepped cornice and a paved approach with an open landing.
     const tie=Math.min(8,Math.max(4.6,a.reach+.4));
-    beam(0,-.34,6.4,-4,8,.34,M.P);
-    beam(0,-.83,6.5,-4,8.1,.15,M.FR);
-    beam(0,-1.19,6,-3.8,7.6,.21,M.LOT);
+    beam(0,-.34,6.4,-4,12,.34,M.P);
+    beam(0,-.83,6.5,-4,12.1,.15,M.FR);
+    beam(0,-1.19,6,-3.8,11.6,.21,M.LOT);
     beam(0,-.52,1.9,-tie,-3.95,.46,M.S);
+    if(a.rise>.05){
+      // Step down to the tower shoulder without changing its roof mesh.
+      const n=Math.ceil(a.rise/.25);
+      for(let j=1;j<=n;j++){
+        const y=-j*a.rise/n;
+        box(0,y-.26,-4-(j-.5)*.38,1.9,.26,.19,M.LOT);
+      }
+      beam(0,-a.rise/2-1,1.85,-tie,-2.5,a.rise/2+.25,M.FR);
+    }
     for(const s of [-1,1]){
-      for(let i=0;i<4;i++)beam(s*1.45,-1.78-i*.74,.69,-tie,6.8-i*2.25,.38,i%2?M.FR:M.S);
-      beam(s*6.1,.27,.24,-3.8,7.8,.27,M.BL);
-      beam(s*6.1,.61,.31,-3.8,7.8,.07,M.LOT);
-      for(const z of [-3.65,3.6,7.7]){
+      for(let i=0;i<4;i++)beam(s*1.45,-1.78-i*.74,.69,-tie,10.8-i*3.25,.38,i%2?M.FR:M.S);
+      beam(s*6.1,.27,.24,-3.8,11.8,.27,M.BL);
+      beam(s*6.1,.61,.31,-3.8,11.8,.07,M.LOT);
+      for(const z of [-3.65,1.5,6.6,11.7]){
         box(s*6.1,.55,z,.39,.55,.39,M.DV);
         box(s*6.1,1.14,z,.45,.1,.45,M.BR);
       }
-      box(s*4.65,.33,7.66,1.2,.33,.26,M.FR);
+      box(s*4.65,.33,11.66,1.2,.33,.26,M.FR);
+      if(fine)beam(s*2.8,.009,.052,-3.9,gateOffset-1.28,.009,M.BR);
+    }
+    // Face the sockets, trim and entrance toward the tower.
+    mb.xf(a.gateX,a.y,a.gateZ,1,-a.yaw-Math.PI);
+    for(const s of [-1,1]){
       // Fluted sentinels and tiered gold finials.
       const x=s*5.13;
       box(x,.39,0,.83,.39,.94,M.LOT);box(x,2.59,0,.56,1.83,.59,M.TW);
@@ -28600,7 +28631,7 @@ const TEMPLE_BIOME = (() => {
       if(fine){
         for(const t of [-1,1])box(x+t*.45,2.55,.61,.055,1.76,.05,M.BR);
         for(const y of [.88,3.99,4.26])box(x,y,0,.63,.065,.66,M.BR);
-        beam(s*2.8,.009,.052,1,7.94,.009,M.BR);
+
       }
     }
     // Keep the aperture empty. Only the ring and plinth are solid.
@@ -36351,7 +36382,7 @@ function planTrials(T){
   T.shards=slot;
   if(T.shards&&T.summit){
     const a=T.summit;
-    T.gate={p:[T.ox+a.x,T.oy+a.y,T.oz+a.z],yaw:a.yaw,count:slot,arch:T.arch|0,key:site+'#'+AR_KEY.gate,seed:(T.seed^0x77aa31)>>>0};
+    T.gate={p:[T.ox+a.gateX,T.oy+a.y,T.oz+a.gateZ],yaw:a.yaw+Math.PI,count:slot,arch:T.arch|0,key:site+'#'+AR_KEY.gate,seed:(T.seed^0x77aa31)>>>0};
   }
 }
 
@@ -37342,9 +37373,9 @@ function stepSummit(dt){
   if(t>=5.2&&!C.woken){C.woken=true;portalSound('wake');portalSound('stone');}
   const wide=smooth(4.8,7.8,t),pan=smooth(0,5,t);
   const aspect=canvas.width/Math.max(1,canvas.height);
-  const distance=Math.max(9.7+4.2*wide,(9.3+2*wide)/Math.max(.38,aspect));
+  const distance=9.7+2.1*wide;
   const eye=summitPoint(g,-3.1+6.2*pan-3*wide,2.5+1.8*pan+1.4*wide,distance);
-  arCam(...eye,...summitPoint(g,0,3.65+.55*wide,0),53-5*wide);
+  arCam(...eye,...summitPoint(g,0,3.65+.55*wide,0),Math.max(53-5*wide,Math.min(95,2*Math.atan(5.1/(aspect*(distance-1)))*180/Math.PI/(aspect<1?1.25:1))));
   C.flash=.27*smooth(6.45,6.8,t)*(1-smooth(6.8,7.4,t));portalFlash();
 }
 function drawSummit(D,g,time){
