@@ -25935,7 +25935,7 @@ function stepPuzzleRooms(dt){
   // what the room asks for, while you are in it
   const el=$('pzHint'),show=best&&playing&&!DEATH.active&&(best.def.t===''||(best.hintT??=14)>0);if(best&&best.hintT>0)best.hintT-=dt;if(el){const key=show?best.q.key+best.hint:'';if(el._k!==key){el._k=key;el.hidden=!show;if(show)el.innerHTML='<b>'+escHTML(best.def.n)+'</b><span>'+escHTML(best.hint)+'</span>';}}
 }
-const pzRoomSig=q=>{if(!q.pz||!q.corners)return '';const Z=pzRoom(q);return [Z.def.n,Z.open.toFixed(2),Z.on,Z.a.map(a=>a.toFixed(2)).join('/'),Z.k.map(a=>a.toFixed(2)).join('/'),Z.shake>0?VAULT.time.toFixed(2):'',Z.def.sig&&!Z.solvedAt?Z.def.sig(Z):'',Z.def.busy&&!Z.solvedAt&&Z.def.busy(Z)?VAULT.time.toFixed(2):'',Z.solvedAt?1:0].join();};
+const pzRoomSig=q=>{if(!q.pz||!q.corners)return '';const Z=pzRoom(q);return [Z.def.n,Z.open.toFixed(2),Z.on,Z.a.map(a=>a.toFixed(2)).join('/'),Z.k.map(a=>a.toFixed(2)).join('/'),Z.shake>0?VAULT.time.toFixed(2):'',Z.def.sig&&!Z.solvedAt?Z.def.sig(Z):'',Z.def.busy&&!Z.solvedAt&&Z.def.busy(Z)?(Z.near>24?Math.floor(VAULT.time*5):VAULT.time.toFixed(2)):'',Z.solvedAt?1:0].join();};
 // Draws the room into the mesh the chests are in; solids and lamps go to their lists
 function pzDraw(q,bare,solids,lamps){
   const Z=pzRoom(q),M=CMAT,st=q.st,glow=q.glow,gold=[232,182,84],cold=[58,60,62],so={x:Z.c[0],y:Z.c[1],z:Z.c[2],yaw:0,boxes:[]},j=Z.shake>0?.02*Math.sin(VAULT.time*90):0;solids.push(so);
@@ -26121,7 +26121,7 @@ function emitAncientChest(f,st,gold,glow,bare,l,opened){
       emitChamferBox(lid,0,.02,.87,.11,.03,.09,.03,.22,.02,M.ARMOR,gold,230,255,255);emitGBox(lid,0,.03,.905,.04,.05,.01,M.ARMOR,glow,240,255,255,l?0:200);});
 }
 // ---- Chests out in the open: in ordinary temple rooms and in ruins. They hold only the rare elements that upgrades are made of.
-const CHESTS={near:[],mesh:null,n:0,sig:'',solids:[],tick:0};
+const CHESTS={near:[],kept:[],solid:[],mesh:null,n:0,sig:'',solids:[],lamps:[],tick:0};
 const CHEST_RARE=[[E_TI,5],[E_PLS,5],[E_BIO,3],[E_SEED,1],[E_NUT,1]];
 // ---- Treasure maps. The chest of a ruin keeps one: the nearest temple that no map in the archive shows yet.
 function chestMap(q){return q.r&&LORE.maps.find(m=>m.src===q.r.id+'#'+q.bit)||null;}
@@ -26340,14 +26340,24 @@ function stepChests(dt){
   }
   for(const q of CHESTS.near)if(q.lid<1&&lootOpened(q))q.lid=Math.min(1,q.lid+dt*1.5);
   stepPuzzleRooms(dt);
-  const sig=CHESTS.near.map(q=>q.p.map(v=>v.toFixed(2))+'/'+q.lid.toFixed(2)+pzRoomSig(q)).join('|');if(sig===CHESTS.sig)return;CHESTS.sig=sig;CHESTS.solids=[];CHESTS.lamps=[];
-  if(!CHESTS.near.length){CHESTS.n=0;return;}
-  const keep=[cbo,cbRep,cbLocal],old=[...CBORG],org=CHESTS.near[0].p,plain=[],bare=d=>{const a=cbo;d();plain.push([a,cbo]);};cbo=0;cbRep=0;cbLocal=0;[CBORG[0],CBORG[1],CBORG[2]]=org;
-  for(const q of CHESTS.near){const a=cbo;emitAncientChest({p:q.p,R:m3Y(q.yaw)},q.st,[232,182,84],q.glow,bare,q.lid,lootOpened(q));markRuinStone(a,q.st);CHESTS.solids.push({x:q.p[0],y:q.p[1],z:q.p[2],yaw:q.yaw,boxes:[{cx:0,cy:.5,cz:0,hx:.72,hy:.5,hz:.52}]});if(q.pz&&q.corners){const r=cbo;pzDraw(q,bare,CHESTS.solids,CHESTS.lamps);markRuinStone(r,q.st);}}
+  // Every chest, with the puzzle room round it, has a mesh of its own, and only the one in which something moves is made again.
+  let fresh=CHESTS.sig!==CHESTS.near.length+'';CHESTS.sig=CHESTS.near.length+'';
+  for(const q of CHESTS.near){const sig=q.p.map(v=>v.toFixed(2))+'/'+q.lid.toFixed(2)+(lootOpened(q)?1:0)+pzRoomSig(q);if(q.part&&q.part.sig===sig)continue;fresh=true;buildChest(q,sig);}
+  for(const q of CHESTS.kept)if(!CHESTS.near.includes(q)){fresh=true;if(q.part){delMesh(q.part.m);q.part=null;}}
+  if(!fresh)return;
+  CHESTS.kept=CHESTS.near.slice();CHESTS.solids=[];CHESTS.lamps=[];CHESTS.solid=[];CHESTS.n=0;
+  for(const q of CHESTS.near){CHESTS.solids.push(...q.part.solids);CHESTS.lamps.push(...q.part.lamps);CHESTS.solid.push(q.part);CHESTS.n+=q.part.m.n;}
+}
+function buildChest(q,sig){
+  const keep=[cbo,cbRep,cbLocal],old=[...CBORG],plain=[],bare=d=>{const a=cbo;d();plain.push([a,cbo]);},solids=[],lamps=[];cbo=0;cbRep=0;cbLocal=0;[CBORG[0],CBORG[1],CBORG[2]]=q.p;
+  emitAncientChest({p:q.p,R:m3Y(q.yaw)},q.st,[232,182,84],q.glow,bare,q.lid,lootOpened(q));markRuinStone(0,q.st);solids.push({x:q.p[0],y:q.p[1],z:q.p[2],yaw:q.yaw,boxes:[{cx:0,cy:.5,cz:0,hx:.72,hy:.5,hz:.52}]});
+  if(q.pz&&q.corners){const r=cbo;pzDraw(q,bare,solids,lamps);markRuinStone(r,q.st);}
   for(const [a,b] of plain)for(let i=a;i<b;i+=28)CBu[i+27]=255;
   markChestCards();
-  CHESTS.mesh??=makeCharMesh();streamUpload(CHESTS.mesh,CBu.subarray(0,cbo));CHESTS.n=cbo/28;CHESTS.mesh.org=[...org];[cbo,cbRep,cbLocal]=keep;[CBORG[0],CBORG[1],CBORG[2]]=old;
+  const m=q.part?.m||makeCharMesh();streamUpload(m,CBu.subarray(0,cbo));m.n=cbo/28;q.part={sig,m,p:[...q.p],R:PART_ID,solids,lamps};
+  [cbo,cbRep,cbLocal]=keep;[CBORG[0],CBORG[1],CBORG[2]]=old;
 }
+const PART_ID=[1,0,0,0,1,0,0,0,1];
 function buildVaults(){
   const near=VAULT.list.filter(v=>Math.hypot(v.pos[0]-P.x,v.pos[2]-P.z)<52),sh=looseLeft(VAULT.T).filter(([p])=>Math.hypot(p[0]-P.x,p[2]-P.z)<60&&Math.abs(p[1]-P.y)<24),shr=shrinesOf(VAULT.T).filter(q=>Math.hypot(q.at[0]-P.x,q.at[2]-P.z)<64);
   if(!near.length&&!sh.length&&!shr.length){VAULT.n=0;VAULT.sig='';VAULT.solids=[];VAULT.lamps=[];return;}
@@ -26449,10 +26459,10 @@ function vaultCorner(v,i){
 }
 function drawVaults(vp,shadowOn,fogNear,fogFar,time){for(const V of AR.on?[AR]:[VAULT,CHESTS,AR])if(V.n)drawVaultMesh(V,vp,shadowOn,fogNear,fogFar,time);}
 function drawVaultMesh(VAULT,vp,shadowOn,fogNear,fogFar,time){
-  const cf=gl.isEnabled(gl.CULL_FACE),u=PCHAR.u,o=VAULT.mesh.org;gl.disable(gl.CULL_FACE);
+  const cf=gl.isEnabled(gl.CULL_FACE),u=PCHAR.u,o=VAULT.mesh?.org||VAULT.solid[0].p;gl.disable(gl.CULL_FACE);
   setCharU(vp,shadowOn,fogNear,fogFar,time,1,o);gl.uniformMatrix4fv(u.uVP,false,M4.at(PORTAL_MAT,vp,o));
-  gl.uniform1i(u.uRuinStone,2);gl.uniform4f(u.uPortalC,o[0],o[1],o[2],-1);gl.bindVertexArray(VAULT.mesh.vao);gl.drawArrays(gl.TRIANGLES,0,VAULT.n);
-  if(VAULT.solid?.length){for(const q of VAULT.solid){gl.uniform3f(u.uOrg,...q.p);gl.uniformMatrix4fv(u.uVP,false,M4.at(PORTAL_MAT,vp,q.p));setCharModel(q.R);gl.bindVertexArray(q.m.vao);gl.drawArrays(gl.TRIANGLES,0,q.m.n);}setCharModel(null);}
+  gl.uniform1i(u.uRuinStone,2);gl.uniform4f(u.uPortalC,o[0],o[1],o[2],-1);if(VAULT.mesh){gl.bindVertexArray(VAULT.mesh.vao);gl.drawArrays(gl.TRIANGLES,0,VAULT.n);}
+  if(VAULT.solid?.length){for(const q of VAULT.solid){if(!VAULT.mesh)gl.uniform4f(u.uPortalC,q.p[0],q.p[1],q.p[2],-1);gl.uniform3f(u.uOrg,...q.p);gl.uniformMatrix4fv(u.uVP,false,M4.at(PORTAL_MAT,vp,q.p));setCharModel(q.R);gl.bindVertexArray(q.m.vao);gl.drawArrays(gl.TRIANGLES,0,q.m.n);}setCharModel(null);}
   gl.uniform1i(u.uRuinStone,0);if(cf)gl.enable(gl.CULL_FACE);
 }
 const portalDist=()=>PORTAL.n?Math.hypot(PORTAL.x-camPos[0],PORTAL.z-camPos[2]):1e9;
@@ -31782,8 +31792,17 @@ const TEMPLE_BIOME = (() => {
   const op = (m, l, open = 0, a = 0, b = 0, maxD = 0) => { if (!a && !b) { a = _sa; b = _sb; } if (m && m.count) _ops.push({ m, l, open, a, b, maxD }); };
   function paint(T, vpM, lvpM, ex, ey, ez, frame) {
     if (!_ops.length) return;
+    if (_plan) { _plan.push({ T, ops: _ops.splice(0), vpM: Float32Array.from(vpM), lvpM: Float32Array.from(lvpM), ex, ey, ez, frame }); return; }
+    layDepth(T, _ops, vpM, ex, ey, ez); shade(T, _ops, vpM, lvpM, ex, ey, ez, frame); _ops.length = 0;
+  }
+  // The temples of this frame can be worked out before anything is drawn (plan). Their depth then hides the sky, the far land and the
+  // near ground behind their walls (cover) before any of it is shaded, and drawOpaque only has the shading left to do.
+  let _plan = null, _ready = null;
+  function plan(...a) { _plan = []; try { drawOpaque(...a); } finally { _ready = _plan; _plan = null; } return _ready.length > 0; }
+  function cover() { gl.disable(gl.CULL_FACE); gl.disable(gl.BLEND); gl.depthMask(true); for (const p of _ready) { TEMPLE = p.T; layDepth(p.T, p.ops, p.vpM, p.ex, p.ey, p.ez); } gl.colorMask(true, true, true, true); gl.activeTexture(gl.TEXTURE0); gl.bindVertexArray(null); gl.enable(gl.CULL_FACE); }
+  function layDepth(T, _ops, vpM, ex, ey, ez) {
     let vao = null; const draw = m => { if (m.vao !== vao) { gl.bindVertexArray(m.vao); vao = m.vao; } gl.drawArrays(gl.TRIANGLES, m.first || 0, m.count); };
-    const lampK = lampNight(), partial = o => o.open || o.maxD || o.a || o.b, mixed = o => o.a || o.b;
+    const lampK = lampNight(), partial = o => o.open || o.maxD || o.a || o.b;
     gl.colorMask(false, false, false, false);
     gl.useProgram(tDepth); setDrape(TDU); gl.uniformMatrix4fv(TDU.uVP, false, vpM); gl.uniform1f(TDU.uLampK, lampK);
     for (const o of _ops) if (!partial(o)) draw(o.m);
@@ -31791,6 +31810,9 @@ const TEMPLE_BIOME = (() => {
       gl.useProgram(tDepthCut); setDrape(TCU); bindPaths(TCU, T); gl.uniformMatrix4fv(TCU.uVP, false, vpM); gl.uniform1f(TCU.uLampK, lampK); gl.uniform3f(TCU.uCamPos, ex, ey, ez);
       for (const o of _ops) if (partial(o)) { gl.uniform1f(TCU.uCut, o.open); gl.uniform1f(TCU.uMaxD, o.maxD); gl.uniform2f(TCU.uStip, o.a, o.b); draw(o.m); }
     }
+  }
+  function shade(T, _ops, vpM, lvpM, ex, ey, ez, frame) {
+    let vao = null; const draw = m => { if (m.vao !== vao) { gl.bindVertexArray(m.vao); vao = m.vao; } gl.drawArrays(gl.TRIANGLES, m.first || 0, m.count); }, mixed = o => o.a || o.b;
     gl.colorMask(true, true, true, true); gl.depthMask(false); gl.depthFunc(gl.EQUAL);
     frame(tRoomProg, TRU); bindTempleInst(TRU, T, vpM, lvpM, ex, ey, ez); let last = -1;
     // where a room lies flush with a shell, the room shows inside the doorway: so shells with cut-outs come first
@@ -31801,7 +31823,7 @@ const TEMPLE_BIOME = (() => {
       for (const o of _ops) if (mixed(o)) { gl.uniform1i(TU.uLOD, o.l); gl.uniform1f(TU.uCut, o.open); gl.uniform1f(TU.uMaxD, o.maxD); gl.uniform2f(TU.uStip, o.a, o.b); draw(o.m); }
       gl.uniform2f(TU.uStip, 0, 0);
     }
-    gl.depthMask(true); gl.depthFunc(gl.LEQUAL); _ops.length = 0;
+    gl.depthMask(true); gl.depthFunc(gl.LEQUAL);
   }
 
   // Two passes, as the terrain has. Everything past the detailed land is drawn with the far rings, in their depth range, so
@@ -31843,6 +31865,11 @@ const TEMPLE_BIOME = (() => {
   }
 
   function drawOpaque(VP, shadowOn, fogNear, fogFar, tNow, cut = Infinity) {
+    if (_ready) {
+      const L = _ready; _ready = null; gl.disable(gl.CULL_FACE);
+      for (const p of L) { TEMPLE = p.T; shade(p.T, p.ops, p.vpM, p.lvpM, p.ex, p.ey, p.ez, p.frame); }
+      gl.activeTexture(gl.TEXTURE0); gl.bindVertexArray(null); gl.enable(gl.CULL_FACE); return;
+    }
     drawnThisFrame = false;
     if (!loaded.size) return;
     let used = false;
@@ -32646,7 +32673,7 @@ const TEMPLE_BIOME = (() => {
     reset,
     update,
     drawShadow,
-    drawFar, warm,
+    drawFar, warm, plan, cover,
     drawOpaque,
     collide,
     isCovered,
@@ -51473,8 +51500,9 @@ const cd=c=>Math.hypot(c.cx*16+8-P.x,c.cz*16+8-P.z),trunkDist=c=>Math.hypot(c.cx
 // ---- What the near ground will cover. The sky and all the far land are drawn before it and lie wholly behind it, so the ground first
 // puts depth 0 into its pixels, and nothing of theirs is worked out there. The depth is cleared again before the near land is drawn.
 const cover=lodOn&&!headWater&&!STUDIO.open&&!STW.on&&!!PCOVER&&!DBG.noCover;
+if(cover)gp('near land: what it covers');const templeFirst=!AR.on&&AR.phase!=='blend'&&!STUDIO.open&&!STW.on&&!cineWorld&&!DBG.noCover&&TEMPLE_BIOME.plan(VP,shadowOn,fogNear,fogFar,time,lodOn&&!headWater?S.rd*16:Infinity);
 gl.enable(gl.DEPTH_TEST);gl.depthFunc(gl.LEQUAL);
-if(cover){gp('near land: what it covers');gl.useProgram(PCOVER.p);gl.uniformMatrix4fv(PCOVER.u.uVP,false,VP);if(PCOVER.u.uObj)gl.uniform1i(PCOVER.u.uObj,0);
+if(cover){if(templeFirst){gl.depthRange(0,0);TEMPLE_BIOME.cover();}gl.useProgram(PCOVER.p);gl.uniformMatrix4fv(PCOVER.u.uVP,false,VP);if(PCOVER.u.uObj)gl.uniform1i(PCOVER.u.uObj,0);
 gl.disable(gl.BLEND);gl.colorMask(false,false,false,false);gl.depthRange(0,0);gl.enable(gl.CULL_FACE);gl.cullFace(gl.BACK);
 for(const e of secs)if(!e.sq.occl&&!e.band)drawOpaque(e.c,e.s,e.x0,e.y0,e.z0,e.x0+16,e.y1,e.z0+16,camPos[0],camPos[1],camPos[2],false);
 gl.depthRange(0,1);gl.colorMask(true,true,true,true);gp('sky and clouds');}
@@ -51511,6 +51539,7 @@ gl.disable(gl.BLEND);gl.depthMask(true);gl.clear(gl.DEPTH_BUFFER_BIT);}
 gp('near land: choosing sections');frustum(VP);
 if(STW.cap)studioCapPlug(fogNear,fogFar,time);   // capturing a set's panorama: its own ground still hides what lies under it
 gl.enable(gl.DEPTH_TEST);gl.depthFunc(gl.LEQUAL);gl.depthMask(true);
+if(templeFirst){gp('temples: depth');TEMPLE_BIOME.cover();}
 gp('near terrain');gl.enable(gl.CULL_FACE);gl.cullFace(gl.BACK);gl.useProgram(PT.p);setTerrainU(PT.u,VP,false,shadowOn,fogNear,fogFar,time);
 for(const e of secs){if(e.sq.occl){stats.secOccl++;continue;}stats.secDrawn++;if(!e.band)drawOpaque(e.c,e.s,e.x0,e.y0,e.z0,e.x0+16,e.y1,e.z0+16,camPos[0],camPos[1],camPos[2],false);}
 gp('near trunks');if(!impForce&&!tlodForce){if(PT.u.uTreeMask)gl.uniform1i(PT.u.uTreeMask,1);for(const c of visC){if(!c.gTr||!c.gTr.n||c.allOccl)continue;if(trunkDist(c)+14<trOut[0]){gl.bindVertexArray(c.gTr.vao);gl.drawArrays(gl.TRIANGLES,0,c.gTr.n);}}
