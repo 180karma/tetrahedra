@@ -3005,33 +3005,37 @@ function biomeStruct(nb,x,z,h,k,hills,ridge,curRt){
   return false;
 }
 // Only small, fully enclosed depressions can hold a raised lake.
-// Sample raw terrain to avoid recursive water checks.
-const plateauBasins=new Map();
+// Sample raw terrain to avoid recursive water checks. The search always runs over whole columns: a plant between two of them asks about
+// the column it stands in, so all that grows on a shore shares one answer. The raw ground of a column is kept too, since neighbouring
+// searches walk over the same land. (One search can cost 250 climate columns; without this it was nearly all the time of a chunk.)
+const plateauBasins=new Map(),RAWN=1<<16,RAWK=new Float64Array(RAWN).fill(NaN),RAWH=new Float32Array(RAWN*2);let RAWG=-1;
+const colKey=(x,z)=>(x+2097152)*4194304+z+2097152;
+function rawColumn(x,z){   // CL.h and CL.wl of a column, before any check for enclosed water
+  const k=colKey(x,z),s=(Math.imul(x,73856093)^Math.imul(z,19349663))&(RAWN-1);
+  if(RAWK[s]===k){CL.h=RAWH[s*2];CL.wl=RAWH[s*2+1];return;}
+  climCompute(x,z,true);RAWK[s]=k;RAWH[s*2]=CL.h;RAWH[s*2+1]=CL.wl;
+}
 function enclosedPlateau(x,z,level){
-  const start=level+':'+x+','+z;
-  if(plateauBasins.has(start))return plateauBasins.get(start);
-  const saved={...CL},queue=[[x,z]],seen=new Set([start]),wet=[start];
+  if(RAWG!==CLGEN){RAWG=CLGEN;RAWK.fill(NaN);plateauBasins.clear();}
+  x=Math.floor(x);z=Math.floor(z);level=Math.fround(level);
+  let basin=plateauBasins.get(level);if(!basin)plateauBasins.set(level,basin=new Map());
+  const start=colKey(x,z),known=basin.get(start);if(known!==undefined)return known;
+  const saved={...CL},queue=[x,z],seen=new Set([start]),wet=[start];
   let closed=true;
-  search:for(let i=0;i<queue.length;i++){
-    const [u,v]=queue[i];
-    for(const [dx,dz] of [[1,0],[-1,0],[0,1],[0,-1]]){
-      const X=u+dx,Z=v+dz,id=level+':'+X+','+Z;
-      if(seen.has(id))continue;
-      seen.add(id);
-      climCompute(X,Z,true);
-      if(CL.h>=level)continue;
-      if(CL.wl!==level||CL.h<SEA||plateauBasins.get(id)===false){
-        closed=false;
-        break search;
-      }
-      wet.push(id);
-      if(wet.length>256){closed=false;break search;}
-      queue.push([X,Z]);
-    }
+  search:for(let i=0;i<queue.length;i+=2)for(let d=0;d<4;d++){
+    const X=queue[i]+(d===0)-(d===1),Z=queue[i+1]+(d===2)-(d===3),id=colKey(X,Z);
+    if(seen.has(id))continue;
+    seen.add(id);
+    rawColumn(X,Z);
+    if(CL.h>=level)continue;
+    if(CL.wl!==level||CL.h<SEA||basin.get(id)===false){closed=false;break search;}
+    wet.push(id);
+    if(wet.length>256){closed=false;break search;}
+    queue.push(X,Z);
   }
   Object.assign(CL,saved);
-  if(plateauBasins.size>65536)plateauBasins.clear();
-  for(const id of wet)plateauBasins.set(id,closed);
+  if(basin.size>65536)basin.clear();
+  for(const id of wet)basin.set(id,closed);
   return closed;
 }
 function climCompute(x0,z0,raw=false){const x=x0+OFX,z=z0+OFZ;
@@ -6594,7 +6598,7 @@ const TVS=`#version 300 es
 precision highp float;
 layout(location=0) in vec3 aP;layout(location=1) in vec4 aN;layout(location=2) in vec4 aC;layout(location=3) in vec4 aE;
 uniform mat4 uVP;uniform mat4 uLVP;uniform highp int uObj;uniform mat3 uOR;uniform vec4 uOT;uniform vec3 uDynC;
-out vec3 vN;out vec3 vC;centroid out vec2 vB;out float vAO;out float vSky;out vec3 vW;out vec4 vL;flat out vec3 vNF;flat out int vF;flat out ivec3 vM;
+out vec3 vN;out vec3 vC;centroid out vec2 vB;out float vAO;out float vSky;out vec3 vW;out vec4 vL;flat out vec3 vNF;flat out int vF;flat out ivec3 vM;invariant gl_Position;
 void main(){vec3 p=aP,nrm=aN.xyz;if(uObj==1){vec3 lp=(aP-uDynC)*uOT.w;p=uOT.xyz+uOR*lp;nrm=uOR*aN.xyz;}
 vF=int(aE.y*255.0+0.5);vM=ivec3(int(aN.w*127.0+0.5),int(aE.z*255.0+0.5),int(aE.w*255.0+0.5));
 vN=nrm;vNF=nrm;vC=aC.rgb;vB=aC.gb;vAO=aC.a;vSky=aE.x;vW=p;vL=uLVP*vec4(p+nrm*0.09,1.0);gl_Position=uVP*vec4(p,1.0);}`;
@@ -10093,7 +10097,7 @@ void main(){int b0=int(aS.x+0.5),b1=int(aS.y+0.5);b0=b0<0?0:b0>55?55:b0;b1=b1<0?
 // Compile only the 7 shaders needed for the orbital start screen & post-FX at boot; defer the 31 world shaders until planet load.
 const PSPACE=prog(KVS,SPACEFS),PCHAR=prog(CHARVS,CHARFS),PFX=prog(FXVS,FXFS),PDN=prog(QVS,DNFS),PUP=prog(QVS,UPFS),PSH=prog(QVS,SHFS),PCO=prog(QVS,COFS);
 let PT=null,PTS=null,PIBT=null,terrainLinked=false;
-let PMI=null,PDR=null,PSP=null,PSPL=null,PFSPL=null,PPART=null,PSPARK=null,PWAT=null,PF=null,PTL=null,PTB=null,PS=null,PSF=null,PG=null,PCD=null,PVB=null,PVD=null,PI=null,PK=null,PL=null,PB=null,PIBF=null;
+let PCOVER=null,PMI=null,PDR=null,PSP=null,PSPL=null,PFSPL=null,PPART=null,PSPARK=null,PWAT=null,PF=null,PTL=null,PTB=null,PS=null,PSF=null,PG=null,PCD=null,PVB=null,PVD=null,PI=null,PK=null,PL=null,PB=null,PIBF=null;
 let PBEAM=null,PGLOW=null,PRING=null,PSKIN=null,PSKINS=null,PST=null,PSTU=null,PUW=null,PMP=null;
 let worldShadersReady=false,_wshKick=0,_wshDone=0,_wshJobs=null;
 function _bindU(P_,names){if(!P_||!names)return;gl.useProgram(P_.p);for(let i=0;i<names.length;i+=2)if(P_.u[names[i]])gl.uniform1i(P_.u[names[i]],names[i+1]);}
@@ -10102,6 +10106,7 @@ const _WORLD_SH=[
   [LVS,LFS,null,null,p=>{PL=p;}],
   [SVS,SFS,null,null,p=>{PS=p;}],
   [BVS,SFS,null,null,p=>{PB=p;}],
+  [TVS,SFS,null,null,p=>{PCOVER=p;}],
   [SFVS,SFFS,null,['uAtlas',3],p=>{PSF=p;}],
   [FVS,FFS,null,['uShadow',1,'uAtlas',3,'uAtN',13],p=>{PF=p;}],
   [TLVS,TLFS,null,['uShadow',1,'uAtlas',3,'uAtN',13],p=>{PTL=p;}],
@@ -15422,7 +15427,16 @@ const tb0=performance.now(),tLim=playing?1.5:6;let nT=0;
 for(const [dx,dz] of OFFS){if(Math.abs(dx)>RT_||Math.abs(dz)>RT_)continue;const c=chunks.get(ck(pcx+dx,pcz+dz));if(!c||!c.meshed||c.tlBuilt)continue;
 const ddx=Math.max(c.cx*16-P.x,0,P.x-c.cx*16-16),ddz=Math.max(c.cz*16-P.z,0,P.z-c.cz*16-16);if(ddx*ddx+ddz*ddz>(TIMP1+6)**2)continue;
 if(nT>=2&&performance.now()-tb0>tLim)break;buildTreeLOD(c);nT++;}}
-function remeshDirty(){for(const c of chunks.values())if(c.dirty){const hadF=c.folBuilt,hadT=c.tlBuilt;meshChunk(c);if(hadF)buildFoliage(c);if(hadT)buildTreeLOD(c);}}
+// The chunks nearest the player are redone in the frame they change in. A big blast touches many; what does not fit into the frame waits
+// for the next, still showing its old shape.
+const DIRTY=[];
+function remeshDirty(){
+  DIRTY.length=0;for(const c of chunks.values())if(c.dirty){c.dd2=(c.cx*16+8-P.x)**2+(c.cz*16+8-P.z)**2;DIRTY.push(c);}
+  if(!DIRTY.length)return;
+  if(DIRTY.length>4)DIRTY.sort((a,b)=>a.dd2-b.dd2);
+  const t=performance.now();let n=0;
+  for(const c of DIRTY){if(n>=4&&playing&&performance.now()-t>12)break;const hadF=c.folBuilt,hadT=c.tlBuilt;meshChunk(c);if(hadF)buildFoliage(c);if(hadT)buildTreeLOD(c);n++;}
+}
 
 // ---- LOD quadtree. LOD0 = the full-detail chunks. Past them, one quadtree of marching-cubes tiles runs out to the horizon.
 // ---- Every tile is 32x32 cells; each level up the tree doubles the cell spacing and the tile size, and a level's ring ends at
@@ -51439,9 +51453,34 @@ gp('shadows: leaves and plants');gl.useProgram(PSF.p);gl.uniformMatrix4fv(PSF.u.
 for(const O of DYN)if(O.gF&&O.gF.n&&Math.abs(O.bb[0]-cx)<lim&&Math.abs(O.bb[2]-cz)<lim){dynLeaf(PSF.u,O);gl.bindVertexArray(O.gF.vao);gl.drawArrays(gl.TRIANGLES,0,O.gF.n);}dynLeaf(PSF.u,null);
 gl.disable(gl.POLYGON_OFFSET_FILL);}
 gp('sky and clouds');gl.bindFramebuffer(gl.FRAMEBUFFER,RT.sFB);gl.viewport(0,0,W,H);gl.clearColor(L.fog[0],L.fog[1],L.fog[2],0);gl.depthMask(true);gl.colorMask(true,true,true,true);gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);   // clear() obeys the depth mask, which post-processing leaves off
+gp('near land: choosing sections');frustum(VP);
+// ---- LOD0: visible sections, last frame's occlusion results, front-to-back order
+const F0=fadeFor(0),bandS=F0.o[0],cutR=F0.o[1];
+secN=0;const visC=[];
+if(!AR.on)for(const c of chunks.values()){if(!c.meshed)continue;if(STW.on&&!stwChunk(c))continue;const x0=c.cx*16,z0=c.cz*16,ddx=x0+8-P.x,ddz=z0+8-P.z;if(ddx*ddx+ddz*ddz>maxD2)continue;
+const [chm,chx]=tdist(x0,z0,16);if(chm>cutR)continue;const band=chx>bandS;
+const rm=c.rkM||0;if(!boxVis(x0-rm,-1,z0-rm,x0+16+rm,Math.max(c.maxY,c.rkY||0,c.trY1||0)+12,z0+16+rm))continue;
+if(!c.sq){c.sq=[];for(let s=0;s<NSEC;s++)c.sq.push({q:null,pending:false,occl:false});}let anyVis=false;
+for(let s=0;s<NSEC;s++){const y0=c.secY0[s],y1=c.secY1[s];if(y1<y0)continue;if(!boxVis(x0-rm,y0,z0-rm,x0+16+rm,y1,z0+16+rm)){stats.secFr++;continue;}
+const sq=c.sq[s];if(sq.pending&&gl.getQueryParameter(sq.q,gl.QUERY_RESULT_AVAILABLE)){sq.occl=!gl.getQueryParameter(sq.q,gl.QUERY_RESULT);sq.pending=false;}
+const dx=Math.max(x0-P.x,0,P.x-x0-16),dy=Math.max(y0-camY,0,camY-y1),dz=Math.max(z0-P.z,0,P.z-z0-16),dd=dx*dx+dy*dy+dz*dz;if(dd<400||!S.occ)sq.occl=false;
+// hd: across the ground only. The leaves fade with ground distance (as the impostors that take over from them do), so
+// they are kept or dropped by it too: seen from high above, close trees keep their leaves
+let e=SECPOOL[secN];if(!e)e=SECPOOL[secN]={};secN++;e.c=c;e.s=s;e.dd=dd;e.hd=dx*dx+dz*dz;e.x0=x0;e.z0=z0;e.y0=y0;e.y1=y1;e.rm=rm;e.sq=sq;e.band=band;if(!sq.occl)anyVis=true;}
+c.allOccl=!anyVis;visC.push(c);}
+const secs=SECPOOL.slice(0,secN).sort((a,b)=>a.dd-b.dd);
+const cd=c=>Math.hypot(c.cx*16+8-P.x,c.cz*16+8-P.z),trunkDist=c=>Math.hypot(c.cx*16+8-camPos[0],c.cz*16+8-camPos[2]),trOut=[Math.min(TRUNK0,F0.o[0]),Math.min(TRUNK1,F0.o[1])];
+// ---- What the near ground will cover. The sky and all the far land are drawn before it and lie wholly behind it, so the ground first
+// puts depth 0 into its pixels, and nothing of theirs is worked out there. The depth is cleared again before the near land is drawn.
+const cover=lodOn&&!headWater&&!STUDIO.open&&!STW.on&&!!PCOVER&&!DBG.noCover;
+gl.enable(gl.DEPTH_TEST);gl.depthFunc(gl.LEQUAL);
+if(cover){gp('near land: what it covers');gl.useProgram(PCOVER.p);gl.uniformMatrix4fv(PCOVER.u.uVP,false,VP);if(PCOVER.u.uObj)gl.uniform1i(PCOVER.u.uObj,0);
+gl.disable(gl.BLEND);gl.colorMask(false,false,false,false);gl.depthRange(0,0);gl.enable(gl.CULL_FACE);gl.cullFace(gl.BACK);
+for(const e of secs)if(!e.sq.occl&&!e.band)drawOpaque(e.c,e.s,e.x0,e.y0,e.z0,e.x0+16,e.y1,e.z0+16,camPos[0],camPos[1],camPos[2],false);
+gl.depthRange(0,1);gl.colorMask(true,true,true,true);gp('sky and clouds');}
 // ---- sky (the studio can paint its own backdrop instead: a cyclorama, a 360° panorama or a captured location)
 if(!(STUDIO.open&&!cineWorld&&studioBackdropDraw(f,time,shadowOn))){
-gl.disable(gl.DEPTH_TEST);gl.depthMask(false);gl.disable(gl.CULL_FACE);gl.disable(gl.BLEND);gl.useProgram(PK.p);
+if(!cover)gl.disable(gl.DEPTH_TEST);gl.depthMask(false);gl.disable(gl.CULL_FACE);gl.disable(gl.BLEND);gl.useProgram(PK.p);
 // Sky rays from a camera at the origin. Unprojecting the world camera and subtracting uCam cancels two large positions, and that float error jitters the clouds as the player walks.
 M4.look(VSKY,0,0,0,f[0],f[1],f[2],STUP[0],STUP[1],STUP[2]);M4.mul(VPSKY,PM,VSKY);M4.inv(ISKY,VPSKY);
 gl.uniformMatrix4fv(PK.u.uInv,false,ISKY);gl.uniform3fv(PK.u.uCam,camPos);gl.uniform3fv(PK.u.uSun,L.sun);gl.uniform3fv(PK.u.uZen,L.zen);gl.uniform3fv(PK.u.uHor,headWater?L.fog:L.hor);gl.uniform3fv(PK.u.uGlow,L.glow);
@@ -51471,22 +51510,7 @@ gl.blendFuncSeparate(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA,gl.ONE,gl.ONE_MINUS_SRC
 gl.disable(gl.BLEND);gl.depthMask(true);gl.clear(gl.DEPTH_BUFFER_BIT);}
 gp('near land: choosing sections');frustum(VP);
 if(STW.cap)studioCapPlug(fogNear,fogFar,time);   // capturing a set's panorama: its own ground still hides what lies under it
-// ---- LOD0: visible sections, last frame's occlusion results, front-to-back order
-const F0=fadeFor(0),bandS=F0.o[0],cutR=F0.o[1];
-gl.enable(gl.DEPTH_TEST);gl.depthFunc(gl.LEQUAL);gl.depthMask(true);secN=0;const visC=[];
-if(!AR.on)for(const c of chunks.values()){if(!c.meshed)continue;if(STW.on&&!stwChunk(c))continue;const x0=c.cx*16,z0=c.cz*16,ddx=x0+8-P.x,ddz=z0+8-P.z;if(ddx*ddx+ddz*ddz>maxD2)continue;
-const [chm,chx]=tdist(x0,z0,16);if(chm>cutR)continue;const band=chx>bandS;
-const rm=c.rkM||0;if(!boxVis(x0-rm,-1,z0-rm,x0+16+rm,Math.max(c.maxY,c.rkY||0,c.trY1||0)+12,z0+16+rm))continue;
-if(!c.sq){c.sq=[];for(let s=0;s<NSEC;s++)c.sq.push({q:null,pending:false,occl:false});}let anyVis=false;
-for(let s=0;s<NSEC;s++){const y0=c.secY0[s],y1=c.secY1[s];if(y1<y0)continue;if(!boxVis(x0-rm,y0,z0-rm,x0+16+rm,y1,z0+16+rm)){stats.secFr++;continue;}
-const sq=c.sq[s];if(sq.pending&&gl.getQueryParameter(sq.q,gl.QUERY_RESULT_AVAILABLE)){sq.occl=!gl.getQueryParameter(sq.q,gl.QUERY_RESULT);sq.pending=false;}
-const dx=Math.max(x0-P.x,0,P.x-x0-16),dy=Math.max(y0-camY,0,camY-y1),dz=Math.max(z0-P.z,0,P.z-z0-16),dd=dx*dx+dy*dy+dz*dz;if(dd<400||!S.occ)sq.occl=false;
-// hd: across the ground only. The leaves fade with ground distance (as the impostors that take over from them do), so
-// they are kept or dropped by it too: seen from high above, close trees keep their leaves
-let e=SECPOOL[secN];if(!e)e=SECPOOL[secN]={};secN++;e.c=c;e.s=s;e.dd=dd;e.hd=dx*dx+dz*dz;e.x0=x0;e.z0=z0;e.y0=y0;e.y1=y1;e.rm=rm;e.sq=sq;e.band=band;if(!sq.occl)anyVis=true;}
-c.allOccl=!anyVis;visC.push(c);}
-const secs=SECPOOL.slice(0,secN).sort((a,b)=>a.dd-b.dd);
-const cd=c=>Math.hypot(c.cx*16+8-P.x,c.cz*16+8-P.z),trunkDist=c=>Math.hypot(c.cx*16+8-camPos[0],c.cz*16+8-camPos[2]),trOut=[Math.min(TRUNK0,F0.o[0]),Math.min(TRUNK1,F0.o[1])];
+gl.enable(gl.DEPTH_TEST);gl.depthFunc(gl.LEQUAL);gl.depthMask(true);
 gp('near terrain');gl.enable(gl.CULL_FACE);gl.cullFace(gl.BACK);gl.useProgram(PT.p);setTerrainU(PT.u,VP,false,shadowOn,fogNear,fogFar,time);
 for(const e of secs){if(e.sq.occl){stats.secOccl++;continue;}stats.secDrawn++;if(!e.band)drawOpaque(e.c,e.s,e.x0,e.y0,e.z0,e.x0+16,e.y1,e.z0+16,camPos[0],camPos[1],camPos[2],false);}
 gp('near trunks');if(!impForce&&!tlodForce){if(PT.u.uTreeMask)gl.uniform1i(PT.u.uTreeMask,1);for(const c of visC){if(!c.gTr||!c.gTr.n||c.allOccl)continue;if(trunkDist(c)+14<trOut[0]){gl.bindVertexArray(c.gTr.vao);gl.drawArrays(gl.TRIANGLES,0,c.gTr.n);}}
@@ -63361,8 +63385,10 @@ function updateCompass(){
   stepWaypoint();
   const bar=$('compassBar');
   if(!bar||bar.hidden||!compassCtx||!playing)return;
-  const rect=bar.getBoundingClientRect();
-  const cssW=Math.max(160,Math.round(rect.width||440)),cssH=Math.max(28,Math.round(rect.height||40));
+  // measured when it changes, not every frame: asking makes the browser lay the page out on the spot
+  const S0=updateCompass.size||=(()=>{const o={w:0,h:0};new ResizeObserver(L=>{const b=L[L.length-1].target;o.w=b.offsetWidth;o.h=b.offsetHeight;}).observe(bar);return o;})();
+  if(!S0.w){S0.w=bar.offsetWidth;S0.h=bar.offsetHeight;}
+  const cssW=Math.max(160,S0.w||440),cssH=Math.max(28,S0.h||40);
   const dpr=Math.min(window.devicePixelRatio||1,2);
   const bw=Math.round(cssW*dpr),bh=Math.round(cssH*dpr);
   if(compassCanvas.width!==bw||compassCanvas.height!==bh){compassCanvas.width=bw;compassCanvas.height=bh;}
