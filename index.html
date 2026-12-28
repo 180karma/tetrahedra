@@ -12700,6 +12700,16 @@ function updateCamY(dt,smoothRate=17){
   camY=ty+camYLag;
 }
 // Movement is already camera-relative. Rotate the horizontal thrust without changing pitch.
+function airJetHeading(f,wx,wz){
+  const length=Math.hypot(wx,wz);
+  if(length<=.08)return [0,1,0];
+  const forward=-wx*Math.sin(P.yaw)-wz*Math.cos(P.yaw);
+  if(forward<=.08)return [wx/length,0,wz/length];
+  // Only the forward component follows pitch. Keep lateral thrust horizontal.
+  const side=wx*Math.cos(P.yaw)-wz*Math.sin(P.yaw);
+  return [(forward*f[0]+side*Math.cos(P.yaw))/length,forward*f[1]/length,
+          (forward*f[2]-side*Math.sin(P.yaw))/length];
+}
 function jetHeading(f,wx,wz){
   const magnitude=Math.hypot(wx,wz);
   if(magnitude<=.08)return f;
@@ -13309,18 +13319,18 @@ else{
       }
     }
   }else if(isAirJet){
-    // Air jet follows movement input, or camera aim when no direction is held.
+    // Neutral thrust rises vertically. Underwater propulsion is handled separately.
     JET.energy=Math.max(0,JET.energy-28*dt);
     spendEnergy(14*dt);
     if(JET.energy<=0.5){JET.energy=0;JET.cooldown=true;JET.active=false;toast('Jetpack recharging…');}
     else{
-      const f=jetHeading(camFwd(),wx,wz),jetSpd=11.5+odLevel()*1.0,moveSpd=sprint?5.6:4.2;
+      const f=airJetHeading(camFwd(),wx,wz),jetSpd=11.5+odLevel()*1.0,moveSpd=sprint?5.6:4.2;
       // Diagonals use the same thrust budget as a single direction.
       const input=Math.hypot(wx,wz)>.08?moveSpd:0;
       const hoverLift=0.35*(1-Math.abs(f[1]));
-      const tvx=f[0]*jetSpd+wx*input;
-      const tvy=f[1]*jetSpd+hoverLift;
-      const tvz=f[2]*jetSpd+wz*input;
+      const tvx=f[0]*(jetSpd+input);
+      const tvy=f[1]*(jetSpd+input)+hoverLift;
+      const tvz=f[2]*(jetSpd+input);
       const jk=1-Math.exp(-6.2*dt);
       P.vx+=(tvx-P.vx)*jk;
       P.vy+=(tvy-P.vy)*jk;
@@ -25283,7 +25293,7 @@ function sculptSign(F,poly,h,mat,col,o={}){
 const SYMBOLS=[
   {id:'circle',name:'Circle',sign:2,mean:'Wholeness and unity',step:'The Source, before there was anything else',col:[255,206,120],hex:'#ffce78',pig:'#8a4a08'},
   {id:'wave',name:'Wave',sign:3,mean:'Energy and flow',step:'The first movement, out of the Source',col:[84,208,255],hex:'#54d0ff',pig:'#1c4470'},
-  {id:'plus',name:'Plus',sign:0,mean:'Balance and matter',step:'Energy at rest in the shape of the world',col:[128,236,150],hex:'#80ec96',pig:'#2c5530'},
+  {id:'plus',name:'Cross',sign:0,mean:'Balance and matter',step:'Energy at rest in the shape of the world',col:[128,236,150],hex:'#80ec96',pig:'#2c5530'},
   {id:'star',name:'Star',sign:1,mean:'Guidance and divinity',step:'The world awake, and looking for the light',col:[206,164,255],hex:'#cea4ff',pig:'#5b2459'}];
 const PLUS_POLY=(s,w=.32)=>{const a=s*.5,b=a*w;return [[-b,-a],[b,-a],[b,-b],[a,-b],[a,b],[b,b],[b,a],[-b,a],[-b,b],[-a,b],[-a,-b],[-b,-b]];};
 const STAR_POLY=(s,n=5,k=.42)=>Array.from({length:n*2},(_,i)=>{const a=Math.PI/2+i*Math.PI/n,r=s*.5*(i&1?k:1);return [Math.cos(a)*r,Math.sin(a)*r];});
@@ -32428,7 +32438,9 @@ const TEMPLE_BIOME = (() => {
           const z = -hw + i * pitch; if (big && Math.abs(z) < 0.5 && l < 3) continue;
           mb.box(-D, y + 0.03, z - 0.024, -D + 0.02, top - 0.045, z + 0.024, l & 1 ? fr : tw, true, 1); mb.box(-D, y + 0.03, z - 0.031, -D + 0.026, y + 0.062, z + 0.031, a > 1 ? red : lot, true, 1); mb.box(-D, top - 0.07, z - 0.031, -D + 0.028, top - 0.045, z + 0.031, lot, true, 1);
           if (i === n) continue; const c = z + pitch / 2; if (big && Math.abs(c) < 0.62 && l < 3) continue;
-          const list = l ? HIGH : LOW, type = list[Math.floor(R() * list.length)];
+          const list = l ? HIGH : LOW, pick = list[Math.floor(R() * list.length)];
+          const theme = S.ring ? Math.floor(s/3) : S.sym;
+          const type = i%2 ? pick : ['wheel','banner','arch','lamp'][theme];
           if (l < 2) wallBay(mb, KB, type, -D, c, y, top, Math.min(0.1, pitch / 2 - 0.034), (S.seed ^ (s * 977 + l * 131 + i * 17)) >>> 0);
           else { mb.box(-D, y + 0.06, c - 0.07, -D + 0.008, top - 0.08, c + 0.07, dev, true, 1); mb.box(-D, y + 0.05, c - 0.082, -D + 0.012, y + 0.06, c + 0.082, lot, true, 1); }
         }
@@ -35777,7 +35789,7 @@ function raiseBlock(){if(!soldierLock())return false;BLOCK.on=true;BLOCK.held=0;
 // ===================== the stone warriors =====================
 // Some chambers of the temples keep a shrine. Someone who has read it and given it four shards sees every way out close and the walls draw
 // back, piece by piece the same stone, into a hall; a portal opens in it and a warrior of stone steps through. Small temples keep
-// only the small kind. Large ones keep four champions, one for each symbol: circle, wave, plus and star. Each gives up its symbol when it
+// only the small kind. Large ones keep four champions, one for each symbol: circle, wave, cross and star. Each gives up its symbol when it
 // falls, and the four symbols wake a small portal in the gate room, which leads to the great hall of the temple's heart and to the giant.
 const TRIAL_TIERS={
   small:{S:1.12,hp:320,dmg:11,speed:4.1,turn:4.2,half:14.6,H:9.4,levels:2,xp:140,pace:.72,label:'Stone Warrior'},
@@ -35892,7 +35904,7 @@ function arRay(ox,oy,oz,dx,dy,dz,maxD,minT=.02){
 }
 const AR_SOLID={
   collide(){
-    let any=false;const r=PR+.03;let [x,z]=arClamp(P.x,P.z,r);
+    let any=separateWarriors();const r=PR+.03;let [x,z]=arClamp(P.x,P.z,r);
     if(x!==P.x||z!==P.z){const nx=x-P.x,nz=z-P.z,l=Math.hypot(nx,nz)||1,v=(P.vx*nx+P.vz*nz)/l;if(v<0){P.vx-=v*nx/l;P.vz-=v*nz/l;}P.x=x;P.z=z;any=true;}
     for(const c of arCols()){const dx=P.x-AR.x-c.x,dz=P.z-AR.z-c.z,d=Math.hypot(dx,dz)||1,m=arColR(c)+r,h=AR.y+arColH(c);if(d>=m||P.y>h-.02)continue;
       if(P.y>h-.45){P.y=h;P.vy=Math.max(0,P.vy);P.ground=true;continue;}P.x+=dx/d*(m-d);P.z+=dz/d*(m-d);const v=(P.vx*dx+P.vz*dz)/d;if(v<0){P.vx-=v*dx/d;P.vz-=v*dz/d;}any=true;}
@@ -35922,7 +35934,7 @@ function arSpec(q,T){
     for(let d=0;d<4;d++)sides.push({ang:Math.atan2(VDIR[d][1],VDIR[d][0]),nx:VDIR[d][0],nz:VDIR[d][1],d:D.half,d0:(VDIR[d][0]?q.hx:q.hz)-.05,half:D.half+.4,statue:false});
     const n=q.tier==='medium'?6:4,r=q.tier==='medium'?.8:.62,k=D.half*.62,turn=Math.floor(R()*2);for(let i=0;i<n;i++){const a=(i+(n===4?.5:0))/n*Math.PI*2+turn*Math.PI/2;cols.push({x:Math.cos(a)*k*(n===4?1.2:1.08),z:Math.sin(a)*k*(n===4?1.2:1.08),r,h:D.H,broken:false});}
   }
-  return {x:q.p[0],y:q.p[1],z:q.p[2],half:D.half||D.R,R:D.R,H:D.H,levels:D.levels,ring:q.tier==='boss',sides,cols,fires,seed:q.seed};
+  return {x:q.p[0],y:q.p[1],z:q.p[2],half:D.half||D.R,R:D.R,H:D.H,levels:D.levels,ring:q.tier==='boss',sym:symOf(q),sides,cols,fires,seed:q.seed};
 }
 function startTrial(q,T){
   if(AR.on||AR.phase||PCINE.on||DEATH.active||!P.ready)return false;
@@ -35951,7 +35963,7 @@ function arEnd(done){
   if(!AR.phase)return;const q=AR.trial;TEMPLE_BIOME.freeHall(AR.hall);AR.solid=[];AR.next=null;while(AR_MODELS.length)delMesh(AR_MODELS.pop());
   if(PCINE.on&&PCINE.kind==='arena')endPortalCine();
   Object.assign(AR,{relic:null,on:false,phase:'',hall:null,job:null,W:null,helpers:[],haz:[],balls:[],rub:[],door:null,mark:null,back:null,trial:null,shake:0,film:null});arSay('');if(!AR.stance&&MARM.stance)setStance(false,true);VAULT.sig=CHESTS.sig='';CHESTS.tick=0;
-  AR.open=done&&q?{seals:q.doors||[],k:1}:null;arHud();saveDirty=true;
+  AR.open=done&&q?{seals:q.doors||[],sym:symOf(q),k:1}:null;arHud();saveDirty=true;
 }
 const arDust=(x,y,z,n=5,s=1)=>{for(let i=0;i<n;i++)plumeCard(9,x+(Math.random()-.5)*s,y+.15,z+(Math.random()-.5)*s,(Math.random()-.5)*1.6*s,.5+Math.random()*.9,(Math.random()-.5)*1.6*s,.5*s+Math.random()*.4,.9+Math.random()*.8,[176,164,140],.24);burst(x,y+.1,z,[186,170,140],Math.ceil(n*.7),false);};
 const arBoom=(k=.4,big=false)=>{AR.shake=Math.min(1.5,AR.shake+k);sfx('explode',big?2:1,{x:AR.x,y:AR.y,z:AR.z});};
@@ -36090,7 +36102,7 @@ function bakeStone(st,S,draw){
 const BODY_LOOK=[
   {b:1.07,metal:[206,156,96],trim:[255,206,120],p:2},      // circle: domes and rings
   {b:.93,metal:[112,150,178],trim:[214,226,232],p:2},      // wave: scales, fins, everything swept
-  {b:1.20,metal:[116,128,112],trim:[226,184,96],p:3.6},    // plus: heavy and square
+  {b:1.20,metal:[116,128,112],trim:[226,184,96],p:3.6},    // cross: heavy and square
   {b:1.00,metal:[168,158,196],trim:[255,214,130],p:2.3}];  // star: points
 function bodyLoft(R,bump){ // R: [y, rx, rz, cz, roundness]; the curve goes smoothly through all of them
   const n=R.length-1;
@@ -36233,14 +36245,18 @@ function sculptWarrior(bone,k,o){
       const under=bodyLoft([[-.17,.082*b,.088*b,0,lp*.6+.8],[-.02,r*1.02,r*1.02,0,lp*.6+.8]]);for(let i=0;i<2;i++)plate(d,g,under,{a0:s*PI/2-2.0,a1:s*PI/2+2.0,y0:-.135+.042*i,y1:-.080+.042*i,off:.004+.005*i,t:.008,nu:16,nv:2,col:i?met:dk,trim:1,lo:k===1?x=>.010*Math.sin(x*9):k===3?x=>-.024*(1-Math.abs(x)):null});
       d.m(()=>{sculptSurf(g,(u,v)=>h(u*2*PI,-.055+.150*(1-(1-v)**1.3),.004),N(24),N(9),M.METAL,met,{cu:true,flip:true,ao:(u,v)=>.6+.4*Math.min(1,v*4)});sculptTube(g,Array.from({length:N(24)+1},(_,i)=>h((i%N(24))/N(24)*2*PI,-.055,.006)),.008,6,M.METAL,gold,{closed:true});});
       const side=d.at(g,s*(r*.93),.012,0,0,s*PI/2,0);
-      if(boss){d.m(()=>sculptTube(d.at(f,s*(.035*bw+.105*bw*1.12),-.01,0,0,s*PI/2),RING_PTS(.062,24),.013,7,M.METAL,gold,{closed:true}));d.gem(s<0?'weak2':'weak3',f,s*(.035*bw+.135*bw*1.12),-.01,0,.046,.075,gl);}
-      else if(k===0){d.m(()=>{for(const [y,w] of [[.020,.006],[.052,.005],[.076,.004]])sculptTube(g,Array.from({length:N(24)+1},(_,i)=>h((i%N(24))/N(24)*2*PI,y,.005)),w,6,M.METAL,gold,{closed:true});emitEllipsoid(g,0,.098,0,.020,.018,.020,10,6,M.METAL,gold);});if(fine)symbol(d,d.at(g,s*r*.93,-.018,0,0,s*PI/2),0,.052,.008);}
+      if(k===0){d.m(()=>{for(const [y,w] of [[.020,.006],[.052,.005],[.076,.004]])sculptTube(g,Array.from({length:N(24)+1},(_,i)=>h((i%N(24))/N(24)*2*PI,y,.005)),w,6,M.METAL,gold,{closed:true});emitEllipsoid(g,0,.098,0,.020,.018,.020,10,6,M.METAL,gold);});if(fine)symbol(d,d.at(g,s*r*.93,-.018,0,0,s*PI/2),0,.052,.008);}
       else if(k===1){for(let i=0;i<(fine?3:2);i++)fin(d,d.at(g,s*(.015+.035*i),.075-.028*i,.0,0,s*(.15+.18*i),s*-(.20+.35*i)),u=>[0,-.01,-.075+.15*u],u=>[0,.020+.125*Math.sin(clamp(u*.95+.12,0,1)*PI)**.8*(1-.14*i),-.055+.27*u],11,.011,i&1?dk:met);symbol(d,d.at(g,s*r*.95,-.015,0,0,s*PI/2),1,.085,.010);}
       else if(k===2){box(d,g,0,.088,0,.030,.018,.112*b,met,.8,.006);box(d,g,s*.012,.080,0,.108*b,.018,.030,met,.85,.006);for(const z of [-1,1])box(d,g,0,.052,z*.108*b,.040,.040,.012,gold,1,.004);box(d,g,s*.116*b,.040,0,.012,.045,.040,gold,1,.004);symbol(d,d.at(g,s*(.116*b+.011),.040,0,0,s*PI/2),2,.062,.008);}
       else{for(let i=0;i<(fine?5:3);i++){const a=fine?(i-2)*.50:(i-1)*.7,e=d.at(g,s*Math.cos(a)*r*.62,.040,Math.sin(a)*r*.62,Math.sin(a)*.95,0,s*-Math.cos(a)*.95);spike(d,e,.024,fine&&i!==2||!fine&&i!==1?.115:.165,i&1?gold:met);}symbol(d,d.at(g,s*r*.96,-.020,0,0,s*PI/2),3,.075,.012);}
     });
     bone(n+'F',d=>{
       const f=d.F,fore=bodyLoft([[-.245,.031*b,.034*b,0],[-.19,.038*b,.040*b,0],[-.09,.052*b,.056*b,0],[-.02,.046*b,.048*b,0],[.03,.042*b,.042*b,0],[.055,.004,.004,0]]);full(d,f,fore,-.245,.055,14,7,C.stone);
+      // The centre of the forearm frame is the elbow hinge.
+      if(boss){
+        d.m(()=>sculptTube(d.at(f,s*.075*bw,0,0,0,s*PI/2),RING_PTS(.062,24),.013,7,M.METAL,gold,{closed:true}));
+        d.gem(s<0?'weak2':'weak3',f,s*.106*bw,0,0,.046,.075,gl);
+      }
       // elbow, and a vambrace that flares toward it
       d.m(()=>{const e=d.at(f,0,0,.014);emitEllipsoid(e,0,0,.004,.056*b,.052,.054*b,N(16),8,M.METAL,met);sculptTube(d.at(e,0,0,.018),RING_PTS(.047*b,N(20)),.006,5,M.METAL,gold,{closed:true});});if(k===3||k===2)spike(d,d.at(f,0,0,.060*b,PI/2),.022,k===3?.085:.04,gold);if(k===1)fin(d,d.at(f,0,0,.03),u=>[0,.03-.13*u,.015],u=>[0,.075-.13*u,.03+.075*Math.sin(clamp(u+.1,0,1)*PI)],9,.009,met);
       const v=bodyLoft([[-.235,.044*b,.047*b,0,lp*.7+.6],[-.14,.054*b,.058*b,0,lp*.7+.6],[-.055,.068*b,.072*b,0,lp*.7+.6]]);plate(d,f,v,{a0:0,a1:2*PI,y0:-.232,y1:-.058,off:.002,t:.009,nu:20,nv:6,r:.0065,hi:x=>.020*Math.cos(x*PI)});
@@ -36328,7 +36344,7 @@ function makeWarrior(tier,seed,x,z,yaw,later){
   const crack=(d,f,x,y,z,n=3,w=.09,face=-1)=>{let a=x,b=y;for(let i=0;i<n;i++){const l=w*(.5+.6*R()),r=(R()-.5)*2.2;d.glow('crack',d.at(f,a,b,z,0,0,r),0,0,0,.006,l*.5,.006,gl);a-=Math.sin(r)*l*.8;b+=Math.cos(r)*l*.8*(R()<.7?-1:1);}};
   sculptWarrior(bone,sym,{C,gl,W,boss,tier,fine:detail,weapon,crack,bw});
   bone('weapon',d=>{if(['mace','spear','maul','staff'].includes(weapon.id)&&!(boss&&weapon.id==='mace'))symbolWeapon(d,weapon,boss?['maul','spear','maul','staff'].indexOf(weapon.id)>0?({spear:1,staff:3})[weapon.id]:2:sym,C,gl,detail);else stoneWeapon(d,weapon,C,gl,gold,R,detail);});
-  if(boss)for(let i=0;i<4;i++)W.weak.push({i,hp:0,max:0,bone:['lS','rS','lU','rU'][i],at:i<2?[0,.02,-.12*bw]:[(i===2?-1:1)*(.035+.17)*bw,0,0],r:.13});
+  if(boss)for(let i=0;i<4;i++)W.weak.push({i,hp:0,max:0,bone:['lS','rS','lF','rF'][i],at:i<2?[0,.02,-.12*bw]:[(i===2?-1:1)*.106*bw,0,0],r:.13});
   else if(tier==='medium')W.weak.push({i:0,hp:1,max:1,bone:'torso',at:[0,.27,.135*bw+.05],r:.10,crit:1});
   if(boss)resetWeak(W,1);if(tier==='small'&&AR.tier==='small')W.rh=makeRhythm(W);
   if(!later)carveWarrior(W);stepWarriorPose(W,0);return W;
@@ -36560,8 +36576,6 @@ function stepWarrior(W,dt){
       const dance=W.rh?.on,gap=W.openT>0?d:dance?reach*.92:W.rest>.15&&W.tier!=='boss'?reach*1.5:reach*.85,sp=D.speed*(1+.012*h.r)*(d>gap*2.2?1.35:1);let f=clamp((d-gap)/.8,-.7,1),s=!W.openT&&d<gap*1.7&&W.tier!=='boss'?W.side*(dance?.16:.55):0;if(Math.abs(f)<.15)f=0;if(Math.random()<dt*.35)W.side*=-1;
       const m=Math.hypot(f,s);if(m>.12){const q=sp/Math.max(1,m),fx=-Math.sin(W.yaw),fz=-Math.cos(W.yaw);arMove(W,(fx*f+fz*s)*q*dt,(fz*f-fx*s)*q*dt);W.walk=sp*Math.min(1,m)*(f<-.1?-1:1);}}
   }
-  // stone against the body of the player: it shoves
-  if(W.state!=='down'&&P.y-AR.y<W.S*1.7){const m=W.tier==='boss'?1.6:W.S*.34+.3;if(W.tier==='boss'){for(const k of ['lA','rA']){const p=wPoint(W,k),x=P.x-p[0],z=P.z-p[2],l=Math.hypot(x,z)||1;if(l<1.35&&P.y-AR.y<3){P.x+=x/l*(1.35-l);P.z+=z/l*(1.35-l);}}}else if(d<m&&d>.01){P.x+=(P.x-W.x)/d*(m-d);P.z+=(P.z-W.z)/d*(m-d);}}
   stepWarriorPose(W,dt);
 }
 // Thrown off its balance: head down, weapon hanging
@@ -36589,6 +36603,47 @@ function c2(W){
 
 // ---- Being hit
 const AR_BODY=[['head',[0,.09,0],.17,'head'],['torso',[0,.28,0],.27],['torso',[0,.08,0],.21],['pelvis',[0,0,0],.21],['lT',[0,-.2,0],.13],['rT',[0,-.2,0],.13],['lS',[0,-.18,0],.12],['rS',[0,-.18,0],.12],['lF',[0,-.15,0],.11],['rF',[0,-.15,0],.11],['lU',[0,-.08,0],.15],['rU',[0,-.08,0],.15]];
+// Player cylinder against animated joint boxes. Resolve horizontally to preserve jet lift.
+const STONE_BOXES=[
+  ...AR_BODY.map(([bone,at,r])=>[bone,at,r*.86,r,r*.8]),
+  ...['l','r'].flatMap(side=>[
+    [side+'A',[0,-.025,-.045],.105,.1,.155],
+    [side+'S',[0,0,0],.105,.11,.11],
+    [side+'F',[0,0,0],.09,.095,.09]
+  ])
+];
+function separateWarriors(){
+  if(!AR.on||AR.phase!=='fight'||PCINE.on||DEATH.active)return false;
+  let hit=false;
+  for(const W of arFoes()){
+    if(!arAlive(W)||!W.fr||Math.hypot(P.x-W.x,P.z-W.z)>W.S*1.8+PR)continue;
+    const size=W.S,boxes=[];
+    for(const [bone,at,w,h,d] of STONE_BOXES){
+      const [x,y,z]=wPoint(W,bone,at);
+      if(P.y>=y+h*size||P.y+1.72<=y-h*size)continue;
+      boxes.push([x,z,w*size,d*size]);
+    }
+    for(let pass=0;pass<3;pass++){
+      let best=0,nx=0,nz=0;
+      for(const [x,z,w,d] of boxes){
+        const dx=P.x-x,dz=P.z-z,a=dx-clamp(dx,-w,w),b=dz-clamp(dz,-d,d);
+        const length=Math.hypot(a,b);
+        if(length>=PR)continue;
+        const inside=length<1e-6,px=w-Math.abs(dx),pz=d-Math.abs(dz);
+        const depth=inside?PR+Math.min(px,pz):PR-length;
+        if(depth<=best)continue;
+        best=depth;
+        nx=inside?(px<pz?Math.sign(dx||P.x-W.x||1):0):a/length;
+        nz=inside?(px<pz?0:Math.sign(dz||P.z-W.z||1)):b/length;
+      }
+      if(!best)break;
+      hit=true;P.x+=nx*(best+.001);P.z+=nz*(best+.001);
+      const inward=P.vx*nx+P.vz*nz;
+      if(inward<0){P.vx-=inward*nx;P.vz-=inward*nz;}
+    }
+  }
+  return hit;
+}
 function stoneRay(ox,oy,oz,dx,dy,dz,max,radiusScale=1){
   let best=null;if(!AR.on||AR.phase!=='fight')return null;
   for(const W of arFoes()){if(!arAlive(W)||!W.fr)continue;const S=W.S*radiusScale,pad=W.tier==='small'?1.22:1.05;
@@ -36608,7 +36663,7 @@ function arHurt(h,dmg,melee=false){
     if(!h.weak){chips(5);sfx('ricochet',0,W);if((AR.hint-=1)<-8){AR.hint=20;toast('Its stone turns every blow. Strike the glowing crystals.');}return;}
     const q=h.weak;q.hp-=dmg;q.flash=1;W.flash=.6;chips(12,W.glow);sfx('pick',0,W);
     if(q.hp<=0){q.hp=0;VITAL.hp=Math.min(VITAL.maxHp,VITAL.hp+VITAL.maxHp*.14);VITAL.energy=Math.min(VITAL.maxEnergy,VITAL.energy+90);updateVitalsUI();arBoom(.7,true);burst(h.x,h.y,h.z,W.glow,34,true,true);EXPLOSIONS.push({x:h.x,y:h.y,z:h.z,age:0,dur:.6,maxR:4.5,col:W.glow,big:false});const left=W.weak.filter(x=>x.hp>0).length;
-      if(left&&!W.kneel&&W.weak[0].hp<=0&&W.weak[1].hp<=0){W.kickDizzy=false;W.state='down';W.kneel=1;W.mv=null;W.beam=null;W.charge=0;W.hold=0;W.walk=0;W.downT=11-.8*(W.phase-1);AR.haz=AR.haz.filter(z=>z.k!=='nova');arBoom(1.1,true);sfx('explode',2,W);toast('It is on its knees. Break the crystals on its shoulders!');arDust(W.x,AR.y,W.z,14,6);}
+      if(left&&!W.kneel&&W.weak[0].hp<=0&&W.weak[1].hp<=0){W.kickDizzy=false;W.state='down';W.kneel=1;W.mv=null;W.beam=null;W.charge=0;W.hold=0;W.walk=0;W.downT=11-.8*(W.phase-1);AR.haz=AR.haz.filter(z=>z.k!=='nova');arBoom(1.1,true);sfx('explode',2,W);toast('It is on its knees. Break the crystals on its elbows!');arDust(W.x,AR.y,W.z,14,6);}
       else if(left)toast(left+' crystal'+(left>1?'s':'')+' left');else{W.kneel=0;W.state='down';W.mv=null;W.beam=null;W.charge=0;W.hold=0;W.walk=0;W.downT=11.5-1.2*(W.phase-1);AR.haz=AR.haz.filter(z=>z.k!=='nova');arBoom(1.3,true);sfx('explode',2,W);toast('It is down. Strike the heart in its chest!');arDust(W.x,AR.y,W.z,18,6);}}
     arHud();return;
   }
@@ -36900,7 +36955,7 @@ function stepArena(dt){
   if(AR.on){
     arPlace();AR.shake=Math.max(0,AR.shake-dt*2.2);
     if(!PCINE.on){
-      if(AR.phase==='fight'||AR.phase==='won'){for(const W of arFoes())stepWarrior(W,dt);stepHazards(dt);}
+      if(AR.phase==='fight'||AR.phase==='won'){for(const W of arFoes())stepWarrior(W,dt);if(AR.phase==='fight')AR_SOLID.collide();stepHazards(dt);}
       const o=AR.door;if(o?.close&&AR.phase!=='exit'){o.k=Math.max(0,o.k-dt/.7);if(!o.k){o.up-=dt/1.1;if(o.up<=0)AR.door=null;}}
       if(AR.phase==='won')stepWon(dt);
       if(AR.shake>.01){const j=AR.shake*.11;for(let i=0;i<3;i++)camPos[i]+=(Math.random()-.5)*j;AR_SOLID.clampCamera(camPos,.2);}
@@ -37024,12 +37079,30 @@ function arMesh(dt){
     g(f,x,y,z,hx,hy,hz,col,emi){const a=cbo;emitGBox(f,x,y,z,hx,hy,hz,CMAT.ARMOR,col,230,255,255,emi);this.plain.push([a,cbo]);},
     symbol(f,k,s){const a=cbo;for(const y of [0,Math.PI])emitSymbol(childFrame(f,0,0,0,0,y),k,s,s*.10,CMAT.CORE,SYMBOLS[k].col,215);this.plain.push([a,cbo]);},
     rock(p,r,sp,seed){const a=cbo,f={p,R:m3Mul(m3Y(sp),m3X(sp*.7+seed))};emitEllipsoid(f,0,0,0,r,r*.82,r*.9,7,5,CMAT.ARMOR,seed&1?st.stone:st.wall);stoneUV(a,f);}};
-  for(const [s,k] of seals){if(k<=0)continue;const f={p:[s.x,s.y-4.7*(1-k),s.z],R:m3Y(Math.atan2(VDIR[s.d][0],VDIR[s.d][1]))};D.b(f,0,.95,0,2.05,1.95,.42,st.stone,1,.05);D.b(f,0,3.55,0,2.05,.62,.42,st.stone,1,.05);D.b(f,0,2.92,.0,2.0,.07,.46,st.trim,1,.03);for(const q of [-1,1]){const g=childFrame(f,0,1.7,q*.44,0,q<0?Math.PI:0);const a=cbo;emitLathe(g,0,0,-.03,[[0,1.02,1.02,200],[.08,.96,.96,240],[.10,.80,.80,210],[.05,.78,.78,200]],22,'z',CMAT.ARMOR,st.trim);stoneUV(a,g);const b=cbo;vaultSign(childFrame(g,0,0,.03),(AR.trial?.seed>>>3)%4,1.1,hot,200);D.plain.push([b,cbo]);}}
+  for(const [s,k] of seals){if(k<=0)continue;const f={p:[s.x,s.y-4.7*(1-k),s.z],R:m3Y(Math.atan2(VDIR[s.d][0],VDIR[s.d][1]))};D.b(f,0,.95,0,2.05,1.95,.42,st.stone,1,.05);D.b(f,0,3.55,0,2.05,.62,.42,st.stone,1,.05);D.b(f,0,2.92,.0,2.0,.07,.46,st.trim,1,.03);for(const q of [-1,1]){const g=childFrame(f,0,1.7,q*.44,0,q<0?Math.PI:0);const a=cbo;emitLathe(g,0,0,-.03,[[0,1.02,1.02,200],[.08,.96,.96,240],[.10,.80,.80,210],[.05,.78,.78,200]],22,'z',CMAT.ARMOR,st.trim);stoneUV(a,g);const b=cbo;const sym=AR.phase==='seal'?symOf(AR.trial):AR.open.sym;
+    emitSymbol(childFrame(g,0,0,.067),sym,1.4,.085,CMAT.CORE,SYMBOLS[sym].col,205,.65);D.plain.push([b,cbo]);}}
   const rings=[];if(AR.on&&AR.door)rings.push(AR.door);for(const W of AR.on?AR.helpers:[])if(W.door)rings.push(W.door);
   for(const o of rings){arRing(D,o);if(AR.phase==='exit'&&o.exit){o.up=Math.min(1,o.up+dt);o.k=o.up<1?0:Math.min(1,o.k+dt);o.kick+=dt;}if(o.k>0)AR_PH.push(o);if(o.k>.05)AR.lamps.push([o.x,o.y+o.r,o.z+.8,o.r>4?4:1.6]);}
   if(gate){const s=trialState(gate.key),open=s.n>=T.shards;gate.o??={x:gate.p[0],y:gate.p[1],z:gate.p[2],yaw:(gate.seed&3)*Math.PI/2,r:1.32,up:1,k:open?1:0,kick:9,col:PORTAL_GLOW[A]};gate.o.k=clamp(gate.o.k+(open?dt:-dt),0,1);gate.o.kick=AR.gateKick??9;arRing(D,gate.o,{n:T.shards,set:s.n});if(gate.o.k>0)AR_PH.push(gate.o);AR.lamps.push([gate.p[0],gate.p[1]+1.8,gate.p[2],open?1.6:.5]);}
   for(const q of sh){const p=AR.on?[q.p[0],q.p[1]+1.35,q.p[2]]:[q.at[0],q.at[1]+2.62,q.at[2]];p[1]+=.08*Math.sin(time*1.7);D.symbol({p,R:m3Y(time*.9)},symOf(q),.62);AR.lamps.push([p[0],p[1]+.25,p[2],1.4]);}
   if(AR.on){
+    // Keep the illuminated crest attached to each sliding wall during the reveal.
+    for(const [i,side] of AR.sides.entries()){
+      const boss=AR.tier==='boss';
+      if(boss&&i%3!==1)continue;
+      const sym=boss?Math.floor(i/3):symOf(AR.trial),col=SYMBOLS[sym].col;
+      const r=arSide(side)-1.18,size=boss?2.1:1.16;
+      const f={p:[AR.x+side.nx*r,AR.y+Math.min(arRoof()-AR.y-size-.35,boss?8:4.8),AR.z+side.nz*r],
+        R:m3Y(Math.atan2(-side.nx,-side.nz))};
+      D.b(f,0,0,-.39,size,.99*size,.39,st.wall,.93,.08);
+      for(const sign of [-1,1]){
+        D.b(f,0,sign*size*.94,0,size,.075,.09,st.trim);
+        D.g(f,sign*.83*size,0,.01,.025,.88*size,.028,col,145);
+      }
+      const start=cbo;
+      emitSymbol(f,sym,size*1.5,.08,CMAT.CORE,col,205,.55);
+      D.plain.push([start,cbo]);
+    }
     if(AR.W?.rh&&(AR.W.rh.show||0)>0){if(AR.phase==='won'){AR.W.rh.show=Math.max(0,AR.W.rh.show-.02);AR.W.rh.i=-9;}rhWalls(D,AR.W);}
     for(const r of AR.rub)D.rock([r.x,r.y-smooth(r.life-.8,r.life,r.t)*r.r*1.6,r.z],r.r,r.s,(r.r*37|0)+1);for(const b of AR.balls)D.rock([b.x,b.y,b.z],b.r,b.spin,b.seed|0);
     for(const W of arFoes())if(W.hold){const p=wPoint(W,'lF',[0,-.36,0]);D.rock(p,W.tier==='boss'?1.25:.5*W.S/1.95,W.yaw,3);}
@@ -37078,7 +37151,7 @@ function arenaFx(time){
 }
 function arHud(){
   const e=$('arBar');if(!e)return;const W=AR.W,on=AR.on&&AR.phase==='fight'&&W&&!PCINE.on;e.classList.toggle('on',!!on);e.classList.toggle('boss',AR.tier==='boss');e.classList.toggle('rh',!!W?.rh);if(!on)return;
-  e.querySelector('b').textContent=W.name;const down=W.state==='down';e.querySelector('i').textContent=W.champion?(championOpen(W)?'Strike now':W.champion.hint):W.kickDizzy?'Dizzy · Strike now':AR.tier==='boss'?(W.kneel?'Break the shoulders':down?'Strike the heart':'Break the knees'):W.rh?(W.state==='reel'?'Strike freely':!W.rh.on?'Come closer':W.rh.i<0&&!W.rh.rip?'Listen':rhKind(W.rh,W.rh.i<0?-1:W.rh.i)?'Strike':'Block'):W.weapon.name;e.querySelector('u').style.width=(100*clamp(W.hp/W.maxHp,0,1)).toFixed(1)+'%';e.classList.toggle('open',down||!!(W.champion&&championOpen(W)));
+  e.querySelector('b').textContent=W.name;const down=W.state==='down';e.querySelector('i').textContent=W.champion?(championOpen(W)?'Strike now':W.champion.hint):W.kickDizzy?'Dizzy · Strike now':AR.tier==='boss'?(W.kneel?'Break the elbows':down?'Strike the heart':'Break the knees'):W.rh?(W.state==='reel'?'Strike freely':!W.rh.on?'Come closer':W.rh.i<0&&!W.rh.rip?'Listen':rhKind(W.rh,W.rh.i<0?-1:W.rh.i)?'Strike':'Block'):W.weapon.name;e.querySelector('u').style.width=(100*clamp(W.hp/W.maxHp,0,1)).toFixed(1)+'%';e.classList.toggle('open',down||!!(W.champion&&championOpen(W)));
   e.querySelector('s').innerHTML=AR.tier==='boss'?W.weak.map(q=>'<em style="--k:'+(100*q.hp/q.max).toFixed(0)+'%" class="'+(q.hp>0?'':'out')+'"></em>').join(''):W.rh?W.rh.p.map((k,i)=>'<var class="'+(k?'a':'b')+(i===W.rh.i&&W.state!=='reel'?' now':'')+(W.rh.m[i]>0?' ok':W.rh.m[i]<0?' bad':'')+'"><svg viewBox="0 0 24 24">'+(k?'<path d="M12 1.5 14.4 5v9.5H9.6V5zM6.5 15.5h11v2h-11zM11 18.5h2V23h-2z"/>':'<path d="M4 3.5h16V12c0 5-3.6 8.300-8 10.500C7.600 20.300 4 17 4 12z"/>')+'</svg></var>').join(''):'';
 }
 const arSavePos=()=>AR.back&&AR.on&&AR.tier==='boss'?AR.back:P;
@@ -37153,13 +37226,13 @@ const AR_LINES={
   first:[['Welcome, child of Source. The universe greets me with your presence.',4.8],['No projectiles are allowed in battle. Only weapons held in the hand.',4.6],['Let us dance to the beat of this temple’s heart.',4.6]],
   greet:['Welcome back, child of Source. The stone has been listening for your steps.','Child of Source, the stars said you would come.','You carry the light of the Source. Let me see how it moves.','The universe breathes in, and here you are.','I slept a thousand years to hear your footsteps, child of Source.'],
   rule:['Weapons of the hand only. Let us dance to the beat of this temple’s heart.','Leave your guns asleep. Listen for the heart of the temple, and dance.','Steel in the hand, breath in the chest. Dance with me.'],
-  // what each symbol has to say for itself, in the order circle, wave, plus, star
+  // what each symbol has to say for itself, in the order circle, wave, cross, star
   symbol:[
     ['The circle has no beginning and no end. Neither has what looks out through your eyes.','Before anything was divided there was this: one whole, and nobody outside it.','Every season comes round again. So does everything you send away unlooked at.','You were never a piece cut off from the rest. You only stood facing outward.'],
     ['Out of stillness came a tremble, and that tremble is still moving in your blood.','A wave does not fear its own fall. The fall is how it gathers itself to rise.','Some call it chi, some call it prana. It asks only that you do not clench against it.','Water never argues with the rock. It goes round, and it is still the river.'],
     ['One line falls from heaven, one lies along the earth. Where they cross, you are standing.','Earth, air, fire and water meet in one place. Keep your balance, and be that place.','Spirit without ground drifts away. Ground without spirit is only dust. Be both.','Four directions open from every choice. Know where the middle is before you walk.'],
     ['A star does not chase the darkness away. It shines, and the lost find their road.','Five points: four elements, and the spirit that guides them. It is the shape of you, arms open.','As above, so below. The light you look for up there is looking out of you.','The world woke up inside the stone and asked where it came from. That question is the star.']],
-  boss:[['Child of Source. Four symbols opened my door. Hear what they say together.',4.6],['First the Circle: the Source, whole and silent, with everything still asleep in it.',4.6],['Then the Wave: the first tremble, and out of it all that moves.',4.2],['Then the Plus: that motion comes to rest, and there is earth to stand on.',4.4],['Last the Star: the earth opens its eyes and remembers the light.',4.4],['You are all four. Bring only the weapon in your hand, and show me.',4.6]]};
+  boss:[['Child of Source. Four symbols opened my door. Hear what they say together.',4.6],['First the Circle: the Source, whole and silent, with everything still asleep in it.',4.6],['Then the Wave: the first tremble, and out of it all that moves.',4.2],['Then the Cross: that motion comes to rest, and there is earth to stand on.',4.4],['Last the Star: the earth opens its eyes and remembers the light.',4.4],['You are all four. Bring only the weapon in your hand, and show me.',4.6]]};
 function arLines(){
   if(AR.lines)return AR.lines;if(AR.tier==='boss')return AR.lines=AR_LINES.boss;
   const s=AR.trial.seed>>>0,k=symOf(AR.trial),said=[AR_LINES.symbol[k][(s>>>8)%4],5.6];
