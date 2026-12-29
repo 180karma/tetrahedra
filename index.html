@@ -9711,17 +9711,29 @@ void main(){
     if(rc<122.5){float tw=(cu.x+cu.y)*th*3.14159;hx=cos(tw)*0.5+cos(gq.x)*sin(gq.y)*0.3;hy=cos(tw)*0.5+sin(gq.x)*cos(gq.y)*0.3;}
     else if(rc<123.5){hx=cos(gq.x*0.5)*0.1;}
     else if(rc<124.5){hx=(rN2(cu*90.0)-0.5)*0.6;hy=(rN2(cu*90.0+7.3)-0.5)*0.6;}
-    float slub=0.93+0.09*rN2(cu*vec2(5.0,38.0))+0.05*rN2(cu*vec2(31.0,4.0));
+    // Warp and weft sit above the broad grain. Filter each frequency separately
+    // so the material still reads at medium distance without a crawling pattern.
+    float yarn=1.-smoothstep(.003,.014,max(fw.x,fw.y));
+    vec2 bias=vec2(cu.x+.32*cu.y,cu.y-.32*cu.x);
+    vec2 nap=vec2(rN2(bias*vec2(94.,9.)),rN2(bias*vec2(9.,82.)))-.5;
+    float slub=.984+dot(nap,vec2(.086,.063))*yarn;
+    float weave=sin(295.*bias.x)*sin(370.*bias.y);
+    float twill=(.5+.5*cos(322.*(bias.x+bias.y)))*yarn;
     tAlb=vec4(vec3(rc<123.5&&rc>122.5?0.98+0.02*slub:slub),1.0);
     tNrm=normalize(vec3(-vec2(hx,hy)*0.55*wf,1.0));
     orm=vec4(1.0,rc<122.5?0.88:(rc<123.5?0.34:0.84),0.0,0.0);
+    float fibre=rc<122.5?.12:rc<123.5?.045:.09;
+    tAlb.rgb*=1.+fibre*(twill-.5*yarn);
+    tNrm=normalize(tNrm+vec3((nap+vec2(weave,-weave)*.44)*yarn*fibre*1.85,0.));
+    orm.g=clamp(orm.g+.12*nap.y*yarn-.06*twill,.2,.95);
+    orm.r=1.-.11*yarn*(1.-.5*weave-.5*twill);
     if(rc>124.5){
       // embroidered trim: a raised diamond lattice of metallic thread with a knot in each cell
       vec2 q=vec2(cu.x+cu.y,cu.x-cu.y)*20.0,fq=fract(q)-0.5,dm=abs(fq);
-      float thr=mix(0.45,1.0-smoothstep(0.07,0.13,min(dm.x,dm.y)),wf);
-      thr=max(thr,(1.0-smoothstep(0.08,0.16,length(fq)))*wf);
+      float thr=mix(0.45,1.0-smoothstep(0.07,0.13,min(dm.x,dm.y)),yarn);
+      thr=max(thr,(1.0-smoothstep(0.08,0.16,length(fq)))*yarn);
       tAlb.rgb=vec3(mix(0.4,1.06,thr));orm=vec4(1.0,mix(0.84,0.3,thr),mix(0.0,0.72,thr),0.0);
-      tNrm=normalize(vec3(-fq*thr*0.9*wf,1.0));
+      tNrm=normalize(vec3(-fq*thr*0.9*yarn,1.0));
     }
   }
   tAlb.rgb*=plateK;
@@ -9746,8 +9758,8 @@ void main(){
   vec3 dp2p=cross(dp2,N),dp1p=cross(N,dp1);
   vec3 T=dp2p*duv1.x+dp1p*duv2.x,B=dp2p*duv1.y+dp1p*duv2.y;
   float m2=max(dot(T,T),dot(B,B));
-  if(customMat||rc>126.5){
-    // Preserve relief on close-up buildings and wildlife at high resolutions.
+  if(customMat||isCloth||rc>126.5){
+    // Preserve relief on close-up garments, buildings and wildlife at high resolutions.
     float area=max(length(dp1)*length(dp2),1e-20);
     T/=area;B/=area;
     m2=max(dot(T,T),dot(B,B));
@@ -49714,7 +49726,7 @@ const CLOTHF={woven:122,satin:123,velvet:124,trim:125};
 const CAPE_LIST=[['auto','Outfit default'],['none','No cape'],['short','Short cape (to the hips)'],['long','Long cape (to the calves)'],['royal','Royal cape (floor length, trimmed)']];
 const CLOTH_OUTFITS=new Set(['station_officer','robes_ornate','robes_monk','formal_gala','gown','sundress']);
 function clothCapeFor(e){const c=e.cape||'auto';if(c==='none'||c==='short'||c==='long'||c==='royal')return c;return e.outfit==='robes_ornate'?'royal':'none';}
-function clothActive(e){return !!e&&e.kind==='humanoid'&&CLOTH.on&&(CLOTH_OUTFITS.has(e.outfit)||clothCapeFor(e)!=='none');}
+function clothActive(e){return !!e&&e.kind==='humanoid'&&CLOTH.on&&(e.story==='vance'&&e.outfit==='station_crew'||CLOTH_OUTFITS.has(e.outfit)||clothCapeFor(e)!=='none');}
 // a playing cutscene (timeline or full screen) keeps simulating cloth even when every actor is standing still
 function cutClothPlaying(){return !!(typeof STUDIO!=='undefined'&&STUDIO.open&&STUDIO.tool==='cut'&&(STUDIO.playing||STUDIO.playFull));}
 function clothReset(id){const mark=S=>{if(S){S.fresh=true;S.last=0;}};
@@ -49842,7 +49854,7 @@ function clLayer(g,b,m){const F=b._F;if(!F||!b.ok)return;const R=F.R,o=F.p,C=b.C
 function clothSpecs(e,FR){const d=FR.dims,o=e.outfit,h=d.hSc,cape=clothCapeFor(e),L=[];
  const skirt=(id,len,flare,C,R,extra)=>L.push(clTube(Object.assign({id,anchor:'pelv',y0:0.15*h,rx:clSkRx(d),rz:clSkRz(d),len,flare,C,R,pleat:0.1,pleatN:9},extra)));
  if(o==='robes_ornate'){skirt('skirt',0.95*h,1.62,28,16,{col:'pri',code:CLOTHF.velvet,trim:'trim',trimCode:CLOTHF.trim,trimH:0.08,bend:0.5,drag:0.7,damp:0.982});
-  for(const s of [-1,1])L.push(clSheet({id:'stole'+s,anchor:'chest',C:4,R:16,len:0.98*h,flare:1.08,cx:s*0.075,zt:-0.04,
+  if(e.story!=='valen')for(const s of [-1,1])L.push(clSheet({id:'stole'+s,anchor:'chest',C:4,R:16,len:0.98*h,flare:1.08,cx:s*0.075,zt:-0.04,
    top:t=>[s>0?0.115-0.08*t:-0.035-0.08*t,0.19*h,-(d.chestD*0.92+0.02)],col:'acc',code:CLOTHF.velvet,trim:'trim',trimCode:CLOTHF.trim,trimH:0.016,trimSides:true,bend:0.55,drag:0.8,
    emb:[{u:0.5,v:0.8,s:0.062}]}));}
  if(o==='robes_ornate'||o==='robes_monk'){const orn=o==='robes_ornate';for(const s of [-1,1])L.push(clTube({id:'sleeve'+s,anchor:'el'+s,y0:0.02,rx:d.foreR*1.62,rz:d.foreR*1.62,len:(d.faL||0.25*h)*1.02,flare:1.75,C:14,R:7,pleat:0.06,pleatN:5,
@@ -49851,8 +49863,12 @@ function clothSpecs(e,FR){const d=FR.dims,o=e.outfit,h=d.hSc,cape=clothCapeFor(e
   L.push(clTube({id:'capelet',anchor:'chest',y0:0.225*h,rx:0.112,rz:0.104,cz:0.008,len:0.33*h,flare:(d.shX+d.armR*1.55)/0.112,C:28,R:12,ease:t=>Math.min(1,Math.pow(t/0.5,0.62)),pleat:0.09,pleatN:9,
    col:'pri',code:CLOTHF.woven,trim:'acc',trimCode:CLOTHF.woven,trimH:0.028,bend:0.9,comp:0.25,emb:[{u:0.4,v:0.62,s:0.07}]}));
   for(const s of [-1,1])L.push(clSheet({id:'cord'+s,anchor:'waist',C:1,R:11,len:0.4*h,flare:1,top:()=>[0.07+s*0.018,-0.03*h,-(d.waistD*1.2+0.012)],col:'trim',code:CLOTHF.woven,rope:0.0085,tassel:true,bend:0.15,drag:0.8}));}
- else if(o==='station_officer')L.push(clTube({id:'coat',anchor:'pelv',y0:0.15*h,rx:d.waistW*1.18+0.02,rz:d.waistD*1.26+0.02,len:0.58*h,flare:1.45,C:22,R:10,a0:-Math.PI+0.42,a1:Math.PI-0.42,pleat:0.04,pleatN:5,
-   col:'pri',code:CLOTHF.woven,trim:'trim',trimCode:CLOTHF.woven,trimH:0.026,trimSides:true,bend:0.6,drag:0.6,damp:0.98}));
+ else if(o==='station_officer'||(e.story==='vance'&&o==='station_crew')){
+   const lab=e.story==='vance',cmd=e.story==='vex',nav=e.story==='holm',gap=lab?.32:cmd?.87:nav?.58:.42;
+   L.push(clTube({id:'coat',anchor:'pelv',y0:0.15*h,rx:d.waistW*1.18+0.02,rz:d.waistD*1.26+0.02,
+     len:(lab?.69:cmd?.48:nav?.55:.58)*h,flare:lab?1.54:cmd?1.65:1.45,C:22,R:10,a0:-Math.PI+gap,a1:Math.PI-gap,pleat:0.04,pleatN:5,
+     col:'pri',code:CLOTHF.woven,trim:lab||cmd?'acc':'trim',trimCode:CLOTHF.woven,trimH:lab?.012:cmd?.049:.026,trimSides:true,bend:0.6,drag:0.6,damp:0.98}));
+ }
  else if(o==='formal_gala'){if(d.isF)skirt('skirt',1.01*h,1.85,30,17,{col:'acc',code:CLOTHF.satin,bend:0.2,pleat:0.08,pleatN:12,drag:1.1});
   else for(const s of [-1,1])L.push(clTube({id:'tail'+s,anchor:'pelv',y0:0.15*h,rx:d.waistW*1.18+0.02,rz:d.waistD*1.26+0.02,len:0.62*h,flare:1.12,C:7,R:11,a0:s<0?-1.2:0.07,a1:s<0?-0.07:1.2,ease:t=>t,
    col:'pri',code:CLOTHF.woven,bend:0.65,drag:0.5,damp:0.98}));}
@@ -49864,7 +49880,7 @@ function clothSpecs(e,FR){const d=FR.dims,o=e.outfit,h=d.hSc,cape=clothCapeFor(e
   L.push(clSheet({id:'cape',anchor:'chest',C:royal?17:cape==='short'?13:15,R:cape==='short'?10:royal?20:17,len,flare:royal?1.5:1.32,zt:0.07,
    top:s=>{const f=-Math.PI*0.5+Math.PI*s;return [Math.sin(f)*rx,0.2*h+0.015*Math.cos(f),Math.cos(f)*rz*0.92+0.012];},
    col:royal?'acc':'pri',code:royal?CLOTHF.velvet:CLOTHF.woven,trim:royal?'trim':(cape==='long'?'trim':null),trimCode:royal?CLOTHF.trim:CLOTHF.woven,trimH:royal?0.07:0.022,trimSides:royal,
-   bend:royal?0.32:0.26,comp:0.06,wave:royal?0.085:0.07,waveN:royal?7:6,drag:royal?0.75:0.95,damp:0.984,clasp:true}));}
+   bend:royal?0.32:0.26,comp:0.06,wave:royal?0.085:0.07,waveN:royal?7:6,drag:royal?0.75:0.95,damp:0.984,clasp:e.story!=='valen'}));}
  const base=L.find(g=>g.id==='skirt'||g.id==='coat');if(base)for(const g of L)if(g!==base&&g.kind==='sheet')g.base=base;
  return L;}
 // a satin ribbon belt: two notched tails hanging from the bow knot (the band and bow loops are drawn rigid)
@@ -49873,7 +49889,7 @@ function clSkRz(d){return Math.max(d.waistD*1.24+0.02,d.hipD*1.02+0.014);}
 function clRibbons(L,d,h,where,len){const back=where==='back',f=back?1:-1,bx=back?0:-d.waistW*0.55,kk=Math.sqrt(Math.max(0.2,1-(bx/(d.waistW*1.12))**2)),bz=f*(d.waistD*1.22*kk+0.018);
  for(const t of [-1,1])L.push(clSheet({id:'rib'+t,anchor:'waist',C:3,R:12,len,flare:1.15,splay:t*0.05,cx:bx,
   top:s=>[bx+t*0.012+f*(s-0.5)*0.046,-0.012*h,bz],col:'acc',code:CLOTHF.satin,notch:true,bend:0.12,drag:1.5,damp:0.988}));}
-function clothSig(e,FR){const d=FR.dims;return [e.outfit,clothCapeFor(e),d.hSc.toFixed(3),d.hipW.toFixed(3),d.chestW.toFixed(3),d.isF?1:0].join('|');}
+function clothSig(e,FR){const d=FR.dims;return [e.story||'',e.outfit,clothCapeFor(e),d.hSc.toFixed(3),d.hipW.toFixed(3),d.chestW.toFixed(3),d.isF?1:0].join('|');}
 // ---- per-frame entry: simulate and draw every garment of one soldier ----
 function clothDress(e,FR,cols,sky,ext){if(!clothActive(e))return;const t0=performance.now();
  let S=CLOTH.st.get(e.id);const sig=clothSig(e,FR);
@@ -49934,7 +49950,8 @@ function clUp(g,U){const C=g.C,R=g.R,x=g.x,uv=g.uv,W=g.wrap,Wd=W?C*U:(C-1)*U+1,H
  if(g.notch&&H>U*2){const nr=U*2;for(let oi=0;oi<Wd;oi++){const f=1-Math.abs(oi/(Wd-1)-0.5)*2,cut=Math.round(f*nr);for(let k=0;k<cut;k++){const oj=H-1-k,src=H-1-cut,a=(oj*Wd+oi)*3,b=(src*Wd+oi)*3;P[a]=P[b];P[a+1]=P[b+1];P[a+2]=P[b+2];}}}
  return G;}
 function clDraw(g,cols,sky,ext){const col=cols[g.col]||cols.pri;if(g.rope){clRope(g,col,sky);return;}
- const near=ext||Math.hypot(g.x[0]-camPos[0],g.x[1]-camPos[1],g.x[2]-camPos[2])<9,U=near?CLOTH.up:1,G=clUp(g,U),Wd=G.Wd,H=G.H,P=G.P,N=G.N,UV=G.UV,A=G.A,W=g.wrap;
+ const near=ext||Math.hypot(g.x[0]-camPos[0],g.x[1]-camPos[1],g.x[2]-camPos[2])<9;
+ const U=g.tailored?1:near?CLOTH.up:1,G=g.tailored?g.U:clUp(g,U),Wd=G.Wd,H=G.H,P=G.P,N=G.N,UV=G.UV,A=G.A,W=g.wrap;
  const ix=(i)=>W?((i%Wd)+Wd)%Wd:Math.max(0,Math.min(Wd-1,i));
  // normals and fold cavity shading
  const kc=1500*U*U/Math.max(0.5,g.rowL*25);
@@ -49957,6 +49974,7 @@ function clDraw(g,cols,sky,ext){const col=cols[g.col]||cols.pri;if(g.rope){clRop
   const cp=v=>{const s=v*7;D[w]=S32[s];D[w+1]=S32[s+1];D[w+2]=S32[s+2];D[w+3]=S32[s+3];D[w+4]=S32[s+4];D[w+5]=S32[s+5];D[w+6]=S32[s+6];w+=7;};
   for(let oj=0;oj<H-1;oj++)for(let oi=0;oi<RW-1;oi++){const a=oj*RW+oi,b=a+RW,c=a+1,d=b+1;cp(a);cp(b);cp(c);cp(c);cp(b);cp(d);}
   cbo=w<<2;}
+ if(g.tailored){cbRep=save;return;}
  // hem: a folded edge with real thickness, plus a trim band on both faces
  const tcol=g.trim?(cols[g.trim]||col):col,tcode=g.trim?(g.trimCode||code):code;cbRep=tcode;
  const band=(edge,inner,len,count,flip)=>{// edge/inner: index fns over k=0..count-1 into upsampled grid; inner is fraction toward the interior
@@ -50511,6 +50529,221 @@ function drawGenesis(pr){
 
 // Named cast from the Ark novels. A stable story ID
 // keeps appearance independent of scene, placement order and editable display name.
+// Cut each garment on a standing dress form. Store its panels in joint space so
+// seams, darts, folds and grain keep their positions as the actor moves.
+function cutStoryPatterns(id,d){
+  const {sin,cos,PI,abs,pow,exp}=Math,tau=PI*2,h=d.hSc,patterns=[];
+  const {woven,satin,velvet,trim}=CLOTHF;
+  const child=id==='maya',envoy=id==='valen',vex=id==='vex',capt=id==='holm',general=id==='hollis',
+    lab=id==='vance',quant=id==='nair',engineer=id==='marcus',officer=capt||general||vex;
+  const ease=(a,b,x)=>{let t=clamp((x-a)/(b-a),0,1);return t*t*(3-2*t);};
+  const bump=x=>exp(-x*x);
+  // Cubic interpolation of measured cross sections (width, depth and centre offsets).
+  function loft(rows,y){
+    let i=0;while(i<rows.length-2&&y>rows[i+1][0])i++;
+    const a=rows[Math.max(i-1,0)],b=rows[i],c=rows[i+1],f=rows[Math.min(i+2,rows.length-1)];
+    const l=c[0]-b[0],t=clamp((y-b[0])/l,0,1),out=[];
+    for(let k=1;k<b.length;k++){
+      const u=l*(c[k]-a[k])/(c[0]-a[0]),v=l*(f[k]-b[k])/(f[0]-b[0]);
+      out.push(b[k]+(c[k]-b[k])*t*t*(3-2*t)+t*(1-t)*(u*(1-t)-v*t));
+    }
+    return out;
+  }
+  // Open panel or closed course. UVs are arc lengths on the unposed cloth in metres.
+  function piece(C,R,col,code,sample,wrap=false){
+    const n=C*R,g={C,R,col,code,wrap,tailored:true,x:new Float64Array(n*3),uv:new Float32Array(n*2),
+      bind:new Float32Array(n*6),joints:[],rowL:0};
+    const keys=[];function bone(key){let k=keys.indexOf(key);if(k<0){k=keys.length;keys.push(key);}return k;}
+    for(let j=0;j<R;j++)for(let i=0;i<C;i++){
+      const v=j*C+i,[x,y,z,a,b,w,ya,yb]=sample(i/(wrap?C:C-1),j/(R-1)),p=v*6;
+      g.bind.set([x,y-ya,z,y-yb,w,bone(a)*32+bone(b)],p);
+      g.x.set([x,y,z],v*3);
+      for(let k=0;k<2;k++)if(k?j:i){
+        const prev=v-(k?C:1),o=prev*3;
+        g.uv[v*2+k]=g.uv[prev*2+k]+Math.hypot(x-g.x[o],y-g.x[o+1],z-g.x[o+2]);
+      }
+    }
+    g.U={Wd:C,H:R,P:g.x,UV:g.uv,N:new Float32Array(n*3),A:new Float32Array(n)};g.joints=keys;g.rowL=g.uv[(n-1)*2+1]/(R-1);patterns.push(g);
+  }
+  const band=(surface,a,b,offset,col,code,n=40,r=4)=>piece(n,r,col,code,(u,t)=>surface(tau*u,a+(b-a)*t,offset+.0018*sin(t*PI)),true);
+  const waist=d.waistW*(child?1.33:engineer?1.11:general?1.11:lab?1.17:1.09),hip=d.hipW*1.08,
+    chest=d.chestW*(child?1.01:officer?1.02:.98),dep=d.chestD,neck=(child?.059:d.isF?.052:.063)*h;
+  // Top of the trouser seat, lumbar hollow, rib cage, armpit, shoulder slope, neck.
+  const form=[[-.135,.66*hip,.088,.008],[-.075,hip,.128,.012],[.004,hip*1.05,d.hipD*1.16,.008],
+    [.088,hip*.99,d.hipD*1.09,0],[.19,waist*1.03,d.waistD*1.15,-.006],[.25,waist,d.waistD*1.14,-.009],
+    [.32,waist*.64+chest*.36,dep*.92,-.005],[.41,chest*.93,dep*1.045,-.003],[.46,chest,dep*1.039,.001],
+    [.501,d.shX*1.04,dep*.95,.005],[.535,d.shX*1.078,dep*.85,.009],
+    [.563,d.shX*.95,dep*.715,.011],[.591,d.shX*.59,dep*.52,.009],[.613,neck,neck,.006]];
+  function trunk(a,y,lift=0){
+    const [w,r,z]=loft(form,y),s=sin(a),c=cos(a),front=Math.max(0,-c),side=abs(s);
+    const tension=bump((y-.253)/.079),fold=sin(y*126+3*sin(2*a)+s*3.8)*.0043+sin(y*213+5*c)*.0018;
+    const drape=tension*fold*(.18+.63*side)+.0025*sin(a*12+5*y)*bump((y-.105)/.11);
+    const shoulder=.006*side*bump((y-.53)/.047),dart=.003*bump((side-.58)/.054)*bump((y-.38)/.18);
+    const rib=(child?.003:d.isF?.022:.013)*bump((y-.437)/.071)*(.48+.52*bump((side-.39)/.33));
+    const blade=.014*bump((side-.5)/.25)*bump((y-.462)/.087)-.007*bump(s/.15);
+    const x=s*(w+lift+drape+dart),pz=z+c*(r+lift+drape+dart+(c<0?rib:blade)+.019*side*side*bump((y-.473)/.126));
+    const py=(y-shoulder-.016*front**3*ease(.555,.615,y))*h;
+    return y<.25?[x,py,pz,'pelv','waist',ease(.05,.225,y),0,.15*h]:[x,py,pz,'waist','chest',ease(.25,.418,y),.15*h,.37*h];
+  }
+  const hem=child?-.046:lab?-.032:quant?-.087:envoy?.105:officer?.02:0;
+  band(trunk,.613,hem,0,'pri',envoy?velvet:woven,52,48);
+  band(trunk,hem+.012,hem,.003,'acc',satin);
+  // Soft neck gaiter follows the neck joint. Its top sits inside the base of the head.
+  piece(32,10,'fab',woven,(u,t)=>{
+    const a=u*tau,r=neck*(.79+.23*t*t);
+    return [sin(a)*r,(.715-.123*t)*h,.007+cos(a)*r,'neck','neck',0,.6*h,.6*h];
+  },true);
+  // A shaped inset follows the same cut as its parent. Gradual relief rolls
+  // the fabric over at the edges instead of leaving a floating rigid decal.
+  function panel(surf,C,R,col,code,outline,base,roll){
+    piece(C,R,col,code,(u,t)=>{
+      const [a,b,y]=outline(t),q=a+(b-a)*u;
+      return surf(q,y,base+roll*sin(PI*u)*(.45+.55*sin(PI*t)));
+    });
+  }
+  function faced(col,code,path,base=.006,roll=.005,edge='trim'){
+    panel(trunk,13,26,col,code,path,base,roll);
+    if(edge)panel(trunk,3,26,edge,trim,t=>{
+      const [a,b,y]=path(t);return [a,Math.min(a+.034,b),y];
+    },base+.002,.001);
+  }
+  const cross=envoy?1.04:quant?.81:capt?.58:vex?.66:lab?-.35:0;
+  const opening=envoy?.386:lab?.327:quant?.37:child?.475:capt?.438:.482;
+  // Recessed inset, folded lapels, different closure lines and shoulder yokes.
+  panel(trunk,17,22,'fab',woven,t=>{
+    const w=.69*(1-t)+.04;return [PI-w,PI+w,.612-(.612-opening)*t];
+  },.003,.001);
+  for(const side of [-1,1]){
+    if(envoy){
+      // Scalloped brocade follows the shoulder and dips to either side of the pendant.
+      for(let j=0;j<3;j++){
+        const arc=t=>{
+          const a=PI+side*(1.76-1.54*t),span=.053+.044*sin(t*PI);
+          return [a-span,a+span,.573-.114*t*t-j*.018];
+        };
+        panel(trunk,7,24,j===1?'acc':'trim',j===1?velvet:trim,arc,.011,.004);
+      }
+    }
+    if(quant||capt||general){
+      const seam=t=>{
+        const k=PI+side*(1.13-.33*sin(t*PI));
+        return [k-.018,k+.018,.515-(.515-hem)*t];
+      };
+      panel(trunk,4,28,quant?'acc':'fab',satin,seam,.003,.001);
+    }
+    const path=t=>{
+      const y=.603-(.603-opening)*t,q=PI+side*(.94*(1-t)**1.4+.025);
+      const w=(envoy?.43:lab?.34:general?.26:child?.45:.25)*(.35+.65*(1-t));
+      return [q-w*.55,q+w*.55,y];
+    };
+    faced(envoy?'trim':child||engineer?'acc':'pri',envoy?trim:child?woven:satin,path,.009,.009,envoy?'acc':'trim');
+    if(!envoy){
+      const end=vex?.452:capt?.505:general?.499:quant?.48:lab?.516:child?.47:.436;
+      const yoke=t=>{const q=PI+side*(1.60-.3*t),w=(vex?1.05:engineer?.8:.68)*(.93-.62*t);return [q-w,q+w,.582-(.582-end)*t];};
+      panel(trunk,16,14,officer?'fab':'acc',vex?velvet:woven,yoke,.005,.004);
+    }
+  }
+  const placket=t=>{
+    const y=opening-(opening-hem)*t,mid=PI+cross*ease(0,.61,t),w=envoy?.244:officer?.136:quant?.115:.05;
+    return [mid-w,mid+w,y];
+  };
+  faced(envoy||quant?'acc':engineer||child?'fab':'pri',envoy?velvet:satin,placket,.008,.004,child?'acc':'trim');
+  if(envoy||general||vex||engineer||capt){
+    const top=envoy?.243:engineer?.157:.185;
+    band(trunk,top,top-(envoy?.101:.059),.018,envoy||vex?'acc':'fab',envoy?satin:woven,48,10);
+    band(trunk,top,top-.007,.022,'trim',trim);
+    band(trunk,top-(envoy?.094:.052),top-(envoy?.101:.059),.022,'trim',trim);
+  }
+  if(general){
+    faced('acc',velvet,t=>{
+      const q=PI-1.23+2.35*t;
+      return [q-.172,q+.172,.574-.389*t];
+    },.015,.004,'trim');
+  }
+  if(vex){
+    for(let j=0;j<3;j++){
+      panel(trunk,28,5,j===0?'acc':'fab',satin,(t)=>[PI-1.71,PI-.22,.536-.021*j-.014*t],.007,.006);
+    }
+  }
+  if(child||engineer){
+    const side=child?1:-1;
+    faced(child?'acc':engineer?'fab':'pri',woven,t=>{
+      const mid=PI+side*(.92-1.82*t);return [mid-.112,mid+.112,.57-.493*t];
+    },.016,.004,child?'trim':'acc');
+  }
+  // Pair an upper and lower bone at each bend. The contour itself runs
+  // uninterrupted past the joint, with the fullness on the outside of the bend.
+  for(const s of [-1,1]){
+    const r=d.armR,th=d.thighR;
+    const sleeve=[[-.078,.055,.08,-.92],[-.055,.66,.77,-.66],[-.018,1.07,1.15,-.30],[.032,1.19,1.22,-.10],
+      [.108,1.06,1.16,0],[.177,.98,1.07,0],[.225,.87,.96,0],[.26,.87,.91,0],[.304,.94,1.03,.04],[.36,.9,.96,.03],[.449,.75,.81,0],[.53,.66,.73,0]];
+    const pants=[[-.106,.38,.51,-.5],[-.04,.89,.93,-.29],[.019,1.16,1.22,-.15],[.109,1.09,1.19,-.05],
+      [.183,1.02,1.135,0],[.277,.856,.99,-.02],[.35,.758,.81,-.036],[.401,.75,.85,-.04],
+      [.451,.742,.816,0],[.534,.82,.882,.045],[.608,.73,.77,.045],[.725,.566,.63,.012],[.792,.55,.6,0]];
+    function arm(a,t,lift){
+      const [x,z,c]=loft(sleeve,t),u=sin(a),v=cos(a),fold=bump((t-.235)/.082)*(.0036*sin(176*t+u*2+v*3)+.0018*sin(276*t+u*5));
+      const extra=fold+lift+(child?.009:engineer?.007:envoy?.004:.002)+.0035*bump((t-.435)/.065)*sin(138*t+u*2);
+      const muscle=.011*bump((t-.133)/.05)*Math.max(0,-v);
+      return [s*r*c+u*(r*x+extra),-t*h-.013*s*u*bump((t+.04)/.075),v*(r*z+extra+muscle)+.009*bump((t-.26)/.04),'sh'+s,'el'+s,ease(.203,.311,t),0,-d.uaL];
+    }
+    function leg(a,t,lift){
+      const [x,z,c]=loft(pants,t),u=sin(a),v=cos(a),knee=bump((t-.399)/.035),calf=bump((t-.537)/.078);
+      const fold=(.0052*sin(t*152+4*u+v)+.0028*sin(t*229-3*u))*(bump((t-.38)/.074)+bump((t-.685)/.052));
+      const extra=lift+fold+(child||engineer?.012:officer?.007:.004)+.006*bump((t-.31)/.17);
+      return [s*th*c+u*(th*x+extra),-t*h,v*(th*z+extra+.0035*bump(u/.16)*bump((t-.33)/.27)+.007*calf*abs(u))+.017*calf-.009*knee+.009*bump((t-.05)/.12),'hip'+s,'knee'+s,ease(.331,.47,t),0,-d.thL];
+    }
+    band(arm,-.078,.53,0,'pri',envoy?velvet:woven,28,44);
+    band(arm,.464,.532,.007,envoy?'acc':'fab',satin,28,6);
+    band(arm,.473,.484,.011,'trim',trim,28);
+    band(arm,.062,.082,.005,child?'trim':'acc',satin,28);
+    if(officer||engineer){
+      for(let j=0;j<(general?3:capt?2:1);j++)band(arm,.393+j*.019,.403+j*.019,.006,engineer?'visor':'trim',trim,28);
+    }
+    if(vex||general||envoy){
+      const edge=a=>.101+(vex?.063:.027)*cos(a)*cos(a)+.016*s*sin(a);
+      piece(36,15,envoy?'acc':'pri',envoy?velvet:satin,(u,t)=>{
+        const a=u*tau;return arm(a,-.076+t*(edge(a)+.076),.007+(vex?.021:.009)*sin(t*PI));
+      },true);
+      piece(36,4,'trim',trim,(u,t)=>arm(u*tau,edge(u*tau)-.009+.01*t,.011+.001*sin(PI*t)),true);
+    }
+    band(leg,-.106,.79,0,'fab',woven,32,48);
+    const outer=s>0?PI*.5:PI*1.5;
+    panel(leg,5,36,officer?'trim':'acc',officer?trim:woven,t=>[outer-.084,outer+.084,.023+.687*t],.003,.001);
+    band(leg,.669,.769,.006,'fab',satin,28,9);
+    band(leg,.666,.681,.009,'acc',woven,28);
+  }
+  // Trouser bridge closes the crotch between the moving legs. It narrows
+  // towards the inseam rather than terminating in a rigid horizontal ring.
+  piece(40,16,'fab',woven,(u,t)=>{
+    const a=u*tau,rad=(.69+.31*ease(0,.55,t))*(1-.94*pow(t,3)),y=.071-.226*t;
+    return [hip*sin(a)*rad,h*y,.005+cos(a)*d.hipD*rad*.98,'pelv','pelv',0,0,0];
+  },true);
+  return patterns;
+}
+function dressStory(e,F,sky){
+  const id=e.story,c=STORY_CAST[id].colors,cols={pri:c.primary,acc:c.accent,fab:c.fabric,trim:c.trim,visor:c.visor};
+  const key=id+'/'+e.bodyType+'/'+e.gender;
+  if(e._cutKey!==key){
+    e._patterns=cutStoryPatterns(id,F.dims);
+    e._cutKey=key;
+  }
+  const start=cbo;
+  for(const g of e._patterns){
+    const bind=g.bind,joints=g.joints.map(k=>F[k]),p=g.x;
+    for(let i=0,o=0;i<bind.length;i+=6,o+=3){
+      const k=bind[i+5],a=joints[k>>5],b=joints[k&31],A=a.R,B=b.R;
+      const x=bind[i],y=bind[i+1],z=bind[i+2],v=bind[i+3],w=bind[i+4];
+      for(let j=0;j<3;j++){
+        const l=j*3;
+        const q=a.p[j]+A[l]*x+A[l+1]*y+A[l+2]*z;
+        p[o+j]=q+(b.p[j]+B[l]*x+B[l+1]*v+B[l+2]*z-q)*w;
+      }
+    }
+    clDraw(g,cols,sky,true);
+  }
+  e._cutTris=(cbo-start)/84;
+}
+
 const STORY_CAST=Object.create(null);
 function storyMember(group,id,name,role,gender,bodyType,outfit,palette,face,cape='none'){
   const faction=group==='Ark crew'?'human':'federation';
@@ -50563,8 +50796,19 @@ function emitStoryKit(e,F){
     panel(brush,0,.123,0,.023,.05,.009,metal,M.METAL);
     for(let i=-3;i<=3;i++)bead(brush,i*.006,.159,0,.004,.026+.002*Math.cos(i),.008,green);
     const bag=childFrame(c,0,.043,.195,0,Math.PI,0);
-    panel(bag,0,0,0,.153,.301,.052,accent,M.FABRIC);
-    const pic=childFrame(bag,0,0,-.056,0,0,-.11);
+    const outline=[];
+    for(let i=0;i<=18;i++){
+      const u=i/18,v=u*2-1,r=Math.pow(Math.max(.0001,1-v**4),.25);
+      outline.push([.15*v,.155*r,.063*r,196+46*r]);
+    }
+    clothTag(CLOTHF.woven,()=>emitLathe(bag,0,0,0,outline,36,'y',M.FABRIC,accent));
+    const arch=[];
+    for(let i=0;i<=16;i++){
+      const a=i*Math.PI/16;
+      arch.push([.064*Math.cos(a),.13+.042*Math.sin(a),0]);
+    }
+    wire(bag,arch,.008,fabric,M.HARNESS);
+    const pic=childFrame(bag,0,0,-.066,0,0,-.11);
     panel(pic,0,0,0,.106,.243,.003,paper);
     bead(pic,0,0,-.005,.082,.081,.003,[56,141,221]);
     for(const [x,y,r] of [[-.032,.036,.027],[-.018,.013,.02],[.039,-.024,.031],[.025,-.048,.019]])
@@ -50581,7 +50825,6 @@ function emitStoryKit(e,F){
     panel(tool,0,.041,-.032,.012,.214,.007,metal,M.METAL);
     for(const s of [-1,1])wire(tool,[[0,.138,-.032],[s*.029,.155,-.032],[s*.031,.19,-.032]],.012,metal);
     for(let i=-1;i<=1;i++)panel(tool,i*.024,-.047,-.043,.008,.077,.007,i?accent:gold);
-    for(let i=0;i<3;i++)panel(F.el1,0,-.19-i*.018,0,.055,.014,.057,i===1?green:dark);
   }else if(id==='vance'||id==='nair'){
     const bio=id==='vance',panelF=childFrame(F['el-1'],-.047,-.137,-.04,0,.84,0);
     panel(panelF,0,0,0,.049,.17,.016,trim);
@@ -50600,25 +50843,26 @@ function emitStoryKit(e,F){
     }else{
       for(let i=-2;i<=2;i++)for(let j=-2;j<=2;j++)
         bead(panelF,i*.015,j*.024,-.025,.005,.005,.003,(i+j)%3?visor:gold,M.CORE);
-      const chip=childFrame(c,.094,.086,front-.054,0,0,.16);
-      panel(chip,0,0,0,.035,.078,.01,dark,M.CARBON);
-      panel(chip,0,0,-.012,.022,.041,.002,trim,M.METAL);
-      for(let j=-2;j<=2;j++)panel(chip,j*.01,0,-.009,.002,.088,.002,gold);
+      const chip=childFrame(c,.086,.091,front+.009,0,-.36,.16);
+      for(let j=0;j<3;j++)ring(childFrame(chip,0,0,-.011,.32,j*1.04,0),0,0,0,.024,.002,trim);
+      bead(chip,0,0,-.013,.009,.009,.009,visor,M.CORE);
     }
   }else if(id==='valen'){
     for(const s of [-1,1]){
-      // Graduated pearl chains swept from the neck out to the Council mantle.
-      for(let i=0;i<12;i++){
-        const v=i/11;
-        bead(c,s*(.026+.173*v),.08+.134*v*v,front-.033+.093*v*v,.009,.012,.009,trim,M.METAL);
+      // A fine chain follows the drape below the clavicles, clear of the jaw.
+      const arc=[];
+      for(let i=0;i<=22;i++){
+        const t=i/22,x=.012+.127*t,y=.042+.112*t*t,z=front-.018+.068*t*t;
+        arc.push([s*x,y,z]);
+        if(i%3===0)bead(c,s*x,y,z,.005,.006,.005,trim,M.METAL);
       }
-      for(let i=0;i<5;i++)bead(childFrame(c,s*(.16+i*.014),.21,-.045,0,0,s*(-.4-i*.2)),0,.024,0,.012,.082-i*.006,.019,i%2?accent:trim);
+      wire(c,arc,.0019,trim);
     }
-    ring(c,0,.07,front-.061,.041,.006,trim);
-    bead(c,0,.069,front-.061,.021,.031,.013,visor,M.CORE);
+    ring(c,0,.037,front-.022,.024,.003,trim);
+    bead(c,0,.034,front-.022,.013,.022,.009,visor,M.CORE);
   }else{
     const vex=id==='vex',captain=id==='holm';
-    const medal=childFrame(c,d.chestW*.42,.103,front-.026);
+    const medal=childFrame(c,d.chestW*.39,.091,front-.008,0,-.24,0);
     for(let i=0;i<(captain?2:3);i++)for(let j=-1;j<=1;j++)
       panel(medal,j*.024,-.017*i,0,.011,.013,.005,[trim,accent,metal][(j+i+1)%3]);
     if(captain){
@@ -50628,16 +50872,9 @@ function emitStoryKit(e,F){
       for(let j=0;j<2;j++)panel(key,.013,-.098+j*.019,0,.012,.009,.005,gold,M.METAL);
       bead(key,0,0,0,.012,.012,.006,visor,M.CORE);
     }else if(vex){
-      for(const s of [-1,1]){
-        const pauldron=childFrame(F['sh'+s],s*.026,.021,0,0,0,-s*.23);
-        for(let i=0;i<3;i++)panel(pauldron,0,.045-i*.031,0,.112-i*.01,.035,.116-i*.009,i===1?accent:primary);
-        for(let j=0;j<3;j++)wire(c,[[s*.024,.195-j*.024,front-.045],[s*.075,.214-j*.024,front-.04],[s*.14,.2-j*.024,-.118]],.005,j===0?metal:accent);
-      }
+      // A single command pin on the dark shoulder yoke.
+      wire(c,[[-.138,.14,-.108],[-.092,.102,front-.017],[-.064,.142,front]],.004,metal);
     }else{
-      for(let j=0;j<3;j++)for(const s of [-1,1]){
-        const cuff=childFrame(F['el'+s],0,-.163-j*.032,0);
-        emitLathe(cuff,0,0,0,[[0,.067,.067,186],[.014,.067,.067,246]],18,'y',M.METAL,gold);
-      }
       for(let j=-1;j<=1;j++)bead(medal,j*.026,-.065,0,.012,.017,.007,gold,M.METAL);
     }
   }
@@ -50683,6 +50920,7 @@ function buildEnemyMesh(time,list){
     if(e.kind==='humanoid'||e.genesis){
       const robot=!!e.genesis,story=STORY_CAST[e.story],bodyStart=cbo;
       const detail=!robot&&(e._studio||e.labAnat),child=e.story==='maya';
+      const tailored=!!story&&!robot&&e.outfit===story.actor.outfit;
       if(e._studio)e._anat=null;
       if(!e.gear)e.gear=genEnemyGear((e.id.charCodeAt(e.id.length-1)*2654435761)>>>0);
       const G=e.gear,isF=e.gender==='female';
@@ -50710,8 +50948,8 @@ function buildEnemyMesh(time,list){
       const hipW=(isF?0.184:0.168)*bSc*(bb?bb.hip/bb.w:1),hipD=(isF?0.118:0.112)*bSc*(bb?bb.hip/bb.w:1);
       const waistW=(isF?0.128:0.166)*bSc*(bb?bb.waist/bb.w:1),waistD=(isF?0.096:0.112)*bSc*(bb?bb.waist/bb.w:1);
       const chestW=(isF?0.194:0.242)*bSc*(bb?bb.chest/bb.w:1),chestD=(isF?0.132:0.146)*bSc*(bb?bb.chest/bb.w:1);
-      const shX=(isF?0.205:0.248)*bSc*(bb?bb.chest/bb.w:1),armR=(isF?0.052:0.064)*(bb?bb.limb:bSc),foreR=(isF?0.044:0.056)*(bb?bb.limb:bSc);
-      const thighR=(isF?0.088:0.094)*(bb?bb.limb:bSc),shinR=(isF?0.062:0.070)*(bb?bb.limb:bSc),hipX=(isF?0.114:0.110)*bSc;
+      const shX=(isF?0.205:0.248)*bSc*(bb?bb.chest/bb.w:1)*(tailored?(child?.92:isF?.965:.916):1),armR=(isF?0.052:0.064)*(bb?bb.limb:bSc),foreR=(isF?0.044:0.056)*(bb?bb.limb:bSc);
+      const thighR=(isF?0.088:0.094)*(bb?bb.limb:bSc),shinR=(isF?0.062:0.070)*(bb?bb.limb:bSc),hipX=(isF?0.114:0.110)*bSc*(tailored?.845:1);
       const cEmi=dead?0:205,distressHold=typeof DISTRESS==='object'&&DISTRESS.scene.on;
 
       // ---- 18-Bone Hierarchical Biomechanical Humanoid Soldier Rig ----
@@ -50750,12 +50988,12 @@ function buildEnemyMesh(time,list){
       const FR={pelv:pelvF,dims:{hipX,hipW,hipD,waistW,waistD,chestW,chestD,shX,armR,foreR,thighR,shinR,hSc,isF,fab:colFab}};if(ext)e._fr=FR;
       // the anatomical body (one skinned mesh with unified joints) replaces the separate under-suit pieces once built
       const skKey=(detail?'studio/'+(child?'child/':'')+(e.bodyType||'default')+'/':'')+(isF?'f':'m')+bSc.toFixed(2);
-      const noSk=ext&&e.labAnat,SK=(detail||ENEMY_ANAT)&&!noSk?ANAT_SKIN[skKey]:null;
-      if(detail)e._suitKey=skKey;
+      const noSk=tailored||ext&&e.labAnat,SK=(detail||ENEMY_ANAT)&&!noSk?ANAT_SKIN[skKey]:null;
+      if(detail)e._suitKey=skKey;if(!tailored)e._cutTris=0;
       const suitTile=ANAT_SUIT_TILES[((G.suit!=null?G.suit:(G.pal*7+G.pants))%8+8)%8];
 
       // 1. Pelvis, Utility Belt, Buckle, Hip Pouches & Optional Glowing Field Log Book
-      if(!robot){
+      if(!robot&&!tailored){
       if(!SK)emitEllipsoid(pelvF,0,0.01*hSc,0,hipW,0.115*hSc,hipD,10,6,M.FABRIC,colFab,185,244,sky);
       if(outfit==='tactical'||outfit==='station_crew'||outfit==='tech_suit'){
         emitChamferBox(pelvF,0,0.095*hSc,0,hipW+0.018,0.124,hipW+0.014,0.120,0.068,0.012,M.HARNESS,outfit==='tactical'?colPri:colTrim,190,248,sky);
@@ -50775,10 +51013,10 @@ function buildEnemyMesh(time,list){
       const spYaw=down?(dK*-dRoll*0.35):((Math.sin(ph)*(0.15+0.06*wSprint)*wWalk-aimS*0.16+flDir*flinchS*0.22)*(1-mw)+(mp?mp.tYaw*mw:0));
       const spRoll=down?(dK*dRoll*0.25):(-Math.cos(ph)*0.04*wWalk+strafeS*0.10-flDir*flinchS*0.10);
       const waistF=childFrame(pelvF,0,0.15*hSc,0,spPitch*0.45,spYaw*0.45,spRoll*0.45);if(FR)FR.waist=waistF;
-      if(!robot){if(!SK)emitLathe(waistF,0,-0.04*hSc,0,[[0,hipW*0.92,hipD*0.92,180],[0.14*hSc,waistW,waistD,215],[0.24*hSc,chestW*0.86,chestD*0.88,235]],9,'y',M.FABRIC,colFab,sky);}
+      if(!robot&&!tailored){if(!SK)emitLathe(waistF,0,-0.04*hSc,0,[[0,hipW*0.92,hipD*0.92,180],[0.14*hSc,waistW,waistD,215],[0.24*hSc,chestW*0.86,chestD*0.88,235]],9,'y',M.FABRIC,colFab,sky);}
       const chestF=childFrame(waistF,0,0.22*hSc+breathe*0.6,-.033*hSc*inhale,spPitch*0.55,spYaw*0.55,spRoll*0.55);if(FR)FR.chest=chestF;
       // Sculpted upper torso ribcage: either tactical armor or tailored space station / ceremonial robe / formal outfit
-      if(!robot){
+      if(!robot&&!tailored){
       const chH=0.28*hSc,fZ=-(isF?chestD+0.028:chestD+0.014);
       if(outfit==='tactical'){
         emitLathe(chestF,0,-0.06*hSc,0,[[0,waistW*1.04,waistD*1.04,185],[chH*0.55,chestW,chestD,230],[chH,chestW*0.76,chestD*0.76,240]],10,'y',M.ARMOR,colPri,sky);
@@ -50799,7 +51037,7 @@ function buildEnemyMesh(time,list){
       const hdRoll=down?(dK*dRoll*0.65):(flDir*flinchS*0.16);
       const hdP2=hdPitch+(mp?(mp.hdPitch||0)*mw:0),hdY2=hdYaw+(mp?(mp.hdYaw||0)*mw:0);
       const neckF=childFrame(chestF,0,0.23*hSc,.028*hSc*inhale,hdP2*0.35,hdY2*0.35,hdRoll*0.35);if(FR)FR.neck=neckF;
-      if(!robot){emitLathe(neckF,0,-0.01,0,[[0,0.064,0.064,175],[0.095*hSc,0.056,0.056,210]],8,'y',M.CARBON,colFab,sky);}
+      if(!robot&&!tailored){emitLathe(neckF,0,-0.01,0,[[0,0.064,0.064,175],[0.095*hSc,0.056,0.056,210]],8,'y',M.CARBON,colFab,sky);}
       const headF=childFrame(neckF,0,0.145*hSc,0,hdP2*0.65,hdY2*0.65,hdRoll*0.65);
       // an unmasked soldier leaves the helmet off; the head joint is kept for a generated face (see FACELAB)
       if(!robot){e._hf=headF;e._hfT=FH.frame;if(!e.unmasked&&(ext||(!fhUse(e)&&!(e._studio&&FH.cache.get(e._fhSeed+'|lod0')?.raw))))emitSoldierHead(headF,G,H40,colPri,colAcc,colFab,colVis,colMet,sky,dead,time);}
@@ -50815,9 +51053,9 @@ function buildEnemyMesh(time,list){
         let hipYawZ=stanceSpread;
         if(mp&&lw>0.01){hipPitch=hipPitch*(1-lw)+(s<0?mp.lHip:mp.rHip)*lw;kneeFlex=kneeFlex*(1-lw)+(s<0?mp.lKnee:mp.rKnee)*lw;ankPitch=ankPitch*(1-lw)+(s<0?mp.lAnk:mp.rAnk)*lw;hipYawZ=hipYawZ*(1-lw)+(s<0?mp.lHipZ:mp.rHipZ)*lw;}
         const hipF=childFrame(pelvF,s*hipX,-0.05*hSc,0,hipPitch,0,hipYawZ);if(FR)FR['hip'+s]=hipF;
-        if(!robot){if(!SK)emitEllipsoid(hipF,0,0,0,thighR*0.98,thighR*0.95,thighR*0.98,7,4,M.FABRIC,colFab,180,235,sky);}
+        if(!robot&&!tailored){if(!SK)emitEllipsoid(hipF,0,0,0,thighR*0.98,thighR*0.95,thighR*0.98,7,4,M.FABRIC,colFab,180,235,sky);}
         const thL=0.40*hSc;if(FR)FR.dims.thL=thL;
-        if(!robot){
+        if(!robot&&!tailored){
         if(!SK)emitLathe(hipF,0,-thL,0,[[0,shinR*1.04,shinR*1.04,175],[thL*0.55,thighR*0.95,thighR*0.98,215],[thL,thighR*1.04,thighR*1.06,235]],8,'y',M.FABRIC,colFab,sky);
         // 40-variant Pants & Thigh Armor modules (tactical armor only; robes/station wear use sleek tailored sleeves/trousers)
         if(outfit==='tactical'){
@@ -50840,7 +51078,7 @@ function buildEnemyMesh(time,list){
         }
         // Articulated Knee + Knee Pad + Lower Shin
         const kneeF=childFrame(hipF,0,-thL,0,-kneeFlex,0,0);if(FR)FR['knee'+s]=kneeF;
-        if(!robot){
+        if(!robot&&!tailored){
         const knCol=L40.b%2?colAcc:colPri;
         if(outfit==='tactical'){
           if(L40.b===0||L40.b===2)emitEllipsoid(kneeF,0,0,-shinR-0.014,0.056,0.058,0.036,7,5,M.ARMOR,knCol,195,250,sky);
@@ -50849,7 +51087,7 @@ function buildEnemyMesh(time,list){
         }
         }
         const shL=0.39*hSc;if(FR)FR.dims.shL=shL;
-        if(!robot){
+        if(!robot&&!tailored){
         if(!detail||!SK)emitLathe(kneeF,0,-shL,0,[[0,shinR*0.76,shinR*0.78,175],[shL*0.6,shinR*1.02,shinR*1.04,215],[shL,shinR*0.92,shinR*0.94,230]],8,'y',outfit==='tactical'?M.CARBON:M.FABRIC,colFab,sky);
         if(outfit==='tactical'){
           if(L40.a===0||L40.a===5||L40.a===7){
@@ -50862,7 +51100,7 @@ function buildEnemyMesh(time,list){
         // Articulated Ankle + Multi-Part Sculpted Combat Boot
         const ankleF=childFrame(kneeF,0,-shL,0,ankPitch,0,0);if(FR)FR['ank'+s]=ankleF;
         if(!robot){
-        if(detail)studioBoot(ankleF,shinR,colFab,colTrim);else{
+        if(detail)studioBoot(ankleF,shinR*(tailored?.91:1),colFab,colTrim);else{
         emitEllipsoid(ankleF,0,0,0,shinR*0.78,shinR*0.72,shinR*0.82,6,4,M.METAL,colMet,180,235,sky);
         const bootW=L40.c===1?shinR*1.32:shinR*1.16,bootH=L40.c===2?0.12:0.095;
         emitChamferBox(ankleF,0,-0.032,-0.042,bootW,0.135,bootW*0.92,0.115,bootH,0.02,M.BOOT,L40.c===3?colPri:colFab,170,232,sky);
@@ -50877,15 +51115,15 @@ function buildEnemyMesh(time,list){
       let rightHandF=null;
       for(const s of [-1,1]){
         const armSwing=-s*Math.sin(ph)*(0.44+0.24*wSprint)*wWalk*(1-aimS*0.85);
-        const patrolP=s>0?(0.46+armSwing*0.40):(0.14+armSwing);
+        const patrolP=tailored&&e.noGun?(s<0?-.126:child?.25:.054)+armSwing:s>0?(0.46+armSwing*0.40):(0.14+armSwing);
         const aimP=s>0?(1.05+(e.lookPitch||0)*0.65+recoilS*0.24):(0.92+(e.lookPitch||0)*0.60+recoilS*0.18);
         let shPitch=rag?rag.limbs[s>0?1:0].arm.x:dead?(dK*(s>0?0.12:0.06)):(patrolP*(1-aimS)+aimP*aimS-flinchS*0.38+(stunned?0.80:0));
         let shYaw=dead?(dK*-s*0.12):(s<0?(-0.56*aimS-0.08*(1-aimS)):(0.14*aimS+0.08*(1-aimS)));
-        let shRoll=rag?s*rag.limbs[s>0?1:0].spread.x:dead?(dK*s*(0.52+0.26*Math.abs(dRoll))):(s*(0.08*(1-aimS)+0.10*aimS)+(stunned?s*0.50:0)+flDir*flinchS*0.20);
+        let shRoll=rag?s*rag.limbs[s>0?1:0].spread.x:dead?(dK*s*(0.52+0.26*Math.abs(dRoll))):(s*((tailored?.127:.08)*(1-aimS)+0.10*aimS)+(stunned?s*0.50:0)+flDir*flinchS*0.20);
         if(mp){shPitch=shPitch*(1-mw)+(s<0?mp.lAX:mp.rAX)*mw;shYaw=shYaw*(1-mw)+(s<0?mp.lAY:mp.rAY)*mw;shRoll=shRoll*(1-mw)+(s<0?mp.lAZ:mp.rAZ)*mw;}
         const shF=childFrame(chestF,s*shX,shY,-0.02,shPitch,shYaw,shRoll);if(FR){FR['sh'+s]=shF;FR.dims.shY=shY;}
         // Procedural Shoulder Pauldron (tactical) or tailored sleeve cap & shoulder faction badge (station / robes / formal)
-        if(!robot){
+        if(!robot&&!tailored){
         if(outfit==='tactical'){
           const pf=childFrame(shF,s*0.025,0.015,0,0,0,s*-0.24);
           emitSoldierPauldron(pf,s,A40,colPri,colAcc,colFab,colVis,colMet,sky,dead);
@@ -50899,18 +51137,18 @@ function buildEnemyMesh(time,list){
         }
         const uaL=0.26*hSc;if(FR)FR.dims.uaL=uaL;
         const slvCode=outfit==='tactical'?0:outfit==='robes_ornate'?CLOTHF.velvet:outfit==='gown'||outfit==='formal_gala'?CLOTHF.satin:CLOTHF.woven;
-        if(!robot){
+        if(!robot&&!tailored){
         const sleeveCol=outfit==='tactical'?colFab:outfit==='robes_ornate'?colPri:outfit==='robes_monk'?colFab:colPri;
         if(detail&&outfit!=='tactical')studioSleeve(shF,uaL,armR*1.23,foreR*1.22,slvCode,sleeveCol,false);
         else
         if(!SK||outfit!=='tactical')clothTag(slvCode,()=>emitLathe(shF,0,-uaL,0,[[0,foreR*(outfit==='robes_ornate'?1.35:outfit==='tactical'?1.06:1.2),foreR*(outfit==='robes_ornate'?1.35:outfit==='tactical'?1.06:1.2),180],[uaL,armR*(outfit==='tactical'?1.08:1.22),armR*(outfit==='tactical'?1.08:1.22),230]],outfit==='tactical'?8:16,'y',M.FABRIC,sleeveCol,sky));
         }
-        let elFlex=rag?rag.limbs[s>0?1:0].elbow.x:dead?(dK*(s>0?0.18:0.24)):((s>0?0.62:0.32)*(1-aimS)+(s>0?0.64:0.78)*aimS+recoilS*0.20);
+        let elFlex=rag?rag.limbs[s>0?1:0].elbow.x:dead?(dK*(s>0?0.18:0.24)):((tailored&&e.noGun?(child&&s>0?.57:.18):(s>0?0.62:0.32))*(1-aimS)+(s>0?0.64:0.78)*aimS+recoilS*0.20);
         if(mp)elFlex=elFlex*(1-mw)+(s<0?mp.lEl:mp.rEl)*mw;
         const elF=childFrame(shF,0,-uaL,0,elFlex,s<0?(-0.34*aimS):0,0);if(FR)FR['el'+s]=elF;
-        if(!robot){if(outfit==='tactical')emitEllipsoid(elF,0,0,0,foreR*1.08,foreR*1.08,foreR*1.08,6,4,M.METAL,colMet,190,242,sky);}
+        if(!robot&&!tailored){if(outfit==='tactical')emitEllipsoid(elF,0,0,0,foreR*1.08,foreR*1.08,foreR*1.08,6,4,M.METAL,colMet,190,242,sky);}
         const faL=0.25*hSc;if(FR)FR.dims.faL=faL;
-        if(!robot){
+        if(!robot&&!tailored){
         if(detail&&outfit!=='tactical'){
           const robe=outfit==='robes_ornate'||outfit==='robes_monk';
           studioSleeve(elF,faL,foreR*1.2,foreR*1.02,slvCode,robe?colFab:colPri,true);
@@ -50949,6 +51187,7 @@ function buildEnemyMesh(time,list){
         }
         if(s>0)rightHandF=wrF;
       }
+      if(tailored)dressStory(e,FR,sky);
       if(!robot){if(clothActive(e))try{clothDress(e,FR,{pri:colPri,acc:colAcc,fab:colFab,trim:colTrim,vis:colVis,met:colMet,fac:faction||'human'},sky,ext);}catch(err){if(!CLOTH.err){CLOTH.err=String(err&&err.stack||err);console.warn('cloth',err);}}}
       // Send only the neutral bind rig to the worker, never the current animated pose.
       if(detail&&!noSk&&!(skKey in ANAT_SKIN)&&!ANAT_W.pend.has(skKey)){
@@ -52297,7 +52536,7 @@ void main(){V=normalize(uCam-vW);SH=uShadowOn==1?shadowF(vL):1.0;
   col=lit(al,N,1.0,glass?0.9:pi>1.5?0.5:0.3,glass?220.0:40.0);if(glass)col+=vec3(0.1,0.28,0.4)*pow(1.0-max(dot(N,V),0.0),2.0)*0.6;if(pi>3.5)col=al;}
  else if(vM==4){col=lit(vec3(0.3,0.32,0.34),N,1.0,0.3,30.0);}
  else{bool skin=vM==0||vM==5||vM==14;
-  vec2 uv=vUV;float spec=.12,ao=1.;
+  vec2 uv=vUV;float spec=.12,ao=1.,gloss=24.,scatter=0.;
   if(uCastDetail==1&&skin&&uv.x<.75){
     vec2 px=1./vec2(textureSize(tSkinDetail,0));
     vec3 vt=vec3(dot(V,T),dot(V,B),dot(V,N));
@@ -52306,15 +52545,33 @@ void main(){V=normalize(uCam-vW);SH=uShadowOn==1?shadowF(vL):1.0;
     vec4 hs=texture(tSkinDetail,uv);
     vec2 dx=texture(tSkinDetail,uv+vec2(px.x,0.)).rg-texture(tSkinDetail,uv-vec2(px.x,0.)).rg;
     vec2 dy=texture(tSkinDetail,uv+vec2(0.,px.y)).rg-texture(tSkinDetail,uv-vec2(0.,px.y)).rg;
-    vec2 relief=vec2(dot(dx,vec2(1.7,.52)),dot(dy,vec2(1.7,.52)));
-    N=normalize(N-T*relief.x-B*relief.y);spec=.055+.16*hs.b;ao=.88+.12*hs.a;
+    // Same height-to-normal strength as Face Lab, with pores at a finer scale.
+    vec2 relief=vec2(dot(dx,vec2(3.2,.73)),dot(dy,vec2(3.2,.73)));
+    N=normalize(N-T*relief.x-B*relief.y);
+    // The specular and shadow masks are painted independently of the skin colour.
+    spec=.035+.24*hs.b;gloss=mix(18.,76.,hs.b);
+    float poreAO=clamp((.49-hs.g)*.3,0.,.14);
+    ao=clamp(.73+.50*hs.a-poreAO,.57,1.);
+    vec2 offsetUV=vec2(dot(uSunDir,T),dot(uSunDir,B))*.003;
+    float ridge=texture(tSkinDetail,clamp(uv+offsetUV,px,vec2(.75,1.)-px)).r-hs.r;
+    ao*=1.-smoothstep(.035,.25,ridge)*.32;
+    scatter=(1.-smoothstep(.0,.59,abs(dot(N,uSunDir))))*SH*ao;
+  }else if(uCastDetail==1&&vM==1){
+    // Recess the iris under the glossy cornea.
+    uv-=vec2(dot(V,T),dot(V,B))*.0025*(1.-texture(tSkinDetail,uv).r);
   }
   vec3 al=texture(tA,uv).rgb;
   if(skin&&uHasUnder>0.5&&!(vUV.x>0.75&&vUV.y>0.626)){vec4 s0=textureLod(tHA,scalpUV(vP),0.0);vec3 pn=vP;if(vUV.x<0.75)pn=vec3((0.5-vUV.x/0.75)*1.10,1.05-vUV.y*1.5,vP.z);
    float wb=(vP.z<0.12&&pn.y<0.475&&pn.y>-0.075&&abs(pn.x)<0.395)?1.0:0.0;vec4 b0=wb>0.0?textureLod(tHA,beardUV(pn),0.0):vec4(0.0);vec4 U=b0.a>s0.a?b0:s0;al=mix(al,U.rgb,U.a);}
-  if(vM==1)col=lit(al,N,0.92,0.28,56.0);
+  if(vM==1){
+    col=lit(al,N,.92,.28,56.);
+    if(uCastDetail==1){
+      float catchlight=texture(tSkinDetail,uv).b;
+      col=mix(col,vec3(.87,.93,1.),catchlight*.72);
+    }
+  }
   else if(vM==2)col=lit(al*0.7,N,0.6,0.0,8.0);
-  else col=lit(al,N,ao,spec,24.0);}
+  else col=lit(al,N,ao,spec,gloss)+al*vec3(.108,.041,.027)*scatter;}
  col=mix(col,uFlash<0.?vec3(.3,.83,1.):vec3(1.,.05,.02),uFlash<0.?-uFlash*.74:uFlash*.5);
  o=vec4(fogApply(col,vW),1.0);}`;
  if(early){FH.job=progStart(VS,FS,null);return null;}
@@ -57449,7 +57706,7 @@ function storyPortrait(id){
   randomize(actor.seed,{shape:1,feat:1,color:1,hair:1});
   const age={maya:0,marcus:.33,holm:.4,hollis:.66,vance:.42,nair:.31,vex:.53,valen:.83}[id];
   const iris2=toHex(mixc(hex(face.iris),[255,229,186],.52));
-  return {...portraitDefaults,...S,age,iris2,skin:SKINS[tone],shade:SHADES[tone],...traits,chimPick:null,helmet:0};
+  return {...portraitDefaults,...S,age,iris2,spherize:.14,skinDetail:.84,skin:SKINS[tone],shade:SHADES[tone],...traits,chimPick:null,helmet:0};
  }finally{Object.assign(S,old);HB=backup;}
 }
 function paintVexScar(){
@@ -62732,7 +62989,7 @@ function cutPlayStart(){
  if(CUT.faceWait)audStopAll();
 }
 function cutPlayStop(){CUT.stopVoice();audStopAll();if(CUT.faceWait){CUT.faceWait=false;stProg('');}}
-function cutFacesPending(show){const sc=cutScene();if(!sc)return 0;let n=0,m=0;for(const a of sc.actors){if(a.type!=='soldier'||a.genesis)continue;m++;const e=CUT.ents[a.id];if(e&&!FH.fail.has(e._fhSeed+'|lod0')&&FH.prog!==false&&(!fhModel(e)||(!e._anat&&ANAT_SKIN[e._suitKey]!==0)))n++;}
+function cutFacesPending(show){const sc=cutScene();if(!sc)return 0;let n=0,m=0;for(const a of sc.actors){if(a.type!=='soldier'||a.genesis)continue;m++;const e=CUT.ents[a.id];if(e&&!FH.fail.has(e._fhSeed+'|lod0')&&FH.prog!==false&&(!fhModel(e)||(!e._cutTris&&!e._anat&&ANAT_SKIN[e._suitKey]!==0)))n++;}
  stProg(n?`Preparing actors ${m-n}/${m}…`:'');return n;}
 // ---- name tags over the cast (click to select), selection ring at the feet
 function cutTagsDraw(sc){const box=$('stTags');if(STUDIO.playFull||STUDIO.playing&&CUT.viewScene){if(box.childElementCount)box.innerHTML='';return;}
@@ -63095,7 +63352,7 @@ function cutInspectFace(a){
 function cutFaceStatus(){
  for(const badge of document.querySelectorAll('#studio [data-face-actor]')){
   const e=CUT.ents[badge.dataset.faceActor];
-  const status=!e?'Waiting':FH.prog===false||FH.fail.has(e._fhSeed+'|lod0')?'Failed':fhModel(e)?(e._anat?'LOD 0 / '+Math.round(e._anat.n/3).toLocaleString()+' suit triangles':'LOD 0 / fitting suit'):'Building…';
+  const status=!e?'Waiting':FH.prog===false||FH.fail.has(e._fhSeed+'|lod0')?'Failed':fhModel(e)?(e._cutTris?'LOD 0 / '+e._cutTris.toLocaleString()+' garment triangles':e._anat?'LOD 0 / '+Math.round(e._anat.n/3).toLocaleString()+' suit triangles':'LOD 0 / fitting suit'):'Building…';
   if(badge.textContent!==status){badge.textContent=status;badge.classList.toggle('ready',status==='LOD 0');}
  }
 }
