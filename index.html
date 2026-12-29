@@ -4279,8 +4279,8 @@ const nv=vineRecsW(c,c.vines,0);if(nv){if(!c.gV)c.gV=makeVineMesh();gl.bindBuffe
 //  - it turns toward the nearest drop within four cells, else it spreads every way;
 //  - an open cell with springs on two sides, over a floor or a spring, becomes a spring (so a pit cut into a lake fills);
 //  - cut off from what feeds it, it drains away.
-// A spring only starts to run into ground that has been dug open, or on into a roofed hollow it reaches (never down the
-// banks it was made with). A body of water fills only space joined to it: a cave under the sea, with rock between, is dry.
+// A spring only starts to run into ground that has been dug open, into a hollow in its bank below its level, or on into a
+// roofed hollow it reaches (never over the lip of a fall the land was made with: that is drawn with the river). A body of water fills only space joined to it: a cave under the sea, with rock between, is dry.
 // Everything asks waterCell: swimming, wading, animals, particles, the camera under water and the drawn surface.
 // A chunk holds: nT, nB per column (the level of its natural water and the lowest cell of that), nX the roofed cells which
 // that water reaches (cell -> level), wv the running water (cell -> level 1..8, +16 falling, +32 a spring it formed).
@@ -4315,11 +4315,11 @@ for(let q=0;q<4;q++){const sx=x+W_DX[q],sz=z+W_DZ[q];if(!wOpenAt(sx,y,sz))contin
  if(D<best){best=D;b=1<<q;}else if(D===best)b|=1<<q;}
 wDirs.set(key,b);return b;}
 // what a cell should hold, from the cells round it
-function wWant(c,k,y,x,z){const i=y*256+k;if(c.den[i]>0||natTop(c,k,y))return 0;const op=wOpened(c,i);
+function wWant(c,k,y,x,z){const i=y*256+k;if(c.den[i]>0||natTop(c,k,y))return 0;const op=wOpened(c,i),bank=c.gh[k];
 if(c.den[i+256]<=0&&(natTop(c,k,y+1)?op:c.wv&&c.wv.has(i+256)))return 8|W_FALL;
 const f=wFloor(c,k,y);let best=0,src=0;
 for(let q=0;q<4;q++){const X=x+W_DX[q],Z=z+W_DZ[q],n=wCol(X,Z);if(!n)continue;const m=wK(X,Z),j=y*256+m,T=natTop(n,m,y);
- if(T){if(!op||!wCell(n,m,y)||T<f+.05)continue;src++;if(best<7)best=7;continue;}
+ if(T){if(!op&&!(T===n.nT[m]&&bank>=T-.6)||!wCell(n,m,y)||T<f+.05)continue;src++;if(best<7)best=7;continue;}
  const v=n.wv&&n.den[j]<=0?n.wv.get(j)|0:0;if(!v)continue;if(v&W_SRC)src++;else if(n.den[j-256]<=0)continue;
  const l=(v&15)-1;if(l>best&&wTopOf(n,m,y)>f+.05&&(wSpread(X,y,Z)>>(q^1)&1))best=l;}
 if(src>1&&(f>=0||natTop(c,k,y-1)||(c.wv&&c.wv.get(i-256)&W_SRC)))return 8|W_SRC;return best;}
@@ -4335,7 +4335,7 @@ function wJoin(c){const F=[],ox=c.cx*16,oz=c.cz*16;
 const reach=(x,y,z,T,s)=>{const n=wCol(x,z);if(!n)return;const k=wK(x,z),i=y*256+k;if(n.den[i]>0||y<n.deepY||natTop(n,k,y)&&!(n.nD&&n.nD.get(i)>s))return;const md=mods.get(ck(n.cx,n.cz));if(md&&md.has(i))return;
  let roof=false;for(let u=y+1;u<T;u++)if(n.den[u*256+k]>0){roof=true;break;}if(!roof)return;
  if(s>W_REACH){(n.nO||(n.nO=new Set())).add(i);wQueue(x,y,z);return;}(n.nX||(n.nX=new Map())).set(i,T);(n.nD||(n.nD=new Map())).set(i,s);if(n.wv)n.wv.delete(i);n.wdirty=true;F.push(x,y,z,T,s);};
-const from=(n,k)=>{const x=n.cx*16+(k&15),z=n.cz*16+(k>>4),T=n.nT[k];if(T>0)for(let y=n.nB[k];y<T;y++)if(n.den[y*256+k]<=0)for(let q=0;q<4;q++)reach(x+W_DX[q],y,z+W_DZ[q],T,1);if(n.nD)for(const [i,s] of n.nD)if((i&255)===k)for(let q=0;q<4;q++)reach(x+W_DX[q],i>>8,z+W_DZ[q],n.nX.get(i),s+1);};
+const from=(n,k)=>{const x=n.cx*16+(k&15),z=n.cz*16+(k>>4),T=n.nT[k];if(T>0)for(let y=n.nB[k];y<T;y++)if(n.den[y*256+k]<=0)for(let q=0;q<4;q++){const X=x+W_DX[q],Z=z+W_DZ[q];reach(X,y,Z,T,1);const u=wCol(X,Z);if(u){const w=wK(X,Z);if(u.gh[w]>=T-.6&&u.den[y*256+w]<=0&&!natTop(u,w,y))wQueue(X,y,Z);}}if(n.nD)for(const [i,s] of n.nD)if((i&255)===k)for(let q=0;q<4;q++)reach(x+W_DX[q],i>>8,z+W_DZ[q],n.nX.get(i),s+1);};
 for(let k=0;k<256;k++)from(c,k);
 for(let q=0;q<4;q++){const n=getChunk(c.cx+W_DX[q],c.cz+W_DZ[q]);if(!n)continue;for(let t=0;t<16;t++){const k=q===0?t<<4:q===1?(t<<4)+15:q===2?t:240+t;from(n,k);}
  if(n.wv)for(const i of n.wv.keys()){const x=n.cx*16+(i&15),z=n.cz*16+(i>>4&15);if(x-W_DX[q]>>4===c.cx&&z-W_DZ[q]>>4===c.cz)wQueue(x-W_DX[q],i>>8,z-W_DZ[q]);}
@@ -4364,36 +4364,102 @@ const k=wK(X,Z),d=c.den;let Y=clamp(Math.floor(y),1,Math.min(CH-3,c.maxY+1));for
 for(;Y>0;Y--){if(wCell(c,k,Y))return wBody(c,k,Y);if(d[Y*256+k]>0)return null;}return null;}
 // ---------- the running water of a chunk, drawn ----------
 // A column's running water is one sheet: where it lies on a floor, or stands as a spring, its top; where it falls, the
-// place it lands. Corners take the mean of the sheets round them, so a stream down a slope is one smooth surface lying on
-// the ground, and dips under the ground at its edges. Where it drops further than that a curtain hangs from the lip.
-const RW_FALLD=1.5;
+// place it lands. A corner takes the mean of the sheets round it that lie within a ramp's height, so water down a slope is
+// one surface, and the steeper it lies the more it is drawn as falling water. No edge is ever left open: each of a sheet's
+// four sides is compared with what lies past it, and joined to it. Against rock the sheet runs on into the rock; to a lower
+// sheet, or to lower ground, it is joined by a strip of falling water, or by a whole waterfall where that is a real drop.
+// The water that feeds it (sea, river, creek) is joined on in the same way, from the edge of the last cell that it fills.
+const RW_FALLD=1.15,RW_RAMP=2.7,RW_DROP=.7,CNR=[0,0,0,0];
 function wSheet(c,k,y){while(c.den[(y+1)*256+k]<=0&&wCell(c,k,y+1))y++;if(natTop(c,k,y))return natTop(c,k,y);if(c.wv.get(y*256+k)&W_SRC||wFloor(c,k,y)>=0)return wTopOf(c,k,y);
 while(y>1){y--;const T=natTop(c,k,y);if(T)return Math.min(T,y+1);const v=c.wv.get(y*256+k)|0;if(!v||v&W_SRC)return y+1;if(wFloor(c,k,y)>=0)return wTopOf(c,k,y);}return y;}
-function runWaterMesh(c,to,falls){let lo=1e9,hi=-1e9;if(!c.wv)return [to,lo,hi];const ox=c.cx*16,oz=c.cz*16,tr=Math.round(clamp(0.5+climAt(ox+8,oz+8).t*1.35,0,1)*255),SG=[],BX=[];
-// the sheet of a column near height h (its water, else its bare ground a little sunk), or null for a wall or a gulf
-const at=(x,z,h)=>{const n=wCol(x,z);if(!n)return null;const m=wK(x,z),Y=Math.floor(h);let g=null;for(const y of [Y,Y-1,Y+1]){if(y<1)continue;if(wCell(n,m,y)){const s=n.den[y*256+m]>0?natTop(n,m,y):wSheet(n,m,y);if(Math.abs(s-h)<=RW_FALLD)return [s,1];}else if(n.den[y*256+m]<=0){const f=wFloor(n,m,y);if(f>0&&Math.abs(f-h)<=RW_FALLD&&g===null)g=f;}}return g===null?null:[Math.min(g-.12,h-.1),0];};
+// the sheet of a column within a ramp of height h, into WNS: [height, 0 bare ground / 1 running / 2 a natural body]; false for none
+const WNS=[0,0];
+// (a ramp may be steeper where the ground slopes all the way between the two columns: then it is an incline, not a drop)
+function wNear(x,z,h,X,Z){const n=wCol(x,z);if(!n||!n.nT)return false;const m=wK(x,z),Y=Math.ceil(h)-1;let g=null;for(const y of [Y,Y-1,Y+1,Y-2,Y+2,Y-3]){if(y<1)continue;const w=wCell(n,m,y);
+ if(w){const s=n.den[y*256+m]>0?natTop(n,m,y):wSheet(n,m,y);const e=Math.abs(s-h);if(e<=RW_FALLD||e<=RW_RAMP&&densAt((x+X)/2,(s+h)/2-.5,(z+Z)/2)>0){WNS[0]=s;WNS[1]=natTop(n,m,Math.ceil(s)-1)===s?2:1;return true;}}
+ else if(n.den[y*256+m]<=0&&g===null){const f=wFloor(n,m,y);if(f>0&&Math.abs(f-h)<=RW_FALLD)g=f;}}
+if(g===null)return false;WNS[0]=Math.min(g-.12,h-.1);WNS[1]=0;return true;}
+// a corner of a column's sheet at height h: into CNR its height and how steeply the water lies there
+function wCorner(X,Z,sx,sz,h){let s=h,w=1,nat=-1e9,lo=h,hi=h,wet=1,dry=0,A=h,B=h,C=h;for(let t=0;t<3;t++){if(!wNear(X+(t===1?0:sx),Z+(t===0?0:sz),h,X,Z))continue;const v=WNS[0];s+=v;w++;if(t===0)A=v;else if(t===1)B=v;else C=v;if(!WNS[1])dry++;else{wet++;if(v<lo)lo=v;if(v>hi)hi=v;if(WNS[1]===2&&v>nat)nat=v;}}
+let v=nat>-1e8?nat:s/w;
+// where the water lies all round, the ground may still rise between the columns' centres: the sheet lies over it
+if(nat<-1e8&&wet===4){const x=X+sx*.5,z=Z+sz*.5;let g=v;for(let n=0;n<14&&densAt(x,g,z)>-.05;n++)g+=.08;if(g>v)v=Math.min(g+.06,hi+.3);}
+// where it ends on bare ground, its edge goes down to the ground
+else if(nat<-1e8&&dry){const x=X+sx*.5,z=Z+sz*.5;for(let g=v,n=0;n<11;n++,g-=.1)if(densAt(x,g,z)>0){v=g-.03;break;}}
+CNR[2]=(A+C-h-B)*.5*sx;CNR[3]=(B+C-h-A)*.5*sz;   // (the slope there, the same worked out from any of the columns that meet)
+CNR[0]=v;CNR[1]=smooth(.35,.85,hi-lo);return CNR[0];}
+const WCX=[-1,1,1,-1],WCZ=[-1,-1,1,1],WE1=[1,0,3,0],WE2=[2,3,2,1];   // corners -- +- ++ -+; the two on each side (+x -x +z -z)
+// is the running water in this column fed at this height (so a natural sheet ends at the column's side)
+const wRuns=(x,z,y)=>{const n=wCol(x,z);if(!n||!n.wv)return false;const k=wK(x,z);return n.den[y*256+k]<=0&&n.wv.has(y*256+k)&&!natTop(n,k,y);};
+function runWaterMesh(c,to,falls){let lo=1e9,hi=-1e9;const ox=c.cx*16,oz=c.cz*16;
+if(!c.wv&&!W_DX.some((d,q)=>getChunk(c.cx+d,c.cz+W_DZ[q])?.wv))return [to,lo,hi];
+const tr=Math.round(clamp(0.5+climAt(ox+8,oz+8).t*1.35,0,1)*255),SG=[],BX=[];
 // white water where a real fall lands in a column near height h (a step of a slope is none): shared out over the corners
 const foam=(x,z,h)=>{const n=wCol(x,z);if(!n||!n.wv)return 0;const m=wK(x,z);for(const y of [Math.floor(h),Math.floor(h)-1,Math.floor(h)+1]){const j=y*256+m;if(!((n.wv.get(j)|0)&W_FALL)||wFloor(n,m,y)<0)continue;let u=y;while((n.wv.get((u+1)*256+m)|0)&W_FALL)u++;return n.wv.has((u+1)*256+m)||natTop(n,m,u+1)?clamp((u-y-.5)/2,0,1):0;}return 0;};
-for(const [i,v] of c.wv){const k=i&255,y=i>>8,X=ox+(k&15),Z=oz+(k>>4),up=c.den[i+256]<=0&&wCell(c,k,y+1),f=wFloor(c,k,y),src=v&W_SRC;
- if(!up&&!src&&f<0||up&&natTop(c,k,y+1)&&f<0){   // the head of a fall: a curtain from each side that feeds it, or a spout under a hole in the bed of a river
-  let b=y,low;for(;;b--){if(b<2||wFloor(c,k,b)>=0){low=wTopOf(c,k,b);break;}const T=natTop(c,k,b-1);if(T){low=Math.min(T,b);break;}const u=c.wv.get((b-1)*256+k)|0;if(!u){low=b;break;}if(u&W_SRC){low=b;break;}}
-  if(up){if(y+1-low>.8)BX.push(X,Z,y+1,low);}
-  else for(let q=0;q<4;q++){const x=X-W_DX[q],z=Z-W_DZ[q],n=wCol(x,z);if(!n)continue;const m=wK(x,z);if(!wCell(n,m,y))continue;const T=natTop(n,m,y);if(!T&&!(n.wv.get(y*256+m)&W_SRC)&&wFloor(n,m,y)<0)continue;const h=T?Math.min(T,y+1):wTopOf(n,m,y);if(h-low<=RW_FALLD)continue;
-   const bx=X-W_DX[q]*.5,bz=Z-W_DZ[q]*.5,sx=W_DZ[q]?.5:0,sz=W_DX[q]?.5:0;SG.push(bx-sx,bz-sz,bx+sx,bz+sz,h,W_DX[q],W_DZ[q],1,low);falls.push(bx,h,bz,W_DX[q],W_DZ[q],low,1);if(low<lo)lo=low;if(h>hi)hi=h;}
-  continue;}
+const put=(x,y,z,nx,ny,nz,ang,kd,dv)=>{if(y<lo)lo=y;if(y>hi)hi=y;vtx(STf,STi,STu,to,x,y,z,nx,ny,nz,ang,tr,kd,dv,255,2);to+=24;},room=n=>{if(to+n*24>ST.byteLength)growT();};
+const H=[0,0,0,0],SS=[0,0,0,0],GX=[0,0,0,0],GZ=[0,0,0,0];
+// join the sides of a sheet (its corners in H) to what lies past them; nat: a natural body, joined only to running water
+const sides=(X,Z,h,y,nat,dv)=>{for(let q=0;q<4;q++){const dx=W_DX[q],dz=W_DZ[q],n=wCol(X+dx,Z+dz);if(!n||!n.nT)continue;const m=wK(X+dx,Z+dz);if(nat&&!wRuns(X+dx,Z+dz,y))continue;
+ const e1=WE1[q],e2=WE2[q],x1=X+WCX[e1]*.5,z1=Z+WCZ[e1]*.5,x2=X+WCX[e2]*.5,z2=Z+WCZ[e2]*.5,h1=H[e1],h2=H[e2],ang=angB(dx,dz);
+ let Y=Math.ceil(h)-1,l1,l2,dry=false;
+ if(n.den[Y*256+m]>0){if(wCell(n,m,Y))continue;   // rock: the sheet runs on into it, and round the corner where there is rock too
+  const wall=e=>{const g=wCol(X+(dx?0:WCX[e]),Z+(dz?0:WCZ[e]));return g&&g.den[Y*256+wK(X+(dx?0:WCX[e]),Z+(dz?0:WCZ[e]))]>0?.5:0;},a=wall(e1),b=wall(e2),tx=dx?0:1,tz=dz?0:1,kd=e=>52+Math.round(SS[e]*47);room(6);
+  const A=[x1+tx*WCX[e1]*a,h1,z1+tz*WCZ[e1]*a,e1],B=[x2+tx*WCX[e2]*b,h2,z2+tz*WCZ[e2]*b,e2],C=[B[0]+dx*.5,h2,B[2]+dz*.5,e2],D=[A[0]+dx*.5,h1,A[2]+dz*.5,e1];
+  for(const p of [A,B,C,A,C,D])put(p[0],p[1],p[2],0,127,0,ang,kd(p[3]),dv);continue;}
+ while(Y>0&&n.den[Y*256+m]<=0&&!wCell(n,m,Y))Y--;
+ if(wCell(n,m,Y)){const s=n.den[Y*256+m]>0?natTop(n,m,Y):wSheet(n,m,Y);if(s>h+.02&&s-h<=RW_FALLD)continue;   // (a higher sheet joins itself to this one)
+  if(s>h+RW_FALLD)continue;if(natTop(n,m,Math.ceil(s)-1)===s)l1=l2=s;else{l1=wCorner(X+dx,Z+dz,dx?-dx:WCX[e1],dz?-dz:WCZ[e1],s);l2=wCorner(X+dx,Z+dz,dx?-dx:WCX[e2],dz?-dz:WCZ[e2],s);}}
+ else{if(densAt(x1,h1-.02,z1)>0&&densAt(x2,h2-.02,z2)>0)continue;const g=wFloor(n,m,Y+1);l1=l2=Math.max(0,g)-.1;dry=true;}
+ const D=Math.max(h1-l1,h2-l2);if(D<.02)continue;
+ if(D>=RW_DROP){// the curtain reaches past the column's side into the rock beside the drop, where there is rock
+  const wy=Math.max(1,Math.ceil(h)-1),ext=e=>{const sx=dx||WCX[e],sz=dz||WCZ[e],g=wCol(X+sx,Z+sz);return g&&g.den[wy*256+wK(X+sx,Z+sz)]>0?.45:0;},a=ext(e1),b=ext(e2),tx=dx?0:1,tz=dz?0:1;
+  SG.push(x1+tx*WCX[e1]*a,z1+tz*WCZ[e1]*a,x2+tx*WCX[e2]*b,z2+tz*WCZ[e2]*b,h1,h2,Math.min(l1,h1-.1),Math.min(l2,h2-.1),dx,dz);
+  const low=Math.min(l1,l2);if(D>1.2)falls.push((x1+x2)/2,(h1+h2)/2,(z1+z2)/2,dx,dz,low,dry?0:1);if(low-.2*D-.2<lo)lo=low-.2*D-.2;if(h1>hi)hi=h1;continue;}
+ l1=Math.min(l1,h1)-.03;l2=Math.min(l2,h2)-.03;room(6);const nx=dx*127,nz=dz*127,sk=dry?52:99;
+ for(const p of [[x1,h1,z1],[x1,l1,z1],[x2,l2,z2],[x1,h1,z1],[x2,l2,z2],[x2,h2,z2]])put(p[0],p[1],p[2],nx,60,nz,ang,sk,dv);}};
+if(c.wv)for(const [i,v] of c.wv){const k=i&255,y=i>>8,X=ox+(k&15),Z=oz+(k>>4),up=c.den[i+256]<=0&&wCell(c,k,y+1),f=wFloor(c,k,y),src=v&W_SRC;
+ // water that stands higher on the other side of an opening (a hole in the side of a lake, a flooded hollow in a cave) pours in from its top
+ if(!up)for(let q=0;q<4;q++){const x=X-W_DX[q],z=Z-W_DZ[q],n=wCol(x,z);if(!n||!n.nT)continue;const m=wK(x,z),T=natTop(n,m,y);if(!T||n.den[i-k+m]>0||!(T>y+1.02||n.nX&&n.nX.has(i-k+m)))continue;
+  const t=Math.min(T,y+1.3),l=wSheet(c,k,y)-.05,bx=X-W_DX[q]*.5,bz=Z-W_DZ[q]*.5,sx=W_DZ[q]?.5:0,sz=W_DX[q]?.5:0;if(t-l<.08)continue;SG.push(bx-sx,bz-sz,bx+sx,bz+sz,t,t,l,l,W_DX[q],W_DZ[q]);if(t-l>1.2)falls.push(bx,t,bz,W_DX[q],W_DZ[q],l,1);if(l-.5<lo)lo=l-.5;if(t>hi)hi=t;}
+ if(!up&&!src&&f<0)continue;   // the head of a fall: the sheet that feeds it hangs a curtain there
+ if(up&&natTop(c,k,y+1)&&f<0){   // a spout under a hole in the bed of a river
+  let low=y;for(let b=y;;b--){if(b<2||wFloor(c,k,b)>=0){low=wTopOf(c,k,b);break;}const T=natTop(c,k,b-1);if(T){low=Math.min(T,b);break;}const u=c.wv.get((b-1)*256+k)|0;if(!u||u&W_SRC){low=b;break;}}
+  if(y+1-low>.8)BX.push(X,Z,y+1,low);continue;}
  if(up&&!(f>=0&&!natTop(c,k,y+1)&&!(c.wv.get(i+256)&W_SRC)))continue;
  if(up){let t=y+1;while(c.den[(t+1)*256+k]<=0&&wCell(c,k,t+1))t++;if(natTop(c,k,t)||c.wv.get(t*256+k)&W_SRC)continue;}
- const h=wTopOf(c,k,y),land=up?1:0,H=[0,0,0,0],FO=[0,0,0,0],f0=foam(X,Z,h);
- // corners in the order -- +- ++ -+
- for(let e=0;e<4;e++){const sx=e===0||e===3?-1:1,sz=e<2?-1:1;let s=h,w=1,nat=0;FO[e]=f0;for(const [a,b] of [[sx,0],[0,sz],[sx,sz]]){FO[e]+=foam(X+a,Z+b,h);const o=at(X+a,Z+b,h);if(!o)continue;s+=o[0];w++;const n=wCol(X+a,Z+b),m=wK(X+a,Z+b),T=natTop(n,m,Math.ceil(h)-1);if(o[1]&&T)nat=Math.max(nat,T);}H[e]=nat&&Math.abs(nat-h)<RW_FALLD?nat:s/w;}
- const gx=((H[1]+H[2])-(H[0]+H[3]))/2,gz=((H[2]+H[3])-(H[0]+H[1]))/2,l=Math.hypot(gx,1,gz),fl=wFlow(c,k,y),sp=Math.hypot(fl[0],fl[1]),run=!src&&(sp>.08||land)||FO.some(q=>q>0),ang=run?angB(fl[0],fl[1]):38,dv=clamp((h-(f<0?y-1:f))/10,0,1)*255|0;
- const NX=Math.round(-gx/l*127),NY=Math.round(127/l),NZ=Math.round(-gz/l*127),fo=q=>run?100+Math.round(clamp(q*.5,0,1)*40):164;if(to+288>ST.byteLength)growT();
- const V=(x,Y,z,q)=>{if(Y<lo)lo=Y;if(Y>hi)hi=Y;vtx(STf,STi,STu,to,x,Y,z,NX,NY,NZ,ang,tr,fo(q),dv,255,2);to+=24;},fc=(FO[0]+FO[1]+FO[2]+FO[3])/4,cy=(H[0]+H[1]+H[2]+H[3]+h*2)/6,PX=[-.5,.5,.5,-.5],PZ=[-.5,-.5,.5,.5];
- for(let e=0;e<4;e++){const g=e+3&3;V(X,cy,Z,fc);V(X+PX[e],H[e],Z+PZ[e],FO[e]);V(X+PX[g],H[g],Z+PZ[g],FO[g]);}}
+ const h=wTopOf(c,k,y),land=up?1:0,FO=[0,0,0,0],f0=foam(X,Z,h);
+ for(let e=0;e<4;e++){H[e]=wCorner(X,Z,WCX[e],WCZ[e],h);SS[e]=CNR[1];GX[e]=CNR[2];GZ[e]=CNR[3];FO[e]=f0+foam(X+WCX[e],Z,h)+foam(X,Z+WCZ[e],h)+foam(X+WCX[e],Z+WCZ[e],h);}
+ const gx=((H[1]+H[2])-(H[0]+H[3]))/2,gz=((H[2]+H[3])-(H[0]+H[1]))/2,gl_=Math.hypot(gx,gz),l=Math.hypot(gx,1,gz),fl=wFlow(c,k,y),sp=Math.hypot(fl[0],fl[1]),run=!src&&(sp>.08||land)||FO.some(q=>q>0),ang=gl_>.35?angB(-gx,-gz):run?angB(fl[0],fl[1]):38,dv=clamp((h-(f<0?y-1:f))/10,0,1)*255|0;
+ const nrm=w=>{const a=w<0?gx:GX[w],b=w<0?gz:GZ[w],m=127/Math.hypot(a,1,b);NX=Math.round(-a*m);NY=Math.round(m);NZ=Math.round(-b*m);};let NX=0,NY=127,NZ=0;const kd=(q,st)=>st>.04?52+Math.round(st*47):run?100+Math.round(clamp(q*.5,0,1)*40):164;room(12);
+ const fc=(FO[0]+FO[1]+FO[2]+FO[3])/4,sc=(SS[0]+SS[1]+SS[2]+SS[3])/4,cy=Math.max((H[0]+H[1]+H[2]+H[3]+h*2)/6,f+.1);
+ for(let e=0;e<4;e++){const g=e+3&3;nrm(-1);put(X,cy,Z,NX,NY,NZ,ang,kd(fc,sc),dv);for(const w of [e,g]){nrm(w);put(X+WCX[w]*.5,H[w],Z+WCZ[w]*.5,NX,NY,NZ,ang,kd(FO[w],SS[w]),dv);}}
+ sides(X,Z,h,y,false,dv);}
+// the natural water that feeds it: joined on from the side of its last cell (a creek, whose own sheet ends in a smooth
+// curve somewhere inside that cell, is carried on to the cell's side)
+for(let k=0;k<256;k++){let T=c.nT[k],ck_=false;if(!(T>0)){T=c.cw?c.cw[k]:-1e9;ck_=true;if(!(T>0))continue;}const y=Math.ceil(T)-1,X=ox+(k&15),Z=oz+(k>>4);if(!wCell(c,k,y))continue;let near=false;
+ for(let a=-1;a<2&&!near;a++)for(let b=-1;b<2;b++)if((a||b)&&wRuns(X+a,Z+b,y)){near=true;break;}if(!near)continue;
+ H[0]=H[1]=H[2]=H[3]=T;SS[0]=SS[1]=SS[2]=SS[3]=0;const dv=clamp((T-c.gh[k])/10,0,1)*255|0;
+ if(ck_){room(6);const f=flowAt(X,Z),an=angB(f[0],f[1]),yy=T-.015;for(const e of [0,3,2,0,2,1])put(X+WCX[e]*.5,yy,Z+WCZ[e]*.5,0,127,0,an,100,dv);}
+ sides(X,Z,T,y,true,dv);}
 for(let q=0;q<BX.length;q+=4){const [X,Z,t,b]=[BX[q],BX[q+1],BX[q+2],BX[q+3]],R=Math.max(1,Math.ceil((t-b)/2)),H=t-b;falls.push(X,t,Z,0,1,b,1);if(b<lo)lo=b;if(t>hi)hi=t;
- for(let d=0;d<4;d++){const nx=W_DX[d],nz=W_DZ[d],n=wCol(X+nx,Z+nz);if(!n||wCell(n,wK(X+nx,Z+nz),Math.floor(b)+1))continue;const ang=angB(nx,nz),V=(s,r)=>{const u=r/R,w=.42-.06*u;vtx(STf,STi,STu,to,X+nx*w-nz*s*w,t-H*u,Z+nz*w+nx*s*w,0,127,0,ang,0,1+Math.min(49,Math.round(H*2)),Math.round(u*255),255,2);to+=24;};
-  for(let r=0;r<R;r++){if(to+144>ST.byteLength)growT();V(-1,r);V(-1,r+1);V(1,r+1);V(-1,r);V(1,r+1);V(1,r);}}}
-if(SG.length)to=drawFallsC(to,SG);return [to,lo-1,hi+1];}
+ for(let d=0;d<4;d++){const nx=W_DX[d],nz=W_DZ[d],n=wCol(X+nx,Z+nz);if(!n||wCell(n,wK(X+nx,Z+nz),Math.floor(b)+1))continue;const ang=angB(nx,nz),V=(s,r)=>{const u=r/R,w=.5;vtx(STf,STi,STu,to,X+nx*w-nz*s*w,t-H*u,Z+nz*w+nx*s*w,0,127,0,ang,0,1+Math.min(49,Math.round(H*2)),Math.round(u*225),255,2);to+=24;};
+  for(let r=0;r<R;r++){room(6);V(-1,r);V(-1,r+1);V(1,r+1);V(-1,r);V(1,r+1);V(1,r);}}}
+if(SG.length)to=drawRunFalls(to,SG);return [to,lo-1,hi+1];}
+// The falls of running water: the same arcs and the same streaming water as a river's, each end hung from its own height
+// so it meets the sheet above exactly. Pieces that share an end share its direction, so a curtain bends round a corner in
+// one piece; its free ends are closed, and its foot is carried a little under the water it lands in, so nothing shows through.
+// P holds [ax,az,bx,bz, top a,top b, foot a,foot b, outward x,z] per piece
+function drawRunFalls(to,P){const E=new Map(),NR=FALLR.length,end=(x,z,t,b,nx,nz)=>{const K=Math.round(x*64)*1e8+Math.round(z*64);let a=E.get(K);if(!a)E.set(K,a=[]);let e=a.find(q=>Math.abs(q.t-t)<.4);if(!e)a.push(e={x,z,t,b,nx:0,nz:0,n:0,R:null});e.t=Math.max(e.t,t);e.b=Math.min(e.b,b);e.nx+=nx;e.nz+=nz;e.n++;return e;};
+const L=[];for(let k=0;k<P.length;k+=10)L.push([end(P[k],P[k+1],P[k+4],P[k+6],P[k+8],P[k+9]),end(P[k+2],P[k+3],P[k+5],P[k+7],P[k+8],P[k+9]),P[k+8],P[k+9]]);
+const col=e=>{if(e.R)return e;const l=Math.hypot(e.nx,e.nz)||1,dx=e.nx/l,dz=e.nz/l,H=(e.t-e.b)*1.13+.12,R=e.R=new Float32Array(NR*6);e.sh=H<2;e.hc=e.sh?9:1+Math.min(49,Math.round(H*2));   // (a short drop is one stretch of streaming water, with no glassy lip or foam of its own)
+ 
+ for(let s=0;s<NR;s++){const d=H*FALLR[s],xo=fallX(d+FALL_BR),y=e.t-d,fx=e.x+dx*xo,fz=e.z+dz*xo;let b=-1;for(let t=.06,tm=xo+1.1;t<=tm;t+=.2)if(densAt(fx-dx*t,y,fz-dz*t)>0){b=t;break;}
+  const th=s?b<0?.25+.15*FALLR[s]:Math.max(b,.05):.02,q=s*6;R[q]=fx;R[q+1]=y;R[q+2]=fz;R[q+3]=fx-dx*th;R[q+4]=y;R[q+5]=fz-dz*th;}return e;};
+for(const [a,b,nx,nz] of L){const A=col(a),B=col(b),ang=angB(nx,nz);while(to+(NR-1)*24*24>ST.byteLength)growT();
+ const V=(e,s,o,an)=>{const q=s*6+o;vtx(STf,STi,STu,to,e.R[q],e.R[q+1],e.R[q+2],0,127,0,an,0,e.hc,Math.round((e.sh?.35+.4*FALLR[s]:FALLR[s])*255),255,2);to+=24;};
+ for(let s=1;s<NR;s++){for(const o of [0,3]){V(A,s-1,o,ang);V(A,s,o,ang);V(B,s,o,ang);V(A,s-1,o,ang);V(B,s,o,ang);V(B,s-1,o,ang);}
+  for(const [e,f] of [[A,B],[B,A]])if(e.n<2){const an=angB(e.x-f.x,e.z-f.z);V(e,s-1,0,an);V(e,s,0,an);V(e,s,3,an);V(e,s-1,0,an);V(e,s,3,an);V(e,s-1,3,an);}}}
+return to;}
 // waterfall curtains. Each falling edge leaves the lip at the upper water's level and arcs outward as it drops (0.42 m per
 // square-root metre, roughly a slow river's throw) down to the lower surface. Worked out per lip corner from all the
 // falling edges around it: the outward direction, the drop, how many edges meet there (one: a free end, which frays) and
@@ -4479,7 +4545,11 @@ SN[q*3]=Math.round(clamp(gx/3.2,-1,1)*127);SN[q*3+1]=127;SN[q*3+2]=Math.round(cl
 SC[q*4]=38+Math.round(clamp(K.sw*1.5-0.25,0,1)*200);SC[q*4+1]=tr;SC[q*4+2]=ob;SC[q*4+3]=dv;}}
 for(let z=0;z<16;z++)for(let x=0;x<16;x++){if(Math.min(SH[z*17+x],SH[z*17+x+1],SH[(z+1)*17+x],SH[(z+1)*17+x+1])>=SEA)continue;if(to+144>ST.byteLength)growT();
 const cvR=c.roof&&c.roof[(z<<4)+x]?127:0,W=(ix,iz)=>{const q=iz*17+ix;vtx(STf,STi,STu,to,ox+ix,SEA,oz+iz,SN[q*3],SN[q*3+1],SN[q*3+2],SC[q*4],SC[q*4+1],SC[q*4+2],SC[q*4+3],255,2,cvR);to+=24;};
-W(x,z);W(x,z+1);W(x+1,z+1);W(x,z);W(x+1,z+1);W(x+1,z);}
+const cut=[0,1,16,17].map(q=>SH[(z+(q>>4))*17+x+(q&1)]>=SEA&&wRuns(ox+x+(q&1),oz+z+(q>>4),SEA-1));
+if(!cut.some(q=>q)){W(x,z);W(x,z+1);W(x+1,z+1);W(x,z);W(x+1,z+1);W(x+1,z);continue;}
+// (a quarter of the cell belongs to each of its corner columns)
+if(to+576>ST.byteLength)growT();const Q=(u,v)=>{const q=(z+(v>.5?1:0))*17+x+(u>.5?1:0);vtx(STf,STi,STu,to,ox+x+u,SEA,oz+z+v,SN[q*3],SN[q*3+1],SN[q*3+2],SC[q*4],SC[q*4+1],SC[q*4+2],SC[q*4+3],255,2,cvR);to+=24;};
+for(let j=0;j<4;j++){if(cut[j])continue;const u=(j&1)*.5,v=(j>>1)*.5;Q(u,v);Q(u,v+.5);Q(u+.5,v+.5);Q(u,v);Q(u+.5,v+.5);Q(u+.5,v);}}
 const falls=[];
 const nbrHas=(prop)=>!!c[prop]||[[1,0],[-1,0],[0,1],[0,-1]].some(([a,b])=>{const n=getChunk(c.cx+a,c.cz+b);return !!(n&&n[prop]);});
 if(nbrHas('hasR')){
@@ -4532,7 +4602,7 @@ if(cl>=0){const w=cl,c00=mC(w,lx,lz),c10=mC(w,lx+1,lz),c01=mC(w,lx,lz+1),c11=mC(
 for(let k=0;k<SG.length;k+=9){const mx=(SG[k]+SG[k+2])/2-ox,mz=(SG[k+1]+SG[k+3])/2-oz,w=SG[k+4],nx=SG[k+5],nz=SG[k+6];let low=1e9;
 for(const t of [0.3,0.8,1.3]){const lv=LV(Math.round(mx+nx*t),Math.round(mz+nz*t));if(lv<=w-0.6){low=lv;break;}}
 if(low>1e8){const cx=Math.round(mx),cz=Math.round(mz);for(let j=-1;j<=1;j++)for(let i=-1;i<=1;i++){const lv=LV(cx+i,cz+j);if(lv<=w-0.6&&lv<low)low=lv;}}
-SG[k+8]=low>1e8?w-0.6:low;if(SG[k+8]-1<lo)lo=Math.floor(SG[k+8]-1);}
+{const q=lowAt(mx+ox+nx*.9,mz+oz+nz*.9,w);if(q<low&&q<w-.6)low=q;}SG[k+8]=low>1e8?w-0.6:low;if(SG[k+8]-1<lo)lo=Math.floor(SG[k+8]-1);}
 to=drawFallsC(to,SG);}
 // creeks, worked out as a field on a 1/3 m grid: a point is in the water where it lies in the channel, the water stands
 // above the ground there, that ground hasn't dropped away below the creek's bed (dug out, or past the edge of a fall) and
@@ -4565,6 +4635,7 @@ const dist=(x,z,out,near,spd)=>{let h=0,f=0;for(const q of near){const rx=x-q[0]
 const ev=q=>{if(VS[q])return;VS[q]=1;const x=ox-0.5+(q%NV)/SUB,z=oz-0.5+((q/NV)|0)/SUB,g=gB(x,z);VG[q]=g;if(!creekAt(x,z)){VF[q]=-1;return;}VC[q]=1;
  const L=CKI.lev,hw=CKI.hw,d=CKI.d,pp=g-(L-CKI.dep-0.55);let f=hw+0.3-d,kd=0;const B=L+0.1-g;if(B<f)f=B;if(pp<f){f=pp;kd=1;}
  const rv=RV[(Math.round(z)-oz+1)*18+Math.round(x)-ox+1];if(rv>-1e8){const R=(L-0.05-rv)*2;if(R<f){f=R;kd=0;}}
+ if(f>0){const X=Math.round(x),Z=Math.round(z),n=wCol(X,Z);if(n&&!(n.cw&&n.cw[wK(X,Z)]>0)&&wRuns(X,Z,Math.ceil(L)-1)){f=-.6;kd=2;}}
  VF[q]=f;VK[q]=kd;VL[q]=L;VP[q]=pp;VX[q]=CKI.fx;VZ[q]=CKI.fz;const sl=CKI.fall?0:CKI.sl;VDx[q]=-sl*CKI.fx;VDz[q]=-sl*CKI.fz;
  const spd=CKI.pond?0.15:0.7+Math.min(2.5,CKI.sl*25);VR[q]=CKI.pond?0:CKI.pool?clamp(1.05-d/hw*0.7,0.3,1):clamp((CKI.sl-0.05)*7,0,0.65);
  if(RW_.length){const near=RW_.filter(r=>Math.abs(r[0]-x)<r[2]+3.4&&Math.abs(r[1]-z)<r[2]+3.4);
@@ -4595,7 +4666,8 @@ for(let b=0;b<SUB;b++)for(let a=0;a<SUB;a++){const q00=(lz*SUB+b)*NV+lx*SUB+a,C=
   if(P.length<3)continue;cx/=ni;cz/=ni;const ang=angB(fx,fz);   // (one flow direction per cell, so its texture never swings round inside it)
   if(to+P.length*72>ST.byteLength)growT();for(let m=1;m+1<P.length;m++){V(P[0],ang);V(P[m],ang);V(P[m+1],ang);}
   // the lip: each piece of contour between two crossings where the ground has dropped away
-  for(let m=0;m<P.length;m++){const A=P[m],B_=P[(m+1)%P.length];if(A[12]!==1||B_[12]!==1)continue;const dx=B_[0]-A[0],dz=B_[1]-A[1],l=Math.hypot(dx,dz);if(l<1e-4)continue;
+  for(let m=0;m<P.length;m++){const A=P[m],B_=P[(m+1)%P.length];if(A[12]===0&&B_[12]===0){const g=Math.min(A[3],B_[3]);if(g<A[2]-.06){const an=angB(B_[1]-A[1],A[0]-B_[0]),S_=(p,y)=>{vtx(STf,STi,STu,to,p[0],y,p[1],0,127,0,an,tr,60,8,255,2);to+=24;};if(to+144>ST.byteLength)growT();S_(A,A[2]);S_(A,A[3]-.15);S_(B_,B_[3]-.15);S_(A,A[2]);S_(B_,B_[3]-.15);S_(B_,B_[2]);if(g-.15<ylo)ylo=g-.15;}continue;}
+   if(A[12]!==1||B_[12]!==1)continue;const dx=B_[0]-A[0],dz=B_[1]-A[1],l=Math.hypot(dx,dz);if(l<1e-4)continue;
    let nx=dz/l,nz=-dx/l;if(nx*(cx-(A[0]+B_[0])/2)+nz*(cz-(A[1]+B_[1])/2)>0){nx=-nx;nz=-nz;}SGc.push(A[0],A[1],B_[0],B_[1],(A[2]+B_[2])/2+FALL_BR-0.02,nx,nz,1,0);}}}}
 // each piece of the lip finds what it falls to: the lowest surface just beyond it, at least 0.6 m down (none: no fall).
 // The lowest, not the first: water landing on a ledge part way down spills off it and carries on, so the curtain runs on
@@ -4606,7 +4678,7 @@ const SGw=new Uint8Array(SGc.length/9);for(let k=0;k<SGc.length;k+=9){const mx=(
  acc+=Math.hypot(SGc[k+2]-SGc[k],SGc[k+3]-SGc[k+1]);if(acc>=1){acc=0;falls.push(mx,w,mz,nx,nz,low,SGw[k/9]);}}   // (mist and spray every metre of lip)
 if(ylo<1e8){if(ylo-1<lo)lo=Math.floor(ylo-1);if(yhi+1>hiW)hiW=Math.ceil(yhi+1);}
 if(SGc.length)to=drawFallsC(to,SGc);}}
-if(c.wv){const r=runWaterMesh(c,to,falls);to=r[0];if(r[1]<1e8){lo=Math.min(lo,Math.floor(r[1]));hiW=Math.max(hiW,Math.ceil(r[2]));}}
+{const r=runWaterMesh(c,to,falls);to=r[0];if(r[1]<1e8){lo=Math.min(lo,Math.floor(r[1]));hiW=Math.max(hiW,Math.ceil(r[2]));}}
 // mist and spray puffs at the foot of each fall, animated wholly in their shader: two small rising spray puffs per metre of
 // curtain and a broad lingering mist every other metre (r seed, gb outward direction, a big/small; rx size, ry drop)
 {let nm=0;for(let k=0;k<falls.length;k+=7){const H=falls[k+1]-falls[k+5];if(H<1.2)continue;const dx=falls[k+3],dz=falls[k+4],o=0.42*Math.sqrt(H)+0.35,x=falls[k]+dx*o,z=falls[k+2]+dz*o,y=falls[k+5]+0.35,h=n=>hash4(Math.round(x*2),Math.round(z*2),n,57);
@@ -7137,8 +7209,8 @@ precision highp float;
 layout(location=0) in vec3 aP;layout(location=1) in vec4 aN;layout(location=2) in vec4 aC;
 uniform mat4 uVP,uLVP;uniform float uTime;uniform vec3 uCam;
 uniform vec4 uPWake;uniform vec4 uPWakeDir;
-out vec3 vW;centroid out float vD;out float vM;out float vT;out float vK;out vec2 vFd;out float vFo;out float vH;out vec3 vN0;out vec3 vNw;out vec4 vL;out float vCov;out float vOcean;
-void main(){vec3 p=aP;float ty=aC.b,an=aC.r*6.2832;vK=ty<0.2?2.0:ty<0.6?1.0:0.0;vOcean=step(0.78,ty);vFd=vec2(cos(an),sin(an));vH=vK>1.5?(ty*255.0-1.0)*0.5:0.0;vFo=vK>1.5?aC.a:clamp((ty-0.392)/0.157,0.0,1.0);
+out vec3 vW;centroid out float vD;out float vM;out float vT;out float vK;out vec2 vFd;out float vFo;out float vH;out vec3 vN0;out vec3 vNw;out vec4 vL;out float vCov;out float vOcean;out float vSt;
+void main(){vec3 p=aP;float ty=aC.b,an=aC.r*6.2832;vK=ty<0.2?2.0:ty<0.6?1.0:0.0;vOcean=step(0.78,ty);vSt=ty>0.202&&ty<0.39?(ty*255.0-52.0)/47.0:0.0;vFd=vec2(cos(an),sin(an));vH=vK>1.5?(ty*255.0-1.0)*0.5:0.0;vFo=vK>1.5?aC.a:clamp((ty-0.392)/0.157,0.0,1.0);
 if(vK>1.5){float su=dot(p.xz,vec2(-vFd.y,vFd.x));p.xz+=vFd*sin(uTime*3.1+p.y*1.9+su*2.3)*0.035*aC.a;}   // (a falling sheet sways a little)
 float k=(1.0-smoothstep(40.0,160.0,length(p.xz-uCam.xz)))*(vK<0.5&&vOcean>0.5?1.0:0.0);
 float ph1=p.x*0.55+uTime*1.3,ph2=p.z*0.7-uTime*1.1,ph3=(p.x+p.z)*1.3+uTime*2.1;
@@ -7168,7 +7240,7 @@ vec3 nMesh=vK>0.5?normalize(aN.xyz):normalize(vec3(-dhx,1.0,-dhz));
 vCov=clamp(aN.w,0.0,1.0);vW=p;vD=aC.a*10.0;vM=vK>0.5?0.0:smoothstep(0.25,0.75,aC.r);vT=aC.g;vN0=aN.xyz;vNw=nMesh;vL=uLVP*vec4(aP,1.0);gl_Position=uVP*vec4(p,1.0);}`;
 const WFS=`#version 300 es
 precision highp float;
-in vec3 vW;centroid in float vD;in float vM;in float vT;in float vK;in vec2 vFd;in float vFo;in float vH;in vec3 vN0;in vec3 vNw;in vec4 vL;in float vCov;in float vOcean;
+in vec3 vW;centroid in float vD;in float vM;in float vT;in float vK;in vec2 vFd;in float vFo;in float vH;in vec3 vN0;in vec3 vNw;in vec4 vL;in float vCov;in float vOcean;in float vSt;
 uniform highp sampler2DShadow uShadow;uniform int uShadowOn;uniform float uTexel;
 uniform vec3 uCam,uSunDir,uSunCol,uSkyCol,uGndCol,uFogCol,uZen,uHor,uGlow,uTint;uniform vec2 uFog,uFadeIn,uFadeOut,uRes,uNF;uniform int uInMask,uHasScene;
 uniform float uTime,uUnder,uNight,uSunset,uLift;uniform sampler2D uScene,uDepth,uWMap,uRipN;uniform mat4 uVP;uniform int uWQ;
@@ -7199,24 +7271,30 @@ vec2 planeXZ(vec3 off){vec3 dir=normalize(vW+off-uCam);float dy=dir.y;if(abs(dy)
 void main(){
 float hd=length(vW.xz-uCam.xz),th=bayer8(gl_FragCoord.xy);float inK=smoothstep(uFadeIn.x,uFadeIn.y,hd);if(uInMask==1&&!inFull(vW.xz))inK=1.0;
 if(th>=1.0-smoothstep(uFadeOut.x,uFadeOut.y,hd)||th<1.0-inK)discard;
-// a waterfall: white water streaming down the curtain, glassy and thin at the lip, all foam where it lands
-if(vK>1.5){vec3 V0=normalize(uCam-vW);vec2 fd=vFd,sv=vec2(-fd.y,fd.x);float uu=dot(vW.xz,sv),t=uTime;
+// a waterfall: white water streaming down the curtain, glassy and thin at the lip, all foam where it lands. Water lying on
+// a steep slope (vSt, 0 to 1) is drawn the same way, laid out by height, and blends into the flat stream above and below it
+vec3 stC=vec3(0.0);float stK=vK<1.5?smoothstep(0.0,0.8,vSt):0.0;
+if(vK>1.5||stK>0.0){bool inc=vK<1.5;vec3 V0=normalize(uCam-vW);vec2 fd=vFd,sv=vec2(-fd.y,fd.x);float uu=dot(vW.xz,sv),t=uTime;
 // falling water speeds up, so its texture is laid out in fall time (the square root of the drop) and scrolls downward:
 // streaks stretch as they fall. Smooth and glassy over the lip, broken into white streaks lower down, all foam at the foot.
-float s=max(vFo,0.0)*vH,ph=sqrt(s+0.2)*2.4;
-float a1=vnz(vec2(uu*3.1,ph*0.8-t*1.6)),a2=vnz(vec2(uu*8.3+3.7,ph*1.9-t*2.8)),a3=vnz(vec2(uu*19.0-1.3,ph*4.2-t*4.4)),st=a1*0.45+a2*0.35+a3*0.2;
-float lip=1.0-smoothstep(0.3,1.0,s),aer=smoothstep(0.04,0.55,vFo)*smoothstep(0.3,0.8,s),foot=smoothstep(0.72,1.0,vFo);
+float s=inc?1.4:max(vFo,0.0)*vH,ph=inc?-vW.y*1.3:sqrt(s+0.2)*2.4,fo_=inc?0.4:vFo;
+float a1,a2,a3;
+if(inc){vec2 nh=abs(vNw.xz)+1e-3;float wz=smoothstep(0.35,0.65,nh.x/(nh.x+nh.y));vec2 q=vW.xz;   // (across the slope: along z where it faces x, along x where it faces z, so no cell's edge shows)
+a1=mix(vnz(vec2(q.x*3.1,ph*0.8-t*1.6)),vnz(vec2(q.y*3.1,ph*0.8-t*1.6)),wz);a2=mix(vnz(vec2(q.x*8.3+3.7,ph*1.9-t*2.8)),vnz(vec2(q.y*8.3+3.7,ph*1.9-t*2.8)),wz);a3=mix(vnz(vec2(q.x*19.0-1.3,ph*4.2-t*4.4)),vnz(vec2(q.y*19.0-1.3,ph*4.2-t*4.4)),wz);}
+else{a1=vnz(vec2(uu*3.1,ph*0.8-t*1.6));a2=vnz(vec2(uu*8.3+3.7,ph*1.9-t*2.8));a3=vnz(vec2(uu*19.0-1.3,ph*4.2-t*4.4));}
+float st=a1*0.45+a2*0.35+a3*0.2;
+float lip=1.0-smoothstep(0.3,1.0,s),aer=smoothstep(0.04,0.55,fo_)*smoothstep(0.3,0.8,s),foot=smoothstep(0.72,1.0,fo_);
 // a soft edge, like a distance field: the curtain's free ends fray into strands and its foot breaks up into spray
-float fray=vT*(0.3+0.7*aer)+smoothstep(0.88,1.0,vFo)*0.5;if(st<fray*0.95-0.08)discard;
+float fray=vT*(0.3+0.7*aer)+smoothstep(0.88,1.0,vFo)*0.5;if(!inc&&st<fray*0.95-0.08)discard;
 float wh=clamp(smoothstep(0.4-0.24*aer,0.68-0.2*aer,st)*(0.35+0.65*aer)+foot*0.6,0.0,1.0)*(1.0-0.7*lip);
 // the surface: a tongue curving over the lip, rippled sideways by the strands
-vec3 nn=normalize(vec3(fd.x,0.0,fd.y)+vec3(sv.x,0.0,sv.y)*(a2-0.5)*0.9+vec3(0.0,(a1-0.5)*0.45+lip*0.9,0.0));
+vec3 nn=normalize((inc?normalize(vNw)*1.2:vec3(fd.x,0.0,fd.y))+vec3(sv.x,0.0,sv.y)*(a2-0.5)*0.9+vec3(0.0,(a1-0.5)*0.45+lip*0.9,0.0));
 float ndl=max(dot(nn,uSunDir),0.0),fw=pow(max(dot(-V0,uSunDir),0.0),6.0);vec3 Lc=uSkyCol*1.25+uSunCol*(0.3+0.7*ndl+0.8*fw)*(1.0-uNight*0.6);
 vec3 R0=reflect(-V0,nn);R0.y=abs(R0.y);float F0=0.02+0.98*pow(1.0-max(dot(nn,V0),0.0),5.0),spc=pow(max(dot(R0,uSunDir),0.0),70.0)*(1.0-wh)*1.5*(uShadowOn==1?shadowF(vL):1.0);
 // the body is water-coloured; only a little of what lies behind shows through, most of all in the thin sheet at the lip
 vec3 glass=mix(vec3(0.05,0.15,0.16)*(uSkyCol*1.3+uSunCol*0.6),skyC(R0),F0*0.6)+uSunCol*spc,behind=glass;
 if(uHasScene==1){vec2 uv=gl_FragCoord.xy/uRes+vec2((a2-0.5)*0.02,(a1-0.5)*0.03);behind=mix(texture(uScene,uv).rgb*vec3(0.62,0.8,0.82),glass,0.72-0.3*lip);}
-o=vec4(fogApply(mix(behind,vec3(0.86,0.9,0.92)*Lc,wh)*uTint,vW),1.0);return;}
+stC=fogApply(mix(behind,vec3(0.86,0.9,0.92)*Lc,wh)*uTint,vW);if(!inc||stK>0.995){o=vec4(stC,1.0);return;}}
 vec3 V=normalize(uCam-vW);float dist=length(uCam-vW),fade=1.0-smoothstep(25.0,150.0,dist);
 vec2 p=vW.xz,g=vec2(0.0);
 float rk=clamp(vK,0.0,1.0);vec2 fd=normalize(vFd+vec2(1e-4)),sdv=vec2(-fd.y,fd.x);float rfs=0.5;
@@ -7482,7 +7560,7 @@ col=mix(trans,refl,Fc)*(0.9+0.22*fn);
 col=mix(col,(uSkyCol*0.9+uSunCol*0.7)*0.8,foam*0.45*fade);col=mix(col,uwCol(normalize(vW-uCam)),smoothstep(35.0,95.0,dist));a=1.0;}   // far off, the underside melts into the water's own colour
 // shadow brightness: water under a roof (a cave pool or a river tunnel) gets the same lift as the rock round it
 if(uLift>0.0&&!below&&vCov>0.0){float k=vCov*(1.0-smoothstep(0.02,0.25,dot(col,vec3(0.3,0.59,0.11))));col=mix(col,pow(max(col,vec3(1e-4)),vec3(1.0-uLift)),k);}
-o=vec4(fogApply(col*uTint,vW),a);}`;
+o=vec4(mix(fogApply(col*uTint,vW),stC,stK),mix(a,1.0,stK));}`;
 const ATNFN=`uniform sampler2D uAtN;
 // The blue channel stores the atlas height field. Keep samples inside each tile.
 vec2 reliefUV(vec2 uv,vec3 W,vec3 cam){
