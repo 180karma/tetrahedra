@@ -3604,17 +3604,22 @@ const RAWC=new Map(),LOOSE=new Map(),SEAMN=16*4*CH;
 function looseOf(r){const d=r.den,yE=Math.max(1,r.deepY),yT=r.yTop,G=new Uint8Array((yT+2)*256),S=[];
 for(let k=0;k<256;k++)if(yE===1?d[k]>0:true){G[(yE-1)*256+k]=1;S.push((yE-1)*256+k);}
 while(S.length){const i=S.pop(),x=i&15,z=i>>4&15,y=i>>8;const t=j=>{if(d[j]>0&&!G[j]){G[j]=1;S.push(j);}};if(x)t(i-1);if(x<15)t(i+1);if(z)t(i-16);if(z<15)t(i+16);if(y>=yE)t(i-256);if(y<yT)t(i+256);}
-let L=null;for(let i=yE*256,e=(yT+1)*256;i<e;i++)if(d[i]>0&&!G[i])(L||(L=new Map())).set(i,r.mat[i]);
+// L: each loose cell's lump, the part of it in this chunk {c its cells, s those on the chunk's sides, r what became of it}
+let L=null;for(let i0=yE*256,e=(yT+1)*256;i0<e;i0++){if(d[i0]<=0||G[i0])continue;const u={c:[i0],s:[],r:null};if(!L)L=new Map();G[i0]=1;L.set(i0,u);
+ for(let h=0;h<u.c.length;h++){const i=u.c[h],x=i&15,z=i>>4&15;if(!x||!z||x===15||z===15)u.s.push(i);const t=j=>{if(d[j]>0&&!G[j]){G[j]=1;L.set(j,u);u.c.push(j);}};if(x)t(i-1);if(x<15)t(i+1);if(z)t(i-16);if(z<15)t(i+16);t(i-256);if((i>>8)<yT)t(i+256);}}
 const E=new Uint8Array(SEAMN);for(let y=0;y<CH;y++)for(let t=0;t<16;t++){const b=y*256;if(d[b+t*16+15]>0)E[y*64+t]=1;if(d[b+t*16]>0)E[y*64+16+t]=1;if(d[b+240+t]>0)E[y*64+32+t]=1;if(d[b+t]>0)E[y*64+48+t]=1;}   // +x -x +z -z
 return {L,E};}
 function looseAt(cx,cz){const k=ck(cx,cz);let o=LOOSE.get(k);if(o)return o;let r=RAWC.get(k);if(!r){r=rawChunk(cx,cz);RAWC.set(k,r);if(RAWC.size>40)RAWC.delete(RAWC.keys().next().value);}
 o=looseOf(r);LOOSE.set(k,o);if(LOOSE.size>1400)LOOSE.delete(LOOSE.keys().next().value);return o;}
-// the whole lump a loose cell belongs to, as [x,y,z,...], or null if it is held up somewhere
-function lumpFrom(x,y,z,seen){const S=[x,y,z],C=[],has=new Set();let held=false;has.add(x+','+y+','+z);
-while(S.length){const c=S.pop(),b=S.pop(),a=S.pop();C.push(a,b,c);if(C.length>24000)return null;const cx=a>>4,cz=c>>4,o=looseAt(cx,cz);if(seen&&cx===seen.cx&&cz===seen.cz)seen.s.add(b*256+wK(a,c));
- for(const [u,v,w] of [[1,0,0],[-1,0,0],[0,0,1],[0,0,-1],[0,1,0],[0,-1,0]]){const X=a+u,Y=b+v,Z=c+w,q=X+','+Y+','+Z;if(Y<0||Y>=CH||has.has(q))continue;const n=X>>4===cx&&Z>>4===cz?o:looseAt(X>>4,Z>>4);
-  if(n.L&&n.L.has(Y*256+wK(X,Z))){has.add(q);S.push(X,Y,Z);}else if(n!==o&&n.E[Y*64+(u?(u<0?0:16)+(Z&15):(w<0?32:48)+(X&15))])held=true;}}
-return held?null:C;}
+// What becomes of the whole lump that part u of chunk (cx,cz) belongs to: {held:true} if something holds it up, else its
+// cells [x,y,z,...] and its pillars (or null: cleared away). It is followed from part to part, never cell by cell, and
+// once: every part of it keeps the answer. One that runs through more than 12 chunks, or is very large, counts as held.
+function lumpOf(cx,cz,u){if(u.r)return u.r;const Q=[[cx,cz,u]],seen=new Set([u]),at=new Set();let held=false,n=0;
+for(let h=0;h<Q.length&&!held;h++){const [X,Z,v]=Q[h];n+=v.c.length;at.add(ck(X,Z));if(n>20000||at.size>12||v.r&&v.r.held){held=true;break;}
+ for(const i of v.s){const x=i&15,z=i>>4&15,y=i>>8;for(let q=0;q<4;q++){const a=x+W_DX[q],b=z+W_DZ[q];if(a>=0&&a<16&&b>=0&&b<16)continue;const o=looseAt(X+(a>>4),Z+(b>>4)),w=o.L&&o.L.get(y*256+((b&15)<<4)+(a&15));
+   if(w){if(!seen.has(w)){seen.add(w);Q.push([X+(a>>4),Z+(b>>4),w]);}}else if(o.E[y*64+(q<2?(q?0:16)+(b&15):(q===3?32:48)+(a&15))]){held=true;break;}}if(held)break;}}
+let R={held:true};if(!held){const C=[];for(const [X,Z,v] of Q)for(const i of v.c)C.push(X*16+(i&15),i>>8,Z*16+(i>>4&15));R={held:false,C,p:settleLump(C,(X,Z,Y)=>{const h=terrainAt(X,Z);return h<CL.wl||h>Y?-1:h;})};}
+for(const [,,v] of Q)v.r=R;return R;}
 // settle one lump: null to clear it away, or the pillars it stands on, [[x,z,radius,foot of the lump]...]
 function settleLump(C,ground){const n=C.length/3,T=new Map();let ice=true;for(let i=0;i<C.length;i+=3){const x=C[i]>>1,z=C[i+2]>>1,k=x+','+z;let t=T.get(k);if(!t)T.set(k,t={x,z,n:0,y:1e9});t.n++;if(C[i+1]<t.y)t.y=C[i+1];}
 const L=[...T.values()].sort((a,b)=>a.x-b.x||a.z-b.z),R=clamp(.9+Math.sqrt(n)*.045,1.3,2.6),rnd=mulberry32((SEEDN^Math.imul(L[0].x,73856093)^Math.imul(L[0].z,19349663)^n)>>>0);let best=-1,bs=1e9;
@@ -3629,11 +3634,9 @@ const P_=[];W.forEach((s,i)=>{if(s===1&&!P_.some(p=>Math.hypot(p[0]-L[i].x*2-1,p
 function raisePillar(c,[px,pz,R,yt],set){const lx=px&15,lz=pz&15,q=lz*16+lx;let g=yt-1;while(g>1&&c.den[g*256+q]<=0)g--;const H=Math.max(1,yt-g);
 for(let y=Math.max(1,g-2);y<=yt+1;y++){const t=clamp((y-g)/H,0,1),r=R*(.72+.75*Math.pow(Math.abs(2*t-1),3));for(let z=Math.max(0,Math.ceil(lz-r-2));z<=Math.min(15,lz+r+2);z++)for(let x=Math.max(0,Math.ceil(lx-r-2));x<=Math.min(15,lx+r+2);x++){
  const i=y*256+z*16+x,v=Math.round(clamp(r-Math.hypot(x-lx,z-lz)+.35*noise2((px+x)*.6+y*.31,(pz+z)*.6-y*.27),-DMAX,DMAX)*DSCALE);if(v>c.den[i])set(i,v,v>-36&&c.den[i]<=0?M_STONE:0);}}}
-function settleChunk(c){const o=looseAt(c.cx,c.cz);if(!o.L)return;const ox=c.cx*16,oz=c.cz*16,seen={cx:c.cx,cz:c.cz,s:new Set()},UP=[];
-for(const i of o.L.keys()){if(seen.s.has(i))continue;const x=ox+(i&15),z=oz+(i>>4&15),y=i>>8;
- if(c.mat[i]===M_ICE&&y===SEA+c.wl[i&255]){seen.s.add(i);continue;}
- const C=lumpFrom(x,y,z,seen);if(!C)continue;const p=settleLump(C,(X,Z,Y)=>{const h=terrainAt(X,Z);return h<CL.wl||h>Y?-1:h;});
- if(p){for(const q of p)if(q[0]>>4===c.cx&&q[1]>>4===c.cz)UP.push(q);}else for(let k=0;k<C.length;k+=3)if(C[k]>>4===c.cx&&C[k+2]>>4===c.cz)c.den[C[k+1]*256+wK(C[k],C[k+2])]=-20;}
+function settleChunk(c){const o=looseAt(c.cx,c.cz);if(!o.L)return;const done=new Set(),UP=[];
+for(const [i,u] of o.L){if(done.has(u))continue;done.add(u);if(c.mat[i]===M_ICE&&(i>>8)===SEA+c.wl[i&255])continue;
+ const R=lumpOf(c.cx,c.cz,u);if(R.held)continue;if(R.p){for(const q of R.p)if(q[0]>>4===c.cx&&q[1]>>4===c.cz)UP.push(q);}else for(const j of u.c)c.den[j]=-20;}
 for(const q of UP)raisePillar(c,q,(i,v,m)=>{c.den[i]=v;if(m)c.mat[i]=m;});}
 // the caves, once a chunk's deep has been filled in: the same for lumps hanging in them. Read from the world as it stands,
 // so a lump next to anything you have changed is left alone, and so is one that runs on into rock not yet filled in
