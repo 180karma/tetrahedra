@@ -8,12 +8,11 @@ function section(a,b){
 }
 const setup=section('const YOFF=','const MDEF=')+section('function xmur3','// simplex noise with its gradient')+
   section('const smooth=(a,b,x)','const clamp=(x,a,b)')+section('const clamp=(x,a,b)','\n')+
-  section('const DEEP_BIOMES=','function denAt(')+section('function growGrotto','function drawGrotto');
+  section('const DEEP_BIOMES=','function denAt(');
 const api=new Function('emitV','childFrame','m3Y','CMAT','isTouch',setup+
-  'const BIO_TEMPLE=57,BIO_ONSEN=58;return {deepHall,hallColumn,hallDensity,caveWindow,wormCell,growGrotto,seed(n){SEEDN=n;seedNoise(mulberry32(n))},clear(){wormCells.clear();deepHalls.clear()}}')(
-  (...args)=>{vertices++;assert(args.slice(1,7).every(Number.isFinite));},f=>f,()=>[],{ARMOR:1},false);
-const {deepHall,hallColumn,hallDensity,caveWindow,wormCell,growGrotto}=api;
-let vertices=0;
+  'const BIO_TEMPLE=57,BIO_ONSEN=58;return {deepHall,hallColumn,hallDensity,caveWindow,wormCell,seed(n){SEEDN=n;seedNoise(mulberry32(n))},clear(){wormCells.clear();deepHalls.clear()}}')(
+  ()=>{},f=>f,()=>[],{ARMOR:1},false);
+const {deepHall,hallColumn,hallDensity,caveWindow,wormCell}=api;
 const kinds=new Map();
 function sample(x,z){
   const c=hallColumn(x,z,265);
@@ -52,22 +51,6 @@ for(const seed of [1,9109,-27441]){
   console.log('Seed',seed,'connected all 18 halls across',count,'air samples');
 }
 assert.equal(kinds.size,13);
-for(const a of kinds.values()){
-  const cx=(a.x+17)>>4,cz=a.z>>4,den=new Int8Array(368*256);
-  for(let k=0;k<256;k++){
-    const col=sample(cx*16+(k&15),cz*16+(k>>4));
-    for(let y=0;y<224;y++)den[k+y*256]=Math.round(col[y]*10);
-  }
-  const chunk={cx,cz,den,gh:new Float32Array(256).fill(260),deepY:0};
-  const start=vertices;
-  growGrotto(chunk,{lights:[],center:a.y,far:false});
-  const close=vertices-start;
-  growGrotto(chunk,{lights:[],center:a.y,far:true});
-  assert(vertices-start-close<=close);
-}
-assert(vertices>0&&vertices%3===0);
-console.log(kinds.size,'biomes,',vertices/3,'detail triangles sampled');
-
 // Run the real chunk/slice loops on a dry, flat plateau. Verify the streaming
 // budget cannot change the carved volume, rock material or pool coverage.
 const terrain=setup+section('function noise3','function fbm2')+
