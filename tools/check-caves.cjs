@@ -57,26 +57,40 @@ const terrain=setup+section('function noise3','function fbm2')+
   section('const GY=CH','// per-column surface materials')+
   section('function denAt','// ================= no natural ground')+
   section('function rawChunk','function genChunk')+
-  section('function deepGen','// underground: solid rock')+
+  section('const deepPlans=','// underground: solid rock')+
   section('function natPools','// the level of the natural water');
-const generate=new Function(terrain+`
+const generate=new Function('Worker',terrain+`
   const mouthOf=()=>null,BIO_TEMPLE=57,BIO_ONSEN=58,BIO_TI=40,BIO_POTASH=56,BIO_PEAKS=3,BIO_ICESPIKES=4,BIO_GLACIER=5;
   const chunks=new Map(),mods=new Map(),ck=(x,z)=>x+'/'+z;
   const CL={wl:230,rt:0},lastMM=0,FCG=0,creekPrep=()=>{},creekCarve=(x,z,h)=>h,creekAt=()=>false;
   const nodeMat=()=>0,terrainAt=()=>265,colSetup=()=>({bio:0,top:1,sub:2,subD:3,iceY:230});
   SEEDN=-27441;seedNoise(mulberry32(SEEDN));
-  return (x,z,step)=>{
+  return (x,z,step,worker=false)=>{
+    if(worker){
+      caveWorker={postMessage(input){
+        const receive=new Function('postMessage','let onmessage;'+caveWorkerSource()+';return onmessage')(postMessage);
+        receive({data:structuredClone(input)});
+      }};
+    }
     const c=rawChunk(x>>4,z>>4);
     if(c.deepY<=205)natPools(c);
+    if(worker&&c.deepY){
+      if(!prepareCaveBatch(c,0))throw Error('worker failed');
+      if(!deepPlan(c).job.data)throw Error('worker returned no density');
+    }
     while(c.deepY)deepGen(c,Math.max(0,c.deepY-step),false);
     return c;
-  };`)();
+  };
+  function postMessage(data){cavePending.data=data;cavePending=null;}
+`)(class Worker{});
 for(const h of kinds.values()){
   const full=generate(h.x,h.z,368),sliced=generate(h.x,h.z,20);
+  const threaded=generate(h.x,h.z,16,true);
+  for(const field of ['den','mat','pT','pT2'])assert.deepEqual(full[field],threaded[field]);
   assert.deepEqual(full.den,sliced.den);
   assert.deepEqual(full.mat,sliced.mat);
   assert.deepEqual(full.pT,sliced.pT);
   if(h.bio.pool==='water')assert(full.pT?.[136]>h.y-4);
   if(h.bio.pool==='lava')assert(!full.pT||full.pT[136]>140);
 }
-console.log('Full and incremental generation match');
+console.log('Full, worker and incremental generation match');

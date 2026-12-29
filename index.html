@@ -3586,7 +3586,11 @@ function wormCell(a){
   for(let i=-1;i<2;i++)for(let j=-1;j<2;j++)for(const s of wormRun(a.i+i,a.j+j)){const r=s.r*1.16;
     const X=Math.min(13,Math.floor((Math.max(s.x,s.x+s.dx)+r-ox)/8)),Z=Math.min(13,Math.floor((Math.max(s.z,s.z+s.dz)+r-oz)/8));
     for(let j=Math.max(0,Math.floor((Math.min(s.z,s.z+s.dz)-r-oz)/8));j<=Z;j++)
-      for(let i=Math.max(0,Math.floor((Math.min(s.x,s.x+s.dx)-r-ox)/8));i<=X;i++)(bins[i+14*j]??=[]).push(s);
+      for(let i=Math.max(0,Math.floor((Math.min(s.x,s.x+s.dx)-r-ox)/8));i<=X;i++){
+        // The old rectangle included the empty corners of every swept disk.
+        const x=ox+i*8+4-s.x,z=oz+j*8+4-s.z,t=clamp((x*s.dx+z*s.dz)*s.inv,0,1);
+        if((x-t*s.dx)**2+(z-t*s.dz)**2<=(r+Math.SQRT2*4)**2)(bins[i+14*j]??=[]).push(s);
+      }
   }
   if(wormCells.size>=80)wormCells.delete(wormCells.keys().next().value);
   wormCells.set(a.key,bins);return bins;
@@ -3623,7 +3627,7 @@ function caveSection(a,dx,dz,r,x,z,ground,window){
 function hallColumn(x,z,h,window=0){
   const a=hallAt(x,z),dx=x-a.x,dz=z-a.z,r=Math.hypot(dx,dz);
   const top=caveSection(a,dx,dz,r,x,z,h,window),low=caveSection(deepHall(a.i,a.j,true),dx,dz,r,x,z,h,0);
-  const bin=wormCell(a)[((dx+56)>>3)+14*((dz+56)>>3)];
+  const bin=r>17&&wormCell(a)[((dx+56)>>3)+14*((dz+56)>>3)];
   let cuts=null,pil=null,shelf=null;
   if(bin&&r>17){
     // rough sides, a floor of low swells, a vault over it
@@ -3692,6 +3696,16 @@ if(cv>-d&&(C.carveOK||dep>5.5+(C.carveOK?0:smooth(0.2,0.42,C.ent)*-4)))d=-cv;}
 if(C.pf)d=penDen(C.pf,C.pdx,C.pdz,y,d);
 if(C.icy&&y===C.iceY)d=Math.max(d,0.45);
 if(y===0)d=4;return d;}
+// Inside a worm the min operation already saturates the signed byte.
+// Still apply pillars, floors and ledges, which can restore solid rock.
+function caveDensity(L,x,y,z,h,mm,C,hall){
+  const cuts=hall&&hall.cuts;
+  if(cuts)for(let i=0;i<cuts.length;i+=2){
+    if(y>=cuts[i]+DMAX&&y<=cuts[i+1]-DMAX)return hallDensity(hall,y,-DMAX);
+  }
+  const d=denAt(L,x,y,z,h,mm,C,false);
+  return hall?hallDensity(hall,y,d):d;
+}
 const wy_=(x,y)=>x*3+y;
 function matAt(wx,y,wz,h,C){const depth=h-y;let m;
 if(C.pf&&depth>5){m=penMat(C.pf,C.pdx,C.pdz,y,wx,wz);if(m)return m;}
@@ -3884,7 +3898,7 @@ const wx=ox+x,wz=oz+z,hi=(z+1)*18+x+1,h=HH[hi],mm=MMK[hi],slope=Math.max(Math.ab
 if(creekAt(wx,wz)){if(CKI.d<CKI.hw+2.5)anyCk=true;if(!CKI.fall&&CKI.d<CKI.hw+0.6){C.top=CKI.pond?M_MUD:M_GRAVEL;C.sub=M_GRAVEL;C.subD=1.6;}}   // a creek's bed: gravel (mud in a pond)
 const windowDepth=jungle.bio.forest?caveWindow(wx,wz,h,C):0;
 const hall=hallColumn(wx,wz,h,windowDepth);
-for(let y=yE;y<=yTop;y++){const raw=denAt(LATC,x,y,z,h,mm,C,false),d=hall?hallDensity(hall,y,raw):raw,i=(y*CS+z)*CS+x;den[i]=Math.max(-127,Math.min(127,Math.round(d*DSCALE)));if(d>-1.5)mat[i]=hallMaterial(hall,y,CR&&y>C.rb+0.5?matAt(wx,y,wz,rt,CR):matAt(wx,y,wz,h,C));}}
+for(let y=yE;y<=yTop;y++){const d=caveDensity(LATC,x,y,z,h,mm,C,hall),i=(y*CS+z)*CS+x;den[i]=Math.max(-127,Math.min(127,Math.round(d*DSCALE)));if(d>-1.5)mat[i]=hallMaterial(hall,y,CR&&y>C.rb+0.5?matAt(wx,y,wz,rt,CR):matAt(wx,y,wz,h,C));}}
 const gh=new Float32Array(256),wl=new Uint8Array(256),roof=new Uint8Array(256);let hasR=false,anyRoof=false;for(let z=0;z<16;z++)for(let x=0;x<16;x++){gh[(z<<4)+x]=HH[(z+1)*18+x+1];if(RTK[(z+1)*18+x+1]>WLK[(z+1)*18+x+1]){roof[(z<<4)+x]=1;anyRoof=true;}const v=WLK[(z+1)*18+x+1]-SEA;wl[(z<<4)+x]=v;if(v>0)hasR=true;}
 const raw={cx,cz,den,mat,gh,wl,hasR,anyRoof,roof,anyCk,deepY:yE,yTop};cavePaint(raw,yE+1,yTop);if(MO)mouthPaint(raw,MO);return raw;}
 function genChunk(cx,cz){const k0=ck(cx,cz),raw=RAWC.get(k0)||rawChunk(cx,cz);RAWC.delete(k0);RAWC.set(k0,raw);const {den,mat,gh,wl,hasR,anyRoof,roof,anyCk,deepY:yE}=raw;settleChunk(raw);RAWC.delete(k0);
@@ -3896,10 +3910,95 @@ if(anyCk)creekCols(c);
 buildProps(c);caveDress(c);return c;}
 // fill in a chunk's deep from level yF up to where it was generated so far: caves, ores, obsidian, then any edits there.
 // Done in slices (the rock below the slice stays plain until its turn), so going down never stalls a frame for long.
-function deepGen(c,yF=0,remesh=true){const yE=c.deepY;if(!yE||yF>=yE)return;const ox=c.cx*CS,oz=c.cz*CS,den=c.den,mat=c.mat;creekPrep(ox,oz,ox+16,oz+16);fillLat(LATC,5,ox,oz,yF>>2,Math.min(GY-1,(yE>>2)+1));
-for(let z=0;z<16;z++)for(let x=0;x<16;x++){const wx=ox+x,wz=oz+z,h0=terrainAt(wx,wz),mm0=lastMM,h=creekCarve(wx,wz,h0),mm=mm0*(1-FCG),C=colSetup(wx,wz,h,0);
-const hall=hallColumn(wx,wz,h,caveWindow(wx,wz,h,C));
-for(let y=yF;y<yE;y++){const raw=denAt(LATC,x,y,z,h,mm,C,false),d=hall?hallDensity(hall,y,raw):raw,i=(y*CS+z)*CS+x;den[i]=Math.max(-127,Math.min(127,Math.round(d*DSCALE)));mat[i]=d>-1.5?hallMaterial(hall,y,matAt(wx,y,wz,h,C)):0;}}
+// Cache only active descents. Column setup uses shared scratch objects, so keep
+// snapshots, never references to COLS. The chunk identity changes on reload.
+const deepPlans=new Map();
+function deepPlan(c){
+  let plan=deepPlans.get(c);
+  if(plan&&plan.seed===SEEDN)return plan;
+  const ox=c.cx*16,oz=c.cz*16,cols=[];
+  creekPrep(ox,oz,ox+16,oz+16);
+  let local=false;
+  for(let k=0;k<256;k++){
+    const x=ox+(k&15),z=oz+(k>>4),h0=terrainAt(x,z),m=lastMM,h=creekCarve(x,z,h0),mm=m*(1-FCG);
+    const C={...colSetup(x,z,h,0)},hall=hallColumn(x,z,h,caveWindow(x,z,h,C));
+    if(C.pf)local=true; // special surface formations depend on main-thread geometry
+    cols.push({h,mm,C,hall});
+  }
+  plan={seed:SEEDN,cols,local,job:null};
+  if(deepPlans.size>=4)deepPlans.delete(deepPlans.keys().next().value);
+  deepPlans.set(c,plan);
+  return plan;
+}
+// Stream only signed densities and material eligibility back from the worker.
+// Ore placement, player edits, water and mesh ownership stay on the main thread.
+function caveBatch(ox,oz,lo,hi,cols){
+  const L=makeLat(5),data=new Int8Array((hi-lo)*512),offset=data.length/2;
+  fillLat(L,5,ox,oz,lo>>2,Math.min(GY-1,((hi-1)>>2)+1));
+  for(let k=0;k<256;k++){
+    const {h,mm,C,hall}=cols[k];
+    for(let y=lo,i=k;y<hi;y++,i+=256){
+      const d=caveDensity(L,k&15,y,k>>4,h,mm,C,hall);
+      data[i]=Math.max(-127,Math.min(127,Math.round(d*DSCALE)));
+      data[offset+i]=d> -1.5;
+    }
+  }
+  return data;
+}
+function caveWorkerSource(){
+  return 'const GY='+GY+',YOFF='+YOFF+',DSCALE='+DSCALE+',DMAX=127/DSCALE,smooth='+smooth+';let OFX,OFZ,grad3,perm,pm12;\n'+
+    [noise3,makeLat,fillLat,triL,denAt,hallDensity0,hallDensity,caveDensity,caveBatch].join('\n')+
+    '\nonmessage=({data:d})=>{({OFX,OFZ,grad3,perm,pm12}=d);const data=caveBatch(d.x,d.z,d.lo,d.hi,d.cols);postMessage(data,[data.buffer]);};';
+}
+let caveWorker=null,cavePending=null,caveOffline=false;
+function stopCaveWorker(){
+  caveWorker?.terminate();caveWorker=cavePending=null;caveOffline=true;
+}
+function prepareCaveBatch(c,lo){
+  if(caveOffline||typeof Worker==='undefined')return false;
+  const p=deepPlan(c);
+  if(p.local)return false;
+  if(cavePending){
+    if(performance.now()-cavePending.start>500)stopCaveWorker();
+    else if(cavePending===p.job&&lo>=p.job.lo)return true;
+    return false;
+  }
+  if(p.job?.data&&p.job.lo<=lo&&p.job.hi>=c.deepY)return false;
+  try{
+    if(!caveWorker){
+      const url=URL.createObjectURL(new Blob([caveWorkerSource()],{type:'text/javascript'}));
+      try{caveWorker=new Worker(url);}finally{URL.revokeObjectURL(url);}
+      caveWorker.onerror=caveWorker.onmessageerror=stopCaveWorker;
+      caveWorker.onmessage=({data})=>{if(cavePending)cavePending.data=data;cavePending=null;};
+    }
+    // Strip cached flora/species graphs from the room records before cloning.
+    const section=b=>b&&({...b,a:{y:b.a.y,bio:{ruin:!!b.a.bio.ruin}}});
+    const cols=p.cols.map(({h,mm,C,hall})=>({h,mm,C,hall:hall&&{...hall,top:section(hall.top),low:section(hall.low)}}));
+    cavePending=p.job={lo,hi:c.deepY,start:performance.now()};
+    caveWorker.postMessage({x:c.cx*16,z:c.cz*16,lo,hi:c.deepY,cols,OFX,OFZ,grad3,perm,pm12});
+    return true;
+  }catch{stopCaveWorker();return false;}
+}
+function deepGen(c,yF=0,remesh=true){
+  const yE=c.deepY;if(!yE||yF>=yE)return;
+  const {den,mat}=c,ox=c.cx*16,oz=c.cz*16,{cols,job}=deepPlan(c);
+  const ready=job?.data&&job.lo<=yF&&job.hi>=yE;
+  if(!ready)fillLat(LATC,5,ox,oz,yF>>2,Math.min(GY-1,((yE-1)>>2)+1));
+  for(let k=0;k<256;k++){
+    const {h,mm,C,hall}=cols[k],x=k&15,z=k>>4;
+    for(let y=yF,i=yF*256+k;y<yE;y++,i+=256){
+      let solid;
+      if(ready){
+        const q=i-job.lo*256;
+        den[i]=job.data[q];solid=job.data[q+job.data.length/2];
+      }else{
+        const d=caveDensity(LATC,x,y,z,h,mm,C,hall);
+        den[i]=Math.max(-127,Math.min(127,Math.round(d*DSCALE)));solid=d> -1.5;
+      }
+      mat[i]=solid?hallMaterial(hall,y,matAt(ox+x,y,oz+z,h,C)):0;
+    }
+  }
+  if(!yF)deepPlans.delete(c);
 c.deepY=yF;cavePaint(c,yF+1,yE);if(yF<=205)natPools(c);const m=mods.get(ck(c.cx,c.cz));if(m)for(const [i,v] of m)if(i>=yF*256&&i<yE*256){den[i]=(v&255)-128;mat[i]=v>>8;}
 if(chunks.get(ck(c.cx,c.cz))===c){if(remesh)settleDeep(c);if(remesh)caveDress(c);wJoin(c);}
 // it is drawn anew only if there is open space in what was filled in; and so are the three chunks that draw its borders
@@ -3916,7 +4015,10 @@ function deepWork(){DEEPT=-1;deepMs=0;if(!P.ready)return;let low=camY;const MO=m
 if(!underground()&&camY>=ghAt(Math.floor(P.x),Math.floor(P.z))-4){if(!MO||Math.hypot(P.x-MO.x,P.z-MO.z)>70)return;low=MO.y-8;}
 const pcx=Math.floor(P.x)>>4,pcz=Math.floor(P.z)>>4,tgt=Math.max(0,Math.floor((low-26)/32)*32),R=isTouch?4:Math.min(6,S.rd-1);let best=null,bd=1e9;
 for(let dz=-R;dz<=R;dz++)for(let dx=-R;dx<=R;dx++){const d=dx*dx+dz*dz;if(d>=bd||d>R*R+2)continue;const c=getChunk(pcx+dx,pcz+dz);if(!c||c.deepY<=tgt)continue;bd=d;best=c;}
-if(best){DEEPT=tgt;DEEPR=((R-1.6)*16)**2;}if(!best||(bd>10&&(++deepTick&1)))return;const yF=Math.max(tgt,best.deepY-(isTouch||bd>10?16:26));const t=performance.now();deepGen(best,yF,yF<=tgt);deepMs=performance.now()-t;}
+if(best){DEEPT=tgt;DEEPR=((R-1.6)*16)**2;}if(!best||(bd>10&&(++deepTick&1)))return;const yF=Math.max(tgt,best.deepY-(isTouch||bd>10?16:26));const t=performance.now();// Never delay an immediate dig or a nearby slice under the player.
+const waiting=prepareCaveBatch(best,tgt);
+if(!waiting||bd<=2&&best.deepY>low-8)deepGen(best,yF,yF<=tgt);
+deepMs=performance.now()-t;}
 // a chunk's creek water level over the column at (x,z), or -1e9
 function cwAt(c,x,z){const lx=Math.floor(x)-c.cx*16,lz=Math.floor(z)-c.cz*16;return lx<0||lx>15||lz<0||lz>15?-1e9:c.cw[(lz<<4)+lx];}
 function creekWAt(x,z){const c=getChunk(Math.floor(x)>>4,Math.floor(z)>>4);return c&&c.cw?cwAt(c,x,z):-1e9;}
@@ -4630,6 +4732,9 @@ function patchSplats(c,grass){if(!grass.length||!S.grass)return 0;const ox=c.cx*
 for(let i=0;i<grass.length;i+=4){const x=grass[i],y=grass[i+1],z=grass[i+2],mm=grass[i+3],lx=Math.floor(x-ox)>>1,lz=Math.floor(z-oz)>>1;if(lx<0||lx>7||lz<0||lz>7)continue;const k=lz*8+lx;if(mm!==M_CAVEFL&&cnt[k]>=(isTouch?2:3))continue;
 const bx=Math.floor(x*4),bz=Math.floor(z*4),cv=mm===M_CAVEFL,key=(((bx-c.cx*64)<<6)|(bz-c.cz*64))+(cv?16384*(1+(y>>3)):0);if(seen.has(key))continue;seen.add(key);const H=n=>hash4(bx,cv?13+(y|0):13,bz,n),h3=H(303),h4=H(404);
 if(H(101)>PDENS[mm])continue;const sp=plantAt(x,y,z,mm,H(202),H(606));if(sp<0||(hv&&hv.has(key)))continue;const Sp=SPECIES[sp],hg=Sp.h*(0.82+h3*0.36);if(!cv)cnt[k]++;if(!floraKeep(key))continue;
+// Far impostors only. Retain tall silhouettes and lights, thin small
+// understory plants deterministically without changing harvest records.
+if(cv&&hg<1.5&&!Sp.glow&&!isCapForm(Sp.form)&&H(818)<.5)continue;
 const px=x+(h3-0.5)*0.2,pz=z+(h4-0.5)*0.2,py=y-0.05;cardW(np++,px,py,pz,hg*0.95,hg,Sp.tile,0.82+h4*0.36,(h3*8|0)&1,Sp.form==='mushroom'?0:255);np=writeCapDisc(np,px,py,pz,Sp.form,hg*0.95,hg,Sp);}
 return np;}
 function linkFloraCards(c){const np=patchBushes(c,patchCorals(c,c.wgrass,patchSplats(c,c.grass)));
@@ -5426,7 +5531,7 @@ if(cv&&Sp.glow)lit(cx,cy+hg*.8,cz,Sp.hue,.085);
 // past the billboards each plant (and each coral, and each giant kelp) carries on as a single card, plus a flat cap disc
 if(kind===1||coral||big){cardW(np++,cx,cy,cz,wd,hg,tile,m,(h3*8|0)&1,(isMush||coral||kind===2)?0:255);np=writeCapDisc(np,cx,cy,cz,Sp.form,wd,hg,Sp);}
 PL.push(cx,cy,cz,hg,Math.max(0.16,Math.min(0.6,hg*0.26)),sp,key);PK.push(PLANT_PK);}
-fC[s]=o/24-fF[s];}
+fC[s]=o/24-fF[s];(c.cardEnds??=new Uint32Array(NSEC))[s]=np;}
 if(np){if(!c.gPS)c.gPS=makeSplatMesh();gl.bindBuffer(gl.ARRAY_BUFFER,c.gPS.vbo);gl.bufferData(gl.ARRAY_BUFFER,SPBu.subarray(0,np*24),gl.STATIC_DRAW);c.gPS.n=np;}else if(c.gPS)c.gPS.n=0;
 // floating plants lie on the surface of shallow water; drawn after the water so they sit on top of it
 c.flF=o/24;
@@ -10978,7 +11083,7 @@ function streamUpload(mesh,view){gl.bindBuffer(gl.ARRAY_BUFFER,mesh.vbo);const n
 const delMesh=m=>{if(m){gl.deleteBuffer(m.vbo);gl.deleteVertexArray(m.vao);if(m.vao2)gl.deleteVertexArray(m.vao2);}};
 function freeFol(c){delMesh(c.gF);delMesh(c.gPS);c.gF=c.gPS=null;c.folBuilt=false;}
 function freeTL(c){delMesh(c.gTL);delMesh(c.gTB);c.gTL=c.gTB=null;c.tlBuilt=false;}
-function freeChunk(c){delMesh(c.gO);delMesh(c.gT);delMesh(c.gF);delMesh(c.gS);delMesh(c.gTr);delMesh(c.gTL);delMesh(c.gTB);delMesh(c.gPS);delMesh(c.gPC);delMesh(c.gM);delMesh(c.gV);delMesh(c.gSp);delMesh(c.gFo);c.gO=c.gT=c.gF=c.gS=c.gTr=c.gTL=c.gTB=c.gPS=c.gPC=c.gM=c.gV=c.gSp=c.gFo=null;if(c.sq)for(const q of c.sq)if(q.q)gl.deleteQuery(q.q);c.sq=null;}
+function freeChunk(c){deepPlans.delete(c);delMesh(c.gO);delMesh(c.gT);delMesh(c.gF);delMesh(c.gS);delMesh(c.gTr);delMesh(c.gTL);delMesh(c.gTB);delMesh(c.gPS);delMesh(c.gPC);delMesh(c.gM);delMesh(c.gV);delMesh(c.gSp);delMesh(c.gFo);c.gO=c.gT=c.gF=c.gS=c.gTr=c.gTL=c.gTB=c.gPS=c.gPC=c.gM=c.gV=c.gSp=c.gFo=null;if(c.sq)for(const q of c.sq)if(q.q)gl.deleteQuery(q.q);c.sq=null;}
 const emptyVAO=gl.createVertexArray();
 const lineVAO=gl.createVertexArray(),lineVBO=gl.createBuffer();gl.bindVertexArray(lineVAO);gl.bindBuffer(gl.ARRAY_BUFFER,lineVBO);gl.enableVertexAttribArray(0);gl.vertexAttribPointer(0,3,gl.FLOAT,false,12,0);gl.bindVertexArray(null);
 const boxVAO=gl.createVertexArray(),boxVBO=gl.createBuffer();{const v=[],F=[[0,0,0,1,0,0,1,1,0,0,1,0],[0,0,1,0,1,1,1,1,1,1,0,1],[0,0,0,0,1,0,0,1,1,0,0,1],[1,0,0,1,0,1,1,1,1,1,1,0],[0,0,0,0,0,1,1,0,1,1,0,0],[0,1,0,1,1,0,1,1,1,0,1,1]];
@@ -40843,11 +40948,15 @@ function stepUnderways(dt){
 }
 function emitCaveLife(c,h){
   const col=h.bio.light,fish=h.bio.pool==='water',hot=h.bio.pool==='lava',time=c.clock;
+  // Cull before tessellation and upload. Keep full detail at the basin rim.
+  const basin=hot&&boxVis(h.x-16,h.level-1,h.z-16,h.x+16,h.level+6,h.z+16);
+  const dist=Math.hypot(camPos[0]-h.x,camPos[1]-h.level,camPos[2]-h.z);
+  const lod=dist>44?2:dist>26?1:0;
   const frame=(x,y,z,a=0)=>({p:[x,y,z],R:m3Y(a)});
   const bud=(f,x,y,z,w,b,d,t,e)=>emitEllipsoid(f,x,y,z,w,b,d,6,4,CMAT.ARMOR,t,180,255,125,e);
-  if(hot){
+  if(basin){
     // The basin extends into solid banks so the terrain clips its edge. (Lakes of water are part of the terrain's own water.)
-    const f=frame(h.x,h.level,h.z),N=hot?56:40,rings=hot?16:8;
+    const f=frame(h.x,h.level,h.z),N=lod===2?24:lod?36:56,rings=lod===2?6:lod?10:16;
     const vertex=(i,j)=>{
       const a=i*2*Math.PI/N,r=j*16/rings,x=r*Math.cos(a),z=r*Math.sin(a);
       const wave=Math.sin(.76*x+time*1.3)+Math.sin(.68*z-time)+Math.sin(.6*x+.84*z+time*.7);
@@ -40861,7 +40970,7 @@ function emitCaveLife(c,h){
     }
   }
   // Cinders lift from molten seams and cool as they drift.
-  if(hot)for(let i=0;i<42;i++){
+  if(basin)for(let i=0;i<(42>>lod);i++){
     const t=(time*(.14+.11*hash3(h.x,i,h.z))+i*.381966)%1;
     const a=i*2.39996,r=12*Math.sqrt(hash3(h.z,i,h.x)),s=.043*(1-t*t);
     const spark=frame(h.x+r*Math.cos(a)+Math.sin(a+5*t)*t,h.level+.08+5*t,h.z+r*Math.sin(a)+t*.6);
@@ -40872,13 +40981,15 @@ function emitCaveLife(c,h){
     const stone=fish?[59,118,118]:[167,116,67],gold=[223,177,96];
     for(const side of [-1,1]){
       const x=h.x+side*18;
+      if(!boxVis(x-4,h.y-1,h.z-12,x+4,h.y+11,h.z+12))continue;
+      const farArch=Math.hypot(x-camPos[0],h.y+5-camPos[1],h.z-camPos[2])>38;
       if(densAt(x,h.y+8,h.z)>0){
         const arch=frame(x,h.y+8,h.z,-side*Math.PI/2);
         for(const j of [-1,1])emitGBox(arch,0,j,1.59,10.5,.10,.16,CMAT.TRIM,gold,170,245,150,36);
         for(let i=-3;i<=3;i++){
           const f=childFrame(arch,i*2.65,0,1.71);
           emitGBox(f,0,0,0,1.04,.91,.12,CMAT.ARMOR,stone,160,240,155,0);
-          emitSymbol(childFrame(f,0,0,.13),(i+4+h.k)%4,1.23,.08,CMAT.CORE,col,174,.52);
+          if(!farArch)emitSymbol(childFrame(f,0,0,.13),(i+4+h.k)%4,1.23,.08,CMAT.CORE,col,174,.52);
         }
       }
       for(const d of [-1,1]){
@@ -40895,13 +41006,15 @@ function emitCaveLife(c,h){
   const motes=h.bio.pool==='lava'||gladeAt(P.x,P.y,P.z,ghAt(Math.floor(P.x),Math.floor(P.z)))?0:isTouch?18:42;
   for(let i=0;i<motes;i++){const H=n=>hash3(i,n,77),B=24,w=(v,o,p)=>{const q=(((v-p)%B)+B)%B;return p-B/2+((q+B/2)%B);};
     const x=w(H(1)*B+Math.sin(time*.21+i)*1.6,0,P.x),y=w(H(2)*B+time*(.09+.1*H(4))+Math.sin(time*.5+i*2)*.3,0,P.y+3),z=w(H(3)*B+Math.cos(time*.17+i*1.7)*1.6,0,P.z);
-    if(densAt(x,y,z)>-.2)continue;const p=.45+.55*Math.sin(time*(1+H(5))+i*4),q=.016+.02*H(6);emitEllipsoid(frame(x,y,z),0,0,0,q,q,q,4,2,CMAT.CORE,col,150,255,120,70+150*Math.max(0,p));}
+    if(!boxVis(x-.04,y-.04,z-.04,x+.04,y+.04,z+.04)||densAt(x,y,z)>-.2)continue;const p=.45+.55*Math.sin(time*(1+H(5))+i*4),q=.016+.02*H(6);emitEllipsoid(frame(x,y,z),0,0,0,q,q,q,4,2,CMAT.CORE,col,150,255,120,70+150*Math.max(0,p));}
   if(!hot)for(let i=0;i<9;i++){const u=time*.55+i*.381,n=Math.floor(u),t=(u-n)/.55,H=q=>hash4(n,i,q,79),x=Math.round(P.x/6)*6+(H(1)-.5)*22,z=Math.round(P.z/6)*6+(H(2)-.5)*22;
+    if(!boxVis(x-.5,P.y-21,z-.5,x+.5,P.y+26,z+.5))continue;
     let y=P.y+1;if(densAt(x,y,z)>0)continue;let k=0;while(k<34&&densAt(x,y,z)<=0){y+=.7;k++;}if(k>33)continue;y-=.35;let g=P.y+1;k=0;while(k<40&&densAt(x,g,z)<=0){g-=.5;k++;}const wt=waterTop(x,z,P.y+1);if(wt>g)g=wt;else g+=.35;
     const f=t-.55,fall=f>0?4.9*f*f:0,yy=y-fall;if(yy>g)emitEllipsoid(frame(x,yy,z),0,0,0,.018,.018+Math.min(.16,fall*.03),.018,4,3,CMAT.CORE,[170,215,235],210,255,240,60);
     else{const e=f-Math.sqrt((y-g)/4.9);if(e<.3)for(let j=0;j<4;j++){const a=j*1.57+i;emitEllipsoid(frame(x+Math.cos(a)*e*1.1,g+.04+e*1.5-e*e*6,z+Math.sin(a)*e*1.1),0,0,0,.014,.014,.014,4,2,CMAT.CORE,[180,220,240],210,255,240,50);}}}
   for(const b of c.animals){
-    if(densAt(b.x,b.y,b.z)>0)continue;
+    const radius=b.size+1;
+    if(!boxVis(b.x-radius,b.y-radius,b.z-radius,b.x+radius,b.y+radius,b.z+radius)||densAt(b.x,b.y,b.z)>0)continue;
     const f=frame(b.x,b.y,b.z,Math.PI/2-b.a),s=b.size,flap=Math.sin(time*(fish?7:15)+b.phase);
     bud(f,0,0,0,.09*s,.094*s,.29*s,hot?[91,42,39]:[56,72,105],55);
     for(const side of [-1,1]){
@@ -53835,6 +53948,10 @@ gp('sky and clouds');gl.bindFramebuffer(gl.FRAMEBUFFER,RT.sFB);gl.viewport(0,0,W
 gp('near land: choosing sections');frustum(VP);
 // ---- LOD0: visible sections, last frame's occlusion results, front-to-back order
 const F0=fadeFor(0),bandS=F0.o[0],cutR=F0.o[1];
+// In enclosed halls test nearer sections for occlusion too, with a safety
+// margin for third-person camera displacement and oversized rock bounds.
+const caveQueryRadius=DD?10+Math.hypot(camPos[0]-P.x,camPos[1]-camY,camPos[2]-P.z):20;
+const queryMinSq=rm=>Math.min(20,caveQueryRadius+rm)**2;
 secN=0;const visC=[];
 if(!AR.on)for(const c of chunks.values()){if(!c.meshed)continue;if(STW.on&&!stwChunk(c))continue;const x0=c.cx*16,z0=c.cz*16,ddx=x0+8-P.x,ddz=z0+8-P.z;if(ddx*ddx+ddz*ddz>maxD2)continue;
 const [chm,chx]=tdist(x0,z0,16);if(chm>cutR)continue;const band=chx>bandS;
@@ -53842,7 +53959,7 @@ const rm=c.rkM||0;if(!boxVis(x0-rm,-1,z0-rm,x0+16+rm,Math.max(c.maxY,c.rkY||0,c.
 if(!c.sq){c.sq=[];for(let s=0;s<NSEC;s++)c.sq.push({q:null,pending:false,occl:false});}let anyVis=false;
 for(let s=0;s<NSEC;s++){const y0=c.secY0[s],y1=c.secY1[s];if(y1<y0)continue;if(!boxVis(x0-rm,y0,z0-rm,x0+16+rm,y1,z0+16+rm)){stats.secFr++;continue;}
 const sq=c.sq[s];if(sq.pending&&gl.getQueryParameter(sq.q,gl.QUERY_RESULT_AVAILABLE)){sq.occl=!gl.getQueryParameter(sq.q,gl.QUERY_RESULT);sq.pending=false;}
-const dx=Math.max(x0-P.x,0,P.x-x0-16),dy=Math.max(y0-camY,0,camY-y1),dz=Math.max(z0-P.z,0,P.z-z0-16),dd=dx*dx+dy*dy+dz*dz;if(dd<400||!(S.occ||DD))sq.occl=false;
+const dx=Math.max(x0-P.x,0,P.x-x0-16),dy=Math.max(y0-camY,0,camY-y1),dz=Math.max(z0-P.z,0,P.z-z0-16),dd=dx*dx+dy*dy+dz*dz;if(dd<queryMinSq(rm)||!(S.occ||DD))sq.occl=false;
 // hd: across the ground only. The leaves fade with ground distance (as the impostors that take over from them do), so
 // they are kept or dropped by it too: seen from high above, close trees keep their leaves
 let e=SECPOOL[secN];if(!e)e=SECPOOL[secN]={};secN++;e.c=c;e.s=s;e.dd=dd;e.hd=dx*dx+dz*dz;e.x0=x0;e.z0=z0;e.y0=y0;e.y1=y1;e.rm=rm;e.sq=sq;e.band=band;if(!sq.occl)anyVis=true;}
@@ -53962,7 +54079,7 @@ if(aF){gl.disable(gl.BLEND);gl.uniform1i(PTS.u.uAlphaFade,0);}
 gp('near leaves, grass and plants');gl.disable(gl.CULL_FACE);gl.useProgram(PF.p);{const u=PF.u;gl.uniformMatrix4fv(u.uVP,false,VP);gl.uniformMatrix4fv(u.uLVP,false,LVP);gl.uniform1f(u.uTime,time);gl.uniform3fv(u.uCam,camPos);gl.uniform3fv(u.uSunDir,L.light);gl.uniform3fv(u.uSunCol,L.sunCol);setOcclU(u);
 gl.uniform3fv(u.uSkyCol,L.sky);gl.uniform3fv(u.uGndCol,L.gnd);gl.uniform3fv(u.uCaveA,CAVEA);gl.uniform3fv(u.uFogCol,L.fog);gl.uniform2f(u.uFog,fogNear,fogFar);gl.uniform1f(u.uFogK,fogKv);gl.uniform3fv(u.uFogG,fogG);gl.uniform3fv(u.uFogS,L.sun);gl.uniform4fv(u.uFogP,fogP);gl.uniform2f(u.uFadeLeaf,impForce?-2:FOLD-8,impForce?-1:FOLD);gl.uniform2f(u.uFadeTree,impForce||tlodForce?-2:TLOD0,impForce||tlodForce?-1:TLOD1);gl.uniform2f(u.uFadeGrass,GRASSFADE[0],GRASSFADE[1]);gl.uniform2f(u.uFadeOut,F0.o[0],F0.o[1]);
 gl.uniform1i(u.uShadowOn,shadowOn?1:0);gl.uniform1f(u.uTexel,1/SM);gl.uniform1f(u.uUnder,headWater?1:0);gl.uniform4fv(u.uLights,LU);if(u.uLampSrc)gl.uniform4fv(u.uLampSrc,LAMPSRC);gl.uniform3fv(u.uLCol,LCu);gl.uniform1i(u.uNL,nLights);gl.uniform1f(u.uLift,LIFTV[S.gam]);setFloraU(u);setSssU(u);if(u.uObj)gl.uniform1i(u.uObj,0);if(u.uCapR){const ct=Math.max(0,CAP_TILE|0);gl.uniform4f(u.uCapR,(ct%ACOLS)/ACOLS,((ct/ACOLS)|0)/ACOLS,1/ACOLS,0);}}
-let lastVao=null;for(const e of secs){if(DBG.noFol||e.sq.occl||!e.c.gF||!e.c.folBuilt)continue;const n=e.c.fCnt[e.s];if(!n||e.hd>(FOLD+2)**2)continue;if(lastVao!==e.c.gF.vao){lastVao=e.c.gF.vao;gl.bindVertexArray(lastVao);}gl.drawArrays(gl.TRIANGLES,e.c.fFst[e.s],n);}
+let lastVao=null;for(const e of secs){if(DBG.noFol||e.sq.occl||!e.c.gF||!e.c.folBuilt)continue;const n=e.c.fCnt[e.s];if(!n||(DD?.dark?e.dd:e.hd)>(FOLD+2)**2)continue;if(lastVao!==e.c.gF.vao){lastVao=e.c.gF.vao;gl.bindVertexArray(lastVao);}gl.drawArrays(gl.TRIANGLES,e.c.fFst[e.s],n);}
 for(const O of DYN)if(O.gF&&O.gF.n&&boxVis(O.bb[0],O.bb[1],O.bb[2],O.bb[3],O.bb[4],O.bb[5])){dynLeaf(PF.u,O);gl.bindVertexArray(O.gF.vao);gl.drawArrays(gl.TRIANGLES,0,O.gF.n);}dynLeaf(PF.u,null);
 // ---- mid tree LOD: billboard trunks + single camera-facing leaf cards (copy of LOD 0), handing off to tree impostors
 gp('trees, middle distance');if(!DBG.noFol&&!impForce){const ok=c=>c.tlBuilt&&!c.allOccl&&((c.gTB&&c.gTB.n)||(c.gTL&&c.gTL.n)),
@@ -53989,8 +54106,11 @@ if(gardenCards?.n){
   if(cull)gl.enable(gl.CULL_FACE);
 }
 if(S.grass&&!DBG.noPS){const cd=c=>Math.hypot(c.cx*16+8-P.x,c.cz*16+8-P.z),cf=gl.isEnabled(gl.CULL_FACE);gl.disable(gl.CULL_FACE);
-const pp=visC.filter(c=>c.gPS&&c.gPS.n&&!c.allOccl&&cd(c)+12>GRASSFADE[0]&&cd(c)-12<FOLD),pc=visC.filter(c=>c.gPC&&c.gPC.n&&!c.allOccl&&cd(c)+12>FOLD-8);
-if(pp.length){setCardU(VP,{i:GRASSFADE,o:[FOLD-8,FOLD],m:0},fogNear,fogFar);for(const c of pp){gl.bindVertexArray(c.gPS.vao);gl.drawArraysInstanced(gl.TRIANGLE_STRIP,0,4,c.gPS.n);stats.splats+=c.gPS.n;}}
+// Cave cards are ordered bottom-up. Omit the upper floors once they are
+// beyond the full 3D foliage range, without dropping any near cards.
+const cardCount=c=>DD?.dark&&c.cardEnds?c.cardEnds[clamp(Math.floor((camPos[1]+FOLD+12)/16),0,NSEC-1)]:c.gPS.n;
+const pp=visC.filter(c=>c.gPS&&c.gPS.n&&!c.allOccl&&cd(c)+12>GRASSFADE[0]&&cd(c)-12<FOLD&&cardCount(c)),pc=visC.filter(c=>c.gPC&&c.gPC.n&&!c.allOccl&&cd(c)+12>FOLD-8);
+if(pp.length){setCardU(VP,{i:GRASSFADE,o:[FOLD-8,FOLD],m:0},fogNear,fogFar);for(const c of pp){gl.bindVertexArray(c.gPS.vao);const count=cardCount(c);gl.drawArraysInstanced(gl.TRIANGLE_STRIP,0,4,count);stats.splats+=count;}}
 if(pc.length){setCardU(VP,{i:[FOLD-8,FOLD],o:F0.o,m:0},fogNear,fogFar);for(const c of pc){gl.bindVertexArray(c.gPC.vao);gl.drawArraysInstanced(gl.TRIANGLE_STRIP,0,4,c.gPC.n);stats.splats+=c.gPC.n;}}
 // vines past their full cards: the atlas card on the rock, then the small sprite, each handing over by the same dither
 {const vb=DBG.noVB||!vlTex?[]:visC.filter(c=>c.gV&&c.gV.n&&!c.allOccl&&cd(c)+12>FOLD-8&&cd(c)-12<Math.min(VLOD2,F0.o[1]));
@@ -54001,7 +54121,7 @@ if(vb.length){const cl=r=>r[1]<F0.o[1]?r:F0.o;
 if(cf)gl.enable(gl.CULL_FACE);}
 // ---- occlusion queries: one box per section, tested against this frame's depth, read next frame
 gp('hidden-section tests');if(S.occ||DD){gl.useProgram(PB.p);gl.uniformMatrix4fv(PB.u.uVP,false,VP);gl.bindVertexArray(boxVAO);gl.colorMask(false,false,false,false);gl.depthMask(false);
-for(const e of secs){if(e.dd<400||e.sq.pending)continue;if(!e.sq.q)e.sq.q=gl.createQuery();gl.beginQuery(gl.ANY_SAMPLES_PASSED_CONSERVATIVE,e.sq.q);
+for(const e of secs){if(e.dd<queryMinSq(e.rm)||e.sq.pending)continue;if(!e.sq.q)e.sq.q=gl.createQuery();gl.beginQuery(gl.ANY_SAMPLES_PASSED_CONSERVATIVE,e.sq.q);
 gl.uniform3f(PB.u.uMin,e.x0-0.1-e.rm,e.y0-0.6,e.z0-0.1-e.rm);gl.uniform3f(PB.u.uSize,16.2+2*e.rm,e.y1-e.y0+1.2,16.2+2*e.rm);gl.drawArrays(gl.TRIANGLES,0,36);gl.endQuery(gl.ANY_SAMPLES_PASSED_CONSERVATIVE);e.sq.pending=true;stats.queries++;}
 gl.colorMask(true,true,true,true);}
 // ---- water: snapshot the opaque scene (colour + depth) so the surface can refract it and measure its own depth
