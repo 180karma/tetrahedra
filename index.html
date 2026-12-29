@@ -1496,6 +1496,8 @@ body #distressToast{transform:translate(-50%,10px)}body #distressToast.show{tran
     <div class="menuUtilRow">
       <button class="ghost" id="bWatchIntro" type="button">Watch Intro Cutscene</button>
       <button class="ghost" id="bSaveMenu" type="button">Save or load a file or seed</button>
+      <button class="ghost" id="bTakePhoto" type="button">Take Photo</button>
+      <button class="ghost" id="bRecordVideo" type="button">Record Video · 50 FPS</button>
       <button class="ghost danger" id="bClearStorageMenu" type="button">Clear This Game Data</button>
       <span id="storageStat"></span>
     </div>
@@ -65872,6 +65874,43 @@ $('bOpenInv').addEventListener('click',e=>{e.stopPropagation();openInv('weapons'
 $('bOpenMenu').addEventListener('pointerdown',e=>{e.stopPropagation();});
 $('bOpenMenu').addEventListener('mousedown',e=>{e.stopPropagation();});
 $('bOpenMenu').addEventListener('click',e=>{e.stopPropagation();pause();});
+
+// Menu capture tools. Each capture gets a matching JSON performance snapshot so
+// reports include the exact render and simulation state at the moment of capture.
+let captureRecorder=null,captureChunks=[],captureStartedAt=0;
+const captureStamp=()=>new Date().toISOString().replace(/[.:]/g,'-');
+function capturePerformanceLog(kind){
+  const p={x:Number(P?.x?.toFixed?.(2)||0),y:Number(P?.y?.toFixed?.(2)||0),z:Number(P?.z?.toFixed?.(2)||0),yaw:Number(P?.yaw?.toFixed?.(3)||0)};
+  return {schema:'tetra-capture-performance-v1',kind,time:new Date().toISOString(),durationMs:captureStartedAt?Math.round(performance.now()-captureStartedAt):0,
+    viewport:{width:innerWidth,height:innerHeight,devicePixelRatio:devicePixelRatio},fps:stats?.fps||0,
+    renderer:{drawCalls:stats?.secDrawn||0,meshed:stats?.meshedIn||0,faces:stats?.facesDrawn||0,lod:stats?.lod||0},
+    gpu:typeof GPUSTAT!=='undefined'?{bones:GPUSTAT.bones,skinned:GPUSTAT.skinned,animals:GPUSTAT.anat,beams:GPUSTAT.beams,glows:GPUSTAT.glows}:null,
+    dynamicResolution:typeof DRS!=='undefined'?{scale:DRS.s,fps:DRS.fps||0}:null,player:p,game:{playing:!!playing,menu:!!$('menu')?.classList.contains('show'),touch:!!isTouch}};
+}
+function downloadCaptureBlob(blob,name){const u=URL.createObjectURL(blob),a=document.createElement('a');a.href=u;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(u),1500);}
+function downloadCaptureLog(kind,stamp){const data=JSON.stringify(capturePerformanceLog(kind),null,2);downloadCaptureBlob(new Blob([data],{type:'application/json'}),`tetrahedria-${kind}-${stamp}-performance.json`);}
+function takeGamePhoto(){
+  const stamp=captureStamp();
+  canvas.toBlob(blob=>{if(!blob){toast('Photo capture failed');return;}downloadCaptureBlob(blob,`tetrahedria-photo-${stamp}.png`);downloadCaptureLog('photo',stamp);toast('Photo saved with performance log');},'image/png');
+}
+function toggleGameVideo(){
+  const btn=$('bRecordVideo');
+  if(captureRecorder){captureRecorder.stop();return;}
+  if(!canvas.captureStream||!window.MediaRecorder){toast('Video recording is not supported in this browser');return;}
+  const mime=['video/webm;codecs=vp9','video/webm;codecs=vp8','video/webm'].find(x=>MediaRecorder.isTypeSupported(x));
+  if(!mime){toast('No supported video format found');return;}
+  const stamp=captureStamp();captureChunks=[];captureStartedAt=performance.now();
+  captureRecorder=new MediaRecorder(canvas.captureStream(50),{mimeType:mime,videoBitsPerSecond:32000000});
+  captureRecorder.ondataavailable=e=>{if(e.data?.size)captureChunks.push(e.data);};
+  captureRecorder.onstop=()=>{const blob=new Blob(captureChunks,{type:mime});downloadCaptureBlob(blob,`tetrahedria-video-${stamp}.webm`);downloadCaptureLog('video',stamp);captureRecorder=null;captureChunks=[];captureStartedAt=0;if(btn)btn.textContent='Record Video · 50 FPS';toast('Video saved with performance log');};
+  captureRecorder.start(1000);if(btn)btn.textContent='Stop Recording';toast('Recording at 50 FPS · 32 Mbps');
+  // The pause menu stops simulation. Resume an already-started game so the
+  // recording contains live gameplay, while leaving the capture control
+  // available the next time the menu is opened.
+  if(!playing&&everPlayed)play();
+}
+$('bTakePhoto').addEventListener('click',takeGamePhoto);
+$('bRecordVideo').addEventListener('click',toggleGameVideo);
 $('minimapBox').addEventListener('keydown',e=>{if(e.code==='Enter'||e.code==='Space'){e.preventDefault();openMap();}});
 $('bOpenMapMenu').addEventListener('click',()=>openMap());
 $('bMapClose').addEventListener('click',()=>closeMap(true));
