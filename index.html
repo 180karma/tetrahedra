@@ -3403,66 +3403,159 @@ const DEEP_BIOMES=[
   {name:'Ember Chasm',rock:M_BASALT,light:[255,102,35],animal:'Ash bat',hz:115,pool:'lava'},
   {name:'Sunken Archive',rock:M_SANDSTONE,light:[255,202,101],animal:'Vault bat',hz:230,ruin:true},
   {name:'Violet Cathedral',rock:M_APATITE,light:[202,133,255],animal:'Prism moth',hz:1320},
-  {name:'Drowned Court',rock:M_TERRA_B,light:[75,244,222],animal:'Veilfin',hz:660,pool:'water',ruin:true}
+  {name:'Drowned Court',rock:M_TERRA_B,light:[75,244,222],animal:'Veilfin',hz:660,pool:'water',ruin:true},
+  {name:'Cloudfall Jungle',rock:M_MOSS,light:[172,255,124],animal:'Canopy swift',hz:584,pool:'water',forest:true},
+  {name:'Ivory Cascades',rock:M_MARBLE,light:[255,216,152],animal:'Pearlfin',hz:740,pool:'water',calcite:true},
+  {name:'Starfall Grotto',rock:M_ALGAE,light:[79,208,255],animal:'Blue lanternfish',hz:916,pool:'water',silk:true},
+  {name:'Selenite Fault',rock:M_APATITE,light:[126,248,255],animal:'Shardwing',hz:1160,prism:true},
+  {name:'Cinder Caldera',rock:M_OBSIDIAN,light:[255,87,22],animal:'Cinder bat',hz:88,pool:'lava'},
+  {name:'Organ Pipe Vault',rock:M_BASALT,light:[255,159,79],animal:'Soot swift',hz:160,basalt:true},
+  {name:'Sporewood Hollow',rock:M_MYCEL,light:[255,134,209],animal:'Orchid moth',hz:440,fungi:true}
 ];
-const HALL_STEP=112,deepHalls=new Map();
-function deepHall(i,j){
-  const key=SEEDN+'/'+i+'/'+j;
+const deepHalls=new Map(),wormCells=new Map();
+function deepHall(i,j,lower=false){
+  const key=SEEDN+'/'+i+'/'+j+'/'+(+lower);
   let h=deepHalls.get(key);if(h)return h;
-  const k=Math.floor(hash3(i,8031,j)*DEEP_BIOMES.length),bio=DEEP_BIOMES[k];
-  const y=154+Math.floor(hash3(i,8032,j)*25);
-  h={key,i,j,x:i*HALL_STEP+56,z:j*HALL_STEP+56,y,k,bio,
-    level:y-1.2-hash3(i,8033,j)*1.7,r:27+hash3(i,8034,j)*6,
-    height:14+hash3(i,8035,j)*10};
-  if(deepHalls.size>512)deepHalls.clear();deepHalls.set(key,h);return h;
+  const types=lower?[9,10,11,12,2,10,4,3]:[0,1,6,3,4,5,6,7,8,7];
+  const k=types[Math.floor(hash3(i,lower?8101:8031,j)*types.length)],bio=DEEP_BIOMES[k];
+  const y=lower?28+Math.floor(hash3(i,8102,j)*31):154+Math.floor(hash3(i,8032,j)*25);
+  h={key,i,j,lower,x:i*112+56,z:j*112+56,y,k,bio,level:y-1.2-hash3(i,8033,j)*1.7,
+    r:(bio.forest?44:bio.ruin?33:35)+hash3(i,8034,j)*5,
+    height:(bio.forest?42:bio.ruin?20:26)+hash3(i,8035,j)*10};
+  if(deepHalls.size>=1024)deepHalls.delete(deepHalls.keys().next().value);
+  deepHalls.set(key,h);return h;
 }
-function hallAt(x,z){return deepHall(Math.floor(x/HALL_STEP),Math.floor(z/HALL_STEP));}
-function hallColumn(x,z,h){
-  const a=hallAt(x,z),dx=x-a.x,dz=z-a.z,r=Math.hypot(dx,dz),u=Math.abs(dx),v=Math.abs(dz);
-  if(h<a.y+32)return null;
-  const along=Math.max(u,v),lateral=u>v?dz:dx;
-  if(r>a.r+3&&Math.abs(lateral)>16)return null;
-  const next=u>v?deepHall(a.i+Math.sign(dx),a.j):deepHall(a.i,a.j+Math.sign(dz));
-  // The same bend is evaluated from both ends of a link.
-  const bend=hash3(Math.min(a.x,next.x),u>v?8300:8301,Math.min(a.z,next.z))*18-9;
-  const side=Math.abs(lateral-bend*smooth(12,56,along));
-  const grade=smooth(17,95,along),path=a.y+(next.y-a.y)*grade;
+function hallAt(x,z,y=160){return deepHall(Math.floor(x/112),Math.floor(z/112),y<114);}
+
+// Classic 3D gradient Perlin, sampled only when laying out a route, never per voxel.
+function wormNoise(x,y,z){
+  const i=Math.floor(x),j=Math.floor(y),k=Math.floor(z);x-=i;y-=j;z-=k;
+  const fade=t=>t*t*t*(t*(t*6-15)+10),u=fade(x),v=fade(y),w=fade(z);
+  let n=0;
+  for(let a=0;a<2;a++)for(let b=0;b<2;b++)for(let c=0;c<2;c++){
+    const g=3*Math.floor(hash4(i+a,j+b,k+c,9171)*12);
+    n+=(a?u:1-u)*(b?v:1-v)*(c?w:1-w)*(grad3[g]*(x-a)+grad3[g+1]*(y-b)+grad3[g+2]*(z-c));
+  }
+  return n;
+}
+// Each neighbour independently reconstructs the same directed worm. Integrate
+// yaw and pitch noise, then ease out the endpoint drift so every tunnel joins.
+function wormCell(a){
+  const cached=wormCells.get(a.key);if(cached)return cached;
+  const bins=new Array(196),ox=a.x-56,oz=a.z-56;
+  function segment(p,q,r){
+    const [x,y,z]=p,dx=q[0]-x,dy=q[1]-y,dz=q[2]-z;
+    const s={x,y,z,dx,dy,dz,r,inv:1/(dx*dx+dz*dz||1)};
+    const X=Math.min(13,Math.floor((Math.max(x,q[0])+r-ox)/8)),Z=Math.min(13,Math.floor((Math.max(z,q[2])+r-oz)/8));
+    for(let j=Math.max(0,Math.floor((Math.min(z,q[2])-r-oz)/8));j<=Z;j++)
+      for(let i=Math.max(0,Math.floor((Math.min(x,q[0])-r-ox)/8));i<=X;i++)(bins[i+14*j]??=[]).push(s);
+  }
+  function join(b,c){
+    const X=(c.x-b.x)/112,Z=(c.z-b.z)/112,salt=hash4(b.x,b.y,b.z,X+987)*160;
+    let side=0,pitch=0;const path=[[0,0]];
+    for(let n=1;n<=24;n++){
+      const x=(b.x+X*n*4.667-Z*side)/33,y=(b.y+pitch)/24+salt,z=(b.z+Z*n*4.667+X*side)/33;
+      side+=4.8*Math.sin(2.7*wormNoise(x,y,z));pitch+=2.6*wormNoise(x+73,y,z);
+      path.push([side,pitch]);
+    }
+    let last;
+    for(let n=0;n<=24;n++){
+      const t=n/24,f=smooth(0,1,t),d=clamp(path[n][0]-side*f,-31,31);
+      const p=[b.x+112*X*t-Z*d,b.y+5+(c.y-b.y)*f+path[n][1]-pitch*f,b.z+112*Z*t+X*d];
+      if(last)segment(last,p,7.6+3.6*wormNoise(p[0]/23,p[1]/27,p[2]/23+salt));
+      last=p;
+    }
+  }
+  for(const lower of [false,true]){
+    const b=deepHall(a.i,a.j,lower);
+    for(const [di,dj] of [[1,0],[0,1]]){
+      join(b,deepHall(a.i+di,a.j+dj,lower));join(deepHall(a.i-di,a.j-dj,lower),b);
+    }
+    // Side galleries loop back to the main routes.
+    const sx=hash3(b.x,b.y,b.z)<.5?-1:1,sz=hash3(b.z,b.y+3,b.x)<.5?-1:1;
+    let prev;
+    for(let n=0;n<=20;n++){
+      const u=n*Math.PI/40,x=b.x+sx*43*Math.sin(u),z=b.z+sz*43*Math.cos(u);
+      const p=[x,b.y+6+9*Math.sin(2*u)+6*wormNoise(x/19,b.y,z/19),z];
+      if(prev)segment(prev,p,4.7);prev=p;
+    }
+  }
+  // A sloping helical gallery connects both strata. Mouths open onto dry ledges.
+  if(hash3(a.i,9914,a.j)<.65){
+    const low=deepHall(a.i,a.j,true),phase=hash3(a.i,9915,a.j)*6.283;
+    let prev;
+    for(let n=0;n<=88;n++){
+      const t=n/88,u=phase+t*4*Math.PI,r=24+18*smooth(0,.12,Math.min(t,1-t))+5*wormNoise(Math.cos(u),t*6,Math.sin(u));
+      const p=[a.x+Math.cos(u)*r,a.y+5+(low.y-a.y)*t,a.z+Math.sin(u)*r];
+      if(prev)segment(prev,p,5.9);prev=p;
+    }
+  }
+  if(wormCells.size>=80)wormCells.delete(wormCells.keys().next().value);
+  wormCells.set(a.key,bins);return bins;
+}
+// A karst window is limited to high, dry land. Never open the bed of a river or sea.
+function caveWindow(x,z,h,C){
+  if(h<SEA+7||C.rt||C.icy||C.pf||C.bio===BIO_TEMPLE||C.bio===BIO_ONSEN||h<C.iceY+5)return 0;
+  const dx=x-Math.floor(x/112)*112-56,dz=z-Math.floor(z/112)*112-56;
+  if(Math.abs(dx)>15||Math.abs(dz)>13||!hallAt(x,z).bio.forest)return 0;
+  return Math.max(0,11-Math.hypot(dx*.88,dz*1.16)+noise2(x*.116,z*.116)*2);
+}
+function caveSection(a,dx,dz,r,x,z,ground,window){
+  if(r>a.r+4||ground<a.y+32)return null;
+  const u=Math.abs(dx),v=Math.abs(dz),rough=noise2(x*.081,z*.081),edge=a.r+rough*3.5-r;
   const pool=a.bio.pool&&r<16,basin=pool?7*(1-smooth(10,16,r)):0;
-  const floor=a.y-basin,roof=a.y+a.height*Math.sqrt(Math.max(0,1-(r/a.r)**2));
-  // Tapered limestone formations, leaving the paths and the central basin clear.
-  const gx=Math.round(dx/7),gz=Math.round(dz/7),rand=hash3(a.x+gx,8038,a.z+gz);
-  const dist=Math.hypot(dx-gx*7,dz-gz*7),spike=side>6&&r>16&&r<a.r-3&&dist<2.5;
-  const up=spike?Math.max(0,1-dist/2.15)*(1+rand*6):0;
-  const down=spike?Math.max(0,1-dist/2.4)*(9-rand*5):0;
+  const rise=smooth(16,30,r),ridge=noise2(x*.054+11,z*.054);
+  const floor=a.y-basin+(a.bio.ruin?0:rise*(ridge*2.1+rough*.8));
+  let roof=Math.min(ground-6,a.y+a.height*Math.sqrt(clamp(edge/a.r*1.65,0,1))+rough*3+ridge*2);
+  if(window)roof=CH+1;
+  const gx=Math.round(dx/6),gz=Math.round(dz/6),rand=hash3(a.x+gx,a.y,a.z+gz);
+  const d=Math.hypot(dx-gx*6+rand*2-1,dz-gz*6+hash3(gz,a.y,gx)*2-1);
+  const spikes=r>17&&edge>3&&(!a.bio.ruin||r>26)&&Math.min(u,v)>4;
+  const up=spikes?Math.max(0,1-d/(1.4+rand*1.6))*(a.bio.basalt?18:2+rand*10):0;
+  const down=!window&&edge>3&&r>5?Math.max(0,1-d/2.35)*(a.bio.calcite?8+rand*11:3+rand*8):0;
   const post=a.bio.ruin&&Math.abs(u-18)<2&&v<14;
-  const pillar=post?Math.min(1.35-Math.abs(u-18),1.35-Math.abs(v-9)):0;
-  return {a,r,side,path,floor,roof,up,down,post,pillar,v,u};
+  return {a,edge,floor,roof,up,down,post,u,v,r};
+}
+function hallColumn(x,z,h,window=0){
+  const a=hallAt(x,z),dx=x-a.x,dz=z-a.z,r=Math.hypot(dx,dz);
+  const top=caveSection(a,dx,dz,r,x,z,h,window),low=caveSection(deepHall(a.i,a.j,true),dx,dz,r,x,z,h,0);
+  const bin=wormCell(a)[((dx+56)>>3)+14*((dz+56)>>3)];
+  let cuts=null;
+  if(bin&&r>17)for(const s of bin){
+    const t=clamp(((x-s.x)*s.dx+(z-s.z)*s.dz)*s.inv,0,1);
+    const q=s.r*s.r-(x-s.x-t*s.dx)**2-(z-s.z-t*s.dz)**2;
+    if(q<=0)continue;
+    const cy=s.y+s.dy*t,w=Math.sqrt(q),base=cy-.69*w,cap=Math.min(h-6,cy+w);
+    if(cap<=base)continue;
+    const list=cuts??=[];let i=0;
+    while(i<list.length&&(base>list[i+1]||cap<list[i]))i+=2;
+    if(i===list.length)list.push(base,cap);
+    else{list[i]=Math.min(list[i],base);list[i+1]=Math.max(list[i+1],cap);}
+  }
+  return top||low||cuts?{top,low,cuts}:null;
 }
 function hallDensity(c,y,d){
-  const {a,r,side,path,floor,roof,up,down,post,pillar,v,u}=c;
-  const t=y-a.y;
-  if(t< -16||t>a.height+3)return d;
-  const passage=Math.max(side-5.2,path-y,y-path-7+.11*side*side);
-  const shell=Math.max(r-a.r,floor-y,y-roof);
-  let out=Math.min(d,passage,shell);
-  // Seal the basin bed and leave a walkable shore even above a natural void.
-  if(t<2||y<path+1){
-    const bed=Math.min(floor-y,t+10,a.r-1-r),road=Math.min(path-y,y-path+3,5.2-side,r-a.r+4);
-    out=Math.max(out,bed,road);
-  }
+  const cuts=c.cuts;
+  if(cuts)for(let i=0;i<cuts.length;i+=2)d=Math.min(d,Math.max(cuts[i]-y,y-cuts[i+1]));
+  const b=y<114?c.low:c.top;if(!b||y<b.a.y-11||y>b.roof+3)return d;
+  const {a,r,edge,floor,roof,up,down,post,v,u}=b,t=y-a.y;
+  let out=Math.min(d,Math.max(-edge,floor-y,y-roof));
+  if(y<floor+1)out=Math.max(out,Math.min(floor-y,t+10,edge-1));
   if(up||down)out=Math.max(out,Math.min(floor+up-y,t+2),Math.min(y-roof+down,roof+2-y));
   if(post){
     const lintel=Math.min(1.65-Math.abs(u-18),11-v,1.15-Math.abs(t-8));
-    out=Math.max(out,lintel,Math.min(pillar,t+1,8-t));
+    out=Math.max(out,lintel,Math.min(1.35-Math.abs(u-18),1.35-Math.abs(v-9),t+1,8-t));
   }
   return out;
 }
 function hallMaterial(c,y,m){
-  if(!c||y<c.a.y-9||y>c.roof+2||c.r>c.a.r+1)return m;
-  if(c.post&&y>=c.a.y&&y<=c.a.y+10)return M_MARBLE;
-  if(m!==M_STONE||hash3(c.a.x+y,44,Math.floor(c.r))<.18)return m;
-  if(c.a.k===4&&(c.up||c.down))return M_CRYSTAL;
-  return c.a.bio.rock;
+  if(!c||m!==M_STONE)return m;
+  const b=y<114?c.low:c.top;
+  if(!b||y<b.floor-2||y>b.roof+3||b.edge< -2)return m;
+  if(b.post&&y>=b.a.y&&y<=b.a.y+10)return M_MARBLE;
+  if((b.a.k===4||b.a.bio.prism)&&(b.up||b.down))return M_CRYSTAL;
+  if(b.a.bio.forest&&y>b.floor+3)return M_MARBLE;
+  return hash3(b.a.x+y,44,Math.floor(b.r))<.13?m:b.a.bio.rock;
 }
 function denAt(L,lx,y,lz,h,mm,C,nearCaves){let d=h-y;const gx=lx*0.25,gy=y*0.25,gz=lz*0.25;
 if(C.rt>0)d=Math.max(d,Math.min(y-C.rb,C.rt-y));                  // a river tunnel's roof
@@ -3573,12 +3666,17 @@ const yTop=Math.min(CH-1,Math.ceil(maxH+12)),gyN=Math.min(GY-1,Math.ceil(yTop/4)
 // so the shell reaches just under the lowest ground there is, no further
 if(mmX>0.04){let dMin=0;const D=LATC.D,g0=Math.max(yE>>2,Math.floor((minH-14)/4)),g1=Math.min(GY-1,Math.ceil((maxH+12)/4));for(let gy=g0;gy<=g1;gy++)for(let q=0;q<25;q++){const v=D[gy*25+q];if(v<dMin)dMin=v;}
  let y2=Math.max(0,Math.floor(minH-SHELL+mmX*10*dMin));{const m=mods.get(ck(cx,cz));if(m)for(const i of m.keys()){const y=(i>>8)-2;if(y<y2)y2=Math.max(0,y);}}if(y2>yE)yE=y2;}
+const jungle=hallAt(ox+8,oz+8);
+if(jungle.bio.forest&&Math.abs(ox+8-jungle.x)<24&&Math.abs(oz+8-jungle.z)<24&&maxH>=SEA+7){
+  yE=Math.min(yE,jungle.y-12);fillLat(LATC,5,ox,oz,yE>>2,gyN);
+}
 if(yE){den.fill(127,0,yE*256);mat.fill(M_STONE,0,yE*256);}
 let anyCk=false;
 for(let z=0;z<16;z++)for(let x=0;x<16;x++){
 const wx=ox+x,wz=oz+z,hi=(z+1)*18+x+1,h=HH[hi],mm=MMK[hi],slope=Math.max(Math.abs(HH[hi+1]-HH[hi-1]),Math.abs(HH[hi+18]-HH[hi-18]))*0.5,rt=RTK[hi],CR=rt>0?roofCols(wx,wz,rt,slope):null,C=colSetup(wx,wz,h,slope);
 if(creekAt(wx,wz)){if(CKI.d<CKI.hw+2.5)anyCk=true;if(!CKI.fall&&CKI.d<CKI.hw+0.6){C.top=CKI.pond?M_MUD:M_GRAVEL;C.sub=M_GRAVEL;C.subD=1.6;}}   // a creek's bed: gravel (mud in a pond)
-const hall=yE<=205?hallColumn(wx,wz,h):null;
+const windowDepth=jungle.bio.forest?caveWindow(wx,wz,h,C):0;
+const hall=yE<=218||(jungle.bio.forest&&yE<=236)||windowDepth?hallColumn(wx,wz,h,windowDepth):null;
 for(let y=yE;y<=yTop;y++){const raw=denAt(LATC,x,y,z,h,mm,C,false),d=hall?hallDensity(hall,y,raw):raw,i=(y*CS+z)*CS+x;den[i]=Math.max(-127,Math.min(127,Math.round(d*DSCALE)));if(d>-1.5)mat[i]=hallMaterial(hall,y,CR&&y>C.rb+0.5?matAt(wx,y,wz,rt,CR):matAt(wx,y,wz,h,C));}}
 const gh=new Float32Array(256),wl=new Uint8Array(256),roof=new Uint8Array(256);let hasR=false,anyRoof=false;for(let z=0;z<16;z++)for(let x=0;x<16;x++){gh[(z<<4)+x]=HH[(z+1)*18+x+1];if(RTK[(z+1)*18+x+1]>WLK[(z+1)*18+x+1]){roof[(z<<4)+x]=1;anyRoof=true;}const v=WLK[(z+1)*18+x+1]-SEA;wl[(z<<4)+x]=v;if(v>0)hasR=true;}
 return {cx,cz,den,mat,gh,wl,hasR,anyRoof,roof,anyCk,deepY:yE,yTop};}
@@ -3593,14 +3691,14 @@ buildProps(c);return c;}
 // Done in slices (the rock below the slice stays plain until its turn), so going down never stalls a frame for long.
 function deepGen(c,yF=0,remesh=true){const yE=c.deepY;if(!yE||yF>=yE)return;const ox=c.cx*CS,oz=c.cz*CS,den=c.den,mat=c.mat;creekPrep(ox,oz,ox+16,oz+16);fillLat(LATC,5,ox,oz,yF>>2,Math.min(GY-1,(yE>>2)+1));
 for(let z=0;z<16;z++)for(let x=0;x<16;x++){const wx=ox+x,wz=oz+z,h0=terrainAt(wx,wz),mm0=lastMM,h=creekCarve(wx,wz,h0),mm=mm0*(1-FCG),C=colSetup(wx,wz,h,0);
-const hall=yF<=205?hallColumn(wx,wz,h):null;
+const hall=yF<=218||(yF<=236&&hallAt(wx,wz).bio.forest)?hallColumn(wx,wz,h,caveWindow(wx,wz,h,C)):null;
 for(let y=yF;y<yE;y++){const raw=denAt(LATC,x,y,z,h,mm,C,false),d=hall?hallDensity(hall,y,raw):raw,i=(y*CS+z)*CS+x;den[i]=Math.max(-127,Math.min(127,Math.round(d*DSCALE)));mat[i]=d>-1.5?hallMaterial(hall,y,matAt(wx,y,wz,h,C)):0;}}
 c.deepY=yF;if(yF<=205&&yE>140)natPools(c);const m=mods.get(ck(c.cx,c.cz));if(m)for(const [i,v] of m)if(i>=yF*256&&i<yE*256){den[i]=(v&255)-128;mat[i]=v>>8;}
 if(chunks.get(ck(c.cx,c.cz))===c){if(remesh)settleDeep(c);wJoin(c);}if(remesh){if(c.meshed)c.dirty=true;for(const [a,b] of [[-1,0],[0,-1],[-1,-1]])markDirty(c.cx+a,c.cz+b);}}
 // underground: solid rock over your head (a cave, a tunnel, a shaft you dug and roofed). Only then is the deep round
 // you filled in, down to 40 blocks under you, nearest chunk first, a slice a frame; each chunk is remeshed when it is done
 function underground(){const x=Math.floor(P.x),z=Math.floor(P.z),c=getChunk(x>>4,z>>4);return !!c&&camY<c.top[((z&15)<<4)+(x&15)]-0.5;}
-function deepWork(){if(!P.ready||!underground())return;const pcx=Math.floor(P.x)>>4,pcz=Math.floor(P.z)>>4,tgt=Math.max(0,Math.floor(camY)-40);let best=null,bd=1e9;
+function deepWork(){if(!P.ready||(!underground()&&camY>=ghAt(Math.floor(P.x),Math.floor(P.z))-4))return;const pcx=Math.floor(P.x)>>4,pcz=Math.floor(P.z)>>4,tgt=Math.max(0,Math.floor(camY)-40);let best=null,bd=1e9;
 for(let dz=-3;dz<=3;dz++)for(let dx=-3;dx<=3;dx++){const c=getChunk(pcx+dx,pcz+dz);if(!c||c.deepY<=tgt)continue;const d=dx*dx+dz*dz;if(d<bd){bd=d;best=c;}}
 if(!best)return;const yF=Math.max(tgt,best.deepY-(isTouch?20:40));deepGen(best,yF,yF<=tgt);}
 // a chunk's creek water level over the column at (x,z), or -1e9
@@ -4176,6 +4274,7 @@ function padSample(x,y,z){x=x<0?0:x>15.999?15.999:x;z=z<0?0:z>15.999?15.999:z;y=
 const a=PD[b],c1=PD[b+1],c2=PD[b+PLANE],c3=PD[b+PLANE+1],c4=PD[b+PW],c5=PD[b+PW+1],c6=PD[b+PLANE+PW],c7=PD[b+PLANE+PW+1];
 const x00=a+(c1-a)*fx,x10=c2+(c3-c2)*fx,x01=c4+(c5-c4)*fx,x11=c6+(c7-c6)*fx,y0v=x00+(x10-x00)*fy,y1v=x01+(x11-x01)*fy;return y0v+(y1v-y0v)*fz;}
 function meshChunk(c){
+c.caveRev=(c.caveRev||0)+1;
 const ox=c.cx*16,oz=c.cz*16,sy0=c.secY0,sy1=c.secY1,lights=[],grass=[],wgrass=[],top=c.top;sy0.fill(1e9);sy1.fill(-1e9);CONE.fill(0);
 // rocks keep plants out; shrubs stand on this chunk's ground (where it is still as generated, and not in a rock); vines are found on cliffs below
 const RK=(c.rockNear||[]).filter(r=>!removed.has(r.id)),vines=[],vseen=new Set();
@@ -12966,8 +13065,8 @@ function stepAbilities(dt){
 const tPool=(x,z,y)=>TFLORA?TEMPLE_BIOME.poolAt(x,z,y):null;   // the pools of the temples
 // whether a cave pool's basin (water or lava) lies round a point
 function caveBasin(x,y,z){
-  if(y<144||y>205)return null;
-  const h=hallAt(x,z);
+  if(y<19||y>232)return null;
+  const h=hallAt(x,z,y);
   if(!h.bio.pool||y<h.y-7.4||y>h.y+h.height||Math.hypot(x-h.x,z-h.z)>16)return null;
   return ghAt(Math.floor(x),Math.floor(z))>=h.y+32?h:null;
 }
@@ -14717,7 +14816,7 @@ function wxAudio(dt){const t=AC.currentTime,sr=AC.sampleRate;
  rainHiF.frequency.setTargetAtTime(2800+1400*m2,t,0.2);
  // wind: brown noise whose level, pitch and resonance follow gusts; a faint whistle only in strong wind
  const gust=clamp(0.35+1.1*(g1-0.5)+0.5*(g2-0.5),0,1.2),wl=smooth(0.18,0.9,pw);
- if(!off&&caveView()){caveSound(hallAt(P.x,P.z),t,gust);return;}
+ if(!off&&caveView()){caveSound(hallAt(P.x,P.z,P.y),t,gust);return;}
  windGain.gain.setTargetAtTime(off?0:wl*0.075*(0.3+0.9*gust)*(sheltered?0.35:1.0),t,0.18);
  windF.frequency.setTargetAtTime((260+pw*380+gust*320)*(sheltered?0.65:1.0),t,0.2);windF.Q.value=0.7+gust*1.6;
  whistleGain.gain.setTargetAtTime(off||sheltered?0:smooth(0.62,1.0,pw)*0.012*Math.max(0,gust-0.45)*2,t,0.25);
@@ -15775,9 +15874,10 @@ if(mode<3){const g0=clamp(Math.floor(y0/4),0,GY-1),g1=clamp(Math.ceil(y1/4)+1,0,
 for(let j=0;j<NC;j++){for(let i=0;i<NC;i++){const wx=tx+i*sp,wz=tz+j*sp,q=(j+1)*A+i+1,h=MH[q],mm=MMM[q],f=fds.size?fds.get(ck(wx>>4,wz>>4)):null;let top=-1e9;
 if(f){const lx=wx&15,lz=wz&15;for(let k=0;k<=NY;k++){const y=y0+k*sp,g=(k*NC+j)*NC+i,v=y<0?127:y>=CH?-127:f.den[(y*CS+lz)*CS+lx];gd[g]=v/DSCALE;gm[g]=y<0?M_BEDROCK:y>=CH?0:f.mat[(y*CS+lz)*CS+lx];if(v>0)top=y;}MBIO[j*NC+i]=255;MTM[j*NC+i]=0;}
 else{const slp=Math.max(Math.abs(MH[q+1]-MH[q-1]),Math.abs(MH[q+A]-MH[q-A]))/(2*sp),rt=MRT[q],CR=rt>0?roofCols(wx,wz,rt,slp):null,C=colSetup(wx,wz,h,slp);MBIO[j*NC+i]=CR?CR.bio:C.bio;MTM[j*NC+i]=CR?CR.top:C.top;
+const karst=caveWindow(wx,wz,h,C);
 for(let k=0;k<=NY;k++){const y=y0+k*sp,g=(k*NC+j)*NC+i;let d;
 if(mode<3)d=denAt(LATT,wx-tx,y,wz-tz,h,mm,C,mode);else{d=h-y;if(C.rt>0)d=Math.max(d,Math.min(y-C.rb,C.rt-y));if(C.icy&&y===C.iceY)d=Math.max(d,0.45);if(y===0)d=4;}
-gd[g]=d;
+if(karst&&y>hallAt(wx,wz).y)d=Math.min(d,-karst);gd[g]=d;
 // coarse samples just under the surface take the surface's own material (grass, sand, snow) rather than whatever lies a few blocks down
 gm[g]=d>-1.5*sp?(CR&&y>C.rb+0.5?matAt(wx,(mode>1&&d>0&&rt-y<sp)?rt-0.5:y,wz,rt,CR):matAt(wx,(mode>1&&d>0&&h-y<sp&&!(C.icy&&y===C.iceY))?h-0.5:y,wz,h,C)):0;if(d>0)top=y;}}
 MTOP[j*NC+i]=top;}if((j&3)===3){yield;rp();}}
@@ -15908,6 +16008,10 @@ function toggleHeadlamp(){
   toast('Headlamp '+(lampOverride?'on':'off'));
 }
 function gatherLights(){const lampOn=lampNight(),pcx=Math.floor(P.x/16),pcz=Math.floor(P.z/16),cand=[];
+if(caveView())for(const t of caveTiles.values())for(const p of t.lights){
+  const d=(p[0]-P.x)**2+(p[1]-P.y)**2+(p[2]-P.z)**2;
+  if(d<196)cand.push([d,...p]);
+}
 if(caveScene.hall&&caveView())for(const p of caveScene.lights){
   const d=(p[0]-P.x)**2+(p[1]-P.y)**2+(p[2]-P.z)**2;
   if(d<400)cand.push([d,...p]);
@@ -40163,17 +40267,165 @@ function buildStructMesh(){
   streamFinishWork();
 }
 // Nearby cave life uses small, unrigged creatures like the surface flocks.
+// Build small details once per loaded terrain chunk. Every anchor comes from
+// an actual solid/air crossing, including in incidental caves and side branches.
+const caveTiles=new Map(),caveBuffers=[];
+function growGrotto(c,tile){
+  const ox=c.cx*16,oz=c.cz*16;
+  const rubble=[[0,1],[.57,.86],[.89,.52],[1,0]],tooth=[[0,1],[.27,.62],[.78,.24],[1,0]];
+  const shaft=[[0,1],[.78,.9],[1,0]],cap=[[0,.22],[.16,1],[.62,.88],[1,0]];
+  // Faceted profiles with variable lean, fluting and a brighter terminal face.
+  function spire(f,r,H,profile,n,col,light=0,lean=0,sz=1){
+    const last=profile.length-1;
+    for(let i=0;i<n;i++){
+      const a=i*6.283185/n,b=(i+1)*6.283185/n,mid=(a+b)*.5;
+      const nx=Math.cos(mid),nz=Math.sin(mid)/sz;
+      for(let j=0;j<last;j++){
+        const lo=profile[j],hi=profile[j+1],ny=(lo[1]-hi[1])*r/((hi[0]-lo[0])*H)-lean*nx;
+        const vert=(p,angle,u)=>{
+          const rad=r*p[1]*(1+.09*Math.sin(angle*3+H)),v=p[0];
+          emitV(f,Math.cos(angle)*rad+lean*v*H,v*H,Math.sin(angle)*rad*sz,nx,ny,nz,
+            CMAT.ARMOR,u,v,col,150+100*v,118,light*(.38+.62*v),174,50);
+        };
+        vert(lo,a,0);vert(hi,a,0);vert(lo,b,1);
+        if(hi[1]){vert(lo,b,1);vert(hi,a,0);vert(hi,b,1);}
+      }
+    }
+  }
+  // Folded leaves grow outwards from a raised midrib.
+  function crown(f,s,n,hue,glow){
+    for(let j=0;j<n;j++){
+      const g=childFrame(f,0,0,0,0,j*2.39996,0),l=s*(.63+.36*Math.sin(j*4+s)),w=l*.21;
+      const root=[0,0,0],rib=[0,l*.59,l*.51],tip=[0,j%2?l*.13:l*.72,l];
+      for(const side of [-1,1]){
+        const edge=[side*w,l*.35,l*.46];
+        const v=(p,u,t)=>emitV(g,...p,side*.58,1,-.3,CMAT.ARMOR,u,t,hue,145+108*t,155,glow*t,188,25);
+        v(root,.5,0);v(edge,.5+.5*side,.45);v(rib,.5,.5);
+        v(rib,.5,.5);v(edge,.5+.5*side,.45);v(tip,.5,1);
+      }
+    }
+  }
+  const sites=tile.far?(isTouch?6:10):(isTouch?17:28);
+  for(let i=0;i<sites;i++){
+    const x=ox+1+Math.floor(hash3(c.cx,i+942,c.cz)*14),z=oz+1+Math.floor(hash3(c.cz,i+641,c.cx)*14),k=(z&15)*16+(x&15);
+    const ceiling=Math.min(tile.center+58,235,Math.floor(c.gh[k])-8);
+    for(let y=Math.max(tile.center-58,13,c.deepY+2);y<ceiling;y++){
+      const v=c.den[y*256+k],w=c.den[(y+1)*256+k];
+      if((v>0)===(w>0))continue;
+      const down=v<=0,dir=down?-1:1,h=hallAt(x,z,y),b=h.bio;
+      const dist=Math.hypot(x-h.x,z-h.z),hall=dist<h.r+1&&y>=h.y-9&&y<h.y+h.height+5;
+      if(!hall&&hash3(x,y+287,z)>.26)continue;
+      if(hall&&b.pool&&dist<15&&!down||hall&&b.ruin&&Math.abs(x-h.x)<=21&&Math.abs(z-h.z)<13)continue;
+      let gap=1;while(gap<18&&c.den[(y+(down?1-gap:gap))*256+k]<=0)gap++;
+      if(gap<4)continue;
+      const Y=y+v/(v-w)-.15*dir,roll=hash3(x,y+20,z),rnd=hash3(x,y,z),size=.45+roll*1.15;
+      const f={p:[x,Y,z],R:m3Y(roll*6.28)},colour=b.light,hot=b.pool==='lava';
+      const H=Math.min((gap-1)*.45,size*(hall?6:2.4));
+      const light=(offset,power)=>tile.lights.push([x,Y+offset,z,7,[...colour.map(v=>v/255),power]]);
+      if((b.prism||h.k===4)&&rnd<.55){
+        for(let j=0;j<4;j++){
+          const g=childFrame(f,0,0,0,0,j*2.4,0);
+          spire(g,H*(j?.051:.105),dir*H*(j?.58:1),shaft,6,j?colour:[189,222,255],j?80:144,.09+j*.21);
+        }
+        if(roll>.58)light(H*.7*dir,.69);
+      }else if(down){
+        if((b.silk||b.forest||h.k===0||b.fungi)&&rnd<.74){
+          for(let j=0;j<3;j++){
+            const L=H*(1-.21*j),g=childFrame(f,j*.12,0,0,0,j*1.5,0);
+            spire(g,b.silk?.019:.052,-L,shaft,3,b.silk?colour:[51,119,72],b.silk?135:12);
+            spire(childFrame(g,0,-.86*L,0),.08,-.28,rubble,4,colour,237);
+            if(!b.silk)crown(childFrame(g,0,-.52*L,0),.54,4,[106,184,87],22);
+          }
+          if(roll>.72)light(-H,.5);
+        }else{
+          // A heavy central pendant and graduated ranks of thin soda straws.
+          const n=b.calcite?9:3,stone=hot||b.basalt?[96,74,69]:[230,199,153];
+          for(let j=0;j<n;j++){
+            const d=(j-(n-1)*.5)/n,L=H*(1-Math.abs(d))*(j%2?.54:1);
+            spire(childFrame(f,d*1.8,0,.16*Math.sin(j)),j===(n>>1)?.49:.13,-L,tooth,5,stone,hot?32:10,d*.09);
+          }
+        }
+      }else if(b.basalt||hot||rnd<.31){
+        const rock=hot||b.basalt?[72,58,67]:b.calcite?[197,166,127]:[96,111,105];
+        for(let j=0;j<3;j++){
+          const g=childFrame(f,j*.32,0,j*.15);
+          if(b.basalt||hot)spire(g,.38,H*(.18+j*.13),[[0,1],[.92,1],[1,0]],6,rock,4);
+          else spire(g,size*(.56-j*.12),size*(.64-j*.13),rubble,6,rock,2,.21,.72);
+        }
+        if(hot){spire(f,.18,H*.48,shaft,5,colour,220,-.36);if(roll>.6)light(1,.83);}
+      }else if(b.fungi||rnd>.83){
+        for(let j=0;j<3;j++){
+          const L=H*(b.fungi?.83:.29)*(1-.29*j),g=childFrame(f,.43*j,0,-.18*j);
+          spire(g,L*.085,L,shaft,5,[193,174,143],20);
+          spire(childFrame(g,0,.82*L,0),L*.42,L*.36,cap,8,colour,126);
+        }
+        if(roll>.62)light(1.5,.52);
+      }else{
+        if(b.forest&&roll>.56&&hall){
+          spire(f,H*.069,H,tooth,7,[86,73,45],3);
+          for(let j=0;j<3;j++)crown(childFrame(f,0,H*(.55+.17*j),0,0,j,0),H*(.65-.13*j),11,[72+j*24,146+j*16,53],18);
+        }
+        crown(f,size*1.38,10,[46,139,92],17);
+        crown(f,size*.8,7,b.silk?colour:[141,204,75],b.silk?93:29);
+      }
+    }
+  }
+}
+function drawGrotto(VP,shadowOn,fogNear,fogFar,time){
+  const cx=Math.floor(P.x/16),cz=Math.floor(P.z/16),radius=isTouch?2:3;
+  for(const [key,t] of caveTiles){
+    if(Math.abs(t.cx-cx)>radius||Math.abs(t.cz-cz)>radius||getChunk(t.cx,t.cz)!==t.chunk){
+      caveTiles.delete(key);caveBuffers.push(t.mesh);
+    }
+  }
+  // Let streaming catch up gradually. The closest changed tile wins each frame.
+  let next=null,best=Infinity;
+  for(let j=-radius;j<=radius;j++)for(let i=-radius;i<=radius;i++){
+    const chunk=getChunk(cx+i,cz+j);
+    if(!chunk||!chunk.meshed||chunk.deepY>P.y+18)continue;
+    const t=caveTiles.get(ck(chunk.cx,chunk.cz)),d=i*i+j*j;
+    if(t&&t.revision===chunk.caveRev&&Math.abs(P.y-t.center)<24&&
+       (t.far?d>3:d<8))continue;
+    if(d<best){next=chunk;best=d;}
+  }
+  if(next){
+    const key=ck(next.cx,next.cz),m=caveTiles.get(key)?.mesh||caveBuffers.pop()||makeCharMesh();
+    const tile={center:Math.round(P.y),far:best>4,cx:next.cx,cz:next.cz,chunk:next,revision:next.caveRev,lights:[],mesh:m};
+    const keep=[cbo,cbRep,cbLocal,...CBORG];
+    try{
+      cbo=cbRep=cbLocal=0;
+      m.org=[next.cx*16,0,next.cz*16];[CBORG[0],CBORG[1],CBORG[2]]=m.org;
+      growGrotto(next,tile);m.n=cbo/28;
+      if(m.n)streamUpload(m,CBu.subarray(0,cbo));
+      caveTiles.set(key,tile);
+    }finally{[cbo,cbRep,cbLocal,CBORG[0],CBORG[1],CBORG[2]]=keep;}
+  }
+  const culled=gl.isEnabled(gl.CULL_FACE);gl.disable(gl.CULL_FACE);
+  let bound=false;
+  for(const t of caveTiles.values()){
+    const m=t.mesh,x=m.org[0],z=m.org[2];
+    if(!m.n||!boxVis(x-8,t.center-70,z-8,x+24,t.center+70,z+24))continue;
+    if(!bound){setCharU(VP,shadowOn,fogNear,fogFar,time,1,m.org);bound=true;}
+    else{gl.uniformMatrix4fv(PCHAR.u.uVP,false,relVP(m.org));gl.uniform3fv(PCHAR.u.uOrg,m.org);}
+    gl.bindVertexArray(m.vao);gl.drawArrays(gl.TRIANGLES,0,m.n);
+  }
+  if(culled)gl.enable(gl.CULL_FACE);
+}
 const caveScene={hall:null,lights:[],animals:[],plants:[],clock:0,refresh:0,heat:0,mesh:null,survey:0};
 function caveView(){
-  return P.ready&&!AR.on&&!STUDIO.open&&underground()&&P.y<ghAt(Math.floor(P.x),Math.floor(P.z))-5;
+  return P.ready&&!AR.on&&!STUDIO.open&&P.y<ghAt(Math.floor(P.x),Math.floor(P.z))-5;
 }
 function stepUnderways(dt){
   const c=caveScene;
-  if(!caveView()){c.hall=null;c.lights.length=0;return;}
-  const h=hallAt(P.x,P.z),r=Math.hypot(P.x-h.x,P.z-h.z);
+  if(!caveView()){
+    c.hall=null;c.lights.length=0;
+    if(caveTiles.size){for(const t of caveTiles.values())caveBuffers.push(t.mesh);caveTiles.clear();}
+    return;
+  }
+  const h=hallAt(P.x,P.z,P.y),r=Math.hypot(P.x-h.x,P.z-h.z);
   c.clock+=dt;
   if(c.clock>=c.survey){c.survey=c.clock+.28;surveyCave();}
-  if(P.y<h.y-10||P.y>h.y+h.height+6||r>h.r+23||ghAt(h.x,h.z)<h.y+32){
+  if(P.y<h.y-10||(!h.bio.forest&&P.y>h.y+h.height+6)||r>h.r+23||ghAt(h.x,h.z)<h.y+32){
     c.hall=null;c.lights.length=0;return;
   }
   if(c.hall!==h){
@@ -40221,12 +40473,13 @@ function emitCaveLife(c,h){
   c.poolVerts=0;
   if(h.bio.pool){
     // The basin extends into solid banks so the terrain clips the waterline.
-    const f=frame(h.x,h.level,h.z),N=40,rings=8;
+    const f=frame(h.x,h.level,h.z),N=hot?56:40,rings=hot?16:8;
     const vertex=(i,j)=>{
-      const a=i*2*Math.PI/N,r=j*2,x=r*Math.cos(a),z=r*Math.sin(a);
+      const a=i*2*Math.PI/N,r=j*16/rings,x=r*Math.cos(a),z=r*Math.sin(a);
       const wave=Math.sin(.76*x+time*1.3)+Math.sin(.68*z-time)+Math.sin(.6*x+.84*z+time*.7);
-      const t=hot?[210+wave*14,74+wave*21,18]:[22,106+12*wave,156+16*wave];
-      emitV(f,x,wave*.028,z,0,1,0,CMAT.ARMOR,i/N,j/rings,t,240,126,hot?200+wave*17:65);
+      const melt=hot?smooth(.14,.57,Math.abs(wave*.63+Math.sin(x*.33-z*.43+time*.28))):0;
+      const t=hot?[88+166*melt,29+(87+wave*16)*melt,23]:[18,127+12*wave,149+16*wave];
+      emitV(f,x,wave*.028,z,0,1,0,CMAT.ARMOR,i/N,j/rings,t,240,126,hot?46+200*melt:65);
     };
     for(let i=0;i<N;i++)for(let j=0;j<rings;j++){
       vertex(i,j);vertex(i+1,j+1);vertex(i,j+1);
@@ -40234,6 +40487,13 @@ function emitCaveLife(c,h){
     }
   }
   if(h.bio.pool)c.poolVerts=cbo/28;
+  // Cinders lift from molten seams and cool as they drift.
+  if(hot)for(let i=0;i<42;i++){
+    const t=(time*(.14+.11*hash3(h.x,i,h.z))+i*.381966)%1;
+    const a=i*2.39996,r=12*Math.sqrt(hash3(h.z,i,h.x)),s=.043*(1-t*t);
+    const spark=frame(h.x+r*Math.cos(a)+Math.sin(a+5*t)*t,h.level+.08+5*t,h.z+r*Math.sin(a)+t*.6);
+    emitEllipsoid(spark,0,0,0,s,s*2,s,4,2,CMAT.CORE,[255,195-125*t,44],240,255,160,250*(1-t));
+  }
   // Reliefs sit on the terrain-built arch. Remove their ornaments when mined.
   if(h.bio.ruin){
     const stone=fish?[59,118,118]:[167,116,67],gold=[223,177,96];
@@ -53209,6 +53469,7 @@ if(PT.u.uTreeMask)gl.uniform1i(PT.u.uTreeMask,0);}
 gp('felled trees and pieces');if(DYN.length){const u=PT.u;gl.uniform1i(u.uObj,1);if(u.uTreeMask)gl.uniform1i(u.uTreeMask,1);for(const O of DYN){const b=O.bb;if(!O.gO.n||((b[0]+b[3])/2-P.x)**2+((b[2]+b[5])/2-P.z)**2>maxD2||!boxVis(b[0],b[1],b[2],b[3],b[4],b[5]))continue;
 gl.uniformMatrix3fv(u.uOR,false,O.Rc);gl.uniform4f(u.uOT,O.tp[0],O.tp[1],O.tp[2],O.s);gl.uniform3f(u.uOO,O.oo[0],O.oo[1],O.oo[2]);if(u.uDynC)gl.uniform3fv(u.uDynC,O.c);gl.bindVertexArray(O.gO.vao);gl.drawArrays(gl.TRIANGLES,0,O.gO.n);}gl.uniform1i(u.uObj,0);if(u.uTreeMask)gl.uniform1i(u.uTreeMask,0);}
 gp('flocks');drawFlocks(time);
+if(caveView())drawGrotto(VP,shadowOn,fogNear,fogFar,time);
 if(caveScene.hall)drawCaveLife(VP,shadowOn,fogNear,fogFar,time);
 // Player-built ARK/Rust structures, crashed spacecrafts, ancient ruins & humanoid/drone/scout enemies (PBR shaded with sun shadows)
 const hasScoutOrMsl=ENEMIES.some(e=>e.kind==='scout'&&e.mesh&&e.mesh.n)||MISSILES.length>0;
@@ -65475,7 +65736,7 @@ function surveyCave(){
     for(let i=0;i<64;i++){
       const x=x0+2*(i%8)+1,z=z0+2*(i>>3)+1;
       let k=denW(x,y,z)<=0?1:denW(x,y+2,z)<=0?3:denW(x,y-2,z)<=0?2:0;
-      const h=hallAt(x,z);
+      const h=hallAt(x,z,y);
       if(Math.abs(y-h.y)<10&&ghAt(x,z)>=h.y+32){
         if(h.bio.pool&&Math.hypot(x-h.x,z-h.z)<13)k=h.bio.pool==='water'?4:5;
         if(h.bio.ruin&&Math.abs(Math.abs(x-h.x)-18)<2&&Math.abs(z-h.z)<12)k=6;
