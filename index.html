@@ -2768,6 +2768,12 @@ if(t0>-0.12&&t0<1){const TW=5.6,th0=1.571*((sd>>2)&3),an=a_-th0,rT=T.polyR+38,wd
  if(b<7&&rb<ro+4){const s=prof((rb-rT)/wd),le=lowl+(wild-lowl)*smooth(0.84,1,(rb-rT)/wd),hp=le+(by+0.6-le)*s,k=smooth(6.5,2.6,b);H+=(hp-H)*k;if(b<2.1)PKo.nst=M_GRAVEL;else if(k>0.3)PKo.nst=0;}}
 return H;}
 const BSo={h:0,rb:0,rt:0,nst:0};
+// the piers under an Aether ring: twelve stretches, each a pier or an open span, no two piers side by side and never more
+// than three spans running
+const AETHER_N=12,AETHERP=new Map();function aetherPiers(gx,gz){const k=SEEDN+'/'+gx+'/'+gz;let m=AETHERP.get(k);if(m!=null)return m;const D=[],A=[];
+// a stretch's state is how many spans lie since the last pier: 0 a pier, else 1, 2 or 3
+for(let i=0;i<AETHER_N;i++){D.push([0,1,2,3]);A.push([i,(i+1)%AETHER_N,(a,b)=>b===a+1||b===0&&a>0]);}
+const W=TEMPLE_BIOME.collapse(D,A,(i,s)=>s===0?1:1.4,mulberry32(Math.floor(hash3(gx,2471,gz)*1e9)))||[0,1,2,0,1,2,0,1,2,0,1,2];m=0;W.forEach((s,i)=>{if(!s)m|=1<<i;});if(AETHERP.size>200)AETHERP.clear();AETHERP.set(k,m);return m;}
 function biomeStruct(nb,x,z,h,k,hills,ridge,curRt){
   BSo.h=h;BSo.rb=0;BSo.rt=0;BSo.nst=0;
   if(k<0.04&&!(nb===BIO_TEMPLE&&(TPo.arch===4||TPo.pad)))return false;
@@ -2949,22 +2955,23 @@ function biomeStruct(nb,x,z,h,k,hills,ridge,curRt){
     const dx=x-cx,dz=z-cz,d=Math.hypot(dx,dz);
     const mode=hash3(gx,2457,gz)<0.55;
     if(mode){
-      // Suspended Aether sky-ring hovering above the meadow
+      // An Aether ring high over the meadow, carried on piers (where they stand comes from a wave function collapse)
       const Rr=13+hash3(gx,2459,gz)*9,th=3.4+hash3(gx,2461,gz)*1.4,dr=Math.abs(d-Rr);
       if(dr<th){
         const ang=Math.atan2(dz,dx),tilt=Math.sin(ang+hash3(gx,2463,gz)*6.28)*4.5;
         const prof=Math.sqrt(Math.max(0,1-(dr/th)**2));
         const baseY=h+10+hash3(gx,2465,gz)*8+tilt;
         BSo.rb=Math.min(lim-4,baseY-prof*2.2*k);BSo.rt=Math.min(lim,baseY+prof*2.8*k);
-        BSo.nst=dr<th*0.45?M_MARBLE:M_OBSIDIAN;return true;
+        BSo.nst=dr<th*0.45?M_MARBLE:M_OBSIDIAN;
+        const pa=(ang+Math.PI)/6.2832*AETHER_N,pi=Math.floor(pa)%AETHER_N;if(aetherPiers(gx,gz)>>pi&1&&Math.hypot((pa-pi-.5)/AETHER_N*6.2832*Rr,d-Rr)<th*.62){BSo.h=BSo.rt;BSo.rb=0;BSo.rt=0;}return true;
       }
     }else{
-      // Levitating monolith island hovering above mossy ground
+      // A monolith island on a stem of rock above mossy ground
       const Ri=8+hash3(gx,2467,gz)*6,dr=d*(1+0.15*noise2(x*0.18,z*0.18));
       if(dr<Ri){
         const t=1-dr/Ri,baseY=h+11+hash3(gx,2469,gz)*9;
         BSo.rb=Math.min(lim-4,baseY-Math.pow(t,0.75)*6.5*k);BSo.rt=Math.min(lim,baseY+smooth(0,0.4,t)*3.2*k);
-        BSo.nst=M_MARBLE;return true;
+        BSo.nst=M_MARBLE;if(d<1.6+Ri*.16){BSo.h=BSo.rt;BSo.rb=0;BSo.rt=0;}return true;
       }
     }
     return false;
@@ -3488,7 +3495,74 @@ const COLR={};function roofCols(wx,wz,rt,slope){const C=colSetup(wx,wz,rt,slope)
 // (lower still where the mountain overhangs can dip the surface) up to its top. Below that it is plain rock until you go
 // underground near it (deepWork) or dig into it (applyBrush), when deepGen fills in its caves and ores.
 const SHELL=6;
-function genChunk(cx,cz){
+// ================= no natural ground hangs in the air =================
+// The noise that carves overhangs and caves leaves lumps of rock joined to nothing. Every such lump is settled as its
+// chunk is generated: it is cut into 2 m tiles and a wave function collapse gives each a state, 0 gone, 1 a pillar down to
+// the ground, 2 carried by its neighbours. Tiles side by side are gone together or not at all, no two pillars stand side
+// by side, and the tile best placed to carry the lump may only be gone or a pillar; so what is left always stands on the
+// ground. Slivers have one state, gone. Ice lying on water is left afloat. A lump is followed across chunk borders, and
+// what happens to it depends on it alone, so chunks agree whatever order they come in. Your edits are laid on afterwards:
+// anything you build, or cut loose, stays where you leave it.
+const RAWC=new Map(),LOOSE=new Map(),SEAMN=16*4*CH;
+// a chunk's loose lumps (cells that do not reach its rock floor by going through solid cells inside it) and which cells
+// on its four sides are solid, so that a neighbour can tell whether it is held up from here
+function looseOf(r){const d=r.den,yE=Math.max(1,r.deepY),yT=r.yTop,G=new Uint8Array((yT+2)*256),S=[];
+for(let k=0;k<256;k++)if(yE===1?d[k]>0:true){G[(yE-1)*256+k]=1;S.push((yE-1)*256+k);}
+while(S.length){const i=S.pop(),x=i&15,z=i>>4&15,y=i>>8;const t=j=>{if(d[j]>0&&!G[j]){G[j]=1;S.push(j);}};if(x)t(i-1);if(x<15)t(i+1);if(z)t(i-16);if(z<15)t(i+16);if(y>=yE)t(i-256);if(y<yT)t(i+256);}
+let L=null;for(let i=yE*256,e=(yT+1)*256;i<e;i++)if(d[i]>0&&!G[i])(L||(L=new Map())).set(i,r.mat[i]);
+const E=new Uint8Array(SEAMN);for(let y=0;y<CH;y++)for(let t=0;t<16;t++){const b=y*256;if(d[b+t*16+15]>0)E[y*64+t]=1;if(d[b+t*16]>0)E[y*64+16+t]=1;if(d[b+240+t]>0)E[y*64+32+t]=1;if(d[b+t]>0)E[y*64+48+t]=1;}   // +x -x +z -z
+return {L,E};}
+function looseAt(cx,cz){const k=ck(cx,cz);let o=LOOSE.get(k);if(o)return o;let r=RAWC.get(k);if(!r){r=rawChunk(cx,cz);RAWC.set(k,r);if(RAWC.size>40)RAWC.delete(RAWC.keys().next().value);}
+o=looseOf(r);LOOSE.set(k,o);if(LOOSE.size>1400)LOOSE.delete(LOOSE.keys().next().value);return o;}
+// the whole lump a loose cell belongs to, as [x,y,z,...], or null if it is held up somewhere
+function lumpFrom(x,y,z,seen){const S=[x,y,z],C=[],has=new Set();let held=false;has.add(x+','+y+','+z);
+while(S.length){const c=S.pop(),b=S.pop(),a=S.pop();C.push(a,b,c);if(C.length>24000)return null;const cx=a>>4,cz=c>>4,o=looseAt(cx,cz);if(seen&&cx===seen.cx&&cz===seen.cz)seen.s.add(b*256+wK(a,c));
+ for(const [u,v,w] of [[1,0,0],[-1,0,0],[0,0,1],[0,0,-1],[0,1,0],[0,-1,0]]){const X=a+u,Y=b+v,Z=c+w,q=X+','+Y+','+Z;if(Y<0||Y>=CH||has.has(q))continue;const n=X>>4===cx&&Z>>4===cz?o:looseAt(X>>4,Z>>4);
+  if(n.L&&n.L.has(Y*256+wK(X,Z))){has.add(q);S.push(X,Y,Z);}else if(n!==o&&n.E[Y*64+(u?(u<0?0:16)+(Z&15):(w<0?32:48)+(X&15))])held=true;}}
+return held?null:C;}
+// settle one lump: null to clear it away, or the pillars it stands on, [[x,z,radius,foot of the lump]...]
+function settleLump(C,ground){const n=C.length/3,T=new Map();let ice=true;for(let i=0;i<C.length;i+=3){const x=C[i]>>1,z=C[i+2]>>1,k=x+','+z;let t=T.get(k);if(!t)T.set(k,t={x,z,n:0,y:1e9});t.n++;if(C[i+1]<t.y)t.y=C[i+1];}
+const L=[...T.values()].sort((a,b)=>a.x-b.x||a.z-b.z),R=clamp(.9+Math.sqrt(n)*.045,1.3,2.6),rnd=mulberry32((SEEDN^Math.imul(L[0].x,73856093)^Math.imul(L[0].z,19349663)^n)>>>0);let best=-1,bs=1e9;
+// where a pillar could go: clear of the chunk's sides (it is built inside one chunk), of rivers and of temples
+const dom=L.map((t,i)=>{if(n<24)return [0];const x=t.x*2+1,z=t.z*2+1,lx=x&15,lz=z&15,g=ground(x,z,t.y);t.gap=g<0?1e9:t.y-g;const ok=g>=0&&lx>R+2&&lx<13-R&&lz>R+2&&lz<13-R&&t.gap<34&&!underTemple(x,z,4);if(!ok)return [0,2];const s=t.gap-t.n*.6;if(s<bs){bs=s;best=i;}return [0,1,2];});
+if(n>=24){if(best<0)return null;dom[best]=[0,1];}
+const id=new Map(L.map((t,i)=>[t.x+','+t.z,i])),arcs=[];L.forEach((t,i)=>{for(const [a,b] of [[1,0],[0,1]]){const j=id.get((t.x+a)+','+(t.z+b));if(j!=null)arcs.push([i,j,(p,q)=>(p===0)===(q===0)&&!(p===1&&q===1)]);}});
+// a lump far too small for the height it hangs at is likelier to go
+const W=TEMPLE_BIOME.collapse(dom,arcs,(i,s)=>s===0?clamp(L[best]?.gap**2/n,.05,8):s===1?.12+L[i].n*.01:1,rnd);if(!W||W[best<0?0:best]!==1)return null;
+const P_=[];W.forEach((s,i)=>{if(s===1&&!P_.some(p=>Math.hypot(p[0]-L[i].x*2-1,p[1]-L[i].z*2-1)<7))P_.push([L[i].x*2+1,L[i].z*2+1,R,L[i].y]);});const m=L[best];if(!P_.some(p=>p[0]===m.x*2+1&&p[1]===m.z*2+1))P_.push([m.x*2+1,m.z*2+1,R,m.y]);return P_;}
+// build a pillar in a chunk's cells: waisted, spreading into the ground and into the lump
+function raisePillar(c,[px,pz,R,yt],set){const lx=px&15,lz=pz&15,q=lz*16+lx;let g=yt-1;while(g>1&&c.den[g*256+q]<=0)g--;const H=Math.max(1,yt-g);
+for(let y=Math.max(1,g-2);y<=yt+1;y++){const t=clamp((y-g)/H,0,1),r=R*(.72+.75*Math.pow(Math.abs(2*t-1),3));for(let z=Math.max(0,Math.ceil(lz-r-2));z<=Math.min(15,lz+r+2);z++)for(let x=Math.max(0,Math.ceil(lx-r-2));x<=Math.min(15,lx+r+2);x++){
+ const i=y*256+z*16+x,v=Math.round(clamp(r-Math.hypot(x-lx,z-lz)+.35*noise2((px+x)*.6+y*.31,(pz+z)*.6-y*.27),-DMAX,DMAX)*DSCALE);if(v>c.den[i])set(i,v,v>-36&&c.den[i]<=0?M_STONE:0);}}}
+function settleChunk(c){const o=looseAt(c.cx,c.cz);if(!o.L)return;const ox=c.cx*16,oz=c.cz*16,seen={cx:c.cx,cz:c.cz,s:new Set()},UP=[];
+for(const i of o.L.keys()){if(seen.s.has(i))continue;const x=ox+(i&15),z=oz+(i>>4&15),y=i>>8;
+ if(c.mat[i]===M_ICE&&y===SEA+c.wl[i&255]){seen.s.add(i);continue;}
+ const C=lumpFrom(x,y,z,seen);if(!C)continue;const p=settleLump(C,(X,Z,Y)=>{const h=terrainAt(X,Z);return h<CL.wl||h>Y?-1:h;});
+ if(p){for(const q of p)if(q[0]>>4===c.cx&&q[1]>>4===c.cz)UP.push(q);}else for(let k=0;k<C.length;k+=3)if(C[k]>>4===c.cx&&C[k+2]>>4===c.cz)c.den[C[k+1]*256+wK(C[k],C[k+2])]=-20;}
+for(const q of UP)raisePillar(c,q,(i,v,m)=>{c.den[i]=v;if(m)c.mat[i]=m;});}
+// the caves, once a chunk's deep has been filled in: the same for lumps hanging in them. Read from the world as it stands,
+// so a lump next to anything you have changed is left alone, and so is one that runs on into rock not yet filled in
+function settleDeep(c){const d=c.den,yB=Math.max(1,c.deepY),yT=c.maxY,G=new Uint8Array((yT+2)*256),S=[];for(let k=0;k<256;k++){const i=(yB-1)*256+k;G[i]=1;if(d[i]>0)S.push(i);}
+const run=(i,out)=>{const x=i&15,z=i>>4&15,y=i>>8;const t=j=>{if(d[j]>0&&!G[j]){G[j]=1;S.push(j);}};if(x)t(i-1);if(x<15)t(i+1);if(z)t(i-16);if(z<15)t(i+16);if(y>=yB)t(i-256);if(y<yT)t(i+256);};while(S.length)run(S.pop());
+const N6=[[1,0,0],[-1,0,0],[0,0,1],[0,0,-1],[0,1,0],[0,-1,0]],touched=new Set();
+const md=mods.get(ck(c.cx,c.cz)),ox=c.cx*16,oz=c.cz*16;
+for(let i0=yB*256,e=(yT+1)*256;i0<e;i0++){if(d[i0]<=0||G[i0])continue;
+ // the part of the lump inside this chunk first: most are whole here, or plainly held
+ const I=[i0];G[i0]=1;let held=false,side=false;for(let h=0;h<I.length;h++){const i=I[h],x=i&15,z=i>>4&15;if(c.mat[i]===M_ICE&&i>>8>=SEA)held=true;
+  if(!x||!z||x===15||z===15)for(let q=0;q<4;q++){const X=x+W_DX[q],Z=z+W_DZ[q];if(X>=0&&X<16&&Z>=0&&Z<16)continue;const m=getChunk(c.cx+(X>>4),c.cz+(Z>>4)),j=(i&~255)+(Z&15)*16+(X&15);if(!m||(i>>8)<m.deepY)held=true;else if(m.den[j]>0)side=true;}
+  for(const [j,ok] of [[i-1,x>0],[i+1,x<15],[i-16,z>0],[i+16,z<15],[i-256,true],[i+256,true]])if(ok){if(md&&md.has(j))held=true;if(d[j]>0&&!G[j]){G[j]=1;I.push(j);}}}
+ if(held)continue;const C=[];
+ if(!side)for(const i of I)C.push(ox+(i&15),i>>8,oz+(i>>4&15));
+ else{   // then through its neighbours, downward first, stopping as soon as something holds it
+  const has=new Map(),add=(m,j)=>{let s=has.get(m);if(!s)has.set(m,s=new Set());if(s.has(j))return false;s.add(j);return true;},Q=[ox+(i0&15),i0>>8,oz+(i0>>4&15)];add(c,i0);
+  while(Q.length&&!held){const z=Q.pop(),y=Q.pop(),x=Q.pop();C.push(x,y,z);if(C.length>60000){held=true;break;}
+   for(const [u,v,w] of N6){const X=x+u,Y=y+v,Z=z+w,m=wCol(X,Z);if(!m||Y<m.deepY){held=true;break;}const j=Y*256+wK(X,Z);if(mods.get(ck(m.cx,m.cz))?.has(j)){held=true;break;}if(m.den[j]>0&&add(m,j))Q.push(X,Y,Z);}}
+  if(held)continue;for(let k=0;k<C.length;k+=3)if(C[k]>>4===c.cx&&C[k+2]>>4===c.cz)G[C[k+1]*256+wK(C[k],C[k+2])]=1;}
+ const p=settleLump(C,(X,Z,Y)=>{const n=wCol(X,Z);if(!n)return -1;let y=Y-1;while(y>n.deepY&&n.den[y*256+wK(X,Z)]<=0)y--;return y>n.deepY?y:-1;});
+ if(p)for(const q of p){const n=wCol(q[0],q[1]);raisePillar(n,q,(i,v,m)=>{if(mods.get(ck(n.cx,n.cz))?.has(i))return;n.den[i]=v;if(m)n.mat[i]=m;});touched.add(n);}
+ else for(let k=0;k<C.length;k+=3){const n=wCol(C[k],C[k+2]);n.den[C[k+1]*256+wK(C[k],C[k+2])]=-20;touched.add(n);}}
+for(const n of touched){computeMeta(n);if(n.meshed)n.dirty=true;for(const [a,b] of [[-1,0],[0,-1],[-1,-1]])markDirty(n.cx+a,n.cz+b);}}
+function rawChunk(cx,cz){
 const N=CS*CS*CH,den=new Int8Array(N).fill(-127),mat=new Uint8Array(N),ox=cx*CS,oz=cz*CS;let maxH=0,minH=1e9,mmX=0;creekPrep(ox-2,oz-2,ox+18,oz+18);
 for(let z=-1;z<=16;z++)for(let x=-1;x<=16;x++){const h0=terrainAt(ox+x,oz+z),i=(z+1)*18+x+1;MMK[i]=lastMM;WLK[i]=CL.wl;RTK[i]=CL.rt;const h=creekCarve(ox+x,oz+z,h0);MMK[i]*=1-FCG;if(h<WLK[i]&&h0>=WLK[i])WLK[i]=fallWL(WLK[i]);HH[i]=h;if(h>maxH)maxH=h;if(CL.rt>maxH)maxH=CL.rt;if(h<minH)minH=h;if(lastMM>mmX)mmX=lastMM;}
 let yE=Math.max(0,Math.floor(minH-SHELL-(mmX>0.04?mmX*10:0)));{const m=mods.get(ck(cx,cz));if(m)for(const i of m.keys()){const y=(i>>8)-2;if(y<yE)yE=Math.max(0,y);}}   // down to your deepest edit here, if any
@@ -3505,6 +3579,8 @@ if(creekAt(wx,wz)){if(CKI.d<CKI.hw+2.5)anyCk=true;if(!CKI.fall&&CKI.d<CKI.hw+0.6
 const hall=yE<=205?hallColumn(wx,wz,h):null;
 for(let y=yE;y<=yTop;y++){const raw=denAt(LATC,x,y,z,h,mm,C,false),d=hall?hallDensity(hall,y,raw):raw,i=(y*CS+z)*CS+x;den[i]=Math.max(-127,Math.min(127,Math.round(d*DSCALE)));if(d>-1.5)mat[i]=hallMaterial(hall,y,CR&&y>C.rb+0.5?matAt(wx,y,wz,rt,CR):matAt(wx,y,wz,h,C));}}
 const gh=new Float32Array(256),wl=new Uint8Array(256),roof=new Uint8Array(256);let hasR=false,anyRoof=false;for(let z=0;z<16;z++)for(let x=0;x<16;x++){gh[(z<<4)+x]=HH[(z+1)*18+x+1];if(RTK[(z+1)*18+x+1]>WLK[(z+1)*18+x+1]){roof[(z<<4)+x]=1;anyRoof=true;}const v=WLK[(z+1)*18+x+1]-SEA;wl[(z<<4)+x]=v;if(v>0)hasR=true;}
+return {cx,cz,den,mat,gh,wl,hasR,anyRoof,roof,anyCk,deepY:yE,yTop};}
+function genChunk(cx,cz){const k0=ck(cx,cz),raw=RAWC.get(k0)||rawChunk(cx,cz);RAWC.delete(k0);RAWC.set(k0,raw);const {den,mat,gh,wl,hasR,anyRoof,roof,anyCk,deepY:yE}=raw;settleChunk(raw);RAWC.delete(k0);
 const c={cx,cz,den,mat,gh,wl,hasR,roof:anyRoof?roof:null,ck:anyCk,cw:null,deepY:yE,top:new Int16Array(256),surf:new Float32Array(256),maxY:0,meshed:false,dirty:false,gO:null,gT:null,gF:null,gS:null,gTr:null,gTL:null,gTB:null,trY0:1e9,trY1:-1e9,lights:[],props:[],grass:null,
 oFst:new Int32Array(NSEC*NBK),oCnt:new Int32Array(NSEC*NBK),oAx:new Float32Array(NSEC*NBK*3),oSin:new Float32Array(NSEC*NBK),tFst:new Int32Array(NSEC),tCnt:new Int32Array(NSEC),fFst:new Int32Array(NSEC),fCnt:new Int32Array(NSEC),
 secY0:new Float32Array(NSEC),secY1:new Float32Array(NSEC),sq:null,folBuilt:false,tlBuilt:false,allOccl:false};
@@ -3518,7 +3594,7 @@ for(let z=0;z<16;z++)for(let x=0;x<16;x++){const wx=ox+x,wz=oz+z,h0=terrainAt(wx
 const hall=yF<=205?hallColumn(wx,wz,h):null;
 for(let y=yF;y<yE;y++){const raw=denAt(LATC,x,y,z,h,mm,C,false),d=hall?hallDensity(hall,y,raw):raw,i=(y*CS+z)*CS+x;den[i]=Math.max(-127,Math.min(127,Math.round(d*DSCALE)));mat[i]=d>-1.5?hallMaterial(hall,y,matAt(wx,y,wz,h,C)):0;}}
 c.deepY=yF;if(yF<=205&&yE>140)natPools(c);const m=mods.get(ck(c.cx,c.cz));if(m)for(const [i,v] of m)if(i>=yF*256&&i<yE*256){den[i]=(v&255)-128;mat[i]=v>>8;}
-if(chunks.get(ck(c.cx,c.cz))===c)wJoin(c);if(remesh){if(c.meshed)c.dirty=true;for(const [a,b] of [[-1,0],[0,-1],[-1,-1]])markDirty(c.cx+a,c.cz+b);}}
+if(chunks.get(ck(c.cx,c.cz))===c){if(remesh)settleDeep(c);wJoin(c);}if(remesh){if(c.meshed)c.dirty=true;for(const [a,b] of [[-1,0],[0,-1],[-1,-1]])markDirty(c.cx+a,c.cz+b);}}
 // underground: solid rock over your head (a cave, a tunnel, a shaft you dug and roofed). Only then is the deep round
 // you filled in, down to 40 blocks under you, nearest chunk first, a slice a frame; each chunk is remeshed when it is done
 function underground(){const x=Math.floor(P.x),z=Math.floor(P.z),c=getChunk(x>>4,z>>4);return !!c&&camY<c.top[((z&15)<<4)+(x&15)]-0.5;}
@@ -15546,6 +15622,7 @@ if(!t){t=genChunk(cx,cz);tmpChunks.set(k,t);if(tmpChunks.size>24)tmpChunks.delet
 // ---- with the same textured shader. Detail drops out as the spacing grows past what it could show: caves near the surface
 // ---- up to 2-block spacing, overhangs and arches up to 4, your digging up to 4, tree splats up to 4; beyond that the
 // ---- field is the terrain height alone (still marching cubes, so it lines up with the finer rings).
+let TILEG=new Uint8Array(0);
 const LATT=makeLat(36),MH=new Float32Array(36*36),MMM=new Float32Array(36*36),MWL=new Float32Array(36*36),MRT=new Float32Array(36*36),MTOP=new Float32Array(34*34),MBIO=new Uint8Array(34*34),MTM=new Uint8Array(34*34);
 // which stand-in a ring's trees get, by how tall a typical 12 m tree stands on screen at the ring's inner edge (in CSS
 // pixels, so dense screens make the same choices): impostor cards, then 4-5 gaussians, then 2, then 1 fading to a pixel
@@ -15624,6 +15701,12 @@ gd[g]=d;
 // coarse samples just under the surface take the surface's own material (grass, sand, snow) rather than whatever lies a few blocks down
 gm[g]=d>-1.5*sp?(CR&&y>C.rb+0.5?matAt(wx,(mode>1&&d>0&&rt-y<sp)?rt-0.5:y,wz,rt,CR):matAt(wx,(mode>1&&d>0&&h-y<sp&&!(C.icy&&y===C.iceY))?h-0.5:y,wz,h,C)):0;if(d>0)top=y;}}
 MTOP[j*NC+i]=top;}if((j&3)===3){yield;rp();}}
+// lumps hanging in the air are cleared from the far view as well (ice on water, and anything near your edits, is left)
+if(mode<3){const W=NN*(NY+1),G=TILEG.length<W?(TILEG=new Uint8Array(W*1.3|0)):TILEG,S=[];G.fill(0,0,W);
+const go=(i,out)=>{const l=i%NN,x=l%NC,z=l/NC|0,k=i/NN|0;const t=j=>{if(gd[j]>0&&!G[j]){G[j]=1;S.push(j);if(out)out.push(j);}};if(x)t(i-1);if(x<NC-1)t(i+1);if(z)t(i-NC);if(z<NC-1)t(i+NC);if(k<NY)t(i+NN);if(k)t(i-NN);};
+for(let g=0;g<W;g++){const l=g%NN,x=l%NC,z=l/NC|0;if(gd[g]>0&&!G[g]&&(g<NN||!x||!z||x===NC-1||z===NC-1)){G[g]=1;S.push(g);}}while(S.length)go(S.pop(),null);yield;rp();
+for(let g=NN;g<W;g++){if(gd[g]<=0||G[g])continue;const L=[g];G[g]=1;S.push(g);while(S.length)go(S.pop(),L);if(L.length*sp*sp*sp>400||L.some(j=>gm[j]===M_ICE||MBIO[j%NN]===255))continue;for(const j of L)gd[j]=-.8;
+ for(const j of L){const q=j%NN;let top=-1e9;for(let k=NY;k>=0;k--)if(gd[k*NN+q]>0){top=y0+k*sp;break;}MTOP[q]=top;}}}
 // Read the sampled surface, including edits, rather than inferring ice from the biome.
 const seaLayer=(SEA-y0)/sp,seaBase=seaLayer*NN;
 const sheetAt=g=>gd[g]>0&&gm[g]===M_ICE;
@@ -64316,7 +64399,7 @@ $('bClearStorageMenu').addEventListener('click',()=>{
 if(/[?&]reset\b/.test(location.search))wipeAll();
 $('bReset').addEventListener('click',()=>{const now=performance.now();if(now-confirmReset>3000){confirmReset=now;$('bReset').textContent='Click again to undo every edit';setTimeout(()=>{$('bReset').textContent='Undo all my edits';},3000);return;}
 confirmReset=0;$('bReset').textContent='Undo all my edits';mods.clear();removed.clear();placed.clear();clearFelled();harvested.clear();LEDGER.clear();FELLED.clear();MARKS.length=0;tmpChunks.clear();ROCKCUT.clear();RDROP.clear();for(const O of RFALL.values())dynFree(O);RFALL.clear();RCHK.length=0;RSET.clear();LEGACYCUT.clear();GIANTC.clear();rockTileQ.clear();W_Q.clear();for(const t of tiles.values())t.stale=true;resetChunks();saveWorld();toast('World restored to how it was generated');});
-function resetChunks(){for(const c of chunks.values())freeChunk(c);chunks.clear();W_Q.clear();cacheK=-1;target=null;parts.length=0;splashParts.length=0;splMesh.n=0;footSplashes.length=0;fsplMesh.n=0;}
+function resetChunks(){for(const c of chunks.values())freeChunk(c);chunks.clear();W_Q.clear();RAWC.clear();LOOSE.clear();cacheK=-1;target=null;parts.length=0;splashParts.length=0;splMesh.n=0;footSplashes.length=0;fsplMesh.n=0;}
 function newGameClock(){
   dayT=11/24;
   timeEl.value=dayT;$('oTime').textContent=clock(dayT);
