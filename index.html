@@ -9508,6 +9508,11 @@ void main(){
         if(abs(sdf)<.0015)break;
         q-=ray*sdf;
       }
+      // Fade feather relief at the perimeter so a grazing view cannot cut the quill free.
+      if(feather){
+        vec2 rim=min(vUV,1.-vUV);
+        q.xy=vUV+clamp(q.xy-vUV,vec2(-.042),vec2(.042))*smoothstep(0.,.21,min(rim.x,rim.y));
+      }
       if(any(lessThan(q.xy,vec2(0.)))||any(greaterThan(q.xy,vec2(1.))))discard;
       float lanes=singlePlume?1.:feather?3.:8.;
       vec2 cell=q.xy*vec2(lanes,feather?1.:3.);
@@ -45441,6 +45446,15 @@ function wildSimplify(mesh,t,level){
   let cards=0;const keepCard=new Set();
   for(let i=0;i<V.length;i++){
     const v=V[i];
+    // Keep matched spar stations and complete rows. Scaling cards around
+    // the root stretches their tips and thinning individual quills leaves gaps.
+    if(v.spar){map[i]=out.length;out.push(v);continue;}
+    if(v.plume!=null){
+      if(v.plume===0||v.plume===4||(!far&&v.plume===1)){
+        for(let j=0;j<4;j++){map[i+j]=out.length;out.push(V[i+j]);}
+      }
+      i+=3;continue;
+    }
     if(v.card){
       // corners come in fours; wings keep most of theirs, since they are the wing
       const wing=Math.abs(v.joint)===2,feather=v.card===33||v.card===35,step=wing?(far?3:2):far?(feather?7:0):(feather?3:4);
@@ -45851,6 +45865,53 @@ function wildModel(t,detail,perched=false,armor=null){
     if(ports==='wing'){
       joint=2;
       let rim=loop;
+      // The leading and trailing vertices of each section move with the spar.
+      // Bind each side of a quill inside its own section, even on swept wings.
+      const sections=[];
+      function featherSeat(u,across){
+        const at=clamp(u,sections[0].u,1);
+        let i=1;while(i<sections.length-1&&at>sections[i].u)i++;
+        const p=sections[i-1],q=sections[i],f=(at-p.u)/(q.u-p.u);
+        const pos=k=>{
+          const a=p.front[k]+(p.rear[k]-p.front[k])*across;
+          const b=q.front[k]+(q.rear[k]-q.front[k])*across;
+          return a+(b-a)*f;
+        };
+        return [pos('x'),pos('y'),pos('z'),at,6*(i-1),f];
+      }
+      function pinPlume(u,across,w,angle,length,drop,paint,layer,phase){
+        const ca=Math.cos(angle),sa=Math.sin(angle),start=vertices.length;
+        for(const [cu,cv] of [[0,0],[1,0],[1,1],[0,1]]){
+          const k=2*cu-1;
+          const [x,y,zz,at,offset,f]=featherSeat(u+k*w*ca/S,across);
+          weight=at;
+          const i=point(x+s*length*sa*cv,y+drop*cv,zz+(length*ca-k*w*sa)*cv,paint);
+          if(!cv)vertices[i].pin={offset,a:(1-f)*(1-across),b:(1-f)*across,c:f*(1-across),d:f*across};
+          Object.assign(vertices[i],{card:layer===0||layer===5?35:33,cu,cv,plume:layer,
+            quill:phase,flex:length*(layer===0||layer===4?1:layer===1?.5:.28),vane:w});
+        }
+        // Consistent outward normals on mirrored wings and the ventral lining.
+        const flip=(s>0)!==(layer===3||layer===4||layer===5);
+        const A=start,B=start+1,C=start+2,D=start+3;
+        if(flip){tri(A,C,B);tri(A,D,C);}else{tri(A,B,C);tri(A,C,D);}
+      }
+      function featherSection(row,u){
+        const rear=vertices[row[4]],front=vertices[row[1]],prev=sections[sections.length-1];
+        for(const i of row)vertices[i].spar=true;
+        front.sparOffset=6*sections.length;rear.sparOffset=front.sparOffset+3;
+        // Short overlapping plumage below the flight feathers closes the
+        // trailing edge. Share the actual rear seam through every flap.
+        const reach=(bird?.41:.35)*(.7+.3*(t.wing?.chord||1))*
+          (.82+.18*Math.sin(Math.PI*u))*(1-smooth(.67,1,u));
+        const edge=reach?point(rear.x,rear.y-.085*reach,rear.z+reach,soft):row[4];
+        vertices[edge].spar=true;
+        if(prev){
+          const a=prev.idx,b=row[4],d=prev.edge;
+          if(s>0){tri(a,d,edge);if(b!==edge)tri(a,edge,b);}
+          else {tri(a,edge,d);if(b!==edge)tri(a,b,edge);}
+        }
+        sections.push({front,rear,u,edge,idx:row[4]});
+      }
       if(moth&&flyer){
         // Two flat pairs of wings, hinged one behind the other. The rim is modelled; everything inside it is drawn by the shader.
         const wg=t.wing,root=W*.89,Y0=H+.32*D,Z0=-.35*L,skin=[...c];
@@ -45892,6 +45953,7 @@ function wildModel(t,detail,perched=false,armor=null){
             row.push(point(s*(W*.89+S*u),y+s*Math.sin(theta)*thick+.035*(1-front*front),
               z+back-width*front,skinWing?(j===1?dark:c):j===1?dark:u>.88?b:wg?.bars===1&&(i&1)?b:wg?.bars===2&&u>.5?dark:j===4?soft:c));
           }
+          if(!skinWing)featherSection(row,u);
           stitch(rim,row);rim=row;
         }
         const tip=vertices[rim[1]];
@@ -45934,32 +45996,25 @@ function wildModel(t,detail,perched=false,armor=null){
             sweep([[x,y+.02,z+back-width*.7,.05*q,.05*q,dark,.45],[x+s*.03,y+.13*q,z+back-width-.1*q,.032*q,.032*q,bone,.45],[x+s*.02,y+.1*q,z+back-width-.25*q,0,0,bone,.45]],5);
           }
         }else{
-          // Long fingers sweep outward at the wrist. Stagger the dorsal
-          // coverts and mirror a shorter lining on the underside.
-          for(const [layer,count,offset,lift,scale] of [
-            [0,detail?17:10,.54,.012,1],[1,detail?13:7,.12,.074,.69],...(wg?.hind?[[4,detail?12:7,.5,-.16,.92]]:[]),
-            [2,detail?11:5,-.42,.101,.5],[3,detail?10:6,.09,-.064,.68]]){
+          // Stagger coverts over broad primaries. The hind fan separates only at its tips.
+          for(const [layer,count,seat,lift,scale] of [
+            [0,detail?17:10,.71,-.07,1],[1,detail?13:7,.56,.035,.73],
+            ...(wg?.hind?[[4,detail?12:7,.76,-.19,1.16]]:[]),
+            [2,detail?11:5,.31,.073,.53],[3,detail?10:6,.54,-.095,.67]]){
             for(let j=0;j<count;j++){
-              const u=(.065+.925*(j+(layer%2?.72:.35))/count)*(layer===4?.66:1);
-              const [y,back0,width]=flightShape(t,u),hand=smooth(.44,1,u),back=back0+(layer===4?.5:0);
-              const arc=Math.sin(Math.PI*u),len=scale*(bird?.67:.58)*(.73+.52*arc+.27*hand)*(wg?(.45+.55*wg.chord)*(1+.34*wg.slot*hand*hand):1);
-              const angle=.06+hand*.94+.08*Math.sin(u*5),w=(S*.58+hand*.42)/count*(wg?1-.34*Math.min(1.3,wg.slot)*hand:1);
-              const rootY=y+lift*(1-.55*u)+.023*(1-offset*offset)+.005*(j%2);
+              const span=layer===4?.62:.935;
+              const u=.045+span*(j+(layer%2?.68:.38))/count;
+              const hand=smooth(.44,1,u),arc=Math.sin(Math.PI*u),slot=wg?.slot||0;
+              const len=scale*(bird?.67:.58)*(.73+.52*arc+.27*hand)*
+                (.45+.55*(wg?.chord||1))*(1+.34*slot*hand*hand);
+              const angle=.06+hand*.94+.08*Math.sin(u*5);
+              const w=(S*span*.82+hand*.48)/count*(1-.24*Math.min(1.3,slot)*hand*hand);
               const bar=wg?wg.bars:0;
               const paint=layer===3?belly:layer===2?(bar===3?b:soft):layer===1?(hand>.28&&hand<.68?b:c):bar===1&&j%3===0?b:bar===2?(hand>.3?b:c):bar===3?(j%2?dark:c):hand>.52?dark:soft;
-              weight=u;
-              const q0=vertices.length;
-              coatCard(s*(W*.89+S*u),rootY,z+back+width*offset,s*w*Math.cos(angle),0,-w*Math.sin(angle),
-                s*len*Math.sin(angle),len*(layer===3?-.16:-.095+.09*hand),len*Math.cos(angle),paint,layer===0?35:33);
-              for(let q=q0;q<vertices.length;q++){vertices[q].quill=j*1.9+layer*.7;vertices[q].flex=len*(layer===0||layer===4?1:layer===1?.5:.28);vertices[q].vane=w;}
+              pinPlume(u,seat,w,angle,len,len*(lift+.06*hand)+.006*(j%2),paint,layer,j*1.9+layer*.7);
             }
           }
-          // Alula on the leading edge of the wrist.
-          for(let j=0;j<3;j++){
-            weight=.51+.045*j;
-            const [y,back,width]=flightShape(t,weight);
-            coatCard(s*(W*.89+S*weight),y+.04,z+back-width*.76,s*.054,.008,.034,s*.24,.06,-.21+j*.035,j===0?b:soft,35);
-          }
+          for(let j=0;j<3;j++)pinPlume(.51+.045*j,.16,.062,2.29-j*.1,.31,.04,j===0?b:soft,5,j);
         }
         joint=weight=0;continue;
       }
@@ -45976,6 +46031,7 @@ function wildModel(t,detail,perched=false,armor=null){
           row.push(point(x,y+s*Math.sin(theta)*(.021+.06*(1-u)),z+back-chord*w*Math.cos(theta),
             u>.95?dark:j===1||u>.68?b:c));
         }
+        if(!sea&&!moth)featherSection(row,u);
         stitch(rim,row);rim=row;
       }
       const tip=vertices[rim[1]],rear=vertices[rim[4]];
@@ -45986,10 +46042,8 @@ function wildModel(t,detail,perched=false,armor=null){
           const length=(bird?.47:drake?.32:.23)*(1-j*.075);
           const zz=z+chord*(moth?.73:.41)+.27*(u-.6);
           if(!moth){
-            weight=u;
-            coatCard(x,y+.018,zz-.16,s*S*.074,0,.012,s*(.12+.047*j),-.13,length+.4,j%3?soft:b,35);
-            // Stagger shorter coverts half a primary apart.
-            coatCard(x+s*S*.053,y+.055,zz-.26,s*S*.078,0,.016,s*(.09+.035*j),-.075,length*.61+.24,j%2?c:soft,33);
+            pinPlume(u,.69,S*.11,.19+.095*j,length+.48,-.10,j%3?soft:b,0,j*1.9);
+            pinPlume(u+.053,.5,S*.115,.23+.09*j,length*.61+.29,.038,j%2?c:soft,1,j*1.9+.7);
             continue;
           }
           sweep([[x,y,zz,.14,.035,dark,u],[x+s*.08,y-.06,zz+length,.103,.026,j%2?b:soft,u],
@@ -46717,6 +46771,13 @@ function wildModel(t,detail,perched=false,armor=null){
   }
   vertices.feet=[...legs.values()].filter(l=>l.low<H*.24);
   return body.models[cacheKey]={vertices,tailRest:perched?Array.from({length:PERCH_LINKS+1},(_,j)=>tailAt(j/PERCH_LINKS)[0]):null,climbCount,mouthY,hinge:Z-.38*R,indices:new Uint32Array(indices)};
+}
+// Each wing emits its spar before its feathers, including on simplified meshes.
+// Reuse one scratch buffer for the posed leading and trailing edges.
+const posedSpar=new Float32Array(16*6);
+function plumeRoot(pin,k){
+  const i=pin.offset+k;
+  return posedSpar[i]*pin.a+posedSpar[i+3]*pin.b+posedSpar[i+6]*pin.c+posedSpar[i+9]*pin.d;
 }
 const wildEbo=gl.createBuffer();
 let wildIndices=new Uint32Array(16384);
@@ -47701,6 +47762,16 @@ function emitWildAnimal(a,t,time,dist,count,mint,ivory,peripheral=false,level=nu
         nx+=k*(r.rx*v.nx-r.ax*v.ny-nx);
         ny+=k*(r.ry*v.nx+r.by*v.nz-r.ay*v.ny-ny);
         nz+=k*(r.rz*v.nx+r.bz*v.nz-r.az*v.ny-nz);
+      }
+      if(joint===2){
+        // Interpolate after posing. Skinning a root independently drifts
+        // away from the surface when the wrist folds sharply.
+        if(v.sparOffset!=null){
+          const i=v.sparOffset;
+          posedSpar[i]=x;posedSpar[i+1]=y;posedSpar[i+2]=z;
+        }else if(v.pin){
+          x=plumeRoot(v.pin,0);y=plumeRoot(v.pin,1);z=plumeRoot(v.pin,2);
+        }
       }
       const color=v.wing?ink:v.collar&&a.mode!=='Wild'&&!down?mint:v.collar&&a.held>wild.time?ivory:paint[v.pigment]??v.color;
       if(v.core&&core){
