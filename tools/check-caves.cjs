@@ -10,7 +10,7 @@ const setup=section('const YOFF=','const MDEF=')+section('function xmur3','// si
   section('const smooth=(a,b,x)','const clamp=(x,a,b)')+section('const clamp=(x,a,b)','\n')+
   section('const DEEP_BIOMES=','function denAt(');
 const api=new Function('emitV','childFrame','m3Y','CMAT','isTouch',setup+
-  'const BIO_TEMPLE=57,BIO_ONSEN=58;return {deepHall,hallColumn,hallDensity,caveWindow,wormCell,seed(n){SEEDN=n;seedNoise(mulberry32(n))},clear(){wormCells.clear();deepHalls.clear()}}')(
+  'const BIO_TEMPLE=57,BIO_ONSEN=58,mouthOf=()=>null;return {deepHall,hallColumn,hallDensity,caveWindow,wormCell,seed(n){SEEDN=n;seedNoise(mulberry32(n))},clear(){wormCells.clear();wormRuns.clear();deepHalls.clear()}}')(
   ()=>{},f=>f,()=>[],{ARMOR:1},false);
 const {deepHall,hallColumn,hallDensity,caveWindow,wormCell}=api;
 const kinds=new Map();
@@ -60,7 +60,7 @@ const terrain=setup+section('function noise3','function fbm2')+
   section('function deepGen','// underground: solid rock')+
   section('function natPools','// the level of the natural water');
 const generate=new Function(terrain+`
-  const BIO_TEMPLE=57,BIO_ONSEN=58,BIO_TI=40,BIO_POTASH=56,BIO_PEAKS=3,BIO_ICESPIKES=4,BIO_GLACIER=5;
+  const mouthOf=()=>null,BIO_TEMPLE=57,BIO_ONSEN=58,BIO_TI=40,BIO_POTASH=56,BIO_PEAKS=3,BIO_ICESPIKES=4,BIO_GLACIER=5;
   const chunks=new Map(),mods=new Map(),ck=(x,z)=>x+'/'+z;
   const CL={wl:230,rt:0},lastMM=0,FCG=0,creekPrep=()=>{},creekCarve=(x,z,h)=>h,creekAt=()=>false;
   const nodeMat=()=>0,terrainAt=()=>265,colSetup=()=>({bio:0,top:1,sub:2,subD:3,iceY:230});
