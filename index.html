@@ -3740,6 +3740,10 @@ const caveWet=(c,x,y,z)=>{const w=waterUnder(x,y+.3,z);return !!w&&w.kind!==5&&w
 // Set out a chunk's caves, once they are carved: boulders, dripstone, columns and lava pillars, crystals, mushroom trees and
 // shrubs, each on a floor or roof found in the ground itself, by the odds of the cave's biome; and the springs that feed its
 // falls. All of it goes into the lists the land above uses, so it is meshed, lit, cut, mined, climbed and saved the same way.
+// Thin existing cave placements by world position, independent of chunk load order.
+function keepCavePlant(x,y,z){
+  return hash4(Math.floor(x*8),Math.floor(y*8),Math.floor(z*8),19831)<.5;
+}
 const GLADE_BIO={};
 function caveDress(c){const y0=Math.max(6,c.deepY+2),ox=c.cx*16,oz=c.cz*16,d=c.den,md=mods.get(ck(c.cx,c.cz)),V=c.cv||(c.cv={props:[],rocks:[],bush:[],from:CH});if(y0>=V.from)return;const y9=V.from;V.from=y0;
 const P_=[],R_=[],B_=[],at=[],busy=(x,y,z,r)=>at.some(q=>(q[0]-x)**2+(q[2]-z)**2<(q[3]+r)**2&&Math.abs(q[1]-y)<q[3]+r+2),n0=[V.rocks.length,V.props.length,V.bush.length];
@@ -3768,6 +3772,9 @@ for(let t=0;t<N;t++){const lx=(hash4(c.cx,c.cz,t,1901)*16)|0,lz=(hash4(c.cx,c.cz
    if(has('hot')&&u>.35)continue;const mat=has('pale')?M_MARBLE:K[1][0];
    if(gap<12&&H(22)<.3&&!has('hot')){const L=gap*.5+.5;if(edge>.7&&!busy(X,Y,Z,.6)&&nR<9){const R=Math.min(.45+v*.7,edge/1.12);nR++;at.push([X,Y,Z,R]);R_.push({id:'q'+x+','+y+','+z,x:X,z:Z,h:Y,R,n:[0,1,0],mt:0,bio:0,seed:H(6),cv:{tp:2,L:L/.93,mat,dir:-1}});}continue;}
    if(u<.8)rock(1,.22+v*(bio.calcite?.85:.55),Math.min(gap*.42,.8+v*(bio.calcite?4.6:3)),mat,-1,0);}}}
+// Preserve the original spacing and budgets so thinning trees doesn't
+// reroll rocks, crystals or the vegetation outside the cave mouth.
+const interiorBushes=B_.length;
 // round a mouth: shrubs along the foot and the brow of the cliff, and mossy boulders fallen from it
 const MO=y9===CH?mouthOf(ox+8,oz+8):null;if(MO&&Math.hypot(ox+8-MO.x,oz+8-MO.z)<62)for(let t=0;t<22;t++){const H=n=>hash4(c.cx*41+t,c.cz,n,1977),lx=1.5+H(1)*13,lz=1.5+H(2)*13,x=ox+lx,z=oz+lz,k=(Math.round(lz)<<4)+Math.round(lx),Y=c.surf[k],ms=mouthS(MO,x,z),mt=Math.abs(mouthT(MO,x,z));
  if(Y<0||ms<-26||ms>38||mt>MO.W+20||(ms>-3&&mt<6)||ROCKCUT.size&&md&&md.has(Math.round(Y)*256+k))continue;let lo=Y,hi=Y;for(const q of [k-1,k+1,k-16,k+16]){lo=Math.min(lo,c.surf[q]);hi=Math.max(hi,c.surf[q]);}
@@ -3777,8 +3784,13 @@ const MO=y9===CH?mouthOf(ox+8,oz+8):null;if(MO&&Math.hypot(ox+8-MO.x,oz+8-MO.z)<
 for(const low of [false,true]){const h=hallAt(ox+8,oz+8,low?60:160);if(h.bio.pool!=='water'||h.y-10<y0||h.y>y9)continue;for(let j=0;j<3;j++){if(hash4(h.x,h.z,j+(low?9:0),1931)>.75)continue;const a=(j+hash4(h.x,h.z,j,1933)*.8)*2.09,cx_=Math.cos(a),sz=Math.sin(a),y=Math.round(h.y+6+hash4(h.x,h.z,j,1935)*8);
  for(let q=14;q<h.r+7;q++){const x=Math.round(h.x+cx_*q),z=Math.round(h.z+sz*q),x2=Math.round(h.x+cx_*(q+1.2)),z2=Math.round(h.z+sz*(q+1.2));if(x>>4!==c.cx||z>>4!==c.cz)continue;const i=y*256+wK(x,z),n=wCol(x2,z2)||(x2>>4===c.cx&&z2>>4===c.cz?c:null);if(d[i]>0)break;if(!n||n.den[y*256+wK(x2,z2)]<=0)continue;if(md&&md.has(i))break;
   (c.nX||(c.nX=new Map())).set(i,y+1);const O=c.nO||(c.nO=new Set());for(const e of [i-256,...W_DX.map((dx,p)=>((x+dx)>>4===c.cx&&(z+W_DZ[p])>>4===c.cz)?y*256+wK(x+dx,z+W_DZ[p]):-1)])if(e>0)O.add(e);c.springs=(c.springs||[]);c.springs.push([x,y,z]);break;}}}
-V.rocks.push(...R_);V.props.push(...P_);V.bush.push(...B_);
-for(const q of R_)if(!removed.has(q.id)){q.shape=rockShape(q);c.rockNear.push(q);}for(const p of P_)if(!removed.has(p.id))c.props.push(p);
+const props=P_.filter(p=>p.type!=='tree'||keepCavePlant(p.x,p.y,p.z));
+V.rocks.push(...R_);V.props.push(...props);
+for(let i=0;i<B_.length;i++){
+  const b=B_[i];
+  if(i>=interiorBushes||keepCavePlant(b.x,b.h,b.z))V.bush.push(b);
+}
+for(const q of R_)if(!removed.has(q.id)){q.shape=rockShape(q);c.rockNear.push(q);}for(const p of props)if(!removed.has(p.id))c.props.push(p);
 if(c.springs)for(const [x,y,z] of c.springs){wQueue(x,y-1,z);for(let q=0;q<4;q++)wQueue(x+W_DX[q],y,z+W_DZ[q]);}}
 // ================= no natural ground hangs in the air =================
 // The noise that carves overhangs and caves leaves lumps of rock joined to nothing. Every such lump is settled as its
@@ -4541,8 +4553,8 @@ const px=ax+(bx-ax)*u+(qx-ax)*v,py=ay+(by-ay)*u+(qy-ay)*v,pz=az+(bz-az)*u+(qz-az
 // in a cave: plants on what floor there is, and hanging from roofs and overhanging walls
 else if(sky<150&&cy<ghAt(Math.floor(cx),Math.floor(cz))-7&&cy>12){
  if(ny>.6){if(mm!==M_CRYSTAL&&mm!==M_GOLD){const u0=hash3(Math.floor(cx*8),Math.floor(cy*8),Math.floor(cz*8)),v0=hash3(Math.floor(cx*8)+97,Math.floor(cy*8),Math.floor(cz*8)+53),fl=u0+v0>1,u=fl?1-u0:u0,v=fl?1-v0:v0,px=ax+(bx-ax)*u+(qx-ax)*v,py=ay+(by-ay)*u+(qy-ay)*v,pz=az+(bz-az)*u+(qz-az)*v;
-   if(!caveWet(c,px,py,pz)&&!(RK.length&&inRock(RK,px,py,pz)))grass.push(px,py,pz,M_CAVEFL);}}
- else if(ny<.1&&hash3(Math.floor(cx*3)+701,Math.floor(cy*3),Math.floor(cz*3))<(ny<-.4?.06:.034)){const F=caveFlora(cx,cy,cz),L=F&&F.vine;
+   if(keepCavePlant(px,py,pz)&&!caveWet(c,px,py,pz)&&!(RK.length&&inRock(RK,px,py,pz)))grass.push(px,py,pz,M_CAVEFL);}}
+ else if(ny<.1&&keepCavePlant(cx,cy,cz)&&hash3(Math.floor(cx*3)+701,Math.floor(cy*3),Math.floor(cz*3))<(ny<-.4?.06:.034)){const F=caveFlora(cx,cy,cz),L=F&&F.vine;
   if(L&&L.length&&noise2((cx+OFX)*.07+5,(cz+OFZ)*.07-3+cy*.05)>-.12){let best=L[0],bv=-1e9;for(const S_ of L){const o=S_.nOff,v=noise2((cx+OFX)*.06+o[0],(cz+OFZ)*.06+o[1]);if(v>bv){bv=v;best=S_;}}
    if(ny<-.4){const a=hash3(Math.floor(cx*5),3,Math.floor(cz*5))*6.283;cvine.push(cx,cy,cz,Math.cos(a),0,Math.sin(a),best.id,cx,cy,cz,-Math.sin(a),0,Math.cos(a),best.id);}
    else cvine.push(cx,cy,cz,nx,ny,nz,best.id);}}}
