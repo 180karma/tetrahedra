@@ -64714,9 +64714,8 @@ function audEnvOf(e){if(!e||e.state!=='ok'||!e.buffer)return null;if(!e.E)e.E=au
 function audVoiceAmp(sc,d,t){const L=sc&&sc.aud;if(!L||!L.length)return null;for(const c of L){if(c.kind!=='voice'||c.dlg!==d.id||!c.src)continue;const u=t-c.t;if(u<-0.05||u>audLen(c)+0.05)continue;
   const E=audEnvOf(audEntry(c));if(!E)return null;const f=Math.floor(audFilePos(c,Math.max(0,u))*100),v=E.env[clamp(f,0,E.env.length-1)]||0,lo=E.p10*1.5;return clamp((v-lo)/Math.max(1e-4,E.p95*0.8-lo),0,1);}return null;}
 
-// Authoring only. The key stays in this tab's closure, never in the scene or exported audio.
 const cutEleven=(()=>{
- let key='',voices=[];
+ let voices=[];
  return function(sc,d){
   const text=(d.text||'').trim(),actor=sc.actors.find(a=>a.id===d.a),speaker=actor?.name||actor?.type||'Narrator';
   if(!text)return stToast('Write a dialogue line first.');
@@ -64724,8 +64723,8 @@ const cutEleven=(()=>{
   const existing=(sc.aud||[]).some(c=>c.kind==='voice'&&c.dlg===d.id);
   stModal(`<h3>ElevenLabs · ${stEsc(speaker)}</h3>
    <p style="white-space:pre-wrap;max-height:16vh;overflow:auto">${stEsc(text)}</p>
-   <label>ElevenLabs API key <input type="password" autocomplete="off" data-key placeholder="Only for this tab"></label>
-   <div class="stRow"><button class="sb" data-list>Load voices</button><button class="sb" data-clear>Forget key</button></div>
+   <p class="stNote">Run <code>node tools/voices.cjs</code> in your game folder. Your key stays on your computer.</p>
+   <div class="stRow"><button class="sb" data-list>Load voices</button></div>
    <label>Character voice <select data-voices style="max-width:100%"></select></label>
    <p class="stNote">Generate sends this line to ElevenLabs and uses account credits. Replay is free.</p>
    <button class="sb" data-gen>Generate preview</button>
@@ -64733,20 +64732,17 @@ const cutEleven=(()=>{
    <label><input type="checkbox" checked data-fit> Fit subtitle length to speech</label>
    <p class="stNote" role="status"></p>
    <div class="stRow"><button class="sb" data-use disabled>${existing?'Replace linked voice':'Add to voice track'}</button><button class="sb" data-close>Cancel</button></div>`,box=>{
-    const get=q=>box.querySelector(q),input=get('[data-key]'),sel=get('select'),audio=get('audio'),use=get('[data-use]'),msg=get('[role=status]'),list=get('[data-list]'),gen=get('[data-gen]');
+    const get=q=>box.querySelector(q),sel=get('select'),audio=get('audio'),use=get('[data-use]'),msg=get('[role=status]'),list=get('[data-list]'),gen=get('[data-gen]');
     let clip=null,busy=false;
     const clear=()=>{audio.pause();if(audio.src)URL.revokeObjectURL(audio.src);audio.removeAttribute('src');clip=null;use.disabled=true;};
-    const watch=new MutationObserver(()=>{if(!audio.isConnected||!$('stModal').classList.contains('on')){watch.disconnect();clear();input.value='';}});
+    const watch=new MutationObserver(()=>{if(!audio.isConnected||!$('stModal').classList.contains('on')){watch.disconnect();clear();}});
     watch.observe($('stModal'),{attributes:true,childList:true,subtree:true});
     function options(){
       sel.replaceChildren(new Option('Choose a voice',''));
       for(const v of voices)sel.add(new Option(v.name,v.voice_id));
       sel.value=owner.elevenVoice||'';
-      input.placeholder=key?'Key connected for this tab':'Paste a private key';
     }
     options();sel.onchange=clear;
-    input.oninput=()=>{clear();voices=[];key='';options();};
-    get('[data-clear]').onclick=()=>{input.value='';input.oninput();msg.textContent='Key cleared.';};
     async function run(task){
       if(busy)return;
       busy=true;const controls=box.querySelectorAll('button:not([data-close]),input,select');
@@ -64755,12 +64751,11 @@ const cutEleven=(()=>{
       finally{busy=false;controls.forEach(b=>b.disabled=false);use.disabled=!clip;}
     }
     async function request(path,body){
-      const token=input.value.trim()||key;
-      if(!token)throw Error('Enter your ElevenLabs API key and load voices.');
-      const r=await fetch('https://api.elevenlabs.io/'+path,{method:body?'POST':'GET',headers:{'xi-api-key':token,...(body?{'Content-Type':'application/json'}:{})},body:body?JSON.stringify(body):undefined,signal:AbortSignal.timeout(60000)});
+      const r=await fetch('http://127.0.0.1:8796/'+path,{method:body?'POST':'GET',headers:{'X-Tetra-Voice':'1','Content-Type':'application/json'},body:body?JSON.stringify(body):undefined,signal:AbortSignal.timeout(60000)})
+        .catch(()=>{throw Error('Check the local voice helper and allow local network access.');});
       if(!r.ok)throw Error(({401:'Check your API key and remaining credits.',403:'Allow voice reading and text to speech on this key.',429:'Too many requests. Try again shortly.'})[r.status]||'ElevenLabs request failed ('+r.status+').');
       if(!audio.isConnected||!$('stModal').classList.contains('on'))throw Error('Closed');
-      key=token;input.value='';return r;
+      return r;
     }
     list.onclick=()=>run(async()=>{
       clear();msg.textContent='Loading voices…';
