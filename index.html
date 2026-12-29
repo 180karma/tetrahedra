@@ -4742,7 +4742,41 @@ CNR[0]=v;CNR[1]=smooth(.35,.85,hi-lo);return CNR[0];}
 const WCX=[-1,1,1,-1],WCZ=[-1,-1,1,1],WE1=[1,0,3,0],WE2=[2,3,2,1];   // corners -- +- ++ -+; the two on each side (+x -x +z -z)
 // is the running water in this column fed at this height (so a natural sheet ends at the column's side)
 const wRuns=(x,z,y)=>{const n=wCol(x,z);if(!n||!n.wv)return false;const k=wK(x,z);return n.den[y*256+k]<=0&&n.wv.has(y*256+k)&&!natTop(n,k,y);};
-function runWaterMesh(c,to,falls){let lo=1e9,hi=-1e9;const ox=c.cx*16,oz=c.cz*16;
+// Replace the last two blocks of the surface with the waterfall approach.
+// Keep its shared vertices so bends, islands and corners stay watertight.
+// Spare water vertex bytes store proximity and the downhill direction.
+function waterApproach(to,edges){
+  if(!edges.length)return;
+  const bins=new Map();
+  for(const e of edges){
+    const [x,z,X,Z]=e;
+    for(let j=Math.floor((Math.min(z,Z)-2)/2);j<=Math.floor((Math.max(z,Z)+2)/2);j++)
+    for(let i=Math.floor((Math.min(x,X)-2)/2);i<=Math.floor((Math.max(x,X)+2)/2);i++){
+      const k=i*1e7+j;
+      if(!bins.has(k))bins.set(k,[]);
+      bins.get(k).push(e);
+    }
+  }
+  for(let o=0;o<to;o+=24){
+    if(STu[o+18]<52||STi[o+13]<=0)continue;
+    const q=o>>2,x=STf[q],y=STf[q+1],z=STf[q+2];
+    const near=bins.get(Math.floor(x/2)*1e7+Math.floor(z/2));
+    if(!near)continue;
+    let best=4,angle=0;
+    for(const e of near){
+      const dx=x-e[0],dz=z-e[1],ax=e[2]-e[0],az=e[3]-e[1];
+      if(dx*e[6]+dz*e[7]>.06)continue;
+      const f=clamp((dx*ax+dz*az)/(ax*ax+az*az||1),0,1);
+      const d=(dx-f*ax)**2+(dz-f*az)**2;
+      if(d>=best)continue;
+      const rise=y-(e[4]+f*(e[5]-e[4]));
+      if(rise<-.24||rise>.9)continue;
+      best=d;angle=angB(e[6],e[7]);
+    }
+    if(best<4){STu[o+22]=Math.round(255*(1-Math.sqrt(best)*.5));STu[o+23]=angle;}
+  }
+}
+function runWaterMesh(c,to,falls,lips){let lo=1e9,hi=-1e9;const ox=c.cx*16,oz=c.cz*16;
 if(!c.wv&&!W_DX.some((d,q)=>getChunk(c.cx+d,c.cz+W_DZ[q])?.wv))return [to,lo,hi];
 const tr=Math.round(clamp(0.5+climAt(ox+8,oz+8).t*1.35,0,1)*255),SG=[],BX=[];
 // white water where a real fall lands in a column near height h (a step of a slope is none): shared out over the corners
@@ -4765,6 +4799,7 @@ const sides=(X,Z,h,y,nat,dv)=>{for(let q=0;q<4;q++){const dx=W_DX[q],dz=W_DZ[q],
  if(D>=RW_DROP){// the curtain reaches past the column's side into the rock beside the drop, where there is rock
   const wy=Math.max(1,Math.ceil(h)-1),ext=e=>{const sx=dx||WCX[e],sz=dz||WCZ[e],g=wCol(X+sx,Z+sz);return g&&g.den[wy*256+wK(X+sx,Z+sz)]>0?.45:0;},a=ext(e1),b=ext(e2),tx=dx?0:1,tz=dz?0:1;
   SG.push(x1+tx*WCX[e1]*a,z1+tz*WCZ[e1]*a,x2+tx*WCX[e2]*b,z2+tz*WCZ[e2]*b,h1,h2,Math.min(l1,h1-.1),Math.min(l2,h2-.1),dx,dz);
+  lips.push(SG.slice(-10,-4).concat(dx,dz));
   const low=Math.min(l1,l2);if(D>1.2)falls.push((x1+x2)/2,(h1+h2)/2,(z1+z2)/2,dx,dz,low,dry?0:1);if(low-.2*D-.2<lo)lo=low-.2*D-.2;if(h1>hi)hi=h1;continue;}
  l1=Math.min(l1,h1)-.03;l2=Math.min(l2,h2)-.03;room(6);const nx=dx*127,nz=dz*127,sk=dry?52:99;
  for(const p of [[x1,h1,z1],[x1,l1,z1],[x2,l2,z2],[x1,h1,z1],[x2,l2,z2],[x2,h2,z2]])put(p[0],p[1],p[2],nx,60,nz,ang,sk,dv);}};
@@ -4802,12 +4837,12 @@ if(SG.length)to=drawRunFalls(to,SG);return [to,lo-1,hi+1];}
 // P holds [ax,az,bx,bz, top a,top b, foot a,foot b, outward x,z] per piece
 function drawRunFalls(to,P){const E=new Map(),NR=FALLR.length,end=(x,z,t,b,nx,nz)=>{const K=Math.round(x*64)*1e8+Math.round(z*64);let a=E.get(K);if(!a)E.set(K,a=[]);let e=a.find(q=>Math.abs(q.t-t)<.4);if(!e)a.push(e={x,z,t,b,nx:0,nz:0,n:0,R:null});e.t=Math.max(e.t,t);e.b=Math.min(e.b,b);e.nx+=nx;e.nz+=nz;e.n++;return e;};
 const L=[];for(let k=0;k<P.length;k+=10)L.push([end(P[k],P[k+1],P[k+4],P[k+6],P[k+8],P[k+9]),end(P[k+2],P[k+3],P[k+5],P[k+7],P[k+8],P[k+9]),P[k+8],P[k+9]]);
-const col=e=>{if(e.R)return e;const l=Math.hypot(e.nx,e.nz)||1,dx=e.nx/l,dz=e.nz/l,H=(e.t-e.b)*1.13+.12,R=e.R=new Float32Array(NR*6);e.sh=H<2;e.hc=e.sh?9:1+Math.min(49,Math.round(H*2));   // (a short drop is one stretch of streaming water, with no glassy lip or foam of its own)
+const col=e=>{if(e.R)return e;const l=Math.hypot(e.nx,e.nz)||1,dx=e.nx/l,dz=e.nz/l,H=(e.t-e.b)*1.13+.12,R=e.R=new Float32Array(NR*6);e.hc=1+Math.min(49,Math.round(H*2));
  
  for(let s=0;s<NR;s++){const d=H*FALLR[s],xo=fallX(d+FALL_BR),y=e.t-d,fx=e.x+dx*xo,fz=e.z+dz*xo;let b=-1;for(let t=.06,tm=xo+1.1;t<=tm;t+=.2)if(densAt(fx-dx*t,y,fz-dz*t)>0){b=t;break;}
   const th=s?b<0?.25+.15*FALLR[s]:Math.max(b,.05):.02,q=s*6;R[q]=fx;R[q+1]=y;R[q+2]=fz;R[q+3]=fx-dx*th;R[q+4]=y;R[q+5]=fz-dz*th;}return e;};
 for(const [a,b,nx,nz] of L){const A=col(a),B=col(b),ang=angB(nx,nz);while(to+(NR-1)*24*24>ST.byteLength)growT();
- const V=(e,s,o,an)=>{const q=s*6+o;vtx(STf,STi,STu,to,e.R[q],e.R[q+1],e.R[q+2],0,127,0,an,0,e.hc,Math.round((e.sh?.35+.4*FALLR[s]:FALLR[s])*255),255,2);to+=24;};
+ const V=(e,s,o,an)=>{const q=s*6+o;vtx(STf,STi,STu,to,e.R[q],e.R[q+1],e.R[q+2],0,127,0,an,0,e.hc,Math.round(FALLR[s]*255),255,2);to+=24;};
  for(let s=1;s<NR;s++){for(const o of [0,3]){V(A,s-1,o,ang);V(A,s,o,ang);V(B,s,o,ang);V(A,s-1,o,ang);V(B,s,o,ang);V(B,s-1,o,ang);}
   for(const [e,f] of [[A,B],[B,A]])if(e.n<2){const an=angB(e.x-f.x,e.z-f.z);V(e,s-1,0,an);V(e,s,0,an);V(e,s,3,an);V(e,s-1,0,an);V(e,s,3,an);V(e,s-1,3,an);}}}
 return to;}
@@ -4843,7 +4878,7 @@ return to;}
 // carry the same streaming water (the texture is laid out across the fall and down it, so it lines up on every face).
 const FALL_BR=0.3,FALL_K=5.67,FALLR=[0,0.02,0.06,0.13,0.23,0.36,0.52,0.7,0.87,1];
 function fallX(s){const x0=FALL_BR/FALL_K,c=FALL_BR-FALL_BR*x0;return Math.sqrt(Math.max(s-c,0)/FALL_K)-x0;}
-function drawFallsC(to,SG){const E=new Map(),K=(x,z)=>Math.round(x*256)*1e8+Math.round(z*256),NR=FALLR.length;
+function drawFallsC(to,SG,lips){const E=new Map(),K=(x,z)=>Math.round(x*256)*1e8+Math.round(z*256),NR=FALLR.length;
 for(let k=0;k<SG.length;k+=9)for(const o of [0,2]){const key=K(SG[k+o],SG[k+o+1]);let e=E.get(key);if(!e){e=[0,0,0,0,-1e9,null];E.set(key,e);}const H=SG[k+4]-SG[k+8];
 e[0]+=SG[k+5];e[1]+=SG[k+6];if(H>e[2])e[2]=H;e[3]++;if(SG[k+4]>e[4])e[4]=SG[k+4];}
 // an end's column down the curtain, worked out once: per row its front point and its back point
@@ -4853,9 +4888,11 @@ const col=(x,z,e)=>{if(e[5])return e[5];const l=Math.hypot(e[0],e[1])||1,dx=e[0]
   const th=b<0?0.3+0.15*f:Math.max(b-0.07,0.03),q=s*6;R[q]=fx;R[q+1]=y;R[q+2]=fz;R[q+3]=fx-dx*th;R[q+4]=y;R[q+5]=fz-dz*th;P[s]=Math.round(d/H*255);}
  return e[5]={H,free:e[3]<=1?255:0,R,P,hc:1+Math.min(49,Math.round(H*2))};};
 for(let k=0;k<SG.length;k+=9){if(!SG[k+7])continue;const A=col(SG[k],SG[k+1],E.get(K(SG[k],SG[k+1]))),B=col(SG[k+2],SG[k+3],E.get(K(SG[k+2],SG[k+3]))),ang=angB(SG[k+5],SG[k+6]);
+ const lipY=SG[k+4]-FALL_BR;lips.push([SG[k],SG[k+1],SG[k+2],SG[k+3],lipY,lipY,SG[k+5],SG[k+6]]);
  const nc=Math.max(1,Math.ceil(Math.hypot(SG[k+2]-SG[k],SG[k+3]-SG[k+1])/0.5));while(to+(nc*2+2)*(NR-1)*144>ST.byteLength)growT();
  // a vertex: column c across the piece (the ends blended), row s down it, o 0 front or 3 back
- const V=(c_,s,o,an,fr)=>{const t=c_/nc,u=1-t,q=s*6+o;vtx(STf,STi,STu,to,A.R[q]*u+B.R[q]*t,A.R[q+1]*u+B.R[q+1]*t,A.R[q+2]*u+B.R[q+2]*t,0,127,0,an,fr<0?Math.round(A.free*u+B.free*t):fr,Math.round(A.hc*u+B.hc*t),Math.round(A.P[s]*u+B.P[s]*t),255,2);to+=24;};
+ const V=(c_,s,o,an,fr)=>{const t=c_/nc,u=1-t,q=s*6+o;vtx(STf,STi,STu,to,A.R[q]*u+B.R[q]*t,A.R[q+1]*u+B.R[q+1]*t,A.R[q+2]*u+B.R[q+2]*t,0,127,0,an,fr<0?Math.round(A.free*u+B.free*t):fr,Math.round(A.hc*u+B.hc*t),Math.round(A.P[s]*u+B.P[s]*t),255,2);
+   STu[to+22]=Math.round(A.P[0]*u+B.P[0]*t);to+=24;};
  for(let s=1;s<NR;s++){for(let c_=0;c_<nc;c_++)for(const o of [0,3]){V(c_,s-1,o,ang,-1);V(c_,s,o,ang,-1);V(c_+1,s,o,ang,-1);V(c_,s-1,o,ang,-1);V(c_+1,s,o,ang,-1);V(c_+1,s-1,o,ang,-1);}
   // the sides of a free end, facing out along the lip
   if(A.free){const an=angB(SG[k]-SG[k+2],SG[k+1]-SG[k+3]);V(0,s-1,0,an,200);V(0,s,0,an,200);V(0,s,3,an,200);V(0,s-1,0,an,200);V(0,s,3,an,200);V(0,s-1,3,an,200);}
@@ -4879,7 +4916,7 @@ function seaBody(px,pz){
   for(let k=0;k<8&&far<2&&far+8-k>=2;k++){let n=0;while(n<5&&terrainAt(gx*4+SBO[k*10+n*2],gz*4+SBO[k*10+n*2+1])<SEA-SBH[n])n++;if(n===5)far++;}
   SBG[s]=CLGEN;SBK[s*2]=gx;SBK[s*2+1]=gz;SBV[s]=far>=2?1:0;return far>=2;
 }
-function buildWater(c){const ox=c.cx*16,oz=c.cz*16,ws=SEA>>4,G_=c.gh,obC=new Map();let to=0,lo=SEA-1,hiW=SEA+1;
+function buildWater(c){const ox=c.cx*16,oz=c.cz*16,ws=SEA>>4,G_=c.gh,lips=[],obC=new Map();let to=0,lo=SEA-1,hiW=SEA+1;
 // Only natural basins emit sea geometry. Connected floods and runoff draw separately.
 const colSeaH=(px,pz)=>ghAt(px,pz);
 // Shared 17×17 corners so adjacent triangles reuse the same vertex (position, shore gradient, ocean flag).
@@ -4954,7 +4991,7 @@ for(let k=0;k<SG.length;k+=9){const mx=(SG[k]+SG[k+2])/2-ox,mz=(SG[k+1]+SG[k+3])
 for(const t of [0.3,0.8,1.3]){const lv=LV(Math.round(mx+nx*t),Math.round(mz+nz*t));if(lv<=w-0.6){low=lv;break;}}
 if(low>1e8){const cx=Math.round(mx),cz=Math.round(mz);for(let j=-1;j<=1;j++)for(let i=-1;i<=1;i++){const lv=LV(cx+i,cz+j);if(lv<=w-0.6&&lv<low)low=lv;}}
 {const q=lowAt(mx+ox+nx*.9,mz+oz+nz*.9,w);if(q<low&&q<w-.6)low=q;}SG[k+8]=low>1e8?w-0.6:low;if(SG[k+8]-1<lo)lo=Math.floor(SG[k+8]-1);}
-to=drawFallsC(to,SG);}
+to=drawFallsC(to,SG,lips);}
 // creeks, worked out as a field on a 1/3 m grid: a point is in the water where it lies in the channel, the water stands
 // above the ground there, that ground hasn't dropped away below the creek's bed (dug out, or past the edge of a fall) and
 // no river or sea covers it already. The surface is cut along the field's zero contour (marching squares, the contour
@@ -5028,8 +5065,8 @@ const SGw=new Uint8Array(SGc.length/9);for(let k=0;k<SGc.length;k+=9){const mx=(
  if(low>1e8){SGc[k+7]=0;SGc[k+8]=w-0.6;continue;}SGc[k+8]=low;if(low-1<lo)lo=Math.floor(low-1);
  acc+=Math.hypot(SGc[k+2]-SGc[k],SGc[k+3]-SGc[k+1]);if(acc>=1){acc=0;falls.push(mx,w,mz,nx,nz,low,SGw[k/9]);}}   // (mist and spray every metre of lip)
 if(ylo<1e8){if(ylo-1<lo)lo=Math.floor(ylo-1);if(yhi+1>hiW)hiW=Math.ceil(yhi+1);}
-if(SGc.length)to=drawFallsC(to,SGc);}}
-{const r=runWaterMesh(c,to,falls);to=r[0];if(r[1]<1e8){lo=Math.min(lo,Math.floor(r[1]));hiW=Math.max(hiW,Math.ceil(r[2]));}}
+if(SGc.length)to=drawFallsC(to,SGc,lips);}}
+{const r=runWaterMesh(c,to,falls,lips);to=r[0];if(r[1]<1e8){lo=Math.min(lo,Math.floor(r[1]));hiW=Math.max(hiW,Math.ceil(r[2]));}}
 // mist and spray puffs at the foot of each fall, animated wholly in their shader: two small rising spray puffs per metre of
 // curtain and a broad lingering mist every other metre (r seed, gb outward direction, a big/small; rx size, ry drop)
 {let nm=0;for(let k=0;k<falls.length;k+=7){const H=falls[k+1]-falls[k+5];if(H<1.2)continue;const dx=falls[k+3],dz=falls[k+4],o=0.42*Math.sqrt(H)+0.35,x=falls[k]+dx*o,z=falls[k+2]+dz*o,y=falls[k+5]+0.35,h=n=>hash4(Math.round(x*2),Math.round(z*2),n,57);
@@ -5061,7 +5098,21 @@ if(tp.F.length){
     const f=tp.F;
     falls.push((f[i]+f[i+2])*.5,f[i+4],(f[i+1]+f[i+3])*.5,f[i+5],f[i+6],f[i+8],1);
   }
-  to=drawFallsC(to,tp.F);for(let k=0;k<tp.F.length;k+=9){const low=Math.floor(tp.F[k+8]-1),hi=Math.ceil(tp.F[k+4]+1);if(low<lo)lo=low;if(hi>hiW)hiW=hi;}}}}
+  to=drawFallsC(to,tp.F,lips);for(let k=0;k<tp.F.length;k+=9){const low=Math.floor(tp.F[k+8]-1),hi=Math.ceil(tp.F[k+4]+1);if(low<lo)lo=low;if(hi>hiW)hiW=hi;}}}}
+// Share boundary segments so the approach can start in the next chunk.
+const border=lips.filter(e=>Math.min(e[0],e[2])<ox+2||Math.max(e[0],e[2])>ox+13||
+  Math.min(e[1],e[3])<oz+2||Math.max(e[1],e[3])>oz+13);
+const prev=c.lipEdges||[],changed=prev.length!==border.length||
+  border.some((e,i)=>e.some((v,j)=>v!==prev[i][j]));
+c.lipEdges=border;
+for(let dz=-1;dz<=1;dz++)for(let dx=-1;dx<=1;dx++){
+  if(!dx&&!dz)continue;
+  const n=getChunk(c.cx+dx,c.cz+dz);
+  if(!n)continue;
+  if(changed&&n.meshed)n.wdirty=true;
+  if(n.lipEdges)for(const edge of n.lipEdges)lips.push(edge);
+}
+waterApproach(to,lips);
 c.falls=falls;
 c.tFst.fill(0);c.tCnt.fill(0);c.tCnt[ws]=to/24;if(to){if(c.secY0[ws]>lo)c.secY0[ws]=lo;if(c.secY1[ws]<hiW)c.secY1[ws]=hiW;}
 if(!c.gT)c.gT=makeMesh();upload(c.gT,STu,to);c.wdirty=false;c.wT=performance.now();levDirty=true;}
@@ -7671,11 +7722,13 @@ o=vec4(fogApply(col*uTint,vW),keepA);}`;
 // ---- water: waves, refraction of the scene behind it, depth absorption, sky reflection, sun glints, shoreline foam, interactive wakes/ripples
 const WVS=`#version 300 es
 precision highp float;
+layout(location=3) in vec4 aLip;out vec3 vLip;
 layout(location=0) in vec3 aP;layout(location=1) in vec4 aN;layout(location=2) in vec4 aC;
 uniform mat4 uVP,uLVP;uniform float uTime;uniform vec3 uCam;
 uniform vec4 uPWake;uniform vec4 uPWakeDir;
 out vec3 vW;centroid out float vD;out float vM;out float vT;out float vK;out vec2 vFd;out float vFo;out float vH;out vec3 vN0;out vec3 vNw;out vec4 vL;out float vCov;out float vOcean;out float vSt;
 void main(){vec3 p=aP;float ty=aC.b,an=aC.r*6.2832;vK=ty<0.2?2.0:ty<0.6?1.0:0.0;vOcean=step(0.78,ty);vSt=ty>0.202&&ty<0.39?(ty*255.0-52.0)/47.0:0.0;vFd=vec2(cos(an),sin(an));vH=vK>1.5?(ty*255.0-1.0)*0.5:0.0;vFo=vK>1.5?aC.a:clamp((ty-0.392)/0.157,0.0,1.0);
+float lipAngle=aLip.w*6.2832;vLip=vK>1.5?vec3(0.,0.,-aLip.z):vec3(aLip.z*vec2(cos(lipAngle),sin(lipAngle)),aLip.z);
 if(vK>1.5){float su=dot(p.xz,vec2(-vFd.y,vFd.x));p.xz+=vFd*sin(uTime*3.1+p.y*1.9+su*2.3)*0.035*aC.a;}   // (a falling sheet sways a little)
 float k=(1.0-smoothstep(40.0,160.0,length(p.xz-uCam.xz)))*(vK<0.5&&vOcean>0.5?1.0:0.0);
 float ph1=p.x*0.55+uTime*1.3,ph2=p.z*0.7-uTime*1.1,ph3=(p.x+p.z)*1.3+uTime*2.1;
@@ -7705,6 +7758,7 @@ vec3 nMesh=vK>0.5?normalize(aN.xyz):normalize(vec3(-dhx,1.0,-dhz));
 vCov=clamp(aN.w,0.0,1.0);vW=p;vD=aC.a*10.0;vM=vK>0.5?0.0:smoothstep(0.25,0.75,aC.r);vT=aC.g;vN0=aN.xyz;vNw=nMesh;vL=uLVP*vec4(aP,1.0);gl_Position=uVP*vec4(p,1.0);}`;
 const WFS=`#version 300 es
 precision highp float;
+in vec3 vLip;
 in vec3 vW;centroid in float vD;in float vM;in float vT;in float vK;in vec2 vFd;in float vFo;in float vH;in vec3 vN0;in vec3 vNw;in vec4 vL;in float vCov;in float vOcean;in float vSt;
 uniform highp sampler2DShadow uShadow;uniform int uShadowOn;uniform float uTexel;
 uniform vec3 uCam,uSunDir,uSunCol,uSkyCol,uGndCol,uFogCol,uZen,uHor,uGlow,uTint;uniform vec2 uFog,uFadeIn,uFadeOut,uRes,uNF;uniform int uInMask,uHasScene;
@@ -7738,19 +7792,28 @@ float hd=length(vW.xz-uCam.xz),th=bayer8(gl_FragCoord.xy);float inK=smoothstep(u
 if(th>=1.0-smoothstep(uFadeOut.x,uFadeOut.y,hd)||th<1.0-inK)discard;
 // a waterfall: white water streaming down the curtain, glassy and thin at the lip, all foam where it lands. Water lying on
 // a steep slope (vSt, 0 to 1) is drawn the same way, laid out by height, and blends into the flat stream above and below it
+float approach=clamp(vLip.z,0.0,1.0),joinK=smoothstep(0.0,0.94,approach);
 vec3 stC=vec3(0.0);float stK=vK<1.5?smoothstep(0.0,0.8,vSt):0.0;
-if(vK>1.5||stK>0.0){bool inc=vK<1.5;vec3 V0=normalize(uCam-vW);vec2 fd=vFd,sv=vec2(-fd.y,fd.x);float uu=dot(vW.xz,sv),t=uTime;
+stK=max(stK,joinK);
+if(vK>1.5||stK>0.0){bool feed=approach>0.0,inc=vK<1.5&&!feed;vec3 V0=normalize(uCam-vW);vec2 fd=feed?normalize(vLip.xy+vec2(1e-6)):vFd,sv=vec2(-fd.y,fd.x);float uu=abs(fd.x)>abs(fd.y)?vW.z:vW.x,t=uTime;
 // falling water speeds up, so its texture is laid out in fall time (the square root of the drop) and scrolls downward:
 // streaks stretch as they fall. Smooth and glassy over the lip, broken into white streaks lower down, all foam at the foot.
-float s=inc?1.4:max(vFo,0.0)*vH,ph=inc?-vW.y*1.3:sqrt(s+0.2)*2.4,fo_=inc?0.4:vFo;
+float s=inc?1.4:max(vFo+min(vLip.z,0.0),0.0)*vH,ph=inc?-vW.y*1.3:sqrt(s+0.2)*2.4,fo_=inc?0.4:vFo;
+if(feed){s=0.0;fo_=0.0;ph=sqrt(.2)*2.4-2.0*(1.0-approach)*1.65;}
 float a1,a2,a3;
-if(inc){vec2 nh=abs(vNw.xz)+1e-3;float wz=smoothstep(0.35,0.65,nh.x/(nh.x+nh.y));vec2 q=vW.xz;   // (across the slope: along z where it faces x, along x where it faces z, so no cell's edge shows)
+if(inc||abs(abs(fd.x)-abs(fd.y))<.5){vec2 nh=abs(inc?vNw.xz:fd)+1e-3;float wz=smoothstep(0.35,0.65,nh.x/(nh.x+nh.y));vec2 q=vW.xz;   // (across the slope: along z where it faces x, along x where it faces z, so no cell's edge shows)
 a1=mix(vnz(vec2(q.x*3.1,ph*0.8-t*1.6)),vnz(vec2(q.y*3.1,ph*0.8-t*1.6)),wz);a2=mix(vnz(vec2(q.x*8.3+3.7,ph*1.9-t*2.8)),vnz(vec2(q.y*8.3+3.7,ph*1.9-t*2.8)),wz);a3=mix(vnz(vec2(q.x*19.0-1.3,ph*4.2-t*4.4)),vnz(vec2(q.y*19.0-1.3,ph*4.2-t*4.4)),wz);}
 else{a1=vnz(vec2(uu*3.1,ph*0.8-t*1.6));a2=vnz(vec2(uu*8.3+3.7,ph*1.9-t*2.8));a3=vnz(vec2(uu*19.0-1.3,ph*4.2-t*4.4));}
 float st=a1*0.45+a2*0.35+a3*0.2;
+if(feed){
+  float ripple=vnz(vec2(uu*1.9+a2*.32,ph*1.25-t*2.1));
+  float band=4.0*approach*(1.0-approach);
+  st=mix(st,ripple,band*.48);
+  stK=mix(smoothstep(0.0,1.0,approach+(ripple-.5)*band*.32),1.0,smoothstep(.81,1.0,approach));
+}
 float lip=1.0-smoothstep(0.3,1.0,s),aer=smoothstep(0.04,0.55,fo_)*smoothstep(0.3,0.8,s),foot=smoothstep(0.72,1.0,fo_);
 // a soft edge, like a distance field: the curtain's free ends fray into strands and its foot breaks up into spray
-float fray=vT*(0.3+0.7*aer)+smoothstep(0.88,1.0,vFo)*0.5;if(!inc&&st<fray*0.95-0.08)discard;
+float fray=vT*(0.3+0.7*aer)+smoothstep(0.88,1.0,vFo)*0.5;if(!feed&&!inc&&st<fray*0.95-0.08)discard;
 float wh=clamp(smoothstep(0.4-0.24*aer,0.68-0.2*aer,st)*(0.35+0.65*aer)+foot*0.6,0.0,1.0)*(1.0-0.7*lip);
 // the surface: a tongue curving over the lip, rippled sideways by the strands
 vec3 nn=normalize((inc?normalize(vNw)*1.2:vec3(fd.x,0.0,fd.y))+vec3(sv.x,0.0,sv.y)*(a2-0.5)*0.9+vec3(0.0,(a1-0.5)*0.45+lip*0.9,0.0));
@@ -7759,7 +7822,7 @@ vec3 R0=reflect(-V0,nn);R0.y=abs(R0.y);float F0=0.02+0.98*pow(1.0-max(dot(nn,V0)
 // the body is water-coloured; only a little of what lies behind shows through, most of all in the thin sheet at the lip
 vec3 glass=mix(vec3(0.05,0.15,0.16)*(uSkyCol*1.3+uSunCol*0.6),skyC(R0),F0*0.6)+uSunCol*spc,behind=glass;
 if(uHasScene==1){vec2 uv=gl_FragCoord.xy/uRes+vec2((a2-0.5)*0.02,(a1-0.5)*0.03);behind=mix(texture(uScene,uv).rgb*vec3(0.62,0.8,0.82),glass,0.72-0.3*lip);}
-stC=fogApply(mix(behind,vec3(0.86,0.9,0.92)*Lc,wh)*uTint,vW);if(!inc||stK>0.995){o=vec4(stC,1.0);return;}}
+stC=fogApply(mix(behind,vec3(0.86,0.9,0.92)*Lc,wh)*uTint,vW);if((!feed&&!inc)||stK>0.995){o=vec4(stC,1.0);return;}}
 vec3 V=normalize(uCam-vW);float dist=length(uCam-vW),fade=1.0-smoothstep(25.0,150.0,dist);
 vec2 p=vW.xz,g=vec2(0.0);
 float rk=clamp(vK,0.0,1.0);vec2 fd=normalize(vFd+vec2(1e-4)),sdv=vec2(-fd.y,fd.x);float rfs=0.5;
