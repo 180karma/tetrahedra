@@ -11748,8 +11748,8 @@ function ledgeObject(x,y,z){
   for(const shape of localLedges())if(shape(x,y,z))return true;
   return false;
 }
-function ledgeSolid(x,y,z){
-  return densAt(x,y,z)>0||!!rockSolid(x,y,z,null,true)||structSolidAt(x,y,z)||(typeof templeSolidAt==='function'&&templeSolidAt(x,y,z))||ledgeObject(x,y,z);
+function ledgeSolid(x,y,z,rocks=true){
+  return densAt(x,y,z)>0||(rocks&&!!rockSolid(x,y,z,null,true))||structSolidAt(x,y,z)||(typeof templeSolidAt==='function'&&templeSolidAt(x,y,z))||ledgeObject(x,y,z);
 }
 function collide(step=null){P.ground=false;steepSlope=false;cliffHit=false;groundN[0]=0;groundN[1]=1;groundN[2]=0;
 for(let it=0;it<4;it++){let any=false;
@@ -13445,28 +13445,75 @@ function templeFloorY(x,z,fromY,g=surfaceY(x,z)){
 function templeBodyBlocked(x,y,z){
   return typeof templeSolidAt==='function'&&(templeSolidAt(x,y+.25,z)||templeSolidAt(x,y+1.0,z)||templeSolidAt(x,y+1.8,z))||ruinSolidAt(x,y+.25,z)||ruinSolidAt(x,y+1,z)||ruinSolidAt(x,y+1.8,z);
 }
-function mountBlocked(x,y,z){
-  return bodyBlocked(x,y,z)||distressSolidAt(x,y+.85,z)||typeof templeSolidAt==='function'&&(templeSolidAt(x,y+.35,z)||templeSolidAt(x,y+1,z)||templeSolidAt(x,y+1.6,z))||ruinSolidAt(x,y+.35,z)||ruinSolidAt(x,y+1,z)||ruinSolidAt(x,y+1.6,z);
+// Search near the saddle's base, not the highest voxel in the column.
+// A cave roof, cliff rim or distant valley floor isn't a landing spot.
+function dismountSolid(x,y,z){
+  return ledgeSolid(x,y,z,S.rockHit)||ruinSolidAt(x,y,z);
+}
+function dismountFloor(x,z,base){
+  let hi=base+1.25;
+  if(dismountSolid(x,hi,z))return null;
+  for(let i=1;i<=30;i++){
+    let lo=base+1.25-i*.125;
+    if(!dismountSolid(x,lo,z)){hi=lo;continue;}
+    for(let j=0;j<7;j++){
+      const mid=(lo+hi)*.5;
+      if(dismountSolid(x,mid,z))lo=mid;else hi=mid;
+    }
+    if(densAt(x,lo,z)>0){
+      const g=gradAt(x,hi,z),ny=-g[1]/(Math.hypot(...g)||1);
+      if(ny<=WALK_NY)return null;
+      // Raise the bottom sphere just enough to rest tangent to the slope.
+      return hi+PR*(1/ny-1)+.035;
+    }
+    return hi+.035;
+  }
+  return null;
+}
+function dismountClear(x,y,z){
+  // A solid voxel interior can have zero gradient, so the normal-based
+  // player contact test alone cannot rule out a buried rider.
+  if(y<1||!getChunk(Math.floor(x)>>4,Math.floor(z)>>4)||dismountSolid(x,y+.015,z))return false;
+  for(const dy of SPH){
+    const py=y+dy;
+    if(dismountSolid(x,py,z)||dismountSolid(x-PR,py,z)||dismountSolid(x+PR,py,z)||
+       dismountSolid(x,py,z-PR)||dismountSolid(x,py,z+PR))return false;
+  }
+  return !dismountSolid(x,y+SPH[2]+PR,z)&&!bodyBlocked(x,y,z);
+}
+function hopHeight(start,end,u,e,airborne){
+  return start+(end-start)*e+(airborne?0:Math.sin(Math.PI*u)*.34);
+}
+function dismountPath(x,y,z,start,airborne){
+  const steps=Math.ceil(Math.hypot(x-P.x,y-start,z-P.z)/.24);
+  for(let i=1;i<steps;i++){
+    const u=i/steps,e=u*u*(3-2*u);
+    if(!dismountClear(P.x+(x-P.x)*e,hopHeight(start,y,u,e,airborne),P.z+(z-P.z)*e))return false;
+  }
+  return true;
 }
 function beginMountHop(a,mode='mount'){
   if(!a||MOUNT_HOP.active)return false;
   const t=wildType(a.type),exit=mode==='dismount',airborne=t.medium==='air'&&(exit?!P.ground&&!P.water:a.flying||!a.landed&&a.y>surfaceY(a.x,a.z)+.35);
   if(!exit&&!airborne&&!P.water){const fy=mountFloorY(a.x,a.z,P.y);if(fy>a.y+.05&&Math.abs(fy-P.y)<1.6)a.y=fy;}
   const seat=t.s*(t.body.height+t.body.depth*.93)+.115;
-  const gap=1.35+t.body.width*t.s,seatY=a.y+seat-.86;
+  const gap=1.35+t.body.width*t.s,seatY=a.y+(exit?Math.max(0,seat-.86):seat-.86);
   let tx=a.x,ty=seatY,tz=a.z;
   if(exit){
     let best=Infinity;
-    for(const side of [1,-1])for(const along of [0,.7,-.7]){
-      const x=a.x+side*Math.cos(a.yaw)*gap+Math.sin(a.yaw)*along;
-      const z=a.z-side*Math.sin(a.yaw)*gap+Math.cos(a.yaw)*along;
-      const y=airborne?seatY:mountFloorY(x,z,a.y);
-      if(y<0||mountBlocked(x,y,z))continue;
-      const cost=Math.abs(y-a.y)+Math.abs(along);
-      if(cost<best){best=cost;tx=x;ty=y;tz=z;}
+    ledgeShapes=null;
+    for(const offset of [0,-.68,.85])for(const side of [1,-1])for(const along of [0,.7,-.7]){
+      const penalty=Math.abs(offset)+Math.abs(along);
+      if(penalty>=best)continue;
+      const x=a.x+side*Math.cos(a.yaw)*(gap+offset)+Math.sin(a.yaw)*along;
+      const z=a.z-side*Math.sin(a.yaw)*(gap+offset)+Math.cos(a.yaw)*along;
+      const y=airborne?seatY:dismountFloor(x,z,a.y);
+      if(y==null||!dismountClear(x,y,z))continue;
+      const cost=Math.abs(y-a.y)+penalty;
+      if(cost<best&&dismountPath(x,y,z,seatY,airborne)){best=cost;tx=x;ty=y;tz=z;}
     }
     if(!Number.isFinite(best))return false;
-    // Release the seated render offset once, before interpolating the rider.
+    if(CLIMB.active||CLIMB.mantleT)stopClimb();
     wildRide=null;P.y=seatY;P.ground=false;
   }
   Object.assign(MOUNT_HOP,{active:true,animal:a,mode,age:0,duration:.42,
@@ -13477,8 +13524,20 @@ function beginMountHop(a,mode='mount'){
 }
 function stepMountHop(dt){
   if(!MOUNT_HOP.active)return false;
-  const q=MOUNT_HOP,u=clamp((q.age+=dt)/q.duration,0,1),e=u*u*(3-2*u),arc=Math.sin(Math.PI*u)*.34;
-  P.x=q.x+(q.tx-q.x)*e;P.y=q.y+(q.ty-q.y)*e+(q.airborne?0:arc);P.z=q.z+(q.tz-q.z)*e;P.ground=q.airborne?false:u>=1;P.vx=P.vz=0;
+  const q=MOUNT_HOP,u=clamp((q.age+=dt)/q.duration,0,1),e=u*u*(3-2*u);
+  const x=q.x+(q.tx-q.x)*e,y=hopHeight(q.y,q.ty,u,e,q.airborne),z=q.z+(q.tz-q.z)*e;
+  const exit=q.mode==='dismount';
+  const floor=exit&&u>=1&&!q.airborne?dismountFloor(q.tx,q.tz,q.animal.y):q.ty;
+  if(exit&&(floor==null||Math.abs(floor-q.ty)>.04||!dismountClear(x,y,z))){
+    // Terrain can change or unload during the hop. Do not commit an unsafe exit.
+    const a=q.animal;
+    P.x=a.x;P.y=a.y;P.z=a.z;P.ground=!q.airborne;
+    P.vx=q.vx;P.vy=q.vy;P.vz=q.vz;
+    if(a.mode!=='Dead'&&!a.stored&&!a.sleep)takeSaddle(a);
+    LAND.kind='';q.active=false;resetFallState();toast('Dismount blocked');
+    return true;
+  }
+  P.x=x;P.y=y;P.z=z;P.ground=!q.airborne&&u>=1;P.vx=P.vz=0;
   if(u>=1){
     const a=q.animal,t=wildType(a.type);
     if(q.mode==='mount'){
@@ -48114,7 +48173,7 @@ function wildAction(action,i,arg){
     }
     if(wildRide===a){
       armGrab=null;
-      if(t.medium==='ocean'){wildRide=null;a.mode='Follow';return;}
+      if(t.medium==='ocean'&&swimmingMount(t)){wildRide=null;a.mode='Follow';return;}
       if(!beginMountHop(a,'dismount'))return 'Move to a clear spot to dismount';return;
     }else{
       if(GRAPPLE.active)releaseGrapple(false);
