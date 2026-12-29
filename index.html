@@ -50354,6 +50354,150 @@ function drawGenesis(pr){
   gl.uniform1f(pr.u.uSkin,0);
 }
 
+// Named cast from the Ark novels. A stable story ID
+// keeps appearance independent of scene, placement order and editable display name.
+const STORY_CAST=Object.create(null);
+function storyMember(group,id,name,role,gender,bodyType,outfit,palette,face,cape='none'){
+  const faction=group==='Ark crew'?'human':'federation';
+  const [primary,accent,fabric,trim,visor]=palette.split(' ').map(s=>s.match(/../g).map(x=>parseInt(x,16)));
+  const seed=stHash('ark03/'+id);
+  STORY_CAST[id]={group,name,role,face,colors:{primary,accent,fabric,trim,visor},
+    actor:{story:id,name,gender,bodyType,outfit,cape,faction,seed,gear:seed%1000000,gun:false,helmet:false}};
+}
+{
+  const crew=(...a)=>storyMember('Ark crew',...a),fleet=(...a)=>storyMember('Federation',...a);
+  const f='female',m='male',officer='station_officer',suit='station_crew',tech='tech_suit';
+  // Natural hair/shadow and highlight pairs are kept together for the strand shader.
+  const face=(tone,style,hair,eyes,shape={})=>{
+    const [hair1,hair2]=hair.split(' ');return {tone,hairStyle:style,hair1:'#'+hair1,hair2:'#'+hair2,iris:'#'+eyes,beard:0,realism:.84,sideLock:0,freckles:0,...shape};
+  };
+  crew('maya','Maya Chen','Age nine / Painted the green stripe on Seven',f,'slender',suit,'eeb64d 318573 315775 b1e673 96ffd3',
+    face(3,12,'221a21 554043','513528',{faceW:.63,jaw:.09,jawW:.32,chinWide:.33,cheek:.81,eyeScale:1.19,irisSize:.79,browRidge:.12,noseLen:.23,blush:.54,wrinkles:0,freckles:.19,hairLen:.48,eyeliner:0,lashes:.23}));
+  crew('marcus','Marcus Chen','Bay Four / Chief robotics engineer',m,'athletic',tech,'375268 db873d 273647 a7c3bf 8fffb4',
+    face(4,4,'211b20 625254','4b3024',{faceW:.63,jaw:.62,eyeScale:.96,beard:1,wrinkles:.33,cheek:.65}));
+  crew('holm','Capt. Linnea Holm','Ark-03 / Channel Zero command key',f,'tall',officer,'203d59 387787 162739 e4c686 99fff0',
+    face(2,13,'714330 c28450','558884',{cheekbones:.78,jaw:.43,freckles:.28,wrinkles:.3,eyeTilt:.56}));
+  crew('hollis','General Hollis','Ark-01 / Military command',m,'broad',officer,'3e4646 792d34 25282b d6ad6b ffa671',
+    face(3,2,'777572 bcb7a5','687174',{jaw:.96,jawW:.89,browRidge:.91,eyeOpen:.36,wrinkles:.7,mouthCurve:.11}));
+  crew('vance','Dr. Elena Vance','Genesis Program / Lead bio-architect',f,'athletic',suit,'e7e6db 478378 3e5764 ddaf66 b1ffe3',
+    face(4,8,'61372b 995442','57796a',{wrinkles:.37,dimples:.55,cheekbones:.66}));
+  crew('nair','Dr. Priya Nair','Quantum lab / Neural systems',f,'slender',tech,'eee2d8 775f8d 393651 e5b069 cccaff',
+    face(6,11,'20191f 483341','3d241b',{hairLen:.78,eyeScale:1.03,noseBridge:.62,wrinkles:.26}));
+  fleet('vex','Commander Vex','Tribunal / Veteran of Orpheus Gate',m,'broad',officer,'292933 852336 201d29 b4c0cb ff5752',
+    face(4,5,'211f2e 423b52','ffb344',{tint:'#788299',tintAmt:.89,pat:3,patAmt:.17,patCol:'#423e57',earType:2,pupil:1,alBrow:.5,browRidge:.94,wrinkles:.49,jaw:.88,eyeOpen:.35,mouthCurve:.16,iris2:'#ffe7a1'}));
+  fleet('valen','Councilor Sera Valen','Aegis Spire / Diplomatic envoy',f,'tall','robes_ornate','43395a 994556 30263c e4d6ba 8bffeb',
+    face(1,10,'afb6cc f4f4fc','3bbfac',{hairLen:.78,hairType:1,wrinkles:.81,earType:2,tint:'#9b9dc7',tintAmt:.68,pat:1,patAmt:.14,patCol:'#dedffc',iris2:'#bafff6'}),'royal');
+}
+
+// Personal equipment follows the existing articulated frames, including keyed wrist poses.
+function emitStoryKit(e,F){
+  const id=e.story,M=CMAT,{primary,accent,fabric,trim,visor}=STORY_CAST[id].colors;
+  const {chest:c,pelv:p,waist:w,dims:d}=F,front=-d.chestD-(d.isF?.028:.014);
+  const metal=[185,191,194],dark=[44,48,59],gold=[228,184,96],green=[92,204,92],paper=[249,235,197];
+  const panel=(f,x,y,z,a,b,t,col,mat=M.ARMOR)=>emitChamferBox(f,x,y,z,a,t,a,t,b,Math.min(a*.25,t*.46,.008),mat,col,209,251,255,mat===M.CORE&&!e.dead?165:0);
+  const wire=(f,pts,t,col,mat=M.METAL)=>emitTube(f,pts,t,t,9,mat,col);
+  const bead=(f,x,y,z,a,b,t,col,mat=M.ARMOR)=>emitEllipsoid(f,x,y,z,a,b,t,14,8,mat,col,211,251,255,mat===M.CORE&&!e.dead?170:0);
+  const ring=(f,x,y,z,a,t,col,mat=M.METAL)=>{
+    const pts=[];for(let i=0;i<=28;i++){const u=i*Math.PI/14;pts.push([x+a*Math.cos(u),y+a*Math.sin(u),z]);}
+    wire(f,pts,t,col,mat);
+  };
+  if(id==='maya'){
+    // Seven's green paint, in a tin on a canvas belt. The picture is clipped to her satchel.
+    const brush=childFrame(F.wr1,.006,-.106,-.02,1.02,.14,-.29);
+    wire(brush,[[0,-.126,0],[0,.127,0]],.009,[184,108,58],M.ARMOR);
+    panel(brush,0,.123,0,.023,.05,.009,metal,M.METAL);
+    for(let i=-3;i<=3;i++)bead(brush,i*.006,.159,0,.004,.026+.002*Math.cos(i),.008,green);
+    const bag=childFrame(c,0,.043,.195,0,Math.PI,0);
+    panel(bag,0,0,0,.153,.301,.052,accent,M.FABRIC);
+    const pic=childFrame(bag,0,0,-.056,0,0,-.11);
+    panel(pic,0,0,0,.106,.243,.003,paper);
+    bead(pic,0,0,-.005,.082,.081,.003,[56,141,221]);
+    for(const [x,y,r] of [[-.032,.036,.027],[-.018,.013,.02],[.039,-.024,.031],[.025,-.048,.019]])
+      bead(pic,x,y,-.008,r,r*.82,.002,green);
+    panel(pic,0,.116,-.008,.035,.023,.005,trim);
+    const tin=childFrame(p,-.143,.045,-.118);
+    emitLathe(tin,0,0,0,[[-.052,.036,.036,190],[.035,.043,.043,234],[.044,.048,.048,250]],18,'y',M.METAL,metal);
+    bead(tin,0,.044,0,.042,.004,.042,green);
+    for(let i=0;i<5;i++)bead(F.el1,.021*Math.sin(i),-.12-.021*i,-.04,.008+i*.002,.012,.009,green);
+  }else if(id==='marcus'){
+    // Open-ended spanner, three driver bits and a repaired green wrist cuff.
+    const tool=childFrame(p,-d.hipW-.035,.022,-.052,0,0,-.19);
+    panel(tool,0,-.052,0,.046,.144,.032,fabric,M.HARNESS);
+    panel(tool,0,.041,-.032,.012,.214,.007,metal,M.METAL);
+    for(const s of [-1,1])wire(tool,[[0,.138,-.032],[s*.029,.155,-.032],[s*.031,.19,-.032]],.012,metal);
+    for(let i=-1;i<=1;i++)panel(tool,i*.024,-.047,-.043,.008,.077,.007,i?accent:gold);
+    for(let i=0;i<3;i++)panel(F.el1,0,-.19-i*.018,0,.055,.014,.057,i===1?green:dark);
+  }else if(id==='vance'||id==='nair'){
+    const bio=id==='vance',panelF=childFrame(F['el-1'],-.047,-.137,-.04,0,.84,0);
+    panel(panelF,0,0,0,.049,.17,.016,trim);
+    panel(panelF,0,0,-.017,.044,.151,.006,dark,M.CARBON);
+    if(bio){
+      for(const s of [-1,1]){
+        const pts=[];for(let i=0;i<=16;i++)pts.push([s*.027*Math.cos(i*.42),-.061+.0075*i,-.027+s*.003*Math.sin(i*.42)]);
+        wire(panelF,pts,.003,visor,M.CORE);
+      }
+      for(let i=0;i<8;i++)panel(panelF,0,-.058+i*.015,-.027,Math.max(.003,Math.abs(Math.cos(i*.84))*.026),.003,.002,accent);
+      for(let j=-1;j<=1;j++){
+        const v=childFrame(p,.143+j*.034,.023,-.105);
+        bead(v,0,0,0,.015,.045,.015,j===0?green:visor,M.CORE);
+        panel(v,0,.046,0,.016,.021,.016,metal,M.METAL);
+      }
+    }else{
+      for(let i=-2;i<=2;i++)for(let j=-2;j<=2;j++)
+        bead(panelF,i*.015,j*.024,-.025,.005,.005,.003,(i+j)%3?visor:gold,M.CORE);
+      const chip=childFrame(c,.094,.086,front-.054,0,0,.16);
+      panel(chip,0,0,0,.035,.078,.01,dark,M.CARBON);
+      panel(chip,0,0,-.012,.022,.041,.002,trim,M.METAL);
+      for(let j=-2;j<=2;j++)panel(chip,j*.01,0,-.009,.002,.088,.002,gold);
+    }
+  }else if(id==='valen'){
+    for(const s of [-1,1]){
+      // Graduated pearl chains swept from the neck out to the Council mantle.
+      for(let i=0;i<12;i++){
+        const v=i/11;
+        bead(c,s*(.026+.173*v),.08+.134*v*v,front-.033+.093*v*v,.009,.012,.009,trim,M.METAL);
+      }
+      for(let i=0;i<5;i++)bead(childFrame(c,s*(.16+i*.014),.21,-.045,0,0,s*(-.4-i*.2)),0,.024,0,.012,.082-i*.006,.019,i%2?accent:trim);
+    }
+    ring(c,0,.07,front-.061,.041,.006,trim);
+    bead(c,0,.069,front-.061,.021,.031,.013,visor,M.CORE);
+  }else{
+    const vex=id==='vex',captain=id==='holm';
+    const medal=childFrame(c,d.chestW*.42,.103,front-.026);
+    for(let i=0;i<(captain?2:3);i++)for(let j=-1;j<=1;j++)
+      panel(medal,j*.024,-.017*i,0,.011,.013,.005,[trim,accent,metal][(j+i+1)%3]);
+    if(captain){
+      const key=childFrame(w,-.08,.022,-.133,0,0,-.28);
+      ring(key,0,0,0,.025,.006,gold);
+      panel(key,0,-.063,0,.008,.085,.005,gold,M.METAL);
+      for(let j=0;j<2;j++)panel(key,.013,-.098+j*.019,0,.012,.009,.005,gold,M.METAL);
+      bead(key,0,0,0,.012,.012,.006,visor,M.CORE);
+    }else if(vex){
+      for(const s of [-1,1]){
+        const pauldron=childFrame(F['sh'+s],s*.026,.021,0,0,0,-s*.23);
+        for(let i=0;i<3;i++)panel(pauldron,0,.045-i*.031,0,.112-i*.01,.035,.116-i*.009,i===1?accent:primary);
+        for(let j=0;j<3;j++)wire(c,[[s*.024,.195-j*.024,front-.045],[s*.075,.214-j*.024,front-.04],[s*.14,.2-j*.024,-.118]],.005,j===0?metal:accent);
+      }
+    }else{
+      for(let j=0;j<3;j++)for(const s of [-1,1]){
+        const cuff=childFrame(F['el'+s],0,-.163-j*.032,0);
+        emitLathe(cuff,0,0,0,[[0,.067,.067,186],[.014,.067,.067,246]],18,'y',M.METAL,gold);
+      }
+      for(let j=-1;j<=1;j++)bead(medal,j*.026,-.065,0,.012,.017,.007,gold,M.METAL);
+    }
+  }
+}
+// Scale the jumpsuit and joints together, leaving Maya's head proportionally larger.
+function storyChildPose(e,F,start,root){
+  const scale=.755;
+  for(let k=0;k<3;k++){
+    const o=root.p[k]-CBORG[k];
+    for(let i=(start>>2)+k;i<cbo/4;i+=7)CBf[i]=o+(CBf[i]-o)*scale;
+    for(const joint of Object.values(F))if(joint.p)joint.p[k]=root.p[k]+(joint.p[k]-root.p[k])*scale;
+  }
+  for(const k in F.dims)if(typeof F.dims[k]==='number')F.dims[k]*=scale;
+}
+
 function buildEnemyMesh(time,list){
   // list: an outside set of enemies (the face generator's lab soldier) built at the origin and left in CB, not uploaded
   const ext=!!list,hw=STUDIO.hideWorld||(STUDIO.open&&STW.hideAll);list=list||(STUDIO.actors.length?(hw?STUDIO.actors:ENEMIES.concat(STUDIO.actors)):(hw?[]:ENEMIES));
@@ -50382,7 +50526,7 @@ function buildEnemyMesh(time,list){
     const hit=e.kind!=='scout'&&e.hitT>0,dead=!!e.dead,sky=255,guarding=combatFlash(e)<0;
     const flashColor=base=>guarding?[102,212,255]:base.map((v,i)=>(v+[255,38,26][i])>>1);
     if(e.kind==='humanoid'||e.genesis){
-      const robot=!!e.genesis;
+      const robot=!!e.genesis,story=STORY_CAST[e.story],bodyStart=cbo;
       if(!e.gear)e.gear=genEnemyGear((e.id.charCodeAt(e.id.length-1)*2654435761)>>>0);
       const G=e.gear,isF=e.gender==='female';
       const P40=ENEMY_PARTS.pal[G.pal%40];
@@ -50393,7 +50537,7 @@ function buildEnemyMesh(time,list){
       const K40=ENEMY_PARTS.pack[G.pack%40];
       const faction=e.faction==='human'?'human':e.faction==='federation'?'federation':null;
       const outfit=e.outfit||'tactical';
-      const orgPal=faction?ORG_THEMES[faction][(G.pal>>>0)%ORG_THEMES[faction].length]:null;
+      const orgPal=story?story.colors:faction?ORG_THEMES[faction][(G.pal>>>0)%ORG_THEMES[faction].length]:null;
       const srcPri=orgPal?orgPal.primary:P40.primary,srcAcc=orgPal?orgPal.accent:P40.accent,srcFab=orgPal?orgPal.fabric:P40.fabric,srcVis=orgPal?orgPal.visor:P40.visor,srcTrim=orgPal?orgPal.trim:metalCol;
       const colPri=hit?flashColor(srcPri):dead?dim(srcPri,0.68):srcPri;
       const colAcc=hit?flashColor(srcAcc):dead?dim(srcAcc,0.62):srcAcc;
@@ -50448,7 +50592,7 @@ function buildEnemyMesh(time,list){
       const pelvF=childFrame(root,idleSway,pelY+gaitBounce+crouchDip+breathe*0.4,dead?dK*0.18:0,pelPitch,pelYaw,pelRoll+(mp?(mp.pRoll||0)*mw:0));
       const FR={pelv:pelvF,dims:{hipW,hipD,waistW,waistD,chestW,chestD,shX,armR,foreR,thighR,shinR,hSc,isF,fab:colFab}};if(ext)e._fr=FR;
       // the anatomical body (one skinned mesh with unified joints) replaces the separate under-suit pieces once built
-      const skKey=(isF?'f':'m')+bSc.toFixed(2),noSk=ext&&e.labAnat,SK=ENEMY_ANAT&&!noSk?ANAT_SKIN[skKey]:null;
+      const skKey=(isF?'f':'m')+bSc.toFixed(2),noSk=e.story==='maya'||ext&&e.labAnat,SK=ENEMY_ANAT&&!noSk?ANAT_SKIN[skKey]:null;
       const suitTile=ANAT_SUIT_TILES[((G.suit!=null?G.suit:(G.pal*7+G.pants))%8+8)%8];
 
       // 1. Pelvis, Utility Belt, Buckle, Hip Pouches & Optional Glowing Field Log Book
@@ -50593,9 +50737,9 @@ function buildEnemyMesh(time,list){
         }
         }
         const uaL=0.26*hSc;if(FR)FR.dims.uaL=uaL;
+        const slvCode=outfit==='tactical'?0:outfit==='robes_ornate'?CLOTHF.velvet:outfit==='gown'||outfit==='formal_gala'?CLOTHF.satin:CLOTHF.woven;
         if(!robot){
         const sleeveCol=outfit==='tactical'?colFab:outfit==='robes_ornate'?colPri:outfit==='robes_monk'?colFab:colPri;
-        const slvCode=outfit==='tactical'?0:outfit==='robes_ornate'?CLOTHF.velvet:outfit==='gown'||outfit==='formal_gala'?CLOTHF.satin:CLOTHF.woven;
         if(!SK||outfit!=='tactical')clothTag(slvCode,()=>emitLathe(shF,0,-uaL,0,[[0,foreR*(outfit==='robes_ornate'?1.35:outfit==='tactical'?1.06:1.2),foreR*(outfit==='robes_ornate'?1.35:outfit==='tactical'?1.06:1.2),180],[uaL,armR*(outfit==='tactical'?1.08:1.22),armR*(outfit==='tactical'?1.08:1.22),230]],outfit==='tactical'?8:16,'y',M.FABRIC,sleeveCol,sky));
         }
         let elFlex=rag?rag.limbs[s>0?1:0].elbow.x:dead?(dK*(s>0?0.18:0.24)):((s>0?0.62:0.32)*(1-aimS)+(s>0?0.64:0.78)*aimS+recoilS*0.20);
@@ -50636,6 +50780,7 @@ function buildEnemyMesh(time,list){
         if(s>0)rightHandF=wrF;
       }
       if(!robot){if(clothActive(e))try{clothDress(e,FR,{pri:colPri,acc:colAcc,fab:colFab,trim:colTrim,vis:colVis,met:colMet,fac:faction||'human'},sky,ext);}catch(err){if(!CLOTH.err){CLOTH.err=String(err&&err.stack||err);console.warn('cloth',err);}}}
+      if(story){FR.head=headF;emitStoryKit(e,FR);if(e.story==='maya')storyChildPose(e,FR,bodyStart,root);}
       // Every soldier in the studio keeps its own rig joint frames, so each cast member has a rig of its own for the gizmos
       if(!ext&&STUDIO.open){const J=e._cj||(e._cj={});
         J.root=root;J.pelvis=pelvF;J.torso=chestF;J.head=headF;
@@ -52026,7 +52171,7 @@ function drawFaceHeads(VP,shadowOn,fogNear,fogFar,time){if(S.faceHeads===false&&
    gl.uniform3fv(u.uZen,L.zen);gl.uniform3fv(u.uHor,L.hor);gl.uniform3fv(u.uGlow,L.glow);gl.uniform2f(u.uFog,fogNear,fogFar);gl.uniform1f(u.uFogK,fogKv);gl.uniform3fv(u.uFogG,fogG);gl.uniform3fv(u.uFogS,L.sun);gl.uniform4fv(u.uFogP,fogP);
    gl.uniform1i(u.uShadowOn,shadowOn?1:0);gl.uniform1f(u.uTexel,1/SM);gl.uniform1f(u.uTime,time);gl.uniform1f(u.uUnder,headWater?1:0);if(u.uNight)gl.uniform1f(u.uNight,L.night);if(u.uSunset)gl.uniform1f(u.uSunset,L.sunset);
    gl.uniform4fv(u.uLights,LU);if(u.uLampSrc)gl.uniform4fv(u.uLampSrc,LAMPSRC);gl.uniform3fv(u.uLCol,LCu);gl.uniform1i(u.uNL,nLights);gl.uniform1f(u.uLift,LIFTV[S.gam]);rigU(u);}
-  if(m.raw)fhUpload(m);m.used=now;const I=m.info,u=pr.u,R=e._hf.R,hs=I.hs,a=I.anch;
+  if(m.raw)fhUpload(m);m.used=now;const I=m.info,u=pr.u,R=e._hf.R,hs=I.hs*(e.story==='maya'?.91:1),a=I.anch;
   for(let c=0;c<3;c++){for(let r=0;r<3;r++)FH_M[c*4+r]=R[r*3+c]*hs;FH_M[c*4+3]=0;}
   for(let r=0;r<3;r++)FH_M[12+r]=-(R[r*3]*a[0]+R[r*3+1]*a[1]+R[r*3+2]*a[2])*hs;FH_M[15]=1;
   // eyes shut when dead or knocked out (eased), a blink every few seconds while awake
@@ -57103,6 +57248,28 @@ const S={seed:1,seedStr:'1',fem:1,realism:0.7,eyeType:0,eyeOpen:0.5,eyeLid:0.5,e
  helmet:0,helmSeed:101,helmCov:0.5,helmVisor:0.5,helmGreeb:0.5,helmCol:'#5d6b4c',helmAcc:'#d1a73a',helmHide:true,
  body:false,gear:4127,frame:'head',anatomy:true,armorPom:0.7,
  wire:false,showHair:true,nrmLines:false,sphere:true,maps:false,expr:'neutral'};
+// Start from the factory defaults so edits in Face Lab cannot leak into a cast member.
+const portraitDefaults={...S};
+function storyPortrait(id){
+ const {actor,face}=STORY_CAST[id],{tone,...traits}=face,old={...S},backup=HB;
+ try{
+  HB=null;Object.assign(S,portraitDefaults,{fem:actor.gender==='female'?1:0});
+  randomize(actor.seed,{shape:1,feat:1,color:1,hair:1});
+  const age={maya:0,marcus:.33,holm:.4,hollis:.66,vance:.42,nair:.31,vex:.53,valen:.83}[id];
+  const iris2=toHex(mixc(hex(face.iris),[255,229,186],.52));
+  return {...portraitDefaults,...S,age,iris2,skin:SKINS[tone],shade:SHADES[tone],...traits,chimPick:null,helmet:0};
+ }finally{Object.assign(S,old);HB=backup;}
+}
+function paintVexScar(){
+ // Project the old decompression wound onto the same UVs as the animated jaw and neck.
+ const ctx=CV.A.getContext('2d'),points=[[.317,.332],[.256,.235],[.262,.193],[.189,.121],[.158,.042],[.115,-.018],[.125,-.119],[.09,-.221]];
+ ctx.save();ctx.lineJoin='round';ctx.lineCap='round';
+ for(const [width,offset,col] of [[10,.004,'rgba(68,37,58,.6)'],[7,0,'rgba(238,214,206,.76)'],[2,-.004,'#fcf3eb']]){
+   ctx.strokeStyle=col;ctx.lineWidth=width;ctx.beginPath();
+   points.forEach(([x,y],i)=>{const p=fp(x+offset,y);if(i)ctx.lineTo(...p);else ctx.moveTo(...p);});ctx.stroke();
+ }
+ ctx.restore();
+}
 // ---------- feature types: each preset sets the procedural sliders it is built from (they stay adjustable) ----------
 const EYE_K=['eyeScale','eyeTilt','eyeSpace','eyeOpen','eyeLid','eyeDepth','eyeCrease','eyeLower'];
 const EYE_TYPES=[['Almond',[1,0.45,0.5,0.45,0.45,0.5,0.6,0.45]],['Round',[1.05,0.4,0.5,0.75,0.5,0.45,0.6,0.7]],['Monolid',[0.95,0.5,0.55,0.38,0.42,0.45,0,0.4]],['Hooded',[1,0.4,0.5,0.35,0.55,0.62,0.15,0.5]],
@@ -59318,6 +59485,7 @@ function soldierModel(seed,fem,opt){opt=opt||{};
   TP.hair=performance.now()-T0;const tiny=SCR.t||(SCR.t=mkCv(4,4)),kc={H:CV.H,B:CV.B,M:CV.M,P:CV.P,G:CV.G},khh=HAT.H;
   for(const k in kc)CV[k]=tiny;if(HAT.H)HAT.H=tiny;
   try{paintAll(Qd,B0,hon?HAIR:{data:new Float32Array(0),nTris:0,pool:[],edges:[]},W0);}finally{Object.assign(CV,kc);if(khh)HAT.H=khh;else if(HAT.A)HAT.H=mkCv(HS,HS);}
+  if(opt.story==='vex')paintVexScar();
   TP.paint=performance.now()-T0;const NL=6,nv=head.length/13+(hair?hair.length/13:0)+(shell?shell.length/13*NL:0),d=new Float32Array(nv*16);let o=0;
   for(let i=0;i<head.length;i+=13){d.set(head.subarray(i,i+13),o);d[o+13]=shut[i]-head[i];d[o+14]=shut[i+1]-head[i+1];d[o+15]=shut[i+2]-head[i+2];o+=16;}
   if(hair)for(let i=0;i<hair.length;i+=13){d.set(hair.subarray(i,i+13),o);o+=16;}
@@ -59737,7 +59905,7 @@ return {anatomySkin,
  // the source of everything anatomySkin needs, for a worker to build the soldiers' skins away from the main thread
  skinSrc:()=>['const TAU=Math.PI*2,clamp=(x,a,b)=>x<a?a:x>b?b:x;','const V3={'+Object.entries(V3).map(([k,f])=>k+':'+f.toString()).join(',')+'};',
   ...[smin,ell,meshField,decimate,anatomyPrims,anatomyMesh,anatomySkin].map(f=>f.toString())].join('\n'),
- soldierModel,strandMaps,glsl:pickGLSL,SHAPES,EXPR,VIS,textToVis,labState:()=>JSON.parse(JSON.stringify(S)),isOpen:()=>faceLabOpen,_prof:()=>PROF,open:openLab,close:closeLab,S,setSpecies:(k,seed,v)=>{S.species=k;S.variant=v|0;applySpecies(seed==null?S.seed:seed);syncUI();rebuildAll();kick();},randomize:(s,sec)=>{randomize(s,sec);syncUI();rebuildAll();kick();},seedFromStr,RZ,HELMETS,_camGaze:camGaze,_gaze:gazeTo,rebuild:()=>{rebuildAll();kick();},exportLODs,_lod:()=>({lod:S.lod,head:LODH?LODH.n:PT.length,hair:HAIR.nTris+(HAIR.shell?HAIR.shell.n:0),suit:SUIT?SUIT.data.length/39:0,gear:VA.body.n/3}),setExpr,setViseme,speak,stopSpeak,textToVis,_W:()=>W,frameCam,exportGLTF,exportZip,
+ storyPortrait,soldierModel,strandMaps,glsl:pickGLSL,SHAPES,EXPR,VIS,textToVis,labState:()=>JSON.parse(JSON.stringify(S)),isOpen:()=>faceLabOpen,_prof:()=>PROF,open:openLab,close:closeLab,S,setSpecies:(k,seed,v)=>{S.species=k;S.variant=v|0;applySpecies(seed==null?S.seed:seed);syncUI();rebuildAll();kick();},randomize:(s,sec)=>{randomize(s,sec);syncUI();rebuildAll();kick();},seedFromStr,RZ,HELMETS,_camGaze:camGaze,_gaze:gazeTo,rebuild:()=>{rebuildAll();kick();},exportLODs,_lod:()=>({lod:S.lod,head:LODH?LODH.n:PT.length,hair:HAIR.nTris+(HAIR.shell?HAIR.shell.n:0),suit:SUIT?SUIT.data.length/39:0,gear:VA.body.n/3}),setExpr,setViseme,speak,stopSpeak,textToVis,_W:()=>W,frameCam,exportGLTF,exportZip,
  _dbg:()=>({prof:PROF,headTris:PT?PT.length:0,hairTris:HAIR?HAIR.nTris:0,hairCards:HAIR?HAIR.nCards:0,hairTubes:HAIR?HAIR.nTube:0,shellTris:HAIR&&HAIR.shell?HAIR.shell.n:0,style:HAIR?HAIR.style:'',body:VA.body.n/3,edges:EDG.length}),_hat:()=>HAT.A.toDataURL('image/png'),_hath:()=>HAT.H.toDataURL('image/png'),_gltf:()=>gltfJSON(['a.png','n.png','h.png','b.png','m.png','p.png','ha.png','hn.png']),_obj:()=>objText(),_draw:()=>{draw();},_cam:CAM,_lt:LT,_Q:()=>Qd};
 })();
 
@@ -60657,7 +60825,7 @@ function rigEnter(){if(!RIG_LIB.clips[RIGED.clip])RIGED.clip='wave';STUDIO.hideW
 function rigLeave(){if(RGZ.svg)RGZ.svg.innerHTML='';RIGP.on=false;STUDIO.clr.fill(0);WX_FORCE=null;rigDropSoldier();STUDIO.hidePlayer=false;if(RIGED.saveT){rigSave();RIGED.saveT=0;}}
 function rigDropSoldier(){if(RIGED.soldier){const i=STUDIO.actors.indexOf(RIGED.soldier);if(i>=0)STUDIO.actors.splice(i,1);RIGED.soldier=null;}}
 function rigSubject(s){RIGED.subject=s;rigDropSoldier();
- if(s==='soldier'){const fem=RIGED.faceSeed%2===1,e=cutMakeSoldier({id:'rigprev',genesis:RIGED.genesis,gender:fem?'female':'male',seed:RIGED.faceSeed,gear:RIGED.faceSeed*7+3,gun:false,helmet:false,faction:RIGED.faction||'human',outfit:RIGED.outfit||'tactical',cape:RIGED.cape||'auto',bodyType:RIGED.bodyType||'athletic'},P.x,P.z,CHAR.bodyYaw||P.yaw);
+ if(s==='soldier'){const fem=RIGED.faceSeed%2===1,e=cutMakeSoldier({id:'rigprev',story:RIGED.story,genesis:RIGED.genesis,gender:fem?'female':'male',seed:RIGED.faceSeed,gear:RIGED.faceSeed*7+3,gun:false,helmet:false,faction:RIGED.faction||'human',outfit:RIGED.outfit||'tactical',cape:RIGED.cape||'auto',bodyType:RIGED.bodyType||'athletic'},P.x,P.z,CHAR.bodyYaw||P.yaw);
   e.y=P.y;RIGED.soldier=e;STUDIO.actors.push(e);STUDIO.hidePlayer=true;RIGP.on=false;}
  else{STUDIO.hidePlayer=s==='creature';RIGP.on=false;}
  rigLeftUI();}
@@ -60678,16 +60846,22 @@ function rigTick(dt,time){const c=rigClip(),bd=RIGED.bd,blank=bd.type==='studio'
 // ---- left: clip library, attack slots, preview subject
 function rigLeftUI(){const L=$('stLeft');if(!L||STUDIO.tool!=='rig')return;L.innerHTML='';
  L.appendChild(stEl('h4','','Preview on'));const pr=stEl('div','stRow');
- for(const [k,lab] of [['player','Player robot'],['soldier','Soldier'],['creature','Creature']]){const b=stEl('button','sb'+(RIGED.subject===k&&!RIGED.genesis?' on':''),lab);b.type='button';b.addEventListener('click',()=>{RIGED.genesis=0;if(k==='soldier'&&k===RIGED.subject)rigSubject(k);else rigPickSubject(k);});pr.appendChild(b);}
- if(RIGED.subject==='soldier'&&!RIGED.genesis){const b=stEl('button','sb','🎲 Face');b.type='button';b.title='Another generated face';b.addEventListener('click',()=>{RIGED.faceSeed=(Math.random()*1e9)>>>0;rigSubject('soldier');});pr.appendChild(b);}
+ for(const [k,lab] of [['player','Player robot'],['soldier','Soldier'],['creature','Creature']]){const b=stEl('button','sb'+(RIGED.subject===k&&!RIGED.story&&!RIGED.genesis?' on':''),lab);b.type='button';b.addEventListener('click',()=>{RIGED.story='';RIGED.genesis=0;if(k==='soldier'&&k===RIGED.subject)rigSubject(k);else rigPickSubject(k);});pr.appendChild(b);}
+ if(RIGED.subject==='soldier'&&!RIGED.story&&!RIGED.genesis){const b=stEl('button','sb','🎲 Face');b.type='button';b.title='Another generated face';b.addEventListener('click',()=>{RIGED.faceSeed=(Math.random()*1e9)>>>0;rigSubject('soldier');});pr.appendChild(b);}
  L.appendChild(pr);
  const gen=stEl('select');gen.style.width='100%';gen.title='Preview a Genesis unit';
  gen.add(new Option('Genesis robots...',0));
  GEN_UNITS.forEach((u,i)=>{if(u)gen.add(new Option('GEN-0'+i+' '+u.name,i));});
  gen.value=RIGED.subject==='soldier'?RIGED.genesis||0:0;
- gen.addEventListener('change',()=>{RIGED.genesis=+gen.value;if(RIGED.subject==='soldier')rigSubject('soldier');else rigPickSubject('soldier');});
+ gen.addEventListener('change',()=>{RIGED.story='';RIGED.genesis=+gen.value;if(RIGED.subject==='soldier')rigSubject('soldier');else rigPickSubject('soldier');});
  L.appendChild(gen);
- if(RIGED.subject==='soldier'&&!RIGED.genesis){
+ const cast=stEl('select');cast.style.width='100%';cast.title='Preview a story character';
+ cast.add(new Option('Story characters...',''));
+ for(const [id,u] of Object.entries(STORY_CAST))cast.add(new Option(u.name,id));
+ cast.value=RIGED.subject==='soldier'?RIGED.story||'':'';
+ cast.addEventListener('change',()=>{RIGED.genesis=0;RIGED.story=cast.value;if(RIGED.subject==='soldier')rigSubject('soldier');else rigPickSubject('soldier');});
+ L.appendChild(cast);
+ if(RIGED.subject==='soldier'&&!RIGED.story&&!RIGED.genesis){
   const sr=stEl('div','stRow');
   const fs=document.createElement('select');fs.style.flex='1';for(const [v,t] of [['human','Human Coalition'],['federation','Alien Federation']]){const o=document.createElement('option');o.value=v;o.textContent=t;fs.appendChild(o);}fs.value=RIGED.faction||'human';fs.addEventListener('change',()=>{RIGED.faction=fs.value;rigSubject('soldier');});
   const os=document.createElement('select');os.style.flex='1';for(const [v,t] of OUTFIT_LIST){const o=document.createElement('option');o.value=v;o.textContent=t;os.appendChild(o);}os.value=RIGED.outfit||'tactical';os.addEventListener('change',()=>{RIGED.outfit=os.value;rigSubject('soldier');});
@@ -61023,6 +61197,7 @@ const CUT_SHIPS=[['pl','UNS-07 (your ship)','The ship from the opening'],['pld',
 const cutShipBase=a=>a.model==='dread'?90:/^rock/.test(a.model||'')?3:5;
 function cutShipsReady(){if(typeof CINE_MESH!=='undefined'&&!CINE_MESH.has('fed0')){try{initCine();}catch(_){}}}
 const CUT_ASSETS=[
+ ...Object.values(STORY_CAST).map(u=>({grp:'Cast · Story / '+u.group,type:'soldier',label:u.name,sub:u.role,def:u.actor})),
  {grp:'Cast · Human Coalition',type:'soldier',label:'Human · Station Crew',sub:'Ivory/teal jumpsuit & Cradle badge',def:{gender:'female',helmet:false,gun:false,faction:'human',outfit:'station_crew',bodyType:'athletic'}},
  {grp:'Cast · Human Coalition',type:'soldier',label:'Human · Station Officer',sub:'Double-breasted navy/gold command coat & emblem',def:{gender:'male',helmet:false,gun:false,faction:'human',outfit:'station_officer',bodyType:'tall'}},
  {grp:'Cast · Human Coalition',type:'soldier',label:'Human · Intricate Robes',sub:'Ceremonial Cradle robes, embroidered stoles & medallion',def:{gender:'female',helmet:false,gun:false,faction:'human',outfit:'robes_ornate',bodyType:'slender'}},
@@ -61397,12 +61572,16 @@ function cutGroundAtLoc(sc){
 function cutBd(sc){if(!sc)return null;if(!sc.env.bd)sc.env.bd=Object.assign(stwDefault('cut'),{type:'world'});else if(!sc.env.bd._fixed){sc.env.bd=stwFix(sc.env.bd,'cut');sc.env.bd._fixed=1;}return sc.env.bd;}
 function cutGo(sc,force){if(!sc)return;const d=Math.hypot(P.x-sc.loc.x,P.z-sc.loc.z);if(d>30||force){teleportToXZ(sc.loc.x,sc.loc.z,true);}P.x=sc.loc.x;P.z=sc.loc.z;P.y=stGroundRaw(P.x,P.z);P.vx=P.vz=0;CUT.groundY=cutGroundAtLoc(sc);CUT.meshDirty=true;}
 // ---- runtime cast (soldier entities into the enemy renderer, the player robot, statics into studio meshes)
-function cutMakeSoldier(a,x,z,yaw){const e={id:'st_'+a.id,_studio:true,_aid:a.id,kind:'humanoid',gender:a.gender==='female'?'female':'male',faction:a.faction||null,outfit:a.outfit||'tactical',cape:a.cape||'auto',bodyType:a.bodyType||'athletic',gear:genEnemyGear(((a.gear>>>0)||7)),x,y:stGround(x,z),z,yaw,
+function cutMakeSoldier(a,x,z,yaw){
+ const preset=STORY_CAST[a.story];if(preset)a={...a,...preset.actor};
+ const e={id:'st_'+a.id,_studio:true,_aid:a.id,kind:'humanoid',gender:a.gender==='female'?'female':'male',faction:a.faction||null,outfit:a.outfit||'tactical',cape:a.cape||'auto',bodyType:a.bodyType||'athletic',gear:genEnemyGear(((a.gear>>>0)||7)),x,y:stGround(x,z),z,yaw,
  spdS:0,walkPhase:0,aimS:0,recoilS:0,flinchS:0,strafeS:0,mlPose:blankMeleePose(),ax:x,az:z,lookYaw:0,lookPitch:0,dead:false,deadT:0,fallRoll:0.32,hitT:0,neutralised:false,searched:true,fmcTaken:true,
  noGun:a.gun===false,_fhW:new Float32Array(16)};
+ if(preset)e.story=a.story;
  if(GEN_UNITS[a.genesis]){e.genesis=a.genesis;e.kind='genesis';e.bodyType=GEN_UNITS[a.genesis].body;e.gender='male';e.cape='none';e.noGun=true;}else cutFaceSpec(e,a);return e;}
 function cutFaceSpec(e,a){const opt={expr:true,lod0:true};let key;
- if(a.face){opt.state=a.face;e.gender=a.face.fem?'female':'male';key='state|'+JSON.stringify(a.face);}
+ if(e.story){opt.story=e.story;opt.state=FACELAB.storyPortrait(e.story);key='story|'+e.story;}
+ else if(a.face){opt.state=a.face;e.gender=a.face.fem?'female':'male';key='state|'+JSON.stringify(a.face);}
  else{if(a.helmet===false)opt.noHelmet=true;else opt.helmet=0.999;key='cut|'+(a.seed>>>0)+'|'+e.gender+'|'+(a.helmet?1:0);}
  e._fhSeed=stHash(key);e._fhOpt=opt;}
 function cutSyncCast(){const sc=cutScene();STUDIO.actors.length=0;CUT.ents={};CUT.meshDirty=true;if(!sc)return;
@@ -61439,7 +61618,7 @@ function cutLookPoint(sc,id,t){if(id==='cam')return camPos.slice();const a=sc.ac
  // the live head when asking about the frame on screen (follows bows, kneels and collapses)
  if(a.type==='soldier'&&Math.abs(t-CUT.t)<0.02){const e=CUT.ents[a.id],h=e&&e._hf;if(h&&e._hfT>=FH.frame-1){return xformPt(h,0,0.09,0);}}
 const s=cutActorAt(sc,a,t),x=cutWX(sc,s.x),z=cutWZ(sc,s.z);
- const ht=a.type==='soldier'||a.type==='player'?(s.state==='dead'?0.3:s.state==='down'?1.0:1.58):a.type==='airship'?16:a.type==='ship'?cutShipBase(a)+1:1.0;return [x,stGround(x,z)+(a.dy||0)+ht,z];}
+ const ht=a.type==='soldier'||a.type==='player'?(s.state==='dead'?0.3:s.state==='down'?1.0:1.58)*(a.story==='maya'?.79:1):a.type==='airship'?16:a.type==='ship'?cutShipBase(a)+1:1.0;return [x,stGround(x,z)+(a.dy||0)+ht,z];}
 function cutCamAt(sc,t){const K=cutSorted(sc.cam);if(!K.length)return null;const i=Math.max(0,cutSpan(K,t)),k0=K[i],k1=cutSpan(K,t)>=0?K[i+1]:null,gy=CUT.groundY!=null?CUT.groundY:cutGroundAtLoc(sc);
  const W=k=>[cutWX(sc,k.p[0]),gy+k.p[1],cutWZ(sc,k.p[2])];let pos=W(k0),yaw=k0.yaw,pitch=k0.pitch,roll=k0.roll||0,fov=k0.fov,fst=k0.fstop,foc=k0.focus,dof=k0.dof!==false,shake=k0.shake||0,s=0;
  if(k1&&k0.ease!=='cut'&&cutSpan(K,t)>=0){s=(CUT_EZ[k0.ease]||CUT_EZ.smooth)(clamp((t-k0.t)/Math.max(1e-3,k1.t-k0.t),0,1));
@@ -61495,7 +61674,7 @@ function cutApply(sc,t,dt){const gy=CUT.groundY=cutGroundAtLoc(sc);STUDIO.lights
    // A walk owns the legs. Arms, torso and head of whatever clip is playing stay on.
    if(st.moving>0.22)e.mlPose.legW=0;
    if(st.state==='down'){const cc=RIG_LIB.clips.collapse;if(cc){rigSampleInto(cc,Math.min(1,st.tIn/cc.dur),e.mlPose);e.mlPose.w=1;}e.neutralised=false;e.stunT=0;e._ko=true;}else e._ko=false;
-   const lp=st.look?cutLookPoint(sc,st.look,t):null;if(lp){const dx=lp[0]-x,dz=lp[2]-z,dy=lp[1]-(y+1.58);e.lookYaw=clamp(wrapAng(Math.atan2(-dx,-dz)-st.yaw),-0.78,0.78);e.lookPitch=clamp(Math.atan2(dy,Math.hypot(dx,dz)),-0.5,0.5);}else{e.lookYaw*=0.8;e.lookPitch*=0.8;}
+   const lp=st.look?cutLookPoint(sc,st.look,t):null;if(lp){const dx=lp[0]-x,dz=lp[2]-z,dy=lp[1]-(y+(a.story==='maya'?1.25:1.58));e.lookYaw=clamp(wrapAng(Math.atan2(-dx,-dz)-st.yaw),-0.78,0.78);e.lookPitch=clamp(Math.atan2(dy,Math.hypot(dx,dz)),-0.5,0.5);}else{e.lookYaw*=0.8;e.lookPitch*=0.8;}
    if(!e.genesis)cutFaceW(sc,a,st,t,e._fhW);}
   else if(a.type==='player'){P.x=x;P.z=z;P.y=y;P.yaw=st.yaw;CHAR.bodyYaw=st.yaw;const sp=st.moving,hx=-Math.sin(st.yaw),hz=-Math.cos(st.yaw);P.vx=hx*sp;P.vz=hz*sp;P.ground=true;
    // the gait follows the distance walked, so scrubbing, pausing and jumping the playhead all show the legs stepping a to b
@@ -62331,7 +62510,7 @@ function cutPointerDown(e){if(CUT.viewScene)return null;const a=cutPickActor(e.c
   end(){if(pushed){cutSaveSoon();cutInspector();stTLDraw();}}};}
 function cutDupActor(a){const sc=cutScene();if(!sc||a.type==='player'){if(a.type==='player')stToast('There is only one GEN-07');return;}stPush();
  const b=JSON.parse(JSON.stringify(a,(k,v)=>k[0]==='_'?undefined:v));b.id=cutUid('a');b.name=(a.name||a.type)+' 2';const r=a._rt,yw=r?r.yaw:a.yaw||0;b.x=+((r?r.x-sc.loc.x:a.x)+Math.cos(yw)*1.2).toFixed(2);b.z=+((r?r.z-sc.loc.z:a.z)-Math.sin(yw)*1.2).toFixed(2);
- if(a.type==='soldier')b.seed=(Math.random()*1e9)>>>0,b.face=null;sc.actors.push(b);cutSyncCast();cutSaveSoon();cutSelect({kind:'actor',id:b.id});}
+ if(a.type==='soldier'&&!a.story&&!a.genesis)b.seed=(Math.random()*1e9)>>>0,b.face=null;sc.actors.push(b);cutSyncCast();cutSaveSoon();cutSelect({kind:'actor',id:b.id});}
 // key, fill and rim lights round an actor (as point lights you can then move, recolour and key)
 function cutThreePoint(a){const sc=cutScene(),r=a._rt;if(!sc||!r)return;stPush();const F_=[-Math.sin(r.yaw),-Math.cos(r.yaw)],rot=(v,an)=>[v[0]*Math.cos(an)-v[1]*Math.sin(an),v[0]*Math.sin(an)+v[1]*Math.cos(an)];
  for(const [nm,an,dist,h,col,I] of [['Key light',0.8,2.3,2.5,'#ffe2bd',2.6],['Fill light',-0.95,2.6,1.6,'#bcd4ff',1.2],['Rim light',Math.PI-0.5,2.1,2.7,'#ffffff',1.8]]){const v=rot(F_,an);
@@ -62483,6 +62662,11 @@ function cutInspector(){const R=$('stRight');if(!R||STUDIO.tool!=='cut')return;R
    {note:'Assets → Set pieces has walls, platforms, stairs, arches, screens, trees and studio lights; every piece takes a size and a colour. Backdrop flats and a green screen make a quick stage.'},{note:'Select an actor (name tag, viewport or cast list) or a key on the timeline to edit it. Scene lighting keys override the time of day. Movie lighting, on the movie timeline, covers every scene.'}],sc,ch);return;}
  if(s.kind==='actor'){const a=sc.actors.find(x=>x.id===s.id);if(!a)return;const F=[{h:({soldier:'Soldier',player:'Player robot',skimmer:'Federation skimmer',airship:'Raider airship',ship:'Opening ship / rock',prop:'Prop',light:'Point light'})[a.type]||'Actor'},{k:'name',label:'Name',type:'text'}];
   if(GEN_UNITS[a.genesis]){const u=GEN_UNITS[a.genesis];F[0].h='GEN-0'+a.genesis+' '+u.name;F.push({note:u.role},{btns:[['Full body',()=>cutFocusActor(a)]]});}
+  else if(STORY_CAST[a.story]){
+   const u=STORY_CAST[a.story];F[0].h=u.name;
+   F.push({note:u.role},{note:'Portrait <b data-face-actor="'+stEsc(a.id)+'">Building...</b>'},
+    {btns:[['Face close-up',()=>cutInspectFace(a),'acc'],['Full body',()=>cutFocusActor(a)]]});
+  }
   else if(a.type==='soldier'){F.push(
     {h:'Face & preview'},
     {note:(a.face?'Custom face':'Generated from seed')+' · <b data-face-actor="'+stEsc(a.id)+'">Building…</b>'},
@@ -62611,6 +62795,7 @@ function cutIsCastType(t){return t==='soldier'||t==='player';}
 function cutActorTag(a){
  if(!a)return '';
  if(a.genesis)return 'GEN-0'+a.genesis;
+ if(STORY_CAST[a.story])return STORY_CAST[a.story].group;
  if(a.type==='player')return 'robot';
  if(a.type==='soldier')return a.faction==='federation'?'alien':'human';
  if(a.type==='prop')return a.kind||'prop';
@@ -62731,13 +62916,13 @@ function cutLeftUI(){const L=$('stLeft');if(!L||STUDIO.tool!=='cut')return;L.inn
    const it=stEl('button','stItem');it.type='button';it.style.flexDirection='column';it.style.alignItems='flex-start';it.innerHTML=`<b>${stEsc(as.label)}</b>${as.sub?`<span class="stNote" style="margin:0">${stEsc(as.sub)}</span>`:''}`;
    it.addEventListener('click',()=>cutAddAsset(as));list.appendChild(it);}
   L.appendChild(list);cutFilterLibrary(L,CUT.left);cutFaceStatus();}}
-function cutFocusActor(a){const r=a._rt;if(!r)return;const f=stFwd(STC.yaw,STC.pitch);STC.mode='fly';STC.fov=45;CUT.pilot=false;CUT.viewScene=false;STC.pos=[r.x-f[0]*4,r.y+1.4-f[1]*4,r.z-f[2]*4];stCamCalc();cutTopUI();}
+function cutFocusActor(a){const r=a._rt;if(!r)return;const f=stFwd(STC.yaw,STC.pitch);STC.mode='fly';STC.fov=45;CUT.pilot=false;CUT.viewScene=false;STC.pos=[r.x-f[0]*4,r.y+(a.story==='maya'?.75:1.4)-f[1]*4,r.z-f[2]*4];stCamCalc();cutTopUI();}
 function cutAddAsset(as){const sc=cutScene();if(!sc)return;if(as.type==='ship')cutShipsReady();if(as.type==='player'&&sc.actors.some(a=>a.type==='player')){stToast('GEN-07 is already in this scene');return;}
  stPush();const ray=stRay(innerWidth/2,innerHeight/2);let h=stGroundHit(ray.o,ray.d,120);if(!h){const f=stFwd(STC.yaw,STC.pitch);h=[STC.pos[0]+f[0]*6,0,STC.pos[2]+f[2]*6];}
  const n=sc.actors.filter(a=>a.type===as.type).length+1,id=cutUid('a'),yaw=+wrapAng(Math.atan2(-(camPos[0]-h[0]),-(camPos[2]-h[2]))).toFixed(3);
  const a=Object.assign({id,type:as.type,name:as.type==='soldier'?(['Pvt.','Cpl.','Sgt.','Lt.'][n%4]+' '+['Hale','Ressa','Okon','Vire','Tamsin','Kade','Ilse','Moro'][(n*3+(Math.random()*8|0))%8]):as.label+(n>1?' '+n:''),
   x:+(h[0]-sc.loc.x).toFixed(2),z:+(h[2]-sc.loc.z).toFixed(2),yaw,dy:0},as.def||{});
- if(as.type==='soldier'){a.seed=(Math.random()*1e9)>>>0;a.gear=(Math.random()*1e6)>>>0;}
+ if(as.type==='soldier'&&!a.story&&!a.genesis){a.seed=(Math.random()*1e9)>>>0;a.gear=(Math.random()*1e6)>>>0;}
  if(as.type==='skimmer'||as.type==='airship')a.seed=(Math.random()*1e9)>>>0;
  if(as.type==='prop'){a.kind=as.kind;a.scale=1;a.color='#888888';const D=CUT_DIMS[as.kind];if(D){a.w=D.w;a.h=D.h;a.d=D.d;}
   if(CUT_BLDG_KINDS.has(as.kind)||(as.kind&&as.kind.startsWith('gs_'))){a.pbrMat='none';a.texAlb=a.texNorm=a.texBump=a.texPara=null;a.uvScale=1;a.bumpStr=1.15;a.paraDepth=0.032;}
