@@ -3861,7 +3861,7 @@ for(let i0=yB*256,e=(yT+1)*256;i0<e;i0++){if(d[i0]<=0||G[i0])continue;
  const p=settleLump(C,(X,Z,Y)=>{const n=wCol(X,Z);if(!n)return -1;let y=Y-1;while(y>n.deepY&&n.den[y*256+wK(X,Z)]<=0)y--;return y>n.deepY?y:-1;});
  if(p)for(const q of p){const n=wCol(q[0],q[1]);raisePillar(n,q,(i,v,m)=>{if(mods.get(ck(n.cx,n.cz))?.has(i))return;n.den[i]=v;if(m)n.mat[i]=m;});touched.add(n);}
  else for(let k=0;k<C.length;k+=3){const n=wCol(C[k],C[k+2]);n.den[C[k+1]*256+wK(C[k],C[k+2])]=-20;touched.add(n);}}
-for(const n of touched){computeMeta(n);if(n.meshed)n.dirty=true;for(const [a,b] of [[-1,0],[0,-1],[-1,-1]])markDirty(n.cx+a,n.cz+b);}}
+for(const n of touched){computeMeta(n);if(n.meshed)n.later=true;for(const [a,b] of [[-1,0],[0,-1],[-1,-1]])markLater(n.cx+a,n.cz+b);}}
 function rawChunk(cx,cz){
 const N=CS*CS*CH,den=new Int8Array(N).fill(-127),mat=new Uint8Array(N),ox=cx*CS,oz=cz*CS;let maxH=0,minH=1e9,mmX=0;creekPrep(ox-2,oz-2,ox+18,oz+18);
 for(let z=-1;z<=16;z++)for(let x=-1;x<=16;x++){const h0=terrainAt(ox+x,oz+z),i=(z+1)*18+x+1;MMK[i]=lastMM;WLK[i]=CL.wl;RTK[i]=CL.rt;const h=creekCarve(ox+x,oz+z,h0);MMK[i]*=1-FCG;if(h<WLK[i]&&h0>=WLK[i])WLK[i]=fallWL(WLK[i]);HH[i]=h;if(h>maxH)maxH=h;if(CL.rt>maxH)maxH=CL.rt;if(h<minH)minH=h;if(lastMM>mmX)mmX=lastMM;}
@@ -3901,18 +3901,22 @@ for(let z=0;z<16;z++)for(let x=0;x<16;x++){const wx=ox+x,wz=oz+z,h0=terrainAt(wx
 const hall=hallColumn(wx,wz,h,caveWindow(wx,wz,h,C));
 for(let y=yF;y<yE;y++){const raw=denAt(LATC,x,y,z,h,mm,C,false),d=hall?hallDensity(hall,y,raw):raw,i=(y*CS+z)*CS+x;den[i]=Math.max(-127,Math.min(127,Math.round(d*DSCALE)));mat[i]=d>-1.5?hallMaterial(hall,y,matAt(wx,y,wz,h,C)):0;}}
 c.deepY=yF;cavePaint(c,yF+1,yE);if(yF<=205)natPools(c);const m=mods.get(ck(c.cx,c.cz));if(m)for(const [i,v] of m)if(i>=yF*256&&i<yE*256){den[i]=(v&255)-128;mat[i]=v>>8;}
-if(chunks.get(ck(c.cx,c.cz))===c){if(remesh)settleDeep(c);if(remesh)caveDress(c);wJoin(c);}if(remesh){if(c.meshed)c.dirty=true;for(const [a,b] of [[-1,0],[0,-1],[-1,-1]])markDirty(c.cx+a,c.cz+b);}}
+if(chunks.get(ck(c.cx,c.cz))===c){if(remesh)settleDeep(c);if(remesh)caveDress(c);wJoin(c);}
+// it is drawn anew only if there is open space in what was filled in; and so are the three chunks that draw its borders
+if(!c.deepAir){const a=Math.max(0,yF-1)*256,b=yE*256;for(let i=a;i<b;i++)if(den[i]<=0){c.deepAir=true;break;}}
+if(remesh&&c.deepAir){c.deepAir=false;if(c.meshed)c.later=true;for(const [a,b] of [[-1,0],[0,-1],[-1,-1]])markLater(c.cx+a,c.cz+b);}}
 // underground: solid rock over your head (a cave, a tunnel, a shaft you dug and roofed). Only then is the deep round
 // you filled in, down to 40 blocks under you, nearest chunk first, a slice a frame; each chunk is remeshed when it is done
 function underground(){const x=Math.floor(P.x),z=Math.floor(P.z),c=getChunk(x>>4,z>>4);return !!c&&camY<c.top[((z&15)<<4)+(x&15)]-0.5;}
 // The passages are wide, so one sees far along them: nearly 100 m round you is filled in, the chunks further off in thinner
-// slices and only every other frame. Coming up to a mouth, what lies behind it is made ready too.
-let deepTick=0;
-function deepWork(){if(!P.ready)return;let low=camY;const MO=mouthOf(P.x,P.z);
+// slices and only every other frame. Coming up to a mouth, what lies behind it is made ready too. It goes down in steps of
+// 32 m, so that a climb down does not have every chunk filled in, and drawn anew, for each metre.
+let deepTick=0,DEEPT=-1,DEEPR=0,deepMs=0;
+function deepWork(){DEEPT=-1;deepMs=0;if(!P.ready)return;let low=camY;const MO=mouthOf(P.x,P.z);
 if(!underground()&&camY>=ghAt(Math.floor(P.x),Math.floor(P.z))-4){if(!MO||Math.hypot(P.x-MO.x,P.z-MO.z)>70)return;low=MO.y-8;}
-const pcx=Math.floor(P.x)>>4,pcz=Math.floor(P.z)>>4,tgt=Math.max(0,Math.floor(low)-40),R=isTouch?4:Math.min(6,S.rd-1);let best=null,bd=1e9;
+const pcx=Math.floor(P.x)>>4,pcz=Math.floor(P.z)>>4,tgt=Math.max(0,Math.floor((low-26)/32)*32),R=isTouch?4:Math.min(6,S.rd-1);let best=null,bd=1e9;
 for(let dz=-R;dz<=R;dz++)for(let dx=-R;dx<=R;dx++){const d=dx*dx+dz*dz;if(d>=bd||d>R*R+2)continue;const c=getChunk(pcx+dx,pcz+dz);if(!c||c.deepY<=tgt)continue;bd=d;best=c;}
-if(!best||(bd>10&&(++deepTick&1)))return;const yF=Math.max(tgt,best.deepY-(isTouch||bd>10?16:26));deepGen(best,yF,yF<=tgt);}
+if(best){DEEPT=tgt;DEEPR=((R-1.6)*16)**2;}if(!best||(bd>10&&(++deepTick&1)))return;const yF=Math.max(tgt,best.deepY-(isTouch||bd>10?16:26));const t=performance.now();deepGen(best,yF,yF<=tgt);deepMs=performance.now()-t;}
 // a chunk's creek water level over the column at (x,z), or -1e9
 function cwAt(c,x,z){const lx=Math.floor(x)-c.cx*16,lz=Math.floor(z)-c.cz*16;return lx<0||lx>15||lz<0||lz>15?-1e9:c.cw[(lz<<4)+lx];}
 function creekWAt(x,z){const c=getChunk(Math.floor(x)>>4,Math.floor(z)>>4);return c&&c.cw?cwAt(c,x,z):-1e9;}
@@ -4196,7 +4200,7 @@ function caveRockShape(r){const V=r.cv,d=V.dir,a=r.seed*6.2832,tx=V.lean?Math.co
 let e1=[e3[1],-e3[0],0];const l1=Math.hypot(...e1)||1;e1=e1.map(v=>v/l1);const e2=[e3[1]*e1[2]-e3[2]*e1[1],e3[2]*e1[0]-e3[0]*e1[2],e3[0]*e1[1]-e3[1]*e1[0]];
 // its root stands a little way into the rock it grows from
 const L=V.L,q=V.tp?L*.86:L*.45,c=[r.x+e3[0]*q,r.h+e3[1]*q+(RDROP.get(r.id)||0),r.z+e3[2]*q];
-return {c,E:[e1,e2,e3],ax:[r.R,V.tp?r.R:r.R*(.72+.3*r.seed),L],mat:V.mat,top:V.top||0,big:false,tp:V.tp,cs:V.tp?clamp(r.R*.44,.24,.6):0,id:r.id,cuts:ROCKCUT.get(r.id)||null};}
+return {c,E:[e1,e2,e3],ax:[r.R,V.tp?r.R:r.R*(.72+.3*r.seed),L],mat:V.mat,top:V.top||0,big:false,tp:V.tp,cs:V.tp?clamp(r.R*.5,.28,.7):0,id:r.id,cuts:ROCKCUT.get(r.id)||null};}
 // a rock's shape: an ellipsoid in a frame tilted to the slope, roughened with the terrain's own 3-D noise
 function rockShape(r){if(r.cv)return caveRockShape(r);const R=r.R,s=r.seed,big=R>1.8,n=big?r.n:[r.n[0]*0.4,1,r.n[2]*0.4],nl=Math.hypot(n[0],n[1],n[2]),e3=[n[0]/nl,n[1]/nl,n[2]/nl];
 const a=s*6.2832,d=[Math.cos(a),0,Math.sin(a)];let e1=[d[1]*e3[2]-d[2]*e3[1],d[2]*e3[0]-d[0]*e3[2],d[0]*e3[1]-d[1]*e3[0]];const l1=Math.hypot(...e1)||1;e1=e1.map(v=>v/l1);
@@ -4267,12 +4271,12 @@ const rockCS=(r,ra)=>ra<3.5?clamp(ra/3.9,0.15,0.9):clamp(ra/8.5,0.9,3.2);
 function rockMesh(r,cs,ox,oz,w,emit,fieldFn){const S_=r.shape,c=S_.c,A=S_.ax,ra=S_.ra||(S_.ra=Math.max(A[0],A[1],A[2])),ext=ra*1.3,n=Math.ceil(2*ext/cs),X0=c[0]-ext,Y0=c[1]-ext,Z0=c[2]-ext;
 let i0=Math.max(0,Math.ceil((ox-X0)/cs-1e-9)),i1=Math.min(n-1,Math.ceil((ox+w-X0)/cs-1e-9)-1),j0=Math.max(0,Math.ceil((oz-Z0)/cs-1e-9)),j1=Math.min(n-1,Math.ceil((oz+w-Z0)/cs-1e-9)-1);
 // a tall thin rock is sampled in its own box, not in a cube as wide as it is long
-if(S_.tp){const B=rockAabb(S_,1.3);i0=Math.max(i0,Math.floor((B.minX-X0)/cs)-1);i1=Math.min(i1,Math.ceil((B.maxX-X0)/cs)+1);j0=Math.max(j0,Math.floor((B.minZ-Z0)/cs)-1);j1=Math.min(j1,Math.ceil((B.maxZ-Z0)/cs)+1);}
+let kA=0,kB=n;{const B=rockAabb(S_,S_.tp?1.3:1.45);kA=Math.max(0,Math.floor((B.minY-Y0)/cs)-1);kB=Math.min(n,Math.ceil((B.maxY-Y0)/cs)+1);i0=Math.max(i0,Math.floor((B.minX-X0)/cs)-1);i1=Math.min(i1,Math.ceil((B.maxX-X0)/cs)+1);j0=Math.max(j0,Math.floor((B.minZ-Z0)/cs)-1);j1=Math.min(j1,Math.ceil((B.maxZ-Z0)/cs)+1);}
 if(i1<i0||j1<j0)return -1e9;
 const NI=i1-i0+2,NJ=j1-j0+2,NK=n+1,P2=NI*NJ;if(NI*NJ*NK>RKG.length)RKG=new Float32Array(NI*NJ*NK*1.5|0);
-for(let k=0;k<NK;k++)for(let j=0;j<NJ;j++)for(let i=0;i<NI;i++){const px=X0+(i0+i)*cs,py=Y0+k*cs,pz=Z0+(j0+j)*cs;RKG[k*P2+j*NI+i]=fieldFn?fieldFn(r,px,py,pz):rockF(S_,r.seed,px,py,pz);}
+for(let k=kA;k<=kB;k++)for(let j=0;j<NJ;j++)for(let i=0;i<NI;i++){const px=X0+(i0+i)*cs,py=Y0+k*cs,pz=Z0+(j0+j)*cs;RKG[k*P2+j*NI+i]=fieldFn?fieldFn(r,px,py,pz):rockF(S_,r.seed,px,py,pz);}
 const EXr=new Float32Array(12),EYr=new Float32Array(12),EZr=new Float32Array(12),OFF=[0,1,P2,P2+1,NI,NI+1,P2+NI,P2+NI+1];let top=-1e9;
-for(let k=0;k<n;k++)for(let j=0;j<NJ-1;j++)for(let i=0;i<NI-1;i++){const b=k*P2+j*NI+i;let m=0;for(let q=0;q<8;q++)if(RKG[b+OFF[q]]>0)m|=1<<q;if(m===0||m===255)continue;const T=MC_TRI[m];
+for(let k=kA;k<kB;k++)for(let j=0;j<NJ-1;j++)for(let i=0;i<NI-1;i++){const b=k*P2+j*NI+i;let m=0;for(let q=0;q<8;q++)if(RKG[b+OFF[q]]>0)m|=1<<q;if(m===0||m===255)continue;const T=MC_TRI[m];
 for(let e=0;e<12;e++){const a=MCA[e],q=MCB[e],da=RKG[b+OFF[a]],dw=RKG[b+OFF[q]];if((da>0)===(dw>0))continue;const t=da/(da-dw);
 EXr[e]=X0+(i0+i+CXo[a]+(CXo[q]-CXo[a])*t)*cs;EYr[e]=Y0+(k+CYo[a]+(CYo[q]-CYo[a])*t)*cs;EZr[e]=Z0+(j0+j+CZo[a]+(CZo[q]-CZo[a])*t)*cs;}
 for(let t=0;t<T.length;t+=3){const e0=T[t],e1=T[t+1],e2=T[t+2],ax=EXr[e0],ay=EYr[e0],az=EZr[e0],bx=EXr[e1],by=EYr[e1],bz=EZr[e1],qx=EXr[e2],qy=EYr[e2],qz=EZr[e2];
@@ -4289,7 +4293,18 @@ function rockFace(r,nx,ny,mx,my,mz){const S_=r.shape,up=S_.E[2],A=S_.ax,c=S_.c,h
 return [S_.top&&ny>0.62&&(S_.top===M_SNOW||noise3(mx*0.9,my*0.9,mz*0.9)>-0.15)?S_.top:S_.mat,(255*clamp(0.58+0.42*((hgt/A[2])*0.6+0.55),0.5,1))|0,Math.min(255,128*(0.9+hash3(Math.floor(mx*3),Math.floor(my*3),Math.floor(mz*3))*0.18))|0];}
 // a chunk's slice of a rock, into its solid mesh; faces buried in the terrain just outside them are left out. Returns
 // [lattice step, highest point] so the chunk's culling boxes can allow for the slice
+// The faces of a cave's rock (each lies wholly in one chunk, and there are many to a chunk) are kept until it is cut, since
+// its chunk is drawn anew several times as the land round it comes in. Fifteen numbers to a face.
+let RKF=new Float32Array(15*4096);
+function rockFaces(r,ox,oz){const S_=r.shape;if(S_.faces)return S_.faces;let n=0;const top=rockMesh(r,S_.cs||rockCS(r,S_.ra||(S_.ra=Math.max(...S_.ax))),ox,oz,16,(ax,ay,az,bx,by,bz,qx,qy,qz,nx,ny,nz,mx,my,mz)=>{
+ if(n+15>RKF.length){const k=new Float32Array(RKF.length*2);k.set(RKF);RKF=k;}const [mat,ao,jv]=rockFace(r,nx,ny,mx,my,mz),R_=RKF;
+ R_[n]=ax;R_[n+1]=ay;R_[n+2]=az;R_[n+3]=bx;R_[n+4]=by;R_[n+5]=bz;R_[n+6]=qx;R_[n+7]=qy;R_[n+8]=qz;R_[n+9]=nx;R_[n+10]=ny;R_[n+11]=nz;R_[n+12]=mat;R_[n+13]=ao;R_[n+14]=jv;n+=15;return true;});return S_.faces=RKF.slice(0,n);}
+const rockKept=r=>r.cv&&!(r.shape.cuts&&r.shape.cuts.length)&&!RDROP.has(r.id);
+// make ready the rocks a chunk will need, for so many ms: true when all are
+function rocksReady(c,ms){const t=performance.now(),ox=c.cx*16,oz=c.cz*16;for(const r of c.rockNear||[]){if(!r.shape||r.shape.faces||!rockKept(r))continue;if(performance.now()-t>ms)return false;rockFaces(r,ox,oz);}return true;}
 function emitRockPart(r,putO,ox,oz){const S_=r.shape,ra=S_.ra||(S_.ra=Math.max(...S_.ax)),cs=S_.cs||rockCS(r,ra),c=S_.c;
+if(rockKept(r)){const F=rockFaces(r,ox,oz);let top=-1e9;for(let i=0;i<F.length;i+=15){const nx=F[i+9],ny=F[i+10],nz=F[i+11],mx=(F[i]+F[i+3]+F[i+6])/3,my=(F[i+1]+F[i+4]+F[i+7])/3,mz=(F[i+2]+F[i+5]+F[i+8])/3,lx=mx-ox,lz=mz-oz;
+ if(lx>0&&lx<16&&lz>0&&lz<16&&padSample(lx+nx*0.3,my+ny*0.3,lz+nz*0.3)>0)continue;putO(F[i],F[i+1],F[i+2],F[i+3],F[i+4],F[i+5],F[i+6],F[i+7],F[i+8],mx-nx,my-ny,mz-nz,F[i+14],0,0,F[i+13],0,F[i+12]);if(my>top)top=Math.max(F[i+1],F[i+4],F[i+7]);}return top>-1e8?[cs,top]:null;}
 const top=rockMesh(r,cs,ox,oz,16,(ax,ay,az,bx,by,bz,qx,qy,qz,nx,ny,nz,mx,my,mz)=>{const lx=mx-ox,lz=mz-oz;if(lx>0&&lx<16&&lz>0&&lz<16&&padSample(lx+nx*0.3,my+ny*0.3,lz+nz*0.3)>0)return false;
 const [mat,ao,jv]=rockFace(r,nx,ny,mx,my,mz);putO(ax,ay,az,bx,by,bz,qx,qy,qz,mx-nx,my-ny,mz-nz,jv,0,0,ao,0,mat);return true;});return top>-1e8?[cs,top]:null;}
 // which rock round it (if any) a point is inside: visual aim uses rockF; collision/climb/camera pass forCol=true to use collapsed collision box (off at >= 65% dug)
@@ -4504,7 +4519,7 @@ Sp.spl=[C,D,E];}
 function sortFaces(nf,oo,nk,cnt,fst){cnt.fill(0);for(let f=0;f<nf;f++)cnt[FK[f]]++;let acc=0;for(let q=0;q<nk;q++){fst[q]=acc;acc+=cnt[q];}
 if(SO2.byteLength<oo)SO2=new ArrayBuffer(SO.byteLength);const S32=new Uint32Array(SO,0,nf*18),D32=new Uint32Array(SO2,0,nf*18),pos=Int32Array.from(fst);
 for(let f=0;f<nf;f++){const dst=pos[FK[f]]++*18,src=f*18;for(let w=0;w<18;w++)D32[dst+w]=S32[src+w];}}
-const PW=17,PLANE=PW*PW,PD=new Float32Array(PLANE*CH),PMt=new Uint8Array(PLANE*CH),COFF=[0,1,PLANE,PLANE+1,PW,PW+1,PLANE+PW,PLANE+PW+1];
+const PW=17,PLANE=PW*PW,PD=new Float32Array(PLANE*CH),PMt=new Uint8Array(PLANE*CH),PSg=new Uint8Array(PLANE*CH),COFF=[0,1,PLANE,PLANE+1,PW,PW+1,PLANE+PW,PLANE+PW+1];
 const EX=new Float32Array(12),EY=new Float32Array(12),EZ=new Float32Array(12),EM=new Uint8Array(12),ES=new Int32Array(12);let stamp=0,padTop=0;
 const CONE=new Float64Array(NSEC*NBK*3);
 function padSample(x,y,z){x=x<0?0:x>15.999?15.999:x;z=z<0?0:z>15.999?15.999:z;y=y<0?0:y>padTop-0.001?padTop-0.001:y;const x0=x|0,y0=y|0,z0=z|0,fx=x-x0,fy=y-y0,fz=z-z0,b=y0*PLANE+z0*PW+x0;
@@ -4517,8 +4532,9 @@ const ox=c.cx*16,oz=c.cz*16,sy0=c.secY0,sy1=c.secY1,lights=[],grass=[],wgrass=[]
 const RK=(c.rockNear||[]).filter(r=>!removed.has(r.id)),vines=[],vseen=new Set();
 c.bush=bushesIn(ox,oz,ox+16,oz+16).filter(B=>{const sh=c.surf?c.surf[((Math.floor(B.z)-oz)<<4)+(Math.floor(B.x)-ox)]:B.h;return Math.abs(sh-B.h)<1.2&&!(RK.length&&inRock(RK,B.x,B.h+0.3,B.z))&&!(creekAt(B.x,B.z)&&CKI.d<CKI.hw+0.8);});
 let nbY=c.maxY,dY=c.deepY||0;for(const [a,b] of [[1,0],[0,1],[1,1]]){const n=getChunk(c.cx+a,c.cz+b);if(n&&n.maxY>nbY)nbY=n.maxY;if(n&&(n.deepY||0)<dY)dY=n.deepY||0;}const ymax=Math.min(CH-2,nbY+1),ymin=Math.max(0,dY-1);padTop=ymax+1;let part=false;
-for(let z=0;z<PW;z++)for(let x=0;x<PW;x++){const src=(x<16&&z<16)?c:getChunk((ox+x)>>4,(oz+z)>>4),lx=x&15,lz=z&15;
-for(let y=ymin;y<=padTop;y++){const pi=y*PLANE+z*PW+x;if(!src){PD[pi]=-DMAX;PMt[pi]=0;part=true;continue;}const i=(y*CS+lz)*CS+lx;PD[pi]=src.den[i]/DSCALE;PMt[pi]=src.mat[i];}}
+const near4=[c,getChunk(c.cx+1,c.cz),getChunk(c.cx,c.cz+1),getChunk(c.cx+1,c.cz+1)];part=!near4[1]||!near4[2]||!near4[3];
+for(let y=ymin,pi=ymin*PLANE;y<=padTop;y++)for(let z=0;z<PW;z++)for(let q=0;q<2;q++){const src=near4[(z>>4)*2+q],n=q?1:16;if(!src){PD[pi]=-DMAX;PMt[pi]=0;PSg[pi]=0;for(let x=1;x<n;x++){PD[pi+x]=-DMAX;PMt[pi+x]=0;PSg[pi+x]=0;}pi+=n;continue;}
+ const D_=src.den,M_=src.mat;for(let x=0,i=(y*16+(z&15))*16;x<n;x++,i++,pi++){const v=D_[i];PD[pi]=v/DSCALE;PMt[pi]=M_[i];PSg[pi]=v>0?1:0;}}
 c.part=part;let oo=0,nf=0;
 const put=(ax,ay,az,bx,by,bz,qx,qy,qz,nx,ny,nz,r,g,b,ao,sky,fl,m0=0,m1=m0,m2=m0)=>{if(oo+72>SO.byteLength)growO();if(nf>=FK.length){const k=new Uint16Array(FK.length*2);k.set(FK);FK=k;}
 const n8x=Math.round(nx*127),n8y=Math.round(ny*127),n8z=Math.round(nz*127);
@@ -4530,8 +4546,7 @@ if(lo<sy0[s])sy0[s]=lo;if(hi>sy1[s])sy1[s]=hi;};
 // triangle oriented away from a reference point (for prop meshes)
 const putO=(ax,ay,az,bx,by,bz,qx,qy,qz,rx,ry,rz,r,g,b,ao,fl,m=0)=>{const ux=bx-ax,uy=by-ay,uz=bz-az,vx=qx-ax,vy=qy-ay,vz=qz-az;let nx=uy*vz-uz*vy,ny=uz*vx-ux*vz,nz=ux*vy-uy*vx;const l=Math.hypot(nx,ny,nz);if(l<1e-9)return;nx/=l;ny/=l;nz/=l;
 if(nx*((ax+bx+qx)/3-rx)+ny*((ay+by+qy)/3-ry)+nz*((az+bz+qz)/3-rz)<0)put(ax,ay,az,qx,qy,qz,bx,by,bz,-nx,-ny,-nz,r,g,b,ao,255,fl,m);else put(ax,ay,az,bx,by,bz,qx,qy,qz,nx,ny,nz,r,g,b,ao,255,fl,m);};
-for(let y=ymin;y<=ymax;y++)for(let z=0;z<16;z++)for(let x=0;x<16;x++){const b=y*PLANE+z*PW+x;let m=0;
-for(let i=0;i<8;i++)if(PD[b+COFF[i]]>0)m|=1<<i;
+for(let y=ymin;y<=ymax;y++)for(let z=0;z<16;z++){const r0=y*PLANE+z*PW;let side=PSg[r0]|PSg[r0+PLANE]<<2|PSg[r0+PW]<<4|PSg[r0+PLANE+PW]<<6;for(let x=0;x<16;x++){const b=r0+x,e_=b+1,on=PSg[e_]|PSg[e_+PLANE]<<2|PSg[e_+PW]<<4|PSg[e_+PLANE+PW]<<6,m=side|on<<1;side=on;
 if(m===0||m===255)continue;const T=MC_TRI[m];stamp++;
 for(let i=0;i<T.length;i+=3){
 for(let q=0;q<3;q++){const e=T[i+q];if(ES[e]===stamp)continue;ES[e]=stamp;const a=MCA[e],w=MCB[e],da=PD[b+COFF[a]],dw=PD[b+COFF[w]],t=da/(da-dw);
@@ -4565,7 +4580,7 @@ else if(MO_&&ny<.5&&sky>60&&cy>MO_.y+2&&hash3(Math.floor(cx*3)+701,Math.floor(cy
 // vines: rare, in patches, on steep sunlit rock faces above the water
 else if(ny<0.42&&ny>-0.3&&sky>150&&cy>wlc+0.6&&VINESP.length&&(mm===M_STONE||mm===M_SANDSTONE||mm===M_BEDROCK||mm===M_MOSS||mm===M_GRAVEL||mm===M_DIRT)&&hash3(Math.floor(cx*3)+701,Math.floor(cy*3),Math.floor(cz*3))<0.06){
 const pv=noise2((cx+OFX)*0.045+5,(cz+OFZ)*0.045-3);if(pv>0.22){const vk=Math.floor(cx/1.7)+','+Math.floor(cy/1.7)+','+Math.floor(cz/1.7);if(!vseen.has(vk)){vseen.add(vk);
-if(hash3(Math.floor(cx),Math.floor(cy)+5,Math.floor(cz))<VINEBIO[bioV(cx,cz,cy)]){const sp=vineAt(cx,cy,cz);if(sp>=0)vines.push(cx,cy,cz,nx,ny,nz,sp);}}}}}}
+if(hash3(Math.floor(cx),Math.floor(cy)+5,Math.floor(cz))<VINEBIO[bioV(cx,cz,cy)]){const sp=vineAt(cx,cy,cz);if(sp>=0)vines.push(cx,cy,cz,nx,ny,nz,sp);}}}}}}}
 // props: standing tree trunks into their own mesh (so they hand off to billboard trunks past LOD 0); everything else into the terrain mesh
 dbo=0;let trY0=1e9,trY1=-1e9;
 const putTr=(ax,ay,az,bx,by,bz,qx,qy,qz,rx,ry,rz,r,g,b,ao,fl,m=0)=>{dbPut(ax,ay,az,bx,by,bz,qx,qy,qz,rx,ry,rz,r,g,b,ao,fl,m);
@@ -4585,7 +4600,7 @@ if(!c.gS)c.gS=makeSplatMesh();gl.bindBuffer(gl.ARRAY_BUFFER,c.gS.vbo);gl.bufferD
 if(climAt(ox+8,oz+8).dp>0.5)for(let z=0;z<16;z+=2)for(let x=0;x<16;x+=2){const K=climAt(ox+x,oz+z);if(K.sm===6&&hash3(ox+x,991,oz+z)<0.5)lights.push(ox+x+0.5,K.h+1.5,oz+z+0.5,3);}   // the glow in a vent's throat
 if(c.tfl){for(const v of c.tfl.grass)grass.push(v);for(const v of c.tfl.vines)vines.push(v);c.bush=c.bush.concat(c.tfl.bush);for(const v of TFLORA.bed(c.cx,c.cz))wgrass.push(v);}
 if(c.cv&&c.cv.bush.length)c.bush=c.bush.concat(c.cv.bush);for(const v of cvine)vines.push(v);
-c.grass=Float32Array.from(grass);c.wgrass=Float32Array.from(wgrass);c.vines=Float32Array.from(vines);linkFloraCards(c);c.folBuilt=false;c.tlBuilt=false;c.lights=lights;c.meshed=true;c.dirty=false;}
+c.grass=Float32Array.from(grass);c.wgrass=Float32Array.from(wgrass);c.vines=Float32Array.from(vines);linkFloraCards(c);c.folBuilt=false;c.tlBuilt=false;c.lights=lights;c.meshed=true;c.later=false;c.dirty=false;}
 // mid range: plant cards for the chunk out to the edge of full detail (up to three plants per 2 m square)
 // reef corals past the single cards: up to two per 2 m cell as larger cards standing for the clump, out to the edge of the
 // detailed terrain. They are the very corals the billboards show (same picks, same harvests), so nothing jumps.
@@ -14480,6 +14495,8 @@ const g=gradAt(x,y,z),l=Math.hypot(g[0],g[1],g[2])||1;
 return {prop:null,t:hitT,x,y,z,nx:-g[0]/l,ny:-g[1]/l,nz:-g[2]/l,mat:matNear(x,y,z)};}
 
 // ================= terrain tool: sculpt the density field with a sphere brush =================
+// dirty: changed by a hand or a creature, drawn anew at once. later: more of the land has come in; it waits its turn
+function markLater(cx,cz){const c=chunks.get(ck(cx,cz));if(c&&c.meshed)c.later=true;}
 function markDirty(cx,cz){const c=chunks.get(ck(cx,cz));if(c&&c.meshed)c.dirty=true;}
 // mode 0 dig, 1 fill, 2 flatten; returns soil volume removed (negative when added)
 // ---------- digging into rocks: each bite cuts a sphere out of every rock it reaches; the stone goes in the canister ----------
@@ -16223,7 +16240,7 @@ function stepMoveAudio(){
 let OFFS=[];function buildOffsets(){OFFS=[];const R=S.rd+1;for(let dz=-R;dz<=R;dz++)for(let dx=-R;dx<=R;dx++){const d=dx*dx+dz*dz;if(d<=R*R+R)OFFS.push([dx,dz,d]);}OFFS.sort((a,b)=>a[2]-b[2]);}
 const stats={fps:0,meshedIn:0,totalIn:1,secDrawn:0,secOccl:0,secFr:0,facesTot:0,facesDrawn:0,lod:0,splats:0,queries:0};let unloadTick=0;
 function ensure(cx,cz){const k=ck(cx,cz);let c=chunks.get(k);if(!c){c=genChunk(cx,cz);chunks.set(k,c);cacheK=-1;
-for(const [a,b] of [[-1,0],[0,-1],[-1,-1]])if(chunks.get(ck(cx+a,cz+b))?.part)markDirty(cx+a,cz+b);
+for(const [a,b] of [[-1,0],[0,-1],[-1,-1]])if(chunks.get(ck(cx+a,cz+b))?.part)markLater(cx+a,cz+b);
 wJoin(c);}return c;}
 // While playing, a chunk is only started if what it usually costs still fits in the budget (the first one each frame always
 // may), so a frame is not held up by one chunk begun just before the budget ran out. Costs are running averages.
@@ -16251,13 +16268,21 @@ if(nT>=2&&performance.now()-tb0>tLim)break;buildTreeLOD(c);nT++;}}
 // The chunks nearest the player are redone in the frame they change in. A big blast touches many; what does not fit into the frame waits
 // for the next, still showing its old shape.
 const DIRTY=[];
+let laterTick=0;
 function remeshDirty(){
-  DIRTY.length=0;for(const c of chunks.values())if(c.dirty){c.dd2=(c.cx*16+8-P.x)**2+(c.cz*16+8-P.z)**2;DIRTY.push(c);}
-  if(!DIRTY.length)return;
-  if(DIRTY.length>4)DIRTY.sort((a,b)=>a.dd2-b.dd2);
-  const t=performance.now();let n=0;
-  for(const c of DIRTY){if(n>=4&&playing&&performance.now()-t>12)break;const hadF=c.folBuilt,hadT=c.tlBuilt;meshChunk(c);if(hadF)buildFoliage(c);if(hadT)buildTreeLOD(c);n++;}
+  const redo=c=>{const hadF=c.folBuilt,hadT=c.tlBuilt;meshChunk(c);if(hadF)buildFoliage(c);if(hadT)buildTreeLOD(c);};
+  DIRTY.length=0;let L=null,ld=1e18;for(const c of chunks.values()){if(!c.dirty&&!c.later)continue;c.dd2=(c.cx*16+8-P.x)**2+(c.cz*16+8-P.z)**2;if(c.dirty)DIRTY.push(c);
+    // a chunk whose neighbours are still being filled in waits for them, so that it is drawn once and not four times
+    else{let d=c.dd2;if(DEEPT>=0&&d<DEEPR)for(const [a,b] of [[1,0],[0,1],[1,1]]){const n=chunks.get(ck(c.cx+a,c.cz+b));if(n&&n.deepY>DEEPT)d+=1e6;}if(d<ld){ld=d;L=c;}}}
+  const t=performance.now();
+  if(DIRTY.length){if(DIRTY.length>4)DIRTY.sort((a,b)=>a.dd2-b.dd2);let n=0;for(const c of DIRTY){if(playing&&n&&performance.now()-t>(c.dd2<900?14:5))break;redo(c);n++;}return;}
+  if(!L||(playing&&(ld>=1e6||deepMs>4)))return;
+  // one a frame; every other frame when they take long
+  if(playing&&laterMs>7&&(++laterTick&1))return;
+  if(playing&&!rocksReady(L,4))return;
+  redo(L);const ms=performance.now()-t;laterMs+=(ms-laterMs)*.2;if(!playing)for(const c of chunks.values())if(c.later&&performance.now()-t<12)redo(c);
 }
+let laterMs=5;
 
 // ---- LOD quadtree. LOD0 = the full-detail chunks. Past them, one quadtree of marching-cubes tiles runs out to the horizon.
 // ---- Every tile is 32x32 cells; each level up the tree doubles the cell spacing and the tile size, and a level's ring ends at
@@ -40762,6 +40787,15 @@ function buildStructMesh(){
 }
 // Nearby cave life uses small, unrigged creatures like the surface flocks.
 const caveScene={hall:null,lights:[],animals:[],plants:[],clock:0,refresh:0,heat:0,mesh:null,survey:0};
+// far under the ground, with no way out in sight: the far land is not drawn then, what the rock hides is left out, and
+// (dark) no shadows of the sun are worked out unless a hall that is open to the sky is near
+const DEEPDN={dark:false,sky:false};   // (sky: this hall itself is open to it; elsewhere a gap still to be filled in shows mist)
+function deepDown(){
+  if(!playing||!caveView()||CINE.active||camPos[1]>SEA-20||camPos[1]>ghAt(Math.floor(camPos[0]),Math.floor(camPos[2]))-40)return null;
+  for(const a of [-1,1])for(const b of [-1,1]){const M=mouthOf(P.x+a*78,P.z+b*78);if(M&&Math.hypot(M.x-P.x,M.z-P.z)<78)return null;}
+  DEEPDN.dark=true;for(let a=-1;a<2;a++)for(let b=-1;b<2;b++)if(deepHall(Math.floor(P.x/112)+a,Math.floor(P.z/112)+b).bio.forest)DEEPDN.dark=false;
+  DEEPDN.sky=hallAt(P.x,P.z,P.y).bio.forest;return DEEPDN;
+}
 function caveView(){
   return P.ready&&!AR.on&&!STUDIO.open&&P.y<ghAt(Math.floor(P.x),Math.floor(P.z))-5;
 }
@@ -53757,7 +53791,7 @@ const stCam=STUDIO.open&&STUDIO.camOn,asp=W/H,fov=vaultShot?vaultShot.fov:PCINE.
 M4.persp(PM,fov,asp,0.05,nearFar);if(STUDIO.open&&!cineWorld)studioLens(PM);{let ux=0,uy=1,uz=0;if(stCam&&STUDIO.upV){ux=STUDIO.upV[0];uy=STUDIO.upV[1];uz=STUDIO.upV[2];}else if(stCam&&STUDIO.roll){const rl=Math.hypot(f[0],f[2])||1,rx=-f[2]/rl,rz=f[0]/rl,u0x=-f[1]*rz*0+(rz*f[1]-0),u0y=rl,u0z=-rx*f[1];const c=Math.cos(STUDIO.roll),s_=Math.sin(STUDIO.roll);ux=(-f[0]*f[1]/rl)*c+rx*s_;uy=rl*c;uz=(-f[2]*f[1]/rl)*c+rz*s_;}
 STUP[0]=ux;STUP[1]=uy;STUP[2]=uz;M4.look(VM,camPos[0],camPos[1],camPos[2],camPos[0]+f[0],camPos[1]+f[1],camPos[2]+f[2],ux,uy,uz);}M4.mul(VP,PM,VM);M4.inv(IVP,VP);
 gp('build: animals');if(P.ready)wildBuild(time,VP);gp('set-up and culling');
-const lodOn=S.lod>0&&!AR.on,fogFar=lodOn?S.lod*0.98:S.rd*16*0.98,fogM=FOGM[S.fogI],fogNear=fogM?fogFar*0.42:(lodOn?Math.max(S.rd*16*0.9,fogFar*0.22):fogFar*0.56);fogKv=fogM*(0.0007+2.2/fogFar);if(!headWater&&(WEATHER.wet>0.12||WEATHER.snow>0.12))fogKv*=1+WEATHER.wet*0.75+WEATHER.snow*0.5;updateHaze(fogM,fogFar);
+const lodOn=S.lod>0&&!AR.on,DD=deepDown(),fogFar=lodOn?S.lod*0.98:S.rd*16*0.98,fogM=FOGM[S.fogI],fogNear=fogM?fogFar*0.42:(lodOn?Math.max(S.rd*16*0.9,fogFar*0.22):fogFar*0.56);fogKv=fogM*(0.0007+2.2/fogFar);if(!headWater&&(WEATHER.wet>0.12||WEATHER.snow>0.12))fogKv*=1+WEATHER.wet*0.75+WEATHER.snow*0.5;updateHaze(fogM,fogFar);
 // haze thickens from close by (a fixed density per metre) as well as with the view distance, and distant land softens
 blurNF[1]=nearFar;blurD[0]=Math.max(56,S.rd*16*0.72);blurD[1]=Math.max(blurD[0]+28,S.rd*16*1.08);blurK=[0,0.28,0.46,0.62][S.fogI]*(S.post?1:0);
 const maxD2=((S.rd+0.8)*16)**2;updateMask(maxD2);
@@ -53765,7 +53799,7 @@ for(const k in stats)if(k!=='fps'&&k!=='meshedIn'&&k!=='totalIn')stats[k]=0;
 if(!DBG.noStar)starUpdate(VP,time,nearFar,fogNear,fogFar);
 gatherFloraPush(time);
 // ---- shadow pass (light-facing buckets only)
-const shadowOn=S.shadows&&shadowOK&&L.sunCol[0]+L.sunCol[1]>0.05;lastShadow=shadowOn;updateLs();
+const shadowOn=S.shadows&&shadowOK&&!(DD&&DD.dark)&&L.sunCol[0]+L.sunCol[1]>0.05;lastShadow=shadowOn;updateLs();
 if(P.ready)updateNearTrunks();
 if(shadowOn){const ld=L.light,upx=Math.abs(ld[1])>0.98?1:0,upy=Math.abs(ld[1])>0.98?0:1;M4.look(LV,ld[0],ld[1],ld[2],0,0,0,upx,upy,0);
 // The studio camera often looks at a set that is not the player. Centre the shadow map on that look point
@@ -53797,7 +53831,7 @@ if(STUDIO.open)drawStudioShadows();
 gp('shadows: leaves and plants');gl.useProgram(PSF.p);gl.uniformMatrix4fv(PSF.u.uLVP,false,LVP);gl.uniform1f(PSF.u.uTime,time);setFloraU(PSF.u);if(PSF.u.uObj)gl.uniform1i(PSF.u.uObj,0);for(const c of near)if(c.gF&&c.gF.n){gl.bindVertexArray(c.gF.vao);gl.drawArrays(gl.TRIANGLES,0,c.gF.n);}
 for(const O of DYN)if(O.gF&&O.gF.n&&Math.abs(O.bb[0]-cx)<lim&&Math.abs(O.bb[2]-cz)<lim){dynLeaf(PSF.u,O);gl.bindVertexArray(O.gF.vao);gl.drawArrays(gl.TRIANGLES,0,O.gF.n);}dynLeaf(PSF.u,null);
 gl.disable(gl.POLYGON_OFFSET_FILL);}
-gp('sky and clouds');gl.bindFramebuffer(gl.FRAMEBUFFER,RT.sFB);gl.viewport(0,0,W,H);gl.clearColor(L.fog[0],L.fog[1],L.fog[2],0);gl.depthMask(true);gl.colorMask(true,true,true,true);gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);   // clear() obeys the depth mask, which post-processing leaves off
+gp('sky and clouds');gl.bindFramebuffer(gl.FRAMEBUFFER,RT.sFB);gl.viewport(0,0,W,H);{const k=DD&&!DD.sky?.14:1;gl.clearColor(L.fog[0]*k,L.fog[1]*k,L.fog[2]*k,0);}gl.depthMask(true);gl.colorMask(true,true,true,true);gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);   // clear() obeys the depth mask, which post-processing leaves off
 gp('near land: choosing sections');frustum(VP);
 // ---- LOD0: visible sections, last frame's occlusion results, front-to-back order
 const F0=fadeFor(0),bandS=F0.o[0],cutR=F0.o[1];
@@ -53808,7 +53842,7 @@ const rm=c.rkM||0;if(!boxVis(x0-rm,-1,z0-rm,x0+16+rm,Math.max(c.maxY,c.rkY||0,c.
 if(!c.sq){c.sq=[];for(let s=0;s<NSEC;s++)c.sq.push({q:null,pending:false,occl:false});}let anyVis=false;
 for(let s=0;s<NSEC;s++){const y0=c.secY0[s],y1=c.secY1[s];if(y1<y0)continue;if(!boxVis(x0-rm,y0,z0-rm,x0+16+rm,y1,z0+16+rm)){stats.secFr++;continue;}
 const sq=c.sq[s];if(sq.pending&&gl.getQueryParameter(sq.q,gl.QUERY_RESULT_AVAILABLE)){sq.occl=!gl.getQueryParameter(sq.q,gl.QUERY_RESULT);sq.pending=false;}
-const dx=Math.max(x0-P.x,0,P.x-x0-16),dy=Math.max(y0-camY,0,camY-y1),dz=Math.max(z0-P.z,0,P.z-z0-16),dd=dx*dx+dy*dy+dz*dz;if(dd<400||!S.occ)sq.occl=false;
+const dx=Math.max(x0-P.x,0,P.x-x0-16),dy=Math.max(y0-camY,0,camY-y1),dz=Math.max(z0-P.z,0,P.z-z0-16),dd=dx*dx+dy*dy+dz*dz;if(dd<400||!(S.occ||DD))sq.occl=false;
 // hd: across the ground only. The leaves fade with ground distance (as the impostors that take over from them do), so
 // they are kept or dropped by it too: seen from high above, close trees keep their leaves
 let e=SECPOOL[secN];if(!e)e=SECPOOL[secN]={};secN++;e.c=c;e.s=s;e.dd=dd;e.hd=dx*dx+dz*dz;e.x0=x0;e.z0=z0;e.y0=y0;e.y1=y1;e.rm=rm;e.sq=sq;e.band=band;if(!sq.occl)anyVis=true;}
@@ -53817,7 +53851,7 @@ const secs=SECPOOL.slice(0,secN).sort((a,b)=>a.dd-b.dd);
 const cd=c=>Math.hypot(c.cx*16+8-P.x,c.cz*16+8-P.z),trunkDist=c=>Math.hypot(c.cx*16+8-camPos[0],c.cz*16+8-camPos[2]),trOut=[Math.min(TRUNK0,F0.o[0]),Math.min(TRUNK1,F0.o[1])];
 // ---- What the near ground will cover. The sky and all the far land are drawn before it and lie wholly behind it, so the ground first
 // puts depth 0 into its pixels, and nothing of theirs is worked out there. The depth is cleared again before the near land is drawn.
-const cover=lodOn&&!headWater&&!STUDIO.open&&!STW.on&&!!PCOVER&&!DBG.noCover;
+const cover=lodOn&&!DD&&!headWater&&!STUDIO.open&&!STW.on&&!!PCOVER&&!DBG.noCover;
 if(cover)gp('near land: what it covers');const templeFirst=!AR.on&&AR.phase!=='blend'&&!STUDIO.open&&!STW.on&&!cineWorld&&!DBG.noCover&&TEMPLE_BIOME.plan(VP,shadowOn,fogNear,fogFar,time,lodOn&&!headWater?S.rd*16:Infinity);
 gl.enable(gl.DEPTH_TEST);gl.depthFunc(gl.LEQUAL);
 if(cover){if(templeFirst){gl.depthRange(0,0);TEMPLE_BIOME.cover();}gl.useProgram(PCOVER.p);gl.uniformMatrix4fv(PCOVER.u.uVP,false,VP);if(PCOVER.u.uObj)gl.uniform1i(PCOVER.u.uObj,0);
@@ -53825,14 +53859,14 @@ gl.disable(gl.BLEND);gl.colorMask(false,false,false,false);gl.depthRange(0,0);gl
 for(const e of secs)if(!e.sq.occl&&!e.band)drawOpaque(e.c,e.s,e.x0,e.y0,e.z0,e.x0+16,e.y1,e.z0+16,camPos[0],camPos[1],camPos[2],false);
 gl.depthRange(0,1);gl.colorMask(true,true,true,true);gp('sky and clouds');}
 // ---- sky (the studio can paint its own backdrop instead: a cyclorama, a 360° panorama or a captured location)
-if(!(STUDIO.open&&!cineWorld&&studioBackdropDraw(f,time,shadowOn))){
+if(!(DD&&!DD.sky)&&!(STUDIO.open&&!cineWorld&&studioBackdropDraw(f,time,shadowOn))){
 if(!cover)gl.disable(gl.DEPTH_TEST);gl.depthMask(false);gl.disable(gl.CULL_FACE);gl.disable(gl.BLEND);gl.useProgram(PK.p);
 // Sky rays from a camera at the origin. Unprojecting the world camera and subtracting uCam cancels two large positions, and that float error jitters the clouds as the player walks.
 M4.look(VSKY,0,0,0,f[0],f[1],f[2],STUP[0],STUP[1],STUP[2]);M4.mul(VPSKY,PM,VSKY);M4.inv(ISKY,VPSKY);
 gl.uniformMatrix4fv(PK.u.uInv,false,ISKY);gl.uniform3fv(PK.u.uCam,camPos);gl.uniform3fv(PK.u.uSun,L.sun);{const k=headWater||hallAt(P.x,P.z,P.y).bio.forest?0:smooth(.6,.9,CAVEF[3]);gl.uniform3fv(PK.u.uZen,mix3(L.zen,CAVEF,k));gl.uniform3fv(PK.u.uHor,headWater?L.fog:mix3(L.hor,CAVEF,k));}gl.uniform3fv(PK.u.uGlow,L.glow);
 gl.uniform4fv(PK.u.uFogP,fogP);gl.uniform3fv(PK.u.uLD,L.light);gl.uniform3fv(PK.u.uLC,L.sunCol);gl.uniform1f(PK.u.uNight,L.night);gl.uniform1f(PK.u.uSunset,L.sunset);gl.uniform1f(PK.u.uUnder,headWater?1:0);setSssU(PK.u);if(PK.u.uTime)gl.uniform1f(PK.u.uTime,time);if(PK.u.uCloud)gl.uniform4f(PK.u.uCloud,WEATHER.cloud,WEATHER.storm,WEATHER.build,WEATHER.flash);if(PK.u.uWind)gl.uniform2f(PK.u.uWind,WEATHER.cloudX,WEATHER.cloudZ);gl.bindVertexArray(emptyVAO);gl.drawArrays(gl.TRIANGLES,0,3);}
 // ---- LOD quadtree rings, in their own depth range (near plane pushed out to just inside the first ring); then clear depth for LOD0
-gp('far land: choosing tiles');if(lodOn&&!headWater&&!(STW.on&&STW.noLod)){const lnear=clamp((S.rd*16-48)*0.4,1.5,64),lfar=S.lod*1.35;M4.persp(PML,fov,asp,lnear,lfar);M4.mul(VPL,PML,VM);frustum(VPL);const G=lodGroups(VPL),NL=G.length-1;
+gp('far land: choosing tiles');if(lodOn&&!DD&&!headWater&&!(STW.on&&STW.noLod)){const lnear=clamp((S.rd*16-48)*0.4,1.5,64),lfar=S.lod*1.35;M4.persp(PML,fov,asp,lnear,lfar);M4.mul(VPL,PML,VM);frustum(VPL);const G=lodGroups(VPL),NL=G.length-1;
 gp('far land: terrain');gl.enable(gl.DEPTH_TEST);gl.depthFunc(gl.LEQUAL);gl.depthMask(true);gl.enable(gl.CULL_FACE);gl.cullFace(gl.BACK);gl.useProgram(PTS.p);setTerrainU(PTS.u,VPL,true,false,fogNear,fogFar,time,true);
 for(let Lv=1;Lv<=NL;Lv++){const ts=G[Lv].o;if(!ts.length)continue;setFadeU(PTS.u,fadeFor(Lv),Lv);for(const t of ts){gl.bindVertexArray(t.gO.vao);gl.drawArrays(gl.TRIANGLES,0,t.gO.n);stats.lod++;}}
 gp('far land: tree cards');gl.disable(gl.CULL_FACE);for(let Lv=1;Lv<=NL;Lv++){const ts=G[Lv].s;if(!ts.length)continue;setImpU(VPL,fadeFor(Lv),fogNear,fogFar,Lv);for(const t of ts){gl.bindVertexArray(t.gS.vao);gl.drawArraysInstanced(gl.TRIANGLE_STRIP,0,6,t.gS.n);stats.splats+=t.gS.n;}}
@@ -53966,7 +54000,7 @@ if(vb.length){const cl=r=>r[1]<F0.o[1]?r:F0.o;
   for(const c of vb){const dc=cd(c);if(dc+12<Fi[0]||dc-12>Fo[1])continue;gl.bindVertexArray(c.gV.vao);gl.drawArraysInstanced(gl.TRIANGLE_STRIP,0,4,c.gV.n);stats.splats+=c.gV.n;}}}}
 if(cf)gl.enable(gl.CULL_FACE);}
 // ---- occlusion queries: one box per section, tested against this frame's depth, read next frame
-gp('hidden-section tests');if(S.occ){gl.useProgram(PB.p);gl.uniformMatrix4fv(PB.u.uVP,false,VP);gl.bindVertexArray(boxVAO);gl.colorMask(false,false,false,false);gl.depthMask(false);
+gp('hidden-section tests');if(S.occ||DD){gl.useProgram(PB.p);gl.uniformMatrix4fv(PB.u.uVP,false,VP);gl.bindVertexArray(boxVAO);gl.colorMask(false,false,false,false);gl.depthMask(false);
 for(const e of secs){if(e.dd<400||e.sq.pending)continue;if(!e.sq.q)e.sq.q=gl.createQuery();gl.beginQuery(gl.ANY_SAMPLES_PASSED_CONSERVATIVE,e.sq.q);
 gl.uniform3f(PB.u.uMin,e.x0-0.1-e.rm,e.y0-0.6,e.z0-0.1-e.rm);gl.uniform3f(PB.u.uSize,16.2+2*e.rm,e.y1-e.y0+1.2,16.2+2*e.rm);gl.drawArrays(gl.TRIANGLES,0,36);gl.endQuery(gl.ANY_SAMPLES_PASSED_CONSERVATIVE);e.sq.pending=true;stats.queries++;}
 gl.colorMask(true,true,true,true);}
