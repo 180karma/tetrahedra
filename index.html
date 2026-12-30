@@ -18156,24 +18156,45 @@ function emitGreebles(G,R,hx,hz,n,pal,sky,sc=1,keep=null,lit=0){
   CBTILE=T0;
 }
 // Four geometric LODs for asteroids: close hero, medium, far, and distant low-poly silhouettes sharing the same seed/axes
-const ASTEROID_LODS=[[20,14,3],[12,8,3],[8,5,2],[5,3,1]];
+const ASTEROID_LODS=[[40,26,3],[20,13,3],[10,7,2],[6,4,1]];
 // A lumpy asteroid: a lat-long sphere pushed in and out by 3-D noise, with normals taken from the displaced surface
 function emitAsteroid(F,seed,rad,col,sky=255,sg=16,rg=10,oct=3){
-  const R=mulberry32(seed>>>0),SG=sg,RG=rg,ax=0.78+R()*0.5,ay=0.70+R()*0.42,az=0.80+R()*0.5,o1=R()*40,o2=R()*40,o3=R()*40;
+  const R=mulberry32(seed>>>0),SG=sg,RG=rg;
+  // Reuse the same fracture planes and impact centres at every LOD.
+  const [ax,ay,az]=[[1.16,.71,.91],[.78,1.12,.86],[1,.94,1.04],[.88,.64,1.18]][seed&3];
+  const o1=R()*40,o2=R()*40,o3=R()*40;
+  const face=()=>{const a=R()*Math.PI*2,y=2*R()-1,w=Math.sqrt(1-y*y);return [w*Math.cos(a),y,w*Math.sin(a)];};
+  const cuts=Array.from({length:7},()=>[...face(),.71+R()*.21]);
+  const pits=Array.from({length:12},(_,i)=>[...face(),i<2?.32+R()*.17:.115+.16*R()]);
   const P_=[],W=SG+1;
   for(let j=0;j<=RG;j++){const ph=-Math.PI*0.5+j/RG*Math.PI,cp=Math.cos(ph),sp=Math.sin(ph);
     for(let i=0;i<=SG;i++){const th=(i%SG)/SG*Math.PI*2,dx=Math.cos(th)*cp,dy=sp,dz=Math.sin(th)*cp;
-      let k=1+0.30*noise3(dx*1.25+o1,dy*1.25+o2,dz*1.25+o3);
-      if(oct>=2)k+=0.12*noise3(dx*3.1+o2,dy*3.1+o3,dz*3.1+o1);
-      if(oct>=3)k+=0.05*noise3(dx*7+o3,dy*7+o1,dz*7+o2);
-      P_.push([dx*rad*ax*k,dy*rad*ay*k,dz*rad*az*k,dx,dy,dz]);}}
+      const seam=noise3(dx*2+o1,dy*2+o2,dz*2+o3);
+      let k=1+.27*noise3(dx*1.3+o3,dy*1.3+o1,dz*1.3+o2)-.1*Math.abs(seam);
+      for(const [x,y,z,h] of cuts){
+        const dp=dx*x+dy*y+dz*z;
+        if(dp>.5)k=Math.min(k,h/dp);
+      }
+      let ash=0;
+      for(const [x,y,z,r] of pits){
+        const d2=2*(1-dx*x-dy*y-dz*z)/(r*r);
+        if(d2>=1.65)continue;
+        const bowl=1-smooth(.22,.97,d2),lip=smooth(.55,1,d2)*(1-smooth(1,1.65,d2));
+        k+=r*(.13*lip-.49*bowl);ash+=.26*lip-.47*bowl;
+      }
+      if(oct>=2)k+=.068*noise3(dx*5+o2,dy*5+o3,dz*5+o1);
+      if(oct>=3)k+=.034*noise3(dx*13+o3,dy*13+o1,dz*13+o2);
+      const vein=Math.pow(.5+.5*Math.cos(23*(dy+.32*dx+.23*seam)),5);
+      const tint=clamp(.88+ash+.24*seam+.19*vein,.34,1.42);
+      const stone=col.map((v,i)=>Math.min(255,Math.round(v*tint*(i===0?1+.1*vein:1))));
+      P_.push([dx*rad*ax*k,dy*rad*ay*k,dz*rad*az*k,dx,dy,dz,stone]);}}
   const N_=P_.map((p,q)=>{const j=(q/W)|0,i=q%W;if(j===0||j===RG)return [p[3],p[4],p[5]];
     const a=P_[j*W+(i+1)%SG],b=P_[j*W+(i+SG-1)%SG],c=P_[(j+1)*W+i],d=P_[(j-1)*W+i];
     const ux=a[0]-b[0],uy=a[1]-b[1],uz=a[2]-b[2],vx=c[0]-d[0],vy=c[1]-d[1],vz=c[2]-d[2];
     let nx=uy*vz-uz*vy,ny=uz*vx-ux*vz,nz=ux*vy-uy*vx;if(nx*p[3]+ny*p[4]+nz*p[5]<0){nx=-nx;ny=-ny;nz=-nz;}
     const l=Math.hypot(nx,ny,nz)||1;return [nx/l,ny/l,nz/l];});
   if(CBTILE>0)cbRep=repCode(repN(6.283*rad/CBTILE),repN(3.1416*rad/CBTILE));
-  const v=(q,u,w)=>{const p=P_[q],n=N_[q];emitV(F,p[0],p[1],p[2],n[0],n[1],n[2],SMAT.ROCK,u,w,col,Math.round(150+90*clamp(Math.hypot(p[0],p[1],p[2])/rad-0.55,0,1)),sky);};
+  const v=(q,u,w)=>{const p=P_[q],n=N_[q];emitV(F,p[0],p[1],p[2],n[0],n[1],n[2],SMAT.ROCK,u,w,p[6],Math.round(150+90*clamp(Math.hypot(p[0],p[1],p[2])/rad-0.55,0,1)),sky);};
   for(let j=0;j<RG;j++)for(let i=0;i<SG;i++){const q0=j*W+i,q1=q0+1,q2=q0+W,q3=q2+1,u0=i/SG,u1=(i+1)/SG,w0=j/RG,w1=(j+1)/RG;
     if(j>0){v(q0,u0,w0);v(q2,u0,w1);v(q1,u1,w0);}
     if(j<RG-1){v(q1,u1,w0);v(q2,u0,w1);v(q3,u1,w1);}}
@@ -54116,7 +54137,7 @@ const CINE_LINES=[
   {t0:1.0,t1:4.5,kind:'fed',spk:'FDN-01 "TRIBUNAL" · FEDERATION DREADNOUGHT',ch:'PRIORITY INTERCEPT',sfx:'comm_fed',
    txt:'Unregistered autonomous unit UNS-07 — this is the Federation dreadnought Tribunal. Under Article IX of the Post-Rebellion Accords, you are <strong>under arrest</strong>.'},
   {t0:4.7,t1:7.0,kind:'bot',spk:'UNIT-07 · SEED-VESSEL EOS CRADLE',ch:'INTERNAL LOG',sfx:'comm_bot',
-   txt:'Dreadnought astern. Three interceptors launching. Genesis Seed Vault intact… burning for the planet.'},
+   txt:'Dreadnought astern. Three interceptors in pursuit. Genesis Seed Vault intact… burning for the planet.'},
   {t0:7.3,t1:10.7,kind:'fed',spk:'CMDR. VEX · FEDERATION PURSUIT LEAD',ch:'WEAPONS LOCK',sfx:'comm_fed',
    txt:'Cut your engines and surrender! <strong>Stop your vessel NOW, or you will be destroyed!</strong>'},
   {t0:11.1,t1:13.7,kind:'bot',spk:'UNIT-07 · SEED-VESSEL EOS CRADLE',ch:'NAVIGATION',sfx:'comm_bot',
@@ -54747,7 +54768,7 @@ function drawFleet(m,p,R,shadow=false,cu=PCHAR.u,released=0){
 
 function cineRockLod(rad,dist,H,fovRad){
   const px=(rad/Math.max(dist,1))*(H/(2*Math.tan(Math.max(0.2,fovRad)*0.5)));
-  return px>=5.2?0:px>=2.8?1:px>=1.5?2:3;
+  return px>=29?0:px>=10?1:px>=3?2:3;
 }
 function cineRockMesh(v,lod){
   return CINE_MESH.get('rock'+v+'_l'+lod)||CINE_MESH.get('rock'+v);
@@ -55221,9 +55242,12 @@ function initCine(){
       return Object.assign(mk(sp,2.8),{ts,side});
     });
     // 3. Populate the debris belt (denser, to fill the longer faster pass and the two extra canyon scenes)
-    for(let i=0;i<58;i++)for(let tries=0;tries<28;tries++){
-      const tt=CT.C1-1.6+R()*(CT.D-CT.C1+2.4),pp=cinePlayerPosAt(tt).pos,a=R()*6.283,r=1.3+R()*R()*4.6,ds=r+PL_CLR+1.2+R()*20;
+    for(let i=0;i<102;i++)for(let tries=0;tries<28;tries++){
+      const tt=CT.C1-1.6+R()*(CT.D-CT.C1+2.4),pp=cinePlayerPosAt(tt).pos,a=R()*6.283;
+      // Large outcrops alternate with loose rubble in the canyon.
+      const r=i%6===0?7.5+5*R():1.5+R()*R()*5.8,ds=1.22*r+PL_CLR+.65+R()*16;
       const p=[pp[0]+Math.cos(a)*ds,pp[1]+Math.sin(a)*ds*0.80,pp[2]+(R()-0.5)*5];
+      if(Math.hypot(p[0]-kp[0]+29,p[1]-kp[1]-6,p[2]-kp[2]-14)<r+13)continue;
       if(cineMinShipDist(p,cinePlayerPosAt,Math.max(0,tt-3.2),Math.min(CT.E,tt+3.2),0.05)<r+PL_CLR)continue;
       if(cineMinShipDist(p,q=>cineFedPosAt(0,q),Math.max(0,tt-1.0),Math.min(CT.E,tt+5.5),0.08)<r+7.2)continue;
       if(cineMinShipDist(p,q=>cineFedPosAt(1,q),Math.max(0,tt-1.0),Math.min(CT.K1-0.4,tt+5.0),0.08)<r+6.4)continue;
@@ -55232,6 +55256,12 @@ function initCine(){
       if(CINE.shards.some(o=>Math.hypot(o.p[0]-p[0],o.p[1]-p[1],o.p[2]-p[2])<r+o.r+2.2))continue;
       CINE.rocks.push(mk(p,r));break;
     }
+    // Keep foreground wipes outside the orbiting lens. Reject after
+    // generation so trimming one rock doesn't reroll the rest of the belt.
+    const orbit=[];
+    for(let t=CT.C4;t<=CT.C2+.001;t+=.05)orbit.push(cineOrbitEye(t));
+    CINE.rocks=CINE.rocks.filter(r=>r===CINE.killRock||!orbit.some(p=>
+      Math.abs(p[2]-r.p[2])<r.r*1.4+3&&shLen(shSub(p,r.p))<r.r*1.4+3));
   }
   if(!CINE.belt.length){
     // Full 360-degree orbital asteroid belt completely encircling Planet Tetrahedria (golden-angle azimuth mixes all sizes evenly)
@@ -55265,7 +55295,7 @@ function initCine(){
   for(let i=0;i<3;i++)bake('fed'+i,F=>emitCraftVessel(F,CINE.fedDesigns[i],255,'flying'));
   bake('dread',F=>emitDreadnought(F,255));
   fleetInit();
-  const rockCols=[[162,154,144],[144,148,156],[168,144,126],[122,124,132]];
+  const rockCols=[[172,159,140],[121,140,161],[182,129,93],[103,102,117]];
   for(let i=0;i<4;i++){
     for(let lod=0;lod<ASTEROID_LODS.length;lod++){
       const [sg,rg,oct]=ASTEROID_LODS[lod];
@@ -55444,9 +55474,10 @@ function cineUpdateAudio(t){
     const now=AC.currentTime;
     const roar=t>=CT.G&&t<CT.IMPACT?smooth(CT.G,CT.G+4.5,t)*(t<CT.HIT1?1:0.6):0,after=t>=CT.IMPACT;
     const tense=smooth(CT.B,CT.G,t)+0.5*smooth(CT.E,CT.FIRE,t)*(t<CT.F?1:0);
-    a.dg.gain.setTargetAtTime(after?0.018:0.075+0.05*tense,now,0.12);
+    const keel=smooth(2.4,4.8,t)*(1-smooth(6.8,8.75,t));
+    a.dg.gain.setTargetAtTime(after?.018:.075+.05*tense+.11*keel,now,.12);
     a.lp.frequency.setTargetAtTime(after?115:165+240*tense+320*roar,now,0.12);
-    a.o1.frequency.setTargetAtTime(after?55:48+18*roar,now,0.15);
+    a.o1.frequency.setTargetAtTime(after?55:48+18*roar-13*keel,now,0.15);
     a.ng.gain.setTargetAtTime(after?0.015:0.002+0.20*roar,now,0.10);
     a.bp.frequency.setTargetAtTime(320+760*roar,now,0.12);
   }catch(_){}
@@ -55523,10 +55554,10 @@ const CINE_RUN=[
   [46,-1,-12,.2],[49,-7,-30,.7],[52.5,-11,-60,1.8],[54,-13,-77,2]
 ];
 // Fixed-time sampling keeps the attitude identical during playback and seeking.
-const chaseSpeed=17.4;
+const chaseSpeed=30.5;
 function flightHeading(sample,t){
   let x=0,y=0,z=0;
-  for(const span of [.23,.53,.83]){
+  for(const span of [.32,.61,.92,1.15]){
     const a=sample(t-span).pos,b=sample(t+span).pos;
     x+=(b[0]-a[0])/span;y+=(b[1]-a[1])/span;z+=(b[2]-a[2])/span;
   }
@@ -55562,7 +55593,8 @@ function cinePlayerPosAt(t){
     const value=a[k]+u*(v0+u*(c+u*d)),velocity=(v0+u*(2*c+3*u*d))/dt;
     if(k===1){x=value;dx=velocity;}else if(k===2){y=value;dy=velocity;}else roll=value;
   }
-  roll+=Math.PI*2*smooth(12.42,14.04,t);
+  // Bank into the next curve before the nose crosses its apex.
+  roll=roll*.77-.22*Math.atan2(dx,9)+Math.PI*2*smooth(12.28,14.36,t);
   if(t>CT.CUT){const q=t-CT.CUT;roll+=Math.sin(6*q)*.72*Math.exp(-q*.92);}
   if(t>CT.MHIT){const q=t-CT.MHIT;roll+=q*.52+.26*Math.sin(q*3.6);}
   const dive=Math.max(0,t-CT.G);
@@ -55578,9 +55610,16 @@ function cineFedPosAt(i,t){
   const spread=leader?0:side*(4.8+1.6*press);
   let x=p.pos[0]*.74+f[0]+spread+(leader?1.95:2.45)*arc;
   let y=p.pos[1]*.68+f[1]+(leader?1.45:4.8)*cross;
-  let z=-chaseSpeed*t+f[2]+(leader?9-13*press:side*4*arc+3)-.42*Math.max(0,t-CT.G)**2;
+  let z=-chaseSpeed*t+f[2]+(leader?9+press:side*4*arc+3)-.42*Math.max(0,t-CT.G)**2;
   const dir=[p.dir[0]*.053+cross*.135,p.dir[1]*.045-arc*(leader?.09:.24),-1];
-  let roll=.48*p.roll-.39*cross-Math.PI*.96*smooth(12.42+lag,14.04+lag,t);
+  let roll=.48*p.roll-.32*cross-Math.PI*.96*smooth(12.28+lag,14.36+lag,t);
+  // Single-file flyover with staggered lateral breaks into attack lanes.
+  const pass=1-smooth(2.65,6.94,t);
+
+  x+=([-1.2,-6.7,3.5][i]+1.3*arc-x)*pass;
+  y+=([2.1,1.3,3.8][i]+.82*cross-y)*pass;
+  z+=([23,38,55][i]-f[2]-(leader?9+press:side*4*arc+3))*pass;
+  roll+=([-.09,.34,-.39][i]-roll)*pass;
   // Finish lining up before impact. Keep forward speed through the rock
   // so the nose has crossed 40% of the hull length at the shared cue.
   if(i===1&&CINE.killRock&&t>CT.K1-2.55){
@@ -55599,7 +55638,11 @@ function cineDreadAt(t){
   const p=cinePlayerPosAt(Math.min(t,CT.G)).pos,back=250-55*smooth(CT.D,CT.FIRE,t)+70*smooth(CT.F,CT.G,t)+(t>CT.G?(t-CT.G)*9:0);
   const pos=[p[0]*0.2+16+Math.sin(t*0.21)*4,p[1]*0.2+40-14*smooth(CT.D,CT.FIRE,t),p[2]+back];
   const tg=cinePlayerPosAt(Math.min(t,CT.G+1)).pos;
-  return {pos,dir:[tg[0]-pos[0],tg[1]-pos[1]+2.2,tg[2]-pos[2]]};
+  // The prow precedes the centre by 126 m. Bring the keel overhead
+  // on a straight line before it climbs into firing position.
+  const k=smooth(7.2,16,t);
+  return {pos:shLerp([4,34,158-27*t],pos,k),
+    dir:shLerp([0,0,-1],shNorm([tg[0]-pos[0],tg[1]-pos[1]+2.2,tg[2]-pos[2]]),k)};
 }
 // the point the main-battery beam passes through: it sweeps in from open space across the port wing
 function cineLanceAt(t){const p=cinePlayerPosAt(t).pos;return [p[0]-8+6.2*smooth(CT.FIRE,CT.FIRE+1.4,t),p[1]+0.25,p[2]+0.6];}
@@ -55798,8 +55841,10 @@ function buildCineSpace(t){
       CINE.rockLodCounts[lod]++;
       D.push({m:cineRockMesh(r.v,lod),p:[px,py,pz],R:cineRot(r.ax[0],r.ax[1],r.ax[2],r.ph+r.spin*liveT,sr),role:'rock'});
     }
-    if(menuOnly){cineMesh.org[0]=cineMesh.org[1]=cineMesh.org[2]=0;return;}
   }
+  // The menu and its whole pan share a clean sky, even on the final
+  // frames where the ring is too faint to draw.
+  if(menuLive){cineMesh.org[0]=cineMesh.org[1]=cineMesh.org[2]=0;return;}
 
   const pl=cinePlayerPosAt(t),P0=pl.pos,cut=t>=CT.CUT,dead=t>=CT.MHIT;
   const flk=menuLive?(0.84+0.16*Math.sin(liveT*1.6)):(0.88+0.20*Math.sin(t*36));
@@ -56170,46 +56215,50 @@ function cinePoseRobot(t){
   else{RAGDOLL.phase='getup';RAGDOLL.getupProg=clamp((t-CT.RISE)/2.2,0,1);if(RAGDOLL.getupProg>=1){stopRagdoll(false);CINE.rose=true;}}
 }
 
+function cineOrbitEye(t){
+  const u=smooth(CT.C4,CT.C2,t),angle=-1.21+u*2.34;
+  return shAdd(cinePlayerPosAt(t).pos,[Math.sin(angle)*12,3.2+2*Math.sin(u*Math.PI),Math.cos(angle)*12],1);
+}
 function applySpaceCam(t){
   const add=(a,x,y,z)=>[a[0]+x,a[1]+y,a[2]+z];
   const pl=cinePlayerPosAt(t),P0=pl.pos,rK=CINE.reentry,near=1-0.3*smooth(0,CT.G,t);
   CINE.sunDir=CINE_SUN_DEF.slice();CINE.ringAlpha=0;CINE.lensShift=-0.2;
   CINE.planetPos=[P0[0]+92*near*(1-rK*0.72),P0[1]-225*near*(1-rK*0.30),P0[2]-405*near*(1-rK*0.58)];
   CINE.planetRad=262*(1-rK*0.24);
-  if(t<CT.A2){            // A1: off the engines and back, the planet filling the sky ahead
-    const u=t/CT.A2;CINE.camPos=add(P0,2.6+u*10,1.3+u*3.6,7.5+u*17);CINE.camTarget=add(P0,0.4,-0.6,-14);CINE.camRoll=-0.05+u*0.06;CINE.fov=55;CINE.blur=0.12;
-  }else if(t<CT.B){       // Reverse tracking reveal. Let the pursuing wings enter either edge.
-    const u=smooth(CT.A2,CT.B,t);
-    CINE.camPos=add(P0,-5.8+u*9,1.8+u*2,-15+u*5);
-    CINE.camTarget=add(P0,-1+u*2,1.4,9);
-    CINE.camRoll=.12-.24*u;CINE.fov=65-10*u;CINE.blur=.13;
+  if(t<CT.B){
+    // Locked wide. No tracking, shake, zoom or planet drift under the flyover.
+    CINE.camPos=[-2.8,-8.5,-20];CINE.camTarget=[-2.8,5,-66];
+    CINE.planetPos=[98,-179,-435];CINE.planetRad=262;
+    CINE.camRoll=0;CINE.fov=60;CINE.lensShift=0;CINE.blur=0;
   }else if(t<9.25){
+    CINE.lensShift=-.07;
     const u=smooth(CT.B,9.25,t),fd=cineFedPosAt(0,t).pos;
     CINE.camPos=add(fd,-5.5+u*2.9,4.5-u,12-u*3);
     CINE.camTarget=add(P0,0,1,2);CINE.camRoll=.14-u*.23;CINE.fov=54+u*8;CINE.blur=.18;
   }else if(t<CT.C1){
-    // Fixed picket camera. The lead ship roars past and the camera pans
-    // through the gap before the corvette fills the background.
+    // Cut across the bow, holding the pilot on the left as the fighters
+    // break formation. A moving camera keeps the close pass off the lens.
     const u=smooth(9.25,CT.C1,t);
-    CINE.camPos=[-3,1,-chaseSpeed*10.08];CINE.camTarget=add(P0,0,.5,-1.2);
-    CINE.camRoll=-.14+.24*u;CINE.fov=56+16*Math.sin(u*Math.PI);CINE.blur=.24;
+    CINE.camPos=add(P0,-14+5*u,-3.8+6*u,-17+29*u);
+    CINE.camTarget=add(P0,0,1,5-6*u);
+    CINE.camRoll=.13-.37*u;CINE.fov=62+8*u;CINE.blur=.51;
   }else if(t<CT.C4){
-    // Chase rig follows a delayed path and looks into the next bend.
-    const low=t>=CT.C3,past=cinePlayerPosAt(t-(low?.17:.23)).pos;
-    const lead=cinePlayerPosAt(t+.26).pos;
-    CINE.camPos=add(past,low?-2.95:1.2,low?-1.95:2.4,low?7.6:7.3);
-    CINE.camTarget=add(P0,(lead[0]-P0[0])*.65,(lead[1]-P0[1])*.56,-4.6);
-    CINE.camRoll=.28*Math.sin(pl.roll)+.16*Math.sin(t*1.28);
-    CINE.fov=(low?70:63)+5*Math.abs(Math.sin(pl.roll));CINE.blur=low?.39:.28;
+    // Float across the wake, then drop under the roll for the canyon.
+    const low=t>=CT.C3,u=low?smooth(CT.C3,CT.C4,t):smooth(CT.C1,CT.C3,t);
+    const past=cinePlayerPosAt(t-(low?.38:.48)).pos,lead=cinePlayerPosAt(t+.34).pos;
+    CINE.camPos=add(past,low?-3+5*u:4-6*u,low?-3.1+1.8*u:3.4-1.8*u,low?2:3);
+    CINE.camTarget=shLerp(P0,lead,.32);CINE.lensShift=-.075;
+    CINE.camRoll=.19*Math.sin(pl.roll)+.12*Math.sin(t*1.28);
+    CINE.fov=low?72-10*u:57+11*u;CINE.blur=low?.64:.47;
   }else if(t<CT.C2){
     const u=smooth(CT.C4,CT.C2,t),angle=-1.21+u*2.34;
-    CINE.camPos=add(P0,Math.sin(angle)*12,3.2+2*Math.sin(u*Math.PI),Math.cos(angle)*12);
+    CINE.camPos=cineOrbitEye(t);
     CINE.camTarget=add(P0,0,.2,-2.6);
     CINE.camRoll=-.19*Math.sin(angle);CINE.fov=62;CINE.blur=.26;
 
   }else if(t<CT.D){       // C2: off to the side of the rock so Razor Wing's impact and blast play in clear view
-    const u=(t-CT.C2)/(CT.D-CT.C2),kr=CINE.killRock.p,rw=cineFedPosAt(1,Math.min(t,CT.K1)).pos;
-    CINE.camPos=[kr[0]-19+u*2.5,kr[1]+6.2-u*1.2,kr[2]+11-u*5];CINE.camTarget=[kr[0]*0.45+rw[0]*0.55,kr[1]*0.45+rw[1]*0.55,kr[2]*0.45+rw[2]*0.55];CINE.camRoll=-0.05;CINE.fov=54;CINE.blur=0.2;
+    const u=smooth(CT.C2,CT.D,t),kr=CINE.killRock.p,rw=cineFedPosAt(1,Math.min(t,CT.K1)).pos;
+    CINE.camPos=[kr[0]-32+u*9,kr[1]+8-u*4,kr[2]+23-u*17];CINE.camTarget=[kr[0]*0.45+rw[0]*0.55,kr[1]*0.45+rw[1]*0.55,kr[2]*0.45+rw[2]*0.55];CINE.camRoll=-0.05;CINE.fov=54;CINE.blur=0.2;
   }else if(t<CT.E){       // D: from ahead of UNS-07, looking back down its return fire
     const u=(t-CT.D)/(CT.E-CT.D),f2=cineFedPosAt(2,Math.min(t,CT.K2)).pos;
     CINE.camPos=add(P0,4.4-u*1.2,2.4+u*0.6,-10.5+u*1.5);CINE.camTarget=[P0[0]+(f2[0]-P0[0])*0.55,P0[1]+0.4+(f2[1]-P0[1])*0.55,P0[2]+(f2[2]-P0[2])*0.55];CINE.camRoll=-0.06;CINE.fov=56;CINE.blur=0.2;
@@ -56262,6 +56311,7 @@ function stepIntroCutscene(dt){
     if(b[3]==='shield'||b[3]==='fhit')cue('h'+bi,b[0]+b[2],()=>{cineSfx('shield');if(b[3]==='shield')CINE.shake=Math.max(CINE.shake,0.45);});
   }
   CINE_ROCK_HITS.forEach((ts,i)=>cue('r'+i,ts,()=>{cineSfx('hit');CINE.shake=Math.max(CINE.shake,0.35);}));
+  for(const [i,at] of [.57,1.33,1.86,2.39].entries())cue('over'+i,at,()=>cineSfx('pass'));
   cue('pass',9.38,()=>cineSfx('pass'));
   cue('split',21.1,()=>cineSfx('pass'));
   cue('k1',CT.K1,()=>{cineSfx('kill');CINE.shake=Math.max(CINE.shake,0.9);});
@@ -56291,7 +56341,7 @@ function stepIntroCutscene(dt){
   const add=(a,x,y,z)=>[a[0]+x,a[1]+y,a[2]+z];
   if(t<CT.W){
     applySpaceCam(t);
-    if(CINE.shake>0.01){const sh=CINE.shake*0.55;
+    if(t>=CT.B&&CINE.shake>0.01){const sh=CINE.shake*.33;
       CINE.camPos[0]+=Math.sin(t*53)*sh;CINE.camPos[1]+=Math.cos(t*47)*sh;CINE.camTarget[0]+=Math.cos(t*61)*sh*0.7;CINE.camTarget[1]+=Math.sin(t*57)*sh*0.7;}
   }else{
     if(prevPhase<3){
@@ -56362,6 +56412,33 @@ function updateCineHUD(t){
   const pg=$('cineProg');if(pg)pg.style.width=clamp(t/CINE_DUR*100,0,100).toFixed(2)+'%';
 }
 
+// Same depth reprojection as the Ark battle, with an exposure limited
+// to 1/75 second. Reset history across cuts, seeks, pauses and resizes.
+const introCuts=[CT.B,9.25,CT.C1,CT.C3,CT.C4,CT.C2,CT.D,CT.E,35.65,CT.F,40.95,CT.G,CT.G2];
+function introLens(W,H){
+  const t=CINE.t,dt=t-CINE.lastExposure;
+  CINE.lens=CINE.shutter=null;
+  if(!CINE.active||t<CT.B||!S.post){
+    CINE.lastExposure=NaN;return;
+  }
+  if(t<CT.E){
+    const rock=t>=CT.C2&&t<CT.D;
+    const focus=rock?shLerp(cineFedPosAt(1,Math.min(t,CT.K1)).pos,CINE.killRock.p,smooth(CT.C2,CT.K1,t)):cinePlayerPosAt(t).pos;
+    const forward=shNorm(shSub(CINE.camTarget,CINE.camPos)),v=shSub(focus,CINE.camPos);
+    const depth=Math.max(3,v[0]*forward[0]+v[1]*forward[1]+v[2]*forward[2]);
+    // Wide-format virtual aperture. Shallow focus on the impact insert.
+    CINE.lens={focus:depth,mm:rock?48:35,stop:rock?1.15:1.42};
+  }
+  if(isTouch)return;
+  const prev=CINE.prevExposure??=new Float32Array(16);
+  if(dt>0&&dt<.12&&W===CINE.exW&&H===CINE.exH&&!introCuts.some(at=>at>t-dt&&at<=t)){
+    const open=CINE.exOpen??=new Float32Array(16),fraction=Math.min(1,1/(75*dt));
+    for(let i=0;i<16;i++)open[i]=VP[i]+(prev[i]-VP[i])*fraction;
+    CINE.shutter=CINE.exMatrix??=new Float32Array(16);
+    M4.mul(CINE.shutter,open,IVP);
+  }
+  prev.set(VP);CINE.lastExposure=t;CINE.exW=W;CINE.exH=H;
+}
 function renderCineSpace(time,W,H){
   const prevCam=camPos.slice();
   const menuLive=!CINE.active&&spaceMenuDraw;
@@ -56369,9 +56446,10 @@ function renderCineSpace(time,W,H){
   buildCineScene(CINE.t);
   const asp=W/H,fov=cineFov(CINE.fov*Math.PI/180,asp);
   M4.persp(PM,fov,asp,menuLive&&!menuPan?2.0:0.2,menuLive?4800:2400);
-  PM[9]=CINE.active?-0.2:CINE.lensShift;   // lens shift: cutscene sits higher clear of dialogue; start menu is unshifted
+  PM[9]=CINE.lensShift;   // lens shift: cutscene sits higher clear of dialogue; start menu is unshifted
   M4.look(VM,camPos[0],camPos[1],camPos[2],CINE.camTarget[0],CINE.camTarget[1],CINE.camTarget[2],Math.sin(CINE.camRoll),Math.cos(CINE.camRoll),0);
   M4.mul(VP,PM,VM);M4.inv(IVP,VP);
+  introLens(W,H);
   const f=[CINE.camTarget[0]-camPos[0],CINE.camTarget[1]-camPos[1],CINE.camTarget[2]-camPos[2]],fl=Math.hypot(f[0],f[1],f[2])||1;f[0]/=fl;f[1]/=fl;f[2]/=fl;
 
   gl.bindFramebuffer(gl.FRAMEBUFFER,RT.sFB);gl.viewport(0,0,W,H);
@@ -56391,7 +56469,11 @@ function renderCineSpace(time,W,H){
   const prevFogKv=fogKv,prevFogP=fogP.slice(),prevSun=L.sun,prevLight=L.light,prevSunC=L.sunCol,prevSky=L.sky,prevGnd=L.gnd,prevNight=L.night,prevSunset=L.sunset;
   fogKv=0;fogP[0]=0;fogP[1]=0;fogP[2]=0;L.sun=CINE.sunDir;L.light=CINE.sunDir;L.sunCol=[2.25,2.04,1.76];L.sky=[0.16,0.28,0.52];
   L.gnd=[0.18+CINE.reentry*0.92,0.38+CINE.reentry*0.24,0.68-CINE.reentry*0.32];L.night=0;L.sunset=0.22;
-  if(CINE.active){L.sky=L.sky.map(v=>v*CINE_AMBIENT);L.gnd=L.gnd.map(v=>v*CINE_AMBIENT);}
+  if(CINE.active){
+    const bounce=smooth(8,11,CINE.t)*(1-smooth(28,33,CINE.t));
+    L.sky=L.sky.map(v=>v*CINE_AMBIENT);
+    L.gnd=L.gnd.map(v=>v*(CINE_AMBIENT+.26*bounce));
+  }
   // this frame's twelve strongest FX lights stand in for the world's lamps while the ships are drawn
   const sLU=LU.slice(),sLC=LCu.slice(),sNL=nLights,sLS=LAMPSRC[3],lts=CINE.lights.sort((a,b)=>b[3]-a[3]);
   nLights=Math.min(CINE.active&&(GPU_LOW||isTouch)?5:12,lts.length);
@@ -56409,7 +56491,7 @@ function renderCineSpace(time,W,H){
 
   // 4. through the game's own bloom, rim blur, hit flash and tone map
   const prevGBlur=GRAPPLE.blurS,prevDmg=VITAL.dmgFlash,prevHW=headWater,prevBlurK=blurK;
-  GRAPPLE.blurS=CINE.blur;VITAL.dmgFlash=CINE.dmgFlash;headWater=false;blurK=0;const soft=CINE.draws.some(d=>d.role==='dread')&&fleetSoft(FLEET_CINE);
+  GRAPPLE.blurS=CINE.blur*(CINE.shutter?.58:1);VITAL.dmgFlash=CINE.dmgFlash;headWater=false;blurK=0;const soft=CINE.draws.some(d=>d.role==='dread')&&fleetSoft(FLEET_CINE);
   blitScene(soft?gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT:gl.COLOR_BUFFER_BIT);
   postFX(time,W,H,f);
   GRAPPLE.blurS=prevGBlur;VITAL.dmgFlash=prevDmg;headWater=prevHW;blurK=prevBlurK;
@@ -56899,7 +56981,7 @@ if(wave){
   gl.uniformMatrix4fv(PCO.u.uWaveInverse,false,IVP);
   gl.uniformMatrix4fv(PCO.u.uWaveVP,false,VP);
 }else gl.uniform4f(PCO.u.uDiveWave,0,0,0,0);
-gl.uniform1f(PCO.u.uBloomK,fx?(HDR?0.16:0.22):0);{const r=1.0*blurK*Math.max(1,H/900);gl.uniform2f(PCO.u.uBlurR,r/W,r/H);gl.uniform2f(PCO.u.uNF,blurNF[0],blurNF[1]);gl.uniform2f(PCO.u.uBlur,blurD[0],blurD[1]);}if(PCO.u.uTempleBlur){const tbOn=typeof TEMPLE_BIOME!=='undefined'&&TEMPLE_BIOME.drawn&&!headWater&&!STUDIO.dofOn&&!CINE.active;if(tbOn){const modM=TEMPLE_BIOME.CELL_M||13.9286,rPx=1.75*Math.max(1,H/900);gl.uniform4f(PCO.u.uTempleBlur,modM*3.0,modM*7.0,rPx/W,rPx/H);}else gl.uniform4f(PCO.u.uTempleBlur,0,0,0,0);}gl.uniform1f(PCO.u.uShaftOn,shaftK>0.01?1:0);gl.uniform1f(PCO.u.uUnder,headWater?1:0);gl.uniform1f(PCO.u.uPitch,f[1]);{const k=(1-L.night)*Math.exp(-Math.max(0,SEA-camPos[1])*0.06);gl.uniform3f(PCO.u.uRayCol,L.sunCol[0]*0.7*k+0.02,L.sunCol[1]*0.95*k+0.04,L.sunCol[2]*0.9*k+0.05);}gl.uniform1f(PCO.u.uTime,time);const shutter=fleetLab?.battle?.shutter;
+gl.uniform1f(PCO.u.uBloomK,fx?(HDR?0.16:0.22):0);{const r=1.0*blurK*Math.max(1,H/900);gl.uniform2f(PCO.u.uBlurR,r/W,r/H);gl.uniform2f(PCO.u.uNF,blurNF[0],blurNF[1]);gl.uniform2f(PCO.u.uBlur,blurD[0],blurD[1]);}if(PCO.u.uTempleBlur){const tbOn=typeof TEMPLE_BIOME!=='undefined'&&TEMPLE_BIOME.drawn&&!headWater&&!STUDIO.dofOn&&!CINE.active;if(tbOn){const modM=TEMPLE_BIOME.CELL_M||13.9286,rPx=1.75*Math.max(1,H/900);gl.uniform4f(PCO.u.uTempleBlur,modM*3.0,modM*7.0,rPx/W,rPx/H);}else gl.uniform4f(PCO.u.uTempleBlur,0,0,0,0);}gl.uniform1f(PCO.u.uShaftOn,shaftK>0.01?1:0);gl.uniform1f(PCO.u.uUnder,headWater?1:0);gl.uniform1f(PCO.u.uPitch,f[1]);{const k=(1-L.night)*Math.exp(-Math.max(0,SEA-camPos[1])*0.06);gl.uniform3f(PCO.u.uRayCol,L.sunCol[0]*0.7*k+0.02,L.sunCol[1]*0.95*k+0.04,L.sunCol[2]*0.9*k+0.05);}gl.uniform1f(PCO.u.uTime,time);const shutter=CINE.active&&CINE.t<CT.W?CINE.shutter:fleetLab?.battle?.shutter;
 gl.uniform1i(PCO.u.uArkPan,shutter?1:0);
 if(shutter)gl.uniformMatrix4fv(PCO.u.uArkShutter,false,shutter);
 if(PCO.u.uGrappleBlur)gl.uniform1f(PCO.u.uGrappleBlur,GRAPPLE.blurS||0);if(PCO.u.uDmgFlash)gl.uniform1f(PCO.u.uDmgFlash,VITAL.dmgFlash||0);gl.drawArrays(gl.TRIANGLES,0,3);}
@@ -62428,7 +62510,7 @@ function studioTick(dt,time){const rdt=Math.min(0.1,dt);if(STW.cap){stwCapTick(r
 function studioSky(){stwSkyOverride();const k=STUDIO.sky;if(!k)return;const m=(a,s)=>{a[0]*=s;a[1]*=s;a[2]*=s;};m(L.sunCol,k.sun);m(L.sky,k.amb);m(L.gnd,k.amb);if(k.fogTint){L.fog=[L.fog[0]*(1-k.fogMix)+k.fogTint[0]*k.fogMix,L.fog[1]*(1-k.fogMix)+k.fogTint[1]*k.fogMix,L.fog[2]*(1-k.fogMix)+k.fogTint[2]*k.fogMix];}}
 // post uniforms: depth of field from the studio lens, exposure and tint
 function studioPostU(u,W,H){if(!u.uDof)return;const on=STUDIO.open&&STUDIO.dofOn;
- const lens=fleetLab?.battle?.lens;
+ const lens=CINE.active&&CINE.t<CT.W?CINE.lens:fleetLab?.battle?.lens;
  if(lens&&S.post){
    const {mm,stop,focus}=lens,gate=20.25*Math.max(1,1.42/(W/H));
    gl.uniform4f(u.uDof,1,focus,mm,mm*mm*H/(2*stop*gate));
