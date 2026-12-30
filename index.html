@@ -10777,7 +10777,7 @@ void main(){
   if(uCap.y>.5){
     vec3 p=vP+lN*3.4;
     ao*=clamp(1.12-.50*vox(p,0.)-.55*vox(vP+lN*7.,1.)-.60*vox(vP+lN*15.,2.),.22,1.);
-    if(ndl>-.2&&sk>.08){float oc=0.,st=2.2;vec3 q=p+lL*(1.5+1.5*fract(dot(gl_FragCoord.xy,vec2(.7549,.5698))));int N_=int(uCap.z);for(int i=0;i<N_;i++){oc+=vox(q,min(float(i)*.16,1.7))*st;q+=lL*st;st*=1.23;if(oc>3.)break;}
+    if(ndl>-.2&&sk>.08){float oc=0.,st=2.2;vec3 q=p+lL*(1.5+1.5*fract(dot(gl_FragCoord.xy,vec2(.7549,.5698))));int N_=px>.3?6:int(uCap.z);float gr=px>.3?1.6:1.23;for(int i=0;i<N_;i++){oc+=vox(q,min(float(i)*(gr-1.)*.7,1.7))*st;q+=lL*st;st*=gr;if(oc>3.)break;}
       shd*=exp(-1.5*max(0.,oc-.12));}
   }
   ao*=(1.-.72*cav)*mix(.45,1.,vAO);
@@ -54104,12 +54104,12 @@ const CINE_MESH=new Map();
 // surface can carry a fitting. The ship's rotation never changes its plan.
 // The last split, to 2 m, is made only once the eye comes near a 4 m module, so a ship is ready as fast as before.
 const FLEET_CELL=32,FLEET_DEPTH=3,FLEET_LEAF=FLEET_CELL>>FLEET_DEPTH,FLEET_KITS=2*(FLEET_DEPTH+2),FLEET_REFINE=1.5;   // (ms a frame for that split)
-// Only what is close by is split up: a module must span this many pixels to get its fitting, and half as much again for the fine one.
-// That is about 13 times its own size away, so 2 m parts show within 26 m of the hull and the largest within 400.
-const FLEET_PX=56,FLEET_FINE=86;
+// Only what is close by is split up: a module must span this many pixels to get its fitting, and more again for the fine one.
+// On a full 1080p picture that is under 9 times its own size away: 2 m parts within 18 m of the hull, the largest within 280.
+const FLEET_PX=80,FLEET_FINE=135;
 // How large the capital ships stand in the flight lab and the opening, over the metres they are modelled in, and where past their
 // modules' reach the picture starts to soften, in those metres
-const FLEET_SCALE=2.5,FLEET_CINE=1.6,FLEET_SOFT=[95,330];
+const FLEET_SCALE=2.5,FLEET_CINE=1.6,FLEET_SOFT=[70,260];
 function fleetNode(x,y,z,size){
   return {x,y,z,size,r:size*1.12,children:null,patch:null};   // (r: with a fitting that leans out of its cell)
 }
@@ -54449,28 +54449,32 @@ function capDecals(){
   gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR_MIPMAP_LINEAR);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.LINEAR);
   const an=gl.getExtension('EXT_texture_filter_anisotropic');if(an)gl.texParameterf(gl.TEXTURE_2D,an.TEXTURE_MAX_ANISOTROPY_EXT,8);gl.activeTexture(a0);return CAPS.decal=t;
 }
-// The hull is put in the order it is drawn in, once: by 32 m module, and in each from its large faces to its small ones. A module far off
-// is then the first part of its own run, with the faces less than about a pixel across left out, and no list of triangles is ever sent.
-const CAP_TIER=[1.6,.8,.4];
+// The hull is put in the order it is drawn in, once: by 16 m module, and in each from its large faces to its small ones. A module further
+// off is then the first part of its own run, with the faces too small or too narrow to see left out, and no list of triangles is ever sent.
+const CAP_TIER=[3,1.5,.8,.4,.2],CAP_SEEN=isTouch||GPU_LOW?2:1.4;   // (metres; and the pixels a face must span)
 function capSort(m){
-  const n=cbo/84,K=32768,key=new Uint32Array(n),at=new Uint32Array(K*4+2),f=CBf,ci=v=>clamp(Math.floor(v/32)+16,0,31);
+  const n=cbo/84,K=32768,Z=CAP_TIER.length+1,key=new Uint32Array(n),at=new Uint32Array(K*Z+2),f=CBf,ci=v=>clamp(Math.floor(v/16)+16,0,31);
   for(let t=0;t<n;t++){
     const i=t*21;let e=0;
     for(let a=0;a<3;a++){const p=i+a*7,q=i+(a+1)%3*7;e=Math.max(e,(f[p]-f[q])**2+(f[p+1]-f[q+1])**2+(f[p+2]-f[q+2])**2);}
     e=Math.sqrt(e);
+    // a strip counts by its width: three times as wide as it must be to be seen, or its length
+    const ux=f[i+7]-f[i],uy=f[i+8]-f[i+1],uz=f[i+9]-f[i+2],vx=f[i+14]-f[i],vy=f[i+15]-f[i+1],vz=f[i+16]-f[i+2];
+    e=Math.min(e,3*Math.hypot(uy*vz-uz*vy,uz*vx-ux*vz,ux*vy-uy*vx)/Math.max(e,1e-6));
+    let z=0;while(z<CAP_TIER.length&&e<CAP_TIER[z])z++;
     // (signs come last of all: they lie on the hull and take no part in its depth)
-    key[t]=CBi[t*84+15]===SMAT.SCORCH?K*4:(ci((f[i]+f[i+7]+f[i+14])/3)+32*ci((f[i+1]+f[i+8]+f[i+15])/3)+1024*ci((f[i+2]+f[i+9]+f[i+16])/3))*4+(e>=CAP_TIER[0]?0:e>=CAP_TIER[1]?1:e>=CAP_TIER[2]?2:3);
+    key[t]=CBi[t*84+15]===SMAT.SCORCH?K*Z:(ci((f[i]+f[i+7]+f[i+14])/3)+32*ci((f[i+1]+f[i+8]+f[i+15])/3)+1024*ci((f[i+2]+f[i+9]+f[i+16])/3))*Z+z;
     at[key[t]+1]++;
   }
-  for(let k=0;k<=K*4;k++)at[k+1]+=at[k];
+  for(let k=0;k<=K*Z;k++)at[k+1]+=at[k];
   const src=new Uint32Array(CBu.buffer.slice(CBu.byteOffset,CBu.byteOffset+cbo)),dst=new Uint32Array(CBu.buffer,CBu.byteOffset,cbo/4),w=at.slice();
   for(let t=0;t<n;t++){let a=w[key[t]]++*21,b=t*21;for(let i=0;i<21;i++)dst[a++]=src[b++];}
-  m.cells=[];m.signs=[at[K*4]*3,(n-at[K*4])*3];
+  m.cells=[];m.signs=[at[K*Z]*3,(n-at[K*Z])*3];
   for(let c=0;c<K;c++){
-    const a=at[c*4],b=at[c*4+4];if(a===b)continue;
+    const a=at[c*Z],b=at[c*Z+Z];if(a===b)continue;
     const lo=[1e9,1e9,1e9],hi=[-1e9,-1e9,-1e9];
     for(let i=a*21;i<b*21;i+=7)for(let k=0;k<3;k++){const v=f[i+k];if(v<lo[k])lo[k]=v;if(v>hi[k])hi[k]=v;}
-    m.cells.push({x:(lo[0]+hi[0])/2,y:(lo[1]+hi[1])/2,z:(lo[2]+hi[2])/2,r:Math.hypot(hi[0]-lo[0],hi[1]-lo[1],hi[2]-lo[2])/2,first:a*3,n:[1,2,3,4].map(k=>(at[c*4+k]-a)*3),d:0});
+    m.cells.push({x:(lo[0]+hi[0])/2,y:(lo[1]+hi[1])/2,z:(lo[2]+hi[2])/2,h:hi.map((v,k)=>(v-lo[k])/2),first:a*3,n:Array.from({length:Z},(_,k)=>(at[c*Z+k+1]-a)*3),d:0});
   }
 }
 // The runs of the hull in sight, nearest first
@@ -54478,13 +54482,14 @@ const CAPR={f:new Int32Array(512),c:new Int32Array(512),n:0,see:[]};
 function capRuns(m,eye){
   const see=CAPR.see,P_=eye.planes;see.length=0;CAPR.n=0;
   next:for(const c of m.cells){
-    for(let i=0;i<P_.length;i+=4)if(P_[i]*c.x+P_[i+1]*c.y+P_[i+2]*c.z+P_[i+3]< -c.r)continue next;
-    c.d=Math.max(.1,Math.hypot(eye.x-c.x,eye.y-c.y,eye.z-c.z)-c.r);see.push(c);
+    const [a,b,e]=c.h;
+    for(let i=0;i<P_.length;i+=4)if(P_[i]*c.x+P_[i+1]*c.y+P_[i+2]*c.z+P_[i+3]< -(Math.abs(P_[i])*a+Math.abs(P_[i+1])*b+Math.abs(P_[i+2])*e))continue next;
+    c.d=Math.max(.1,Math.hypot(Math.max(0,Math.abs(eye.x-c.x)-a),Math.max(0,Math.abs(eye.y-c.y)-b),Math.max(0,Math.abs(eye.z-c.z)-e)));see.push(c);
   }
   see.sort((a,b)=>a.d-b.d);
   if(CAPR.f.length<see.length+1){CAPR.f=new Int32Array(see.length*2);CAPR.c=new Int32Array(see.length*2);}
   for(const c of see){
-    const px=eye.focal/c.d;let k=0;while(k<3&&CAP_TIER[k]*px>=.9)k++;
+    const px=eye.focal/c.d;let k=0;while(k<CAP_TIER.length&&CAP_TIER[k]*px>=CAP_SEEN)k++;
     if(c.n[k]){CAPR.f[CAPR.n]=c.first;CAPR.c[CAPR.n++]=c.n[k];}
   }
 }
@@ -54550,7 +54555,7 @@ function drawFleet(m,p,R,shadow=false,cu=PCHAR.u){
     if(fit){gl.uniform1i(u.uFleet,1);kits(true);gl.uniform1i(u.uFleet,0);gl.bindVertexArray(m.vao);}
     return;
   }
-  capRuns(m,view);
+  capRuns(m,view);if(!CAPR.n)return;   // (wholly out of sight)
   // A ship at hand covers itself several times over, so its depth is laid down first and only the face in front is given its material.
   const lay=!far&&gl.getParameter(gl.DEPTH_WRITEMASK);
   if(lay){
@@ -58964,7 +58969,7 @@ function profText(){
   w('Most script time:');parts.slice(0,4).forEach((p,i)=>w('  ',i+1,'. ',p[0],' — ',p[1].toFixed(2),' ms average, ',p[3].toFixed(1),' ms at worst'));
   w('Hitches: ',PROF.hits.length,PROF.hits.length?', by likely cause:':' (no frame was far over the usual)');Object.entries(why).sort((a,b)=>b[1][1]-a[1][1]).slice(0,8).forEach(([k,v])=>w('  ',String(v[0]).padStart(4),' × ',k,' — ',v[1].toFixed(0),' ms lost'));
   head('Device and settings');
-  const lim=k=>gl.getParameter(gl[k]);w('Browser        ',navigator.userAgent);w('GPU            ',GPU_NAME||'hidden by the browser');w('CPU threads    ',navigator.hardwareConcurrency||'?',' · memory ',navigator.deviceMemory?navigator.deviceMemory+' GB or more':'not told');
+  const lim=k=>gl.getParameter(gl[k]);w('Game file      ',[...document.scripts].reduce((a,x)=>a+x.text.length,0),' characters · dated ',document.lastModified);w('Browser        ',navigator.userAgent);w('GPU            ',GPU_NAME||'hidden by the browser');w('CPU threads    ',navigator.hardwareConcurrency||'?',' · memory ',navigator.deviceMemory?navigator.deviceMemory+' GB or more':'not told');
   w('Window         ',innerWidth,'×',innerHeight,' at pixel ratio ',devicePixelRatio,' · drawn at ',canvas.width,'×',canvas.height,' (',(canvas.width*canvas.height/1e6).toFixed(2),' million pixels), resolution scale ',DRS.s);w('Largest texture ',lim('MAX_TEXTURE_SIZE'),' · anti-aliasing up to ',lim('MAX_SAMPLES'),'× · touch ',touchMode?'yes':'no',' · GPU timer ',PROF.ext?'yes':'no',' · script memory ',performance.memory?'measured':'not measurable');
   const set=[];for(const k in S)if(['number','boolean','string'].includes(typeof S[k])&&String(S[k]).length<40)set.push(k+'='+S[k]);for(let i=0;i<set.length;i+=8)w(i?'               ':'Settings       ',set.slice(i,i+8).join('  '));
   head('Frame times in ms');w(C('',22),'average  median     95%     99%   worst');const row=(n,A)=>w(C(n,22),R(avg(A),7),R(Q(A,.5),8),R(Q(A,.95),8),R(Q(A,.99),8),R(A.some(v=>v!=null)?max(A):null,8));row('Whole frame',dt);row('CPU: scripts',cpu);row('GPU: drawing',gpu);row('Left over',L.map(f=>Math.max(0,f.dt-f.cpu)));
@@ -70613,10 +70618,6 @@ function fleetLabFrame(dt,time){
     gl.uniform1i(u.uNL,0);gl.uniform1i(u.uOrbitalHull,ship?1:0);
     drawFleet(m,p,r);
   }
-  f.targets.forEach((m,i)=>{
-    gp(i?'Ark-0'+i:'Tribunal');
-    drawCapital(m,[LAB_SPACING*i,0,0],LAB_MODEL,false,6000,11000,time);
-  });
   gp('Scout');
   draw(f.air,f.ship,f.R);
   if(eva){
@@ -70630,6 +70631,10 @@ function fleetLabFrame(dt,time){
     }
     draw(charMesh,pos,m3Mul(m3Y(f.yaw),m3X(f.pitch*.65)),false);
   }
+  f.targets.forEach((m,i)=>{
+    gp(i?'Ark-0'+i:'Tribunal');
+    drawCapital(m,[LAB_SPACING*i,0,0],LAB_MODEL,false,6000,11000,time);
+  });
   gl.useProgram(PCHAR.p);gl.uniform1i(PCHAR.u.uOrbitalHull,0);setCharModel(null);
   gp('Fleet post-processing');const soft=fleetSoft(FLEET_SCALE*LAB_SCALE);blitScene(soft?gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT:gl.COLOR_BUFFER_BIT);
   postFX(time,canvas.width,canvas.height,forward);gl.bindVertexArray(null);

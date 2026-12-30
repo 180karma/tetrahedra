@@ -14,7 +14,7 @@ const gen=cut('const FLEET_CELL=','// A hollow annulus')+
   cut('const SMAT=','\n')+
   cut('function mulberry32','\n')+
   cut('function emitShipRing','// Minimum 3D distance');
-new Function('assert',gen+`
+new Function('assert','const isTouch=false,GPU_LOW=false;'+gen+`
 const clamp=(x,a,b)=>Math.min(b,Math.max(a,x));
 const batches=Array.from({length:FLEET_KITS},(_,i)=>{
   cbo=0;
@@ -51,7 +51,7 @@ for(let id=0;id<=3;id++){
   assert((function none(n){return !n.minis&&(n.children||[]).every(c=>!c||none(c));})(p.root),'split before anyone was near');
   for(const limit of [560,1500]){
     const levels=new Set();
-    for(const y of [1000,620,410,318,218,165,124,72,45,28,20,14]){
+    for(const y of [1000,620,410,318,218,165,124,72,45,28,20,14,10,7]){
       const eye={x:0,y,z:0,planes:new Float32Array(24),focal:720};
       for(let k=0;k<150;k++)fleetSelect(p,eye,batches,limit);   // (the last split comes a few modules a frame)
       fleetSelect(p,eye,batches,limit);
@@ -73,12 +73,13 @@ for(let id=0;id<=3;id++){
   const tri=()=>{const a=[];for(let i=0;i<cbo/4;i+=21)a.push(CBf.subarray(i,i+9).join());return a.sort().join('|');},before=tri();
   capSort(m);
   assert.equal(tri(),before);
-  let at=0;for(const c of m.cells){assert.equal(c.first,at);at+=c.n[3];assert(c.n[0]<=c.n[1]&&c.n[1]<=c.n[2]&&c.n[2]<=c.n[3]);}
+  let at=0;for(const c of m.cells){assert.equal(c.first,at);at+=c.n.at(-1);assert(c.n.every((v,k)=>!k||v>=c.n[k-1]));}
   assert.equal(at,m.signs[0]);assert.equal(at+m.signs[1],cbo/28);
   const drawn=eye=>{capRuns(m,eye);let n=0;for(let i=0;i<CAPR.n;i++)n+=CAPR.c[i];return n/3;};
   const all=new Float32Array(24),shown=drawn({x:0,y:20,z:0,planes:all,focal:400}),far=drawn({x:0,y:460,z:0,planes:all,focal:400});
-  assert(shown>cbo/84*.7&&far<shown);
+  assert(shown>cbo/84*.4&&far<shown*.6);
   // Culling never drops a module with a corner in sight.
+  assert.equal(drawn({x:0,y:20,z:600,planes:[0,0,1,-600],focal:400}),0);   // (looking away: nothing at all)
   capRuns(m,{x:0,y:20,z:0,planes:[0,0,1,0],focal:1e6});
   const kept=new Uint8Array(cbo/28);for(let i=0;i<CAPR.n;i++)kept.fill(1,CAPR.f[i],CAPR.f[i]+CAPR.c[i]);
   let clipped=0;for(let i=0;i<m.signs[0];i++){if(CBf[i*7+2]>=0)assert(kept[i],'visible hull vertex culled');clipped+=kept[i];}
