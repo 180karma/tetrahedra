@@ -50806,6 +50806,205 @@ function drawGenesis(pr){
 // keeps appearance independent of scene, placement order and editable display name.
 // Cut each garment on a standing dress form. Store its panels in joint space so
 // seams, darts, folds and grain keep their positions as the actor moves.
+// Boundary union of the tailored torso and four limb lofts. The sockets
+// are holes in the torso grid, not caps under the sleeves. Each pair of
+// neighbouring charts refers to one set of position and skin indices.
+// UVs and garment colours may still split at the stitching.
+function storyBodyUnion(d,trunk,hem,coat,limbs){
+  const h=d.hSc,tau=2*Math.PI,rest=[],bones=[],weight=[],centres=[],keys=[],faces=[],charts=[];
+  const origin={pelv:[0,0,0],waist:[0,.15*h,0],chest:[0,.37*h,0]};
+  for(const s of [-1,1]){
+    origin['sh'+s]=[s*d.shX,.51*h,-.02];
+    origin['el'+s]=[s*d.shX,.51*h-d.uaL,-.02];
+    origin['hip'+s]=[s*d.hipX,-.05*h,0];
+    origin['knee'+s]=[s*d.hipX,-.05*h-d.thL,0];
+  }
+  function joint(k){
+    let i=keys.indexOf(k);
+    if(i<0){i=keys.length;keys.push(k);centres.push(...origin[k]);}
+    return i;
+  }
+  function vertex(x,y,z,a,b=a,w=0){
+    const i=rest.length/3;
+    rest.push(x,y,z);bones.push(joint(a),joint(b));weight.push(w);
+    return i;
+  }
+  function strip(rows,col,code,skip){
+    const n=rows[0].length,indices=[],vertices=[],uv=[];
+    for(let j=0;j<rows.length;j++)for(let i=0;i<=n;i++){
+      const k=i%n,p=rows[j][k],v=vertices.length;
+      vertices.push(p);
+      // Arc length in bind space. The duplicated UV column never splits the normals.
+      for(let axis=0;axis<2;axis++){
+        const prev=v-(axis?n+1:1),q=vertices[prev];
+        uv.push((axis?j:i)&&p>=0&&q>=0?uv[prev*2+axis]+Math.hypot(
+          rest[p*3]-rest[q*3],rest[p*3+1]-rest[q*3+1],rest[p*3+2]-rest[q*3+2])/8:0);
+      }
+      if(!i||!j||skip&&skip(i-1,j-1))continue;
+      const a=v-n-2,b=v-1,c=a+1;
+      indices.push(a,b,c,c,b,v);
+      faces.push(vertices[a],vertices[b],vertices[c],vertices[c],vertices[b],p);
+    }
+    charts.push({col,code,indices:new Uint16Array(indices),vertices:new Int16Array(vertices),uv:new Float32Array(uv)});
+  }
+  const ring=(n,fn)=>Array.from({length:n},(_,i)=>fn(i,tau*i/n));
+  const mix=(a,b,t)=>a+(b-a)*t;
+  const smooth=t=>t*t*(3-2*t);
+  const torso=[],rim=new Set(),bridges=[],join=Math.max(.034,hem);
+  // Fixed rows at the sleeve line and hem keep the two armholes identical
+  // across builds, including the short tunic and the high Council waist.
+  for(let j=0;j<=52;j++){
+    const y=j<=5?mix(.613,.568,j/5):j<=13?mix(.568,.396,(j-5)/8):
+      j<=44?mix(.396,join,(j-13)/31):mix(join,-.086,(j-44)/8);
+    torso.push(ring(48,(i,a)=>{
+      const side=Math.abs(i%24-12);
+      if(j>5&&j<13&&side<4)return -1;
+      const [x,py,z,A,B,w]=trunk(a,y);
+      // Lift the sides of the seat into the hip crease, leaving the front
+      // and back lower. The upper thigh starts turning inside the pelvis.
+      const sideHip=Math.abs(Math.sin(a)),hipBlend=sideHip*smooth(Math.max(0,(j-44)/8));
+      const p=hipBlend?vertex(x,py+.045*h*hipBlend,z,'pelv',x<0?'hip-1':'hip1',.26*hipBlend):
+        vertex(x,py,z,A,B,w);
+      if(j>=5&&j<=13&&side<=4||j===52)rim.add(p);
+      return p;
+    }));
+  }
+  strip(torso.slice(0,45),'pri',coat,(i,j)=>j>=5&&j<13&&i%24>=8&&i%24<16);
+  strip(torso.slice(44),'fab',CLOTHF.woven);
+  // Shared saddle from the front rise to the back. Its seven interior
+  // vertices belong to both legs and stay attached to the pelvis in a split.
+  const seat=torso[52],inseam=[seat[24]];
+  for(let i=1;i<8;i++){
+    const t=i/8,p=vertex(0,-(.086+.062*Math.sin(t*Math.PI))*h,
+      mix(rest[3*seat[24]+2],rest[3*seat[0]+2],t),'pelv');
+    inseam.push(p);rim.add(p);
+  }
+  for(const {s,arm,leg} of limbs){
+    // Walk the rectangular opening from the back around the deltoid.
+    // Mirror the walk as well as the position for the opposite shoulder.
+    const socket=ring(32,i=>{
+      const q=(s*i+32)%32;
+      const row=q<4?4-q:q<12?0:q<20?q-12:q<28?8:36-q;
+      const col=q<4?-4:q<12?q-8:q<20?4:q<28?24-q:-4;
+      return torso[5+row][(48+s*(12+col))%48];
+    });
+    const sleeve=[socket],sh='sh'+s;
+    for(let j=1;j<=11;j++)sleeve.push(ring(32,(i,a)=>{
+      const t=j/11,u=1-t,p=socket[i]*3,out=s*Math.sin(a);
+      const [x,y,z]=arm(a,.115,0),X=origin[sh][0]+x,Y=origin[sh][1]+y,Z=origin[sh][2]+z;
+      const bulge=Math.max(0,out),inner=Math.max(0,-out);
+      // Roll the cap over the shoulder, then tuck it under at the axilla.
+      const arc=3*t*u,round=d.armR*bulge;
+      return vertex(mix(rest[p],X,t)+s*arc*(.46*round+.013-.021*inner),
+        mix(rest[p+1],Y,t*t)+arc*(.68*round+.024*inner),
+        mix(rest[p+2],Z,t)+arc*.036*Math.cos(a),'chest',sh,smooth(t));
+    }));
+    for(let j=1;j<=32;j++)sleeve.push(ring(32,(_,a)=>{
+      const [x,y,z,A,B,w]=arm(a,mix(.115,.53,j/32),0);
+      return vertex(x+origin[sh][0],y+origin[sh][1],z-.02,A,B,w);
+    }));
+    bridges.push({rows:sleeve.slice(0,12),root:'chest',joint:sh});
+    strip(sleeve,'pri',coat);
+    const hip='hip'+s,legRoot=ring(32,i=>{
+      const q=(4+s*i+32)%32;
+      return q<=24?seat[(48+s*q)%48]:inseam[q-24];
+    });
+    const trouser=[legRoot];
+    for(let j=1;j<=10;j++)trouser.push(ring(32,(i,a)=>{
+      const t=j/10,p=3*legRoot[i],out=s*Math.sin(a);
+      const [x,y,z]=leg(a,.16,0),round=4*t*(1-t);
+      return vertex(mix(rest[p],s*Math.max(.005,d.hipX+s*x),t)+s*.011*round*Math.max(0,out),
+        mix(rest[p+1],y-.05*h,t),mix(rest[p+2],z,t)+round*(.012+.009*Math.cos(a))*Math.abs(Math.cos(a)),
+        'pelv',hip,smooth(t));
+    }));
+    for(let j=1;j<=37;j++)trouser.push(ring(32,(_,a)=>{
+      const [x,y,z,A,B,w]=leg(a,mix(.16,.79,j/37),0);
+      return vertex(s*Math.max(.005,d.hipX+s*x),y-.05*h,z,A,B,w);
+    }));
+    bridges.push({rows:trouser.slice(0,11),root:'pelv',joint:hip});
+    strip(trouser,'fab',CLOTHF.woven);
+  }
+  // Relax just the welded edges and the next two rows. Skin weights and
+  // connectivity never depend on which pose happened to be displayed first.
+  const adj=weight.map(()=>new Set());
+  for(let i=0;i<faces.length;i+=3)for(let j=0;j<3;j++){
+    const a=faces[i+j],b=faces[i+(j+1)%3];adj[a].add(b);adj[b].add(a);
+  }
+  const zone=new Set(rim);
+  for(let n=0;n<2;n++)for(const p of [...zone])for(const q of adj[p])zone.add(q);
+  const base=new Float64Array(rest);
+  for(let pass=0;pass<6;pass++){
+    const prev=base.slice();
+    for(const p of zone)for(let k=0;k<3;k++){
+      let sum=0;for(const q of adj[p])sum+=prev[q*3+k];
+      base[p*3+k]=mix(prev[p*3+k],sum/adj[p].size,rim.has(p)?.54:.24);
+    }
+  }
+  const neighbours=[],offsets=[0];
+  for(const p of zone){neighbours.push(...adj[p]);offsets.push(neighbours.length);}
+  return {union:true,bridges,zone:[...zone],neighbours,offsets,base,joints:keys,centres,bones:new Uint8Array(bones),weight:new Float32Array(weight),
+    faces:new Uint16Array(faces),charts,x:new Float64Array(base.length),norm:new Float64Array(base.length)};
+}
+function drawStoryUnion(g,F,cols,sky){
+  const {base,bones,weight,centres,x,norm,faces}=g,J=g.joints.map(k=>F[k]);
+  // Skin once per shared vertex, then accumulate area-weighted normals across
+  // both sides of every join before expanding to the character triangle buffer.
+  for(let i=0,p=0;i<weight.length;i++,p+=3){
+    const a=bones[2*i],b=bones[2*i+1],A=J[a],B=J[b],w=weight[i];
+    const ax=base[p]-centres[3*a],ay=base[p+1]-centres[3*a+1],az=base[p+2]-centres[3*a+2];
+    const bx=base[p]-centres[3*b],by=base[p+1]-centres[3*b+1],bz=base[p+2]-centres[3*b+2];
+    for(let k=0;k<3;k++){
+      const o=k*3,v=A.p[k]+A.R[o]*ax+A.R[o+1]*ay+A.R[o+2]*az;
+      x[p+k]=v+w*(B.p[k]+B.R[o]*bx+B.R[o+1]*by+B.R[o+2]*bz-v);
+    }
+  }
+  // On deep bends the two rotating frames can fold a row back into its
+  // parent. Ease the span toward the chord between the actual posed rims.
+  for(const {rows,root,joint} of g.bridges){
+    const A=F[root].R,B=F[joint].R,last=rows.length-1;
+    const dot=A[1]*B[1]+A[4]*B[4]+A[7]*B[7],bend=clamp((1-dot)*.96,0,.94);
+    for(let j=1;j<last;j++)for(let i=0;i<32;i++){
+      const a=3*rows[0][i],b=3*rows[last][i],p=3*rows[j][i],t=j/last;
+      for(let k=0;k<3;k++)x[p+k]+=bend*(x[a+k]*(1-t)+x[b+k]*t-x[p+k]);
+    }
+  }
+  const {zone,neighbours,offsets}=g;
+  for(let pass=0;pass<4;pass++){
+    for(let i=0;i<zone.length;i++){
+      const p=zone[i]*3,start=offsets[i],end=offsets[i+1];
+      let u=0,v=0,w=0;
+      for(let j=start;j<end;j++){
+        const q=neighbours[j]*3;u+=x[q];v+=x[q+1];w+=x[q+2];
+      }
+      const f=.45/(end-start);
+      norm[p]=u*f+x[p]*.55;norm[p+1]=v*f+x[p+1]*.55;norm[p+2]=w*f+x[p+2]*.55;
+    }
+    for(const i of zone){const p=i*3;x[p]=norm[p];x[p+1]=norm[p+1];x[p+2]=norm[p+2];}
+  }
+  norm.fill(0);
+  for(let i=0;i<faces.length;i+=3){
+    const a=3*faces[i],b=3*faces[i+1],c=3*faces[i+2];
+    const u=x[b]-x[a],v=x[b+1]-x[a+1],w=x[b+2]-x[a+2];
+    const r=x[c]-x[a],s=x[c+1]-x[a+1],t=x[c+2]-x[a+2];
+    const nx=v*t-w*s,ny=w*r-u*t,nz=u*s-v*r;
+    for(let j=i;j<i+3;j++){
+      const p=3*faces[j];norm[p]+=nx;norm[p+1]+=ny;norm[p+2]+=nz;
+    }
+  }
+  for(let p=0;p<norm.length;p+=3){
+    const f=1/(Math.sqrt(norm[p]**2+norm[p+1]**2+norm[p+2]**2)||1);
+    norm[p]*=f;norm[p+1]*=f;norm[p+2]*=f;
+  }
+  const save=cbRep;
+  for(const {indices,vertices,uv,col,code} of g.charts){
+    cbRep=code;const [r,gc,b]=cols[col];
+    for(let j=0;j<indices.length;j++){
+      const i=indices[j],p=3*vertices[i];
+      cbVtx(x[p],x[p+1],x[p+2],norm[p],norm[p+1],norm[p+2],uv[2*i],uv[2*i+1],r,gc,b,242,sky);
+    }
+  }
+  cbRep=save;
+}
 function cutStoryPatterns(id,d){
   const {sin,cos,PI,abs,pow,exp}=Math,tau=PI*2,h=d.hSc,patterns=[];
   const {woven,satin,velvet,trim}=CLOTHF;
@@ -50861,7 +51060,8 @@ function cutStoryPatterns(id,d){
     return y<.25?[x,py,pz,'pelv','waist',ease(.05,.225,y),0,.15*h]:[x,py,pz,'waist','chest',ease(.25,.418,y),.15*h,.37*h];
   }
   const hem=child?-.046:lab?-.032:quant?-.087:envoy?.105:officer?.02:0;
-  band(trunk,.613,hem,0,'pri',envoy?velvet:woven,52,48);
+  const limbs=[];
+  if(hem<.034)band(trunk,.036,hem,.002,'pri',envoy?velvet:woven,48,10);
   band(trunk,hem+.012,hem,.003,'acc',satin);
   // Soft neck gaiter follows the neck joint. Its top sits inside the base of the head.
   piece(32,10,'fab',woven,(u,t)=>{
@@ -50967,32 +51167,27 @@ function cutStoryPatterns(id,d){
       const extra=lift+fold+(child||engineer?.012:officer?.007:.004)+.006*bump((t-.31)/.17);
       return [s*th*c+u*(th*x+extra),-t*h,v*(th*z+extra+.0035*bump(u/.16)*bump((t-.33)/.27)+.007*calf*abs(u))+.017*calf-.009*knee+.009*bump((t-.05)/.12),'hip'+s,'knee'+s,ease(.331,.47,t),0,-d.thL];
     }
-    band(arm,-.078,.53,0,'pri',envoy?velvet:woven,28,44);
+    limbs.push({s,arm,leg});
     band(arm,.464,.532,.007,envoy?'acc':'fab',satin,28,6);
     band(arm,.473,.484,.011,'trim',trim,28);
-    band(arm,.062,.082,.005,child?'trim':'acc',satin,28);
+    band(arm,.147,.167,.005,child?'trim':'acc',satin,28);
     if(officer||engineer){
       for(let j=0;j<(general?3:capt?2:1);j++)band(arm,.393+j*.019,.403+j*.019,.006,engineer?'visor':'trim',trim,28);
     }
     if(vex||general||envoy){
-      const edge=a=>.101+(vex?.063:.027)*cos(a)*cos(a)+.016*s*sin(a);
+      const edge=a=>.145+(vex?.052:.027)*cos(a)*cos(a)+.012*s*sin(a);
       piece(36,15,envoy?'acc':'pri',envoy?velvet:satin,(u,t)=>{
-        const a=u*tau;return arm(a,-.076+t*(edge(a)+.076),.007+(vex?.021:.009)*sin(t*PI));
+        const a=u*tau;return arm(a,.113+t*(edge(a)-.113),.006+(vex?.012:.006)*sin(t*PI));
       },true);
       piece(36,4,'trim',trim,(u,t)=>arm(u*tau,edge(u*tau)-.009+.01*t,.011+.001*sin(PI*t)),true);
     }
-    band(leg,-.106,.79,0,'fab',woven,32,48);
+
     const outer=s>0?PI*.5:PI*1.5;
-    panel(leg,5,36,officer?'trim':'acc',officer?trim:woven,t=>[outer-.084,outer+.084,.023+.687*t],.003,.001);
+    panel(leg,5,36,officer?'trim':'acc',officer?trim:woven,t=>[outer-.084,outer+.084,.145+.565*t],.003,.001);
     band(leg,.669,.769,.006,'fab',satin,28,9);
     band(leg,.666,.681,.009,'acc',woven,28);
   }
-  // Trouser bridge closes the crotch between the moving legs. It narrows
-  // towards the inseam rather than terminating in a rigid horizontal ring.
-  piece(40,16,'fab',woven,(u,t)=>{
-    const a=u*tau,rad=(.69+.31*ease(0,.55,t))*(1-.94*pow(t,3)),y=.071-.226*t;
-    return [hip*sin(a)*rad,h*y,.005+cos(a)*d.hipD*rad*.98,'pelv','pelv',0,0,0];
-  },true);
+  patterns.unshift(storyBodyUnion(d,trunk,hem,envoy?velvet:woven,limbs));
   return patterns;
 }
 function dressStory(e,F,sky){
@@ -51004,6 +51199,7 @@ function dressStory(e,F,sky){
   }
   const start=cbo;
   for(const g of e._patterns){
+    if(g.union){drawStoryUnion(g,F,cols,sky);continue;}
     const bind=g.bind,joints=g.joints.map(k=>F[k]),p=g.x;
     for(let i=0,o=0;i<bind.length;i+=6,o+=3){
       const k=bind[i+5],a=joints[k>>5],b=joints[k&31],A=a.R,B=b.R;
@@ -53701,34 +53897,139 @@ function initCineDesigns(){
   ];
 }
 
-// The Federation dreadnought "Tribunal": about 220 m from prong tips to engine bells, nose at −Z. A wedge hull in two
-// stepped tiers, a forked prow carrying the main battery, a citadel and bridge tower aft, turrets, engine bank, lit decks.
+// A hollow annulus, including the inner pressure wall. Ships point down -Z.
+function emitShipRing(F,z,r,w,depth,mat,col,sky,light=0){
+  const outer=r+w,inner=r-w,b=Math.min(w*.45,depth*.4);
+  const profile=[[-depth,outer-b],[b-depth,outer],[depth-b,outer],[depth,outer-b],
+    [depth,inner+b],[depth-b,inner],[b-depth,inner],[-depth,inner+b],[-depth,outer-b]];
+  emitLathe(F,0,0,z,profile.map(([p,q],i)=>[p,q,q,i>=5&&i<=6?174:244]),48,'z',mat,col,sky,light,false,false);
+}
+// Shared Terran shipyard sections. The inhabited drums, hub layouts and
+// mission decks differ, with a continuous passage through the central keel.
+function emitArk(F,id,sky=255){
+  const saved=CBTILE;CBTILE=7;
+  const M=SMAT,ivory=[202,201,182],steel=[84,104,116],graphite=[38,51,65],brass=[178,134,78],
+    stripe=[[178,64,40],[41,143,116],[47,111,161]][id-1],lit=[255,207,132],ion=[101,222,255];
+  const box=(G,x,y,z,w,h,l,m,c,e=0)=>emitGBox(G,x,y,z,w,h,l,m,c,184,248,sky,e,1,true);
+  const radial=(i,n)=>childFrame(F,0,0,0,0,0,2*Math.PI*i/n);
+  const shell=(x,y,z,rows,m,c,n=20,e=0)=>emitLathe(F,x,y,z,rows.map(([p,r])=>[p,r,r,235]),n,'z',m,c,sky,e);
+  const ring=(z,r,w,l,m,c,e=0)=>emitShipRing(F,z,r,w,l,m,c,sky,e);
+  shell(0,0,0,[[-175,6],[-167,13],[-144,16],[-128,10],[-117,9],[105,9],[126,19],[150,17]],M.PLATE,ivory,32);
+  // Layered bow shield and terraced observation decks.
+  for(let j=0;j<4;j++){
+    const z=-165+j*8,r=14+j*1.4;
+    ring(z,r,2.3,2.6,M.PLATE,j===2?stripe:ivory);
+    ring(z+3.1,r-.9,1.1,.55,M.WINDOWS,lit,190);
+  }
+  const decks=id===1?[[-86,37],[5,46]]:id===2?[[-87,45],[-24,45],[39,45]]:[[-81,55],[0,34]];
+  for(const [z,r] of decks){
+    ring(z,r,5,9,M.RIB,steel);
+    for(const s of [-1,1]){
+      ring(z+s*8,r,5.4,1.5,M.PLATE,ivory);
+      ring(z+s*4,r+5,.35,.85,M.WINDOWS,lit,210);
+    }
+    for(let i=0;i<24;i++){
+      const G=radial(i,24);
+      if(i%4===0){
+        for(const side of [-1,1]){
+          box(G,0,r,side*11+z,4,4.6,1.6,M.GREEBLE,steel);
+          box(G,0,r,side*12.7+z,2.6,2.8,.26,M.PAINT,stripe);
+          box(G,0,r,side*13+z,1.5,.42,.2,M.CORE,lit,180);
+        }
+      }
+      if(i%4===0){
+        box(G,0,r/2,z,2.3,r/2,4,M.CONDUIT,steel);
+        box(G,0,r/2,z-4.2,.72,r/2,.32,M.PAINT,stripe);
+      }
+      box(G,0,r+5,z,r*.117,1.2,2.6,M.PLATE,i%6===0?stripe:ivory);
+      box(G,0,r+4,z-9.5,1.8,.9,.58,M.METAL,brass);
+    }
+  }
+  // Docking collars, pressurised transfer cars and recessed service lights.
+  const stations=id===1?[-48,-26]:id===2?[-56,7]:[-51,-29];
+  for(const z of stations){
+    ring(z,12,4,6,M.RIB,graphite);
+    for(let j=0;j<8;j++){
+      const G=radial(j,8);
+      emitLathe(G,0,16,z,[[-9,2,2,192],[-7,4.5,4.5,244],[6,4.5,4.5,240],[9,2,2,214]],10,'z',M.PLATE,j%4===0?stripe:ivory,sky);
+      box(G,0,20.4,z,1.1,.26,4,M.WINDOWS,lit,188);
+    }
+  }
+  for(let i=0;i<6;i++){
+    const G=radial(i+.5,6);
+    box(G,0,15,-114,2.8,4,12,M.GREEBLE,steel);
+    box(G,0,19,-114,2.2,.55,10,M.PLATE,stripe);
+    for(const z of [115,119,123])box(G,0,16,z,3,2,1,M.METAL,brass);
+  }
+  // Long heat exchanger fins carried clear of the habitat rings.
+  for(let i=0;i<6;i++){
+    const G=radial(i,6);
+    box(G,0,10,-4,1.8,1.5,121,M.PIPES,brass);
+    box(G,0,22,104,1,13,16,M.VENT,graphite);
+    for(let j=0;j<5;j++)box(G,0,22,90+j*7,1.3,13,.52,M.METAL,steel);
+    const pod=childFrame(G,0,14,144);
+    shellPod(pod);
+  }
+  function shellPod(G){
+    emitLathe(G,0,0,0,[[-20,3,3,210],[-9,7,7,242],[7,6,6,215],[17,7,7,240],[15,4,4,170]],16,'z',M.THRUST,steel,sky,0,true,false);
+    box(G,0,0,15,2.7,2.7,.5,M.CORE,ion,242);
+  }
+  if(id===1){
+    // Armoured dorsal launch bus, split silo covers and command blister.
+    box(F,0,16,57,11,8,28,M.PLATE,steel);
+    for(const s of [-1,1])for(let j=0;j<6;j++){
+      box(F,s*5.1,24,36+j*8,4.6,.9,3.5,M.HAZARD,graphite);
+      box(F,s*5.1,25,36+j*8,3.6,.25,2.9,M.PAINT,stripe);
+    }
+    emitEllipsoid(F,0,25,74,9,6,11,18,8,M.GLASS,brass,174,245,sky);
+  }else if(id===2){
+    // Six banks of catalyst tanks strapped to a common radial manifold.
+    ring(68,18,9,4,M.PIPES,steel);
+    for(let i=0;i<6;i++){
+      const G=radial(i,6);
+      emitLathe(G,0,21,68,[[-16,2,2,210],[-12,6,6,240],[12,6,6,240],[16,2,2,220]],14,'z',M.PLATE,ivory,sky);
+      for(const z of [60,76])emitLathe(G,0,21,z,[[-1,6.4,6.4,230],[1,6.4,6.4,230]],14,'z',M.PAINT,stripe,sky);
+    }
+  }else{
+    // Bay Four: recessed lateral launch lanes with parallel guide lights.
+    box(F,0,-4,52,19,13,28,M.PLATE,steel);
+    for(const s of [-1,1]){
+      box(F,s*19,-4,52,.4,9,21,M.HEAT,graphite);
+      for(const t of [-1,1]){
+        box(F,s*22,-4+t*10,52,5,1.5,23,M.PAINT,stripe);
+        box(F,s*27,-4+t*10,52,.25,.4,21,M.CORE,ion,195);
+      }
+      for(let j=0;j<7;j++)box(F,s*19.6,-11,34+6*j,.4,.55,1.1,M.CORE,lit,220);
+    }
+  }
+  CBTILE=saved;
+}
+
+// The Tribunal: a forked lance, a low armoured command deck and three
+// thrust vanes around an open magnetic throat. Plumes use the same sockets.
+const tribunalPorts=Array.from({length:3},(_,i)=>{
+  const a=i*Math.PI*2/3;
+  return [-30*Math.sin(a),30*Math.cos(a)-1,4.2,a];
+});
 function emitDreadnought(F,sky=255){
   const T0=CBTILE;CBTILE=6;
   const hull=[74,80,94],hull2=[58,64,78],acc=[38,42,52],metal=[132,140,154],red=[206,46,54],dark=[26,28,34],win=[255,176,112],eng=[255,96,64];
   const pal=[hull,acc,metal,red],R=mulberry32(0xD17EAD),HP=Math.PI*0.5;
-  // a hull section between z0 and z1 whose half-width and half-thickness both grow toward the stern
+  // a hull section between z0 and z1 whose half-width and half-thickness vary along the keel
   const seg=(x,yc,z0,z1,w0,w1,t0,t1,mat,col,bev=0.8)=>emitChamferBox(childFrame(F,x,yc,(z0+z1)*0.5,HP,0,0),0,0,0,w0,t0,w1,t1,z1-z0,bev,mat,col,185,250,sky);
-  const LZ=[-92,-56,-20,16,52,92],tL=z=>2.6+5.4*(z+92)/184,wL=z=>8.2+30*(z+92)/184,lowTop=z=>-3+tL(z);
+  const LZ=[-92,-56,-20,16,52,92],tL=z=>2.6+5.4*(z+92)/184,wL=z=>8.2+30*(z+92)/184-.56*Math.max(0,z-52),lowTop=z=>-3+tL(z);
   for(let i=0;i<5;i++)seg(0,-3,LZ[i],LZ[i+1],wL(LZ[i]),wL(LZ[i+1]),tL(LZ[i]),tL(LZ[i+1]),SMAT.PLATE,i&1?hull2:hull);
-  const UZ=[-58,-22,14,50,88],tU=z=>1.4+3.2*(z+58)/146,wU=z=>4+20*(z+58)/146,uY=[];
+  const UZ=[-58,-22,14,50,88],tU=z=>1.4+3.2*(z+58)/146,wU=z=>4+20*(z+58)/146-.33*Math.max(0,z-50),uY=[];
   for(let i=0;i<4;i++){const zc=(UZ[i]+UZ[i+1])*0.5;uY[i]=lowTop(zc)+tU(zc)-0.5;seg(0,uY[i],UZ[i],UZ[i+1],wU(UZ[i]),wU(UZ[i+1]),tU(UZ[i]),tU(UZ[i+1]),SMAT.PLATE,i&1?hull:hull2,0.6);}
   const upTop=z=>{let i=0;while(i<3&&z>UZ[i+1])i++;return uY[i]+tU(z);};
   const sL=Math.atan(5.4/184),sU=Math.atan(3.2/146),sW=Math.atan(30/184);   // slopes of the lower deck, the upper tier and the flanks
 
-  // citadel and command tower
-  const TB=upTop(52)+2.4;
-  emitChamferBox(F,0,TB-1.4,52,13,25,10.5,22,3.2,0.6,SMAT.PLATE,hull,185,250,sky);
-  emitChamferBox(F,0,TB+5,56,10,8.5,7.5,6.5,10,0.8,SMAT.PLATE,hull2,185,250,sky);
-  emitChamferBox(F,0,TB+13,57,6,5.5,4.8,4.4,6.4,0.6,SMAT.PLATE,hull,190,250,sky);
-  emitChamferBox(F,0,TB+17.8,55.5,13.5,3.8,12.5,3.0,3.6,0.5,SMAT.PLATE,hull2,195,252,sky);
-  emitGBox(F,0,TB+17.9,51.8,11,0.62,0.14,SMAT.WINDOWS,win,220,250,sky,240,1,true);
-  for(const s of [-1,1]){
-    emitEllipsoid(F,s*8.5,TB+21.2,55.5,1.9,1.9,1.9,10,6,SMAT.METAL,metal,200,250,sky);
-    emitGBox(F,s*3.2,TB+23.4,57,0.12,3.9,0.12,SMAT.METAL,metal,200,250,sky);
-    for(const wy of [3.2,6.4])emitGBox(F,s*(10.05-wy*0.25),TB+wy,56,0.12,0.5,6.6,SMAT.WINDOWS,win,210,248,sky,225,1,true);
+  // Recessed flight bridge with a wraparound amber slit.
+  const TB=upTop(38);
+  for(const [y,w,r,m,c,e] of [[0,13,17,SMAT.PLATE,acc,0],[3,10,14,SMAT.WINDOWS,win,200],[4,11,15,SMAT.PLATE,hull,0]]){
+    emitChamferBox(F,0,TB+y,38,w,r,w-1,r-1,y===0?5:1.6,.6,m,c,185,250,sky,e);
   }
-  emitGreebles({p:xformPt(F,0,TB+19.6,55.5),R:F.R},R,12,2.6,16,pal,sky,3.2,null,240);
+  emitGreebles(childFrame(F,0,TB+5,38),R,8,10,14,pal,sky,2,null,180);
 
   // forked prow with the main battery slung between its prongs
   for(const s of [-1,1]){
@@ -53741,12 +54042,31 @@ function emitDreadnought(F,sky=255){
   for(const rz of [-117,-110,-103,-96])emitLathe(F,0,-2.2,rz,[[-0.9,4.0,4.0,215],[0.9,4.0,4.0,245]],14,'z',SMAT.RIB,acc,sky,0,false,false);
   emitEllipsoid(F,0,-2.2,-124.2,2.0,2.0,0.9,10,5,SMAT.CORE,[255,70,60],255,255,sky,90);
 
-  // engine bank
-  for(const e of [[0,-1.5,6.2],[-17,-2.5,4.6],[17,-2.5,4.6],[-29.5,-3.6,3.0],[29.5,-3.6,3.0],[-8.5,5.6,2.6],[8.5,5.6,2.6]]){
-    const r=e[2];
-    emitLathe(F,e[0],e[1],92,[[-3,r*0.86,r*0.86,190],[0.5,r*1.02,r*1.02,240],[3,r*1.06,r*1.06,248],[3.6,r*0.98,r*0.98,170]],14,'z',SMAT.PLATE,hull2,sky,0,false,false);
-    emitLathe(F,e[0],e[1],95.4,[[0,r*0.98,r*0.98,190],[5,r*1.12,r*1.12,240],[5.4,r*1.04,r*1.04,250],[0.4,r*0.66,r*0.66,150]],14,'z',SMAT.THRUST,metal,sky,0,false,false);
-    emitLathe(F,e[0],e[1],96.2,[[0,r*0.74,r*0.74,255],[0.7,r*0.40,r*0.40,255],[2.2,0.05,0.05,255]],12,'z',SMAT.CORE,eng,sky,255,true,false);
+  const drive=childFrame(F,0,-1,0);
+  emitShipRing(drive,81,29,5,6,SMAT.RIB,acc,sky);
+  emitShipRing(drive,87,29,5.3,1,SMAT.PLATE,hull,sky);
+  emitShipRing(drive,88,26,.72,.75,SMAT.CORE,eng,sky,225);
+  for(let j=0;j<24;j++){
+    const G=childFrame(drive,0,0,0,0,0,j*Math.PI/12);
+    emitGBox(G,0,34,81,3.4,1.2,5.6,SMAT.PLATE,j%4===0?red:hull2,165,245,sky,0,1,true);
+  }
+  // Stepped magnetic irises frame the dark axial exhaust.
+  emitLathe(drive,0,0,92,[[-9,15,11,184],[1,14,10,223],[5,10,9,205]],24,'z',SMAT.HEAT,dark,sky);
+  for(const [z,r,w,m,c] of [[94,12,2,SMAT.RIB,hull2],[96,9.2,1.2,SMAT.METAL,metal],[97.6,7.8,.5,SMAT.CORE,eng],[98,6.1,1.2,SMAT.THRUST,acc]]){
+    emitShipRing(drive,z,r,w,1.25,m,c,sky,m===SMAT.CORE?200:0);
+  }
+  for(let i=0;i<12;i++){
+    const G=childFrame(drive,0,0,0,0,0,i*Math.PI/6);
+    emitGBox(G,0,12,96,1.5,2.7,1.1,SMAT.PLATE,i%4===0?red:hull,170,250,sky);
+  }
+  for(const [x,y,r,a] of tribunalPorts){
+    const G=childFrame(drive,0,0,0,0,0,a);
+    emitWing(G,[{p:[0,2,56],c:35,t:5},{p:[0,30,64],c:29,t:4},{p:[0,43,83],c:16,t:1.2}],
+      {hull,under:hull2,edge:metal,flap:acc},sky);
+    emitGBox(G,0,41,88,1.5,1.2,6,SMAT.PAINT,red,170,245,sky);
+    emitLathe(F,x,y,81,[[-22,2,2,205],[-11,7,7,238],[7,7,7,232],[13,5,5,212],[19,6,6,246],[18,r,r,160]],16,'z',SMAT.THRUST,hull2,sky,0,true,false);
+    emitLathe(F,x,y,98,[[0,r,r,250],[1,r*.86,r*.86,255]],16,'z',SMAT.CORE,eng,sky,255);
+    for(const dz of [73,79,85])emitLathe(F,x,y,dz,[[-.7,7.3,7.3,216],[.7,7.3,7.3,250]],16,'z',SMAT.METAL,dz===79?red:metal,sky,0,false,false);
   }
 
   let rc=0;const RQ=()=>{const v=R();return rc++%6===2&&v>=0.87&&v<0.94?v*0.55:v;};   // no aerials on the flanks or belly
@@ -53754,12 +54074,12 @@ function emitDreadnought(F,sky=255){
   for(let i=0;i<5;i++){
     const z0=LZ[i],z1=LZ[i+1],zc=(z0+z1)*0.5,hz=(z1-z0)*0.5,w=wL(zc),tm=tL(zc);
     for(const s of [-1,1]){
-      const G=childFrame(F,s*(w+0.12),-3,zc,0,s*sW,0),hangar=s<0&&i===3;
+      const flank=i===4?Math.atan((wL(z1)-wL(z0))/(z1-z0)):sW,G=childFrame(F,s*(w+0.12),-3,zc,0,s*flank,0),hangar=s<0&&i===3;
       emitGBox(G,0,tm*0.52,0,0.4,0.85,hz-0.5,SMAT.GREEBLE,acc,150,236,sky,0,1,true);
       if(hangar){emitGBox(G,0,-tm*0.30,0,0.25,1.5,9.5,SMAT.HEAT,dark,150,220,sky,0,1,true);emitGBox(G,-0.14,-tm*0.30,0,0.2,0.7,8.6,SMAT.CORE,[255,170,80],255,255,sky,150);}
       else{emitGBox(G,0,-tm*0.10,0,0.12,0.42,hz-2.2,SMAT.WINDOWS,win,205,246,sky,225,1,true);
         if(i>1)emitGBox(G,0,-tm*0.50,0,0.12,0.42,hz-4.5,SMAT.WINDOWS,win,205,246,sky,225,1,true);}
-      rc=0;emitGreebles(childFrame(F,s*(w+0.1),-3,zc,0,s*sW,-s*HP),RQ,tm*0.74,hz*0.94,14,pal,sky,3.0,null,240);
+      rc=0;emitGreebles(childFrame(F,s*(w+0.1),-3,zc,0,s*flank,-s*HP),RQ,tm*0.74,hz*0.94,14,pal,sky,3.0,null,240);
     }
     rc=0;emitGreebles(childFrame(F,0,-3-tm,zc,Math.PI+sL,0,0),RQ,w*0.72,hz*0.94,9,pal,sky,4.0,null,0);
     const wu=zc>-58?wU(zc):0,hx=(w-wu)*0.5-1.0;
@@ -53774,12 +54094,10 @@ function emitDreadnought(F,sky=255){
     emitChamferBox(F,x,y+2.2,tz,1.5,2.0,1.1,1.5,1.9,0.3,SMAT.PLATE,hull,195,250,sky);
     for(const b of [-0.55,0.55])emitLathe(F,x+b,y+2.3,tz-4.5,[[-3.2,0.20,0.20,245],[2.7,0.30,0.30,215]],8,'z',SMAT.METAL,dark,sky);
   }
-  // broadside casemates on the lower shoulder, red war stripes, tail fins, sensor spires and a lit spinal trench
+  // broadside casemates on the lower shoulder, red war stripes and a lit spinal trench
   for(const s of [-1,1]){
     for(const z of [-4,64]){const x=s*(wL(z)-3.0),y=lowTop(z)-tL(z)*0.16;const G=childFrame(F,x,y,z,0,-s*0.55,0);emitLoft(G,[[-4.6,0.9,0.6,0.6],[-3.0,1.7,1.3,1.2],[3.2,1.9,1.4,1.2],[4.6,1.1,0.7,0.7]],SH_PROF.slab,SMAT.HEAT,hull2,sky,{cap0:[SMAT.HEAT,dark],cap1:true,paint:i=>i===0?[SMAT.PAINT,red]:null});emitBarrel(G,0,0,-4.2,5.2,0.42,metal,sky,[255,80,60]);}
     emitGBox(childFrame(F,s*(wU(32)-4),upTop(32)+0.05,32,-sU,0,0),0,0,0,1.1,0.10,8,SMAT.PAINT,red,200,250,sky,0,1,true);
-    emitWing(F,[{p:[s*15,upTop(80)-0.5,66],c:24,t:1.0},{p:[s*18,upTop(80)+7,76],c:16,t:0.7},{p:[s*21.5,upTop(80)+15,86],c:9,t:0.35}],{hull:hull2,under:hull2,edge:metal,flap:acc},sky,{paint:(j,e)=>j===1&&e===1?[SMAT.PAINT,red]:null});
-    emitGBox(F,s*21.5,upTop(80)+15.3,90,0.35,0.35,1.4,SMAT.CORE,[255,70,60],255,255,sky,240);
     emitGBox(F,s*1.9,upTop(-6)+0.05,-6,0.7,0.5,14,SMAT.PLATE,hull,190,248,sky,0,0.8,true);
   }
   emitGBox(F,0,upTop(-6)-0.05,-6,1.3,0.16,13.6,SMAT.CORE,[255,120,70],235,250,sky,150,1,true);
@@ -54479,7 +54797,7 @@ function buildCineSpace(t){
   // the dreadnought and its engine bank
   const dr=cineDreadAt(t),drF=shipFrameFromDir(dr.pos,dr.dir,0,1),dbk=[drF.R[2],drF.R[5],drF.R[8]];
   D.push({m:M('dread'),p:drF.p,R:drF.R,role:'dread'});
-  for(const e of [[0,-1.5,6.2],[-17,-2.5,4.6],[17,-2.5,4.6]]){const o=xformPt(drF,e[0],e[1],98);
+  for(const e of tribunalPorts){const o=xformPt(drF,e[0],e[1],99);
     fxPlasmaCone(o,dbk,68,e[2]*0.95,[255,70,52],125,16);fxPlasmaCone(o,dbk,30,e[2]*0.48,[255,214,180],165,12);
     fxGlow(o[0],o[1],o[2],e[2]*0.55,[255,120,80],90,12);}
 
@@ -61984,8 +62302,20 @@ const CUT_STORE='tetra.cut.v1';
 const CUT={lib:{scenes:[],cur:null,movies:[],curMovie:null},scene:null,movie:null,movieMode:false,mt:0,t:0,sel:null,rig:null,viewScene:false,pilot:false,meshDirty:true,props:[],ships:[],air:[],mesh:null,shipMesh:null,ents:{},left:'scene',voiceOn:false,lastLine:null,saveT:0,
  stopVoice(){try{speechSynthesis.cancel();}catch(_){}}};
 // ships and rocks from the built-in opening cutscene (the meshes the opening itself flies)
-const CUT_SHIPS=[['pl','UNS-07 (your ship)','The ship from the opening'],['pld','UNS-07 · damaged','Re-entry damage, as it crashes'],['fed0','FSV-14 "Iron Ward"','Federation patrol corvette'],['fed1','FVI-21 "Razor Wing"','Federation interceptor'],['fed2','FVI-22 "Red Halberd"','Federation interceptor'],['dread','Dreadnought "Tribunal"','Federation capital ship, about 220 m long'],['rock0','Asteroid · grey','From the opening\'s belt'],['rock1','Asteroid · blue-grey','From the opening\'s belt'],['rock2','Asteroid · rust','From the opening\'s belt'],['rock3','Asteroid · dark','From the opening\'s belt']];
-const cutShipBase=a=>a.model==='dread'?90:/^rock/.test(a.model||'')?3:5;
+const CUT_SHIPS=[['pl','UNS-07 (your ship)','The ship from the opening'],['pld','UNS-07 · damaged','Re-entry damage, as it crashes'],['fed0','FSV-14 "Iron Ward"','Federation patrol corvette'],['fed1','FVI-21 "Razor Wing"','Federation interceptor'],['fed2','FVI-22 "Red Halberd"','Federation interceptor'],['dread','Dreadnought "Tribunal"','Federation capital ship, about 220 m long'],['ark1','Ark-01','Terran flagship / dorsal launch bus'],['ark2','Ark-02','Terran habitat / catalyst banks'],['ark3','Ark-03','Terran carrier / Bay Four'],['rock0','Asteroid · grey','From the opening\'s belt'],['rock1','Asteroid · blue-grey','From the opening\'s belt'],['rock2','Asteroid · rust','From the opening\'s belt'],['rock3','Asteroid · dark','From the opening\'s belt']];
+const cutShipBase=a=>/^ark[123]$/.test(a.model)?Math.max(8,60*(a.scale||1)):a.model==='dread'?90:/^rock/.test(a.model||'')?3:5;
+// Editor-only vessels are built once, on first use, outside opening playback.
+function cutShipMesh(key){
+  if(!/^ark[123]$/.test(key)||CINE_MESH.has(key))return CINE_MESH.get(key);
+  const old=[...CBORG],tile=CBTILE,rep=cbRep;
+  try{
+    cbo=0;CBORG[0]=CBORG[1]=CBORG[2]=0;cbRep=0;
+    emitArk({p:[0,0,0],R:m3Y(0)},Number(key[3]));
+    const m=makeCharMesh();gl.bindBuffer(gl.ARRAY_BUFFER,m.vbo);
+    gl.bufferData(gl.ARRAY_BUFFER,CBu.subarray(0,cbo),gl.STATIC_DRAW);
+    m.n=cbo/28;CINE_MESH.set(key,m);return m;
+  }finally{cbo=0;CBTILE=tile;cbRep=rep;for(let i=0;i<3;i++)CBORG[i]=old[i];}
+}
 function cutShipsReady(){if(typeof CINE_MESH!=='undefined'&&!CINE_MESH.has('fed0')){try{initCine();}catch(_){}}}
 const CUT_ASSETS=[
  ...Object.values(STORY_CAST).map(u=>({grp:'Cast · Story / '+u.group,type:'soldier',label:u.name,sub:u.role,def:u.actor})),
@@ -62030,7 +62360,7 @@ const CUT_ASSETS=[
  {grp:'Craft Buildings (In-Game)',type:'prop',kind:'gs_solar_relay',label:'Craft · Orbital Solar Relay',sub:'In-game parabolic comm mast'},
  {grp:'Vehicles',type:'skimmer',label:'Federation skimmer',sub:'Crashed recon craft',def:{}},
  {grp:'Vehicles',type:'airship',label:'Raider airship',sub:'Hovering or wrecked',def:{wreck:false}},
- ...CUT_SHIPS.map(([m,l,sub])=>({grp:'Opening cutscene',type:'ship',label:l,sub,def:{model:m,scale:m==='dread'?0.2:1}})),
+ ...CUT_SHIPS.map(([m,l,sub])=>({grp:m.startsWith('ark')?'Terran Arks':'Opening cutscene',type:'ship',label:l,sub,def:{model:m,scale:m.startsWith('ark')?.15:m==='dread'?.2:1}})),
  {grp:'Set pieces',type:'prop',kind:'wall',label:'Wall',sub:'Any width, height, colour & PBR texture'},{grp:'Set pieces',type:'prop',kind:'screen',label:'Backdrop flat',sub:'A big painted flat: green screen, sky cloth…'},
  {grp:'Set pieces',type:'prop',kind:'platform',label:'Platform / riser'},{grp:'Set pieces',type:'prop',kind:'stairs',label:'Stairs'},{grp:'Set pieces',type:'prop',kind:'ramp',label:'Ramp'},
  {grp:'Set pieces',type:'prop',kind:'pillar',label:'Pillar'},{grp:'Set pieces',type:'prop',kind:'arch',label:'Arch / doorway'},{grp:'Set pieces',type:'prop',kind:'fence',label:'Fence'},
@@ -63243,9 +63573,9 @@ function drawStudioMeshes(VP,shadowOn,fogNear,fogFar,time){if(STUDIO.tool!=='cut
  for(const a of sc.actors){if(a.type!=='airship')continue;const m=cutAirMesh(a),r=a._rt;if(!m||!m.n||!r)continue;const hov=a.wreck?0:6+(a.dy||0)+Math.sin(time*0.8+a.x)*0.25,y=stGround(r.x,r.z)+hov+(a.wreck?0.6:0);
   a._R=m3Mul(m3Y(r.yaw||0),a.wreck?m3Mul(m3X(0.12),m3Z(0.35)):[1,0,0,0,1,0,0,0,1]);a._p=[r.x,y,r.z];
   setCharU(VP,shadowOn,fogNear,fogFar,time,1.0,a._p,true,220);setCharModel(a._R);mdl=true;gl.bindVertexArray(m.vao);gl.drawArrays(gl.TRIANGLES,0,m.n);}
- for(const a of sc.actors){if(a.type!=='ship')continue;const m=CINE_MESH.get(a.model||'fed0'),r=a._rt;if(!m||!m.n||!r)continue;const k=a.scale>0?a.scale:1;
+ for(const a of sc.actors){if(a.type!=='ship')continue;const m=cutShipMesh(a.model||'fed0'),r=a._rt;if(!m||!m.n||!r)continue;const k=a.scale>0?a.scale:1;
   a._R=m3Y(r.yaw||0).map(v=>v*k);a._p=[r.x,r.y+cutShipBase(a)*1,r.z];a._m=m;
-  setCharU(VP,shadowOn,fogNear,fogFar,time,1.0,a._p,true,a.model==='dread'?3600:220);setCharModel(a._R);mdl=true;gl.bindVertexArray(m.vao);gl.drawArrays(gl.TRIANGLES,0,m.n);}
+  setCharU(VP,shadowOn,fogNear,fogFar,time,1.0,a._p,true,a.model==='dread'||/^ark[123]$/.test(a.model)?3600:220);setCharModel(a._R);mdl=true;gl.bindVertexArray(m.vao);gl.drawArrays(gl.TRIANGLES,0,m.n);}
  if(mdl)setCharModel(null);}
 function cutAirMesh(a){const key=(a.seed>>>0)+'|'+(a.wreck?1:0);if(a._mesh&&a._meshKey===key)return a._mesh;if(a._mesh){try{delMesh(a._mesh);}catch(_){}}
  try{a._design=genScoutDesign((a.seed>>>0)||313);a._mesh=bakeScoutMesh(a._design,a.wreck?'wreck':'flying');a._meshKey=key;}catch(err){a._mesh=null;}return a._mesh;}
