@@ -8870,9 +8870,23 @@ if(wp.y<${SEA}.0)lit*=uwAtt(wp.y,0.85);gLampSh=dAO*dAO;{vec3 plc=pointLights(wp,
 vec3 col=alb*lit,V=normalize(uCam-wp),Hh=normalize(uSunDir+V);float nh=max(dot(n,Hh),0.0),spec=0.06*tx.a;
 col+=uSunCol*pow(nh,16.0)*1.68*spec*shd*smoothstep(0.0,0.15,ndl)*smoothstep(0.08,0.55,sk);
 o=vec4(fogApply(col,wp),1.0);}`;
+const FLEET_VS=`
+layout(location=5) in vec4 aFleetPos;
+layout(location=6) in vec3 aFleetNormal;
+layout(location=7) in vec3 aFleetTint;
+uniform highp int uFleet;
+mat3 fleetBasis(){
+  vec3 n=aFleetNormal;
+  vec3 axis=abs(n.z)<.95?vec3(0.,0.,1.):vec3(0.,1.,0.);
+  if(abs(n.z)>.95&&dot(aFleetPos.xy,aFleetPos.xy)>400.)axis=vec3(-aFleetPos.y,aFleetPos.x,0.);
+  vec3 x=normalize(cross(n,axis));
+  return mat3(x,n,cross(x,n));
+}`;
 const SVS=`#version 300 es
+precision highp float;
+${FLEET_VS}
 layout(location=0) in vec3 aP;layout(location=1) in vec4 aN;uniform mat4 uLVP;uniform mat4 uBones[56];uniform float uSkin;uniform int uObj;uniform mat3 uOR;uniform vec4 uOT;uniform vec3 uDynC;
-void main(){vec3 p=aP;if(uSkin>0.5){int b=int(aN.w*127.0+0.5);b=b<0?0:b>55?55:b;p=(uBones[b]*vec4(aP,1.0)).xyz;}else if(uObj==1){vec3 lp=(aP-uDynC)*uOT.w;p=uOT.xyz+uOR*lp;}gl_Position=uLVP*vec4(p,1.0);}`;
+void main(){vec3 p=aP;if(uFleet!=0)p=aFleetPos.xyz+fleetBasis()*aP*aFleetPos.w;else if(uSkin>0.5){int b=int(aN.w*127.0+0.5);b=b<0?0:b>55?55:b;p=(uBones[b]*vec4(aP,1.0)).xyz;}else if(uObj==1){vec3 lp=(aP-uDynC)*uOT.w;p=uOT.xyz+uOR*lp;}gl_Position=uLVP*vec4(p,1.0);}`;
 const SFS=`#version 300 es
 precision mediump float;void main(){}`;
 const SFVS=`#version 300 es
@@ -9487,16 +9501,17 @@ precision mediump float;in vec4 vC;out vec4 o;void main(){o=vec4(vC.rgb*1.65,vC.
 // ---- dedicated PBR character & multi-tool shader (tangent-space normal map, AO, roughness/metallic, Cook-Torrance GGX, sky IBL, shadows, underwater caustics, HDR emissive)
 const CHARVS=`#version 300 es
 precision highp float;
+${FLEET_VS}
 layout(location=0) in vec3 aP;layout(location=1) in vec4 aN;layout(location=2) in vec2 aUV;layout(location=3) in vec4 aC;layout(location=4) in vec4 aE;
 uniform mat4 uVP,uLVP;uniform vec3 uOrg;uniform mat3 uMdl;uniform mat4 uBones[56];uniform float uSkin,uTime;uniform highp int uRuinStone;
 out vec3 vW,vN,vCol;out vec2 vUV,vMat;out float vAO,vSky,vEmi,vRep;out vec4 vL;
-void main(){vec3 ap=aP,an=aN.xyz;if(uSkin>0.5){int b=int(aN.w*127.0+0.5);b=b<0?0:b>55?55:b;mat4 M=uBones[b];ap=(M*vec4(aP,1.0)).xyz;an=mat3(M)*aN.xyz;}
+void main(){vec3 ap=aP,an=aN.xyz;if(uFleet!=0){mat3 B=fleetBasis();ap=aFleetPos.xyz+B*aP*aFleetPos.w;an=B*an;}else if(uSkin>0.5){int b=int(aN.w*127.0+0.5);b=b<0?0:b>55?55:b;mat4 M=uBones[b];ap=(M*vec4(aP,1.0)).xyz;an=mat3(M)*aN.xyz;}
 if(uRuinStone!=0 && abs(aN.w*127.+119.)<.25){
   vec2 off=(aUV*65535.-32768.)/4096.;
   float angle=uTime*.9,c=cos(angle),s=sin(angle);
   mat2 rot=mat2(c,-s,s,c);ap.xz+=rot*off-off;an.xz=rot*an.xz;ap.y+=.07*sin(uTime*2.);
 }
-vec3 lp=uMdl*ap,wn=uMdl*an,wp=lp+uOrg;vW=wp;vN=wn;vUV=aUV;vCol=aC.rgb;vAO=aC.a;vSky=aE.x;vEmi=aE.y;vMat=aE.zw;vRep=aN.w;vL=uLVP*vec4(wp+normalize(wn)*0.04,1.0);gl_Position=uVP*vec4(lp,1.0);}`;
+vec3 lp=uMdl*ap,wn=uMdl*an,wp=lp+uOrg;vW=wp;vN=wn;vUV=aUV;vCol=aC.rgb;if(uFleet!=0&&aE.y<.01)vCol*=mix(vec3(1.),aFleetTint,.78);vAO=aC.a;vSky=aE.x;vEmi=aE.y;vMat=aE.zw;vRep=aN.w;vL=uLVP*vec4(wp+normalize(wn)*0.04,1.0);gl_Position=uVP*vec4(lp,1.0);}`;
 // Stage light for the people in a distress scene: a warm key from beside the camera, a cool fill from the other side and a rim from
 // behind. It only makes up what the scene itself leaves dark, so someone under a hull at night reads clearly and noon stays as it is.
 const RIGFN=`
@@ -53861,6 +53876,312 @@ const CINE={
   rockLodCounts:[0,0,0,0],menuShipsDrawn:0
 };
 const CINE_MESH=new Map();
+// Capital ships: keep the authored hull as LOD 0. Divide ship-local space
+// into 32/16/8/4 metre modules. Each generation has two levels of fittings.
+// A triangle belongs to one leaf for drawing, but every cell crossed by its
+// surface can carry a fitting. The ship's rotation never changes its plan.
+const FLEET_CELL=32,FLEET_DEPTH=3,FLEET_LEAF=FLEET_CELL>>FLEET_DEPTH;
+function fleetNode(x,y,z,size){
+  return {x,y,z,size,r:size*.87,children:null,tri:null,patch:null};
+}
+function fleetChild(n,i){
+  const a=n.size*.25,kids=n.children||(n.children=[]);
+  return kids[i]||(kids[i]=fleetNode(n.x+(i&1?a:-a),n.y+(i&2?a:-a),n.z+(i&4?a:-a),2*a));
+}
+// Clip convex surface fragments at cell boundaries. Empty space inside
+// habitat rings and between the prongs never receives a synthetic face.
+function fleetSplit(n,poly,axis,oct,normal,tint){
+  if(axis===3){fleetSurface(fleetChild(n,oct),poly,normal,tint);return;}
+  const plane=axis===0?n.x:axis===1?n.y:n.z,bit=1<<axis;
+  let below=false,above=false;
+  for(const p of poly){if(p[axis]<plane)below=true;else above=true;}
+  if(!below||!above){fleetSplit(n,poly,axis+1,below?oct:oct|bit,normal,tint);return;}
+  const lo=[],hi=[];
+  let a=poly[poly.length-1];
+  for(const b of poly){
+    if((a[axis]<plane)!==(b[axis]<plane)){
+      const t=(plane-a[axis])/(b[axis]-a[axis]);
+      const q=[a[0]+t*(b[0]-a[0]),a[1]+t*(b[1]-a[1]),a[2]+t*(b[2]-a[2])];
+      lo.push(q);hi.push(q);
+    }
+    (b[axis]<plane?lo:hi).push(b);a=b;
+  }
+  fleetSplit(n,lo,axis+1,oct,normal,tint);
+  fleetSplit(n,hi,axis+1,oct|bit,normal,tint);
+}
+function fleetSurface(n,poly,normal,tint){
+  if(n.size<=FLEET_CELL){
+    let x=0,y=0,z=0;
+    for(const p of poly){x+=p[0];y+=p[1];z+=p[2];}
+    x/=poly.length;y/=poly.length;z/=poly.length;
+    // Size to an inscribed disk on a real panel. Don't bridge windows,
+    // overhang a rail, or put a hatch across the end of an engine.
+    let radius=n.size*.25,a=poly[poly.length-1];
+    for(const b of poly){
+      const u=b[0]-a[0],v=b[1]-a[1],w=b[2]-a[2],l=u*u+v*v+w*w;
+      if(l>1e-10){
+        const dx=x-a[0],dy=y-a[1],dz=z-a[2],dot=dx*u+dy*v+dz*w;
+        radius=Math.min(radius,Math.sqrt(Math.max(0,dx*dx+dy*dy+dz*dz-dot*dot/l)));
+      }
+      a=b;
+    }
+    if(radius>n.size*.042&&radius>(n.patch?.[3]||0))n.patch=[x,y,z,radius,...normal,...tint];
+  }
+  if(n.size>FLEET_LEAF)fleetSplit(n,poly,0,0,normal,tint);
+}
+function* fleetPartition(plan){
+  const bytes=plan.source,v=new Float32Array(bytes.buffer),uv=new Uint16Array(bytes.buffer),sn=new Int8Array(bytes.buffer);
+  const root=fleetNode(0,0,0,512),lights=new Map();
+  // Reserve space for the original windows and luminous drive bands.
+  // A fitting is contained by its 32 m parent, so one lookup suffices.
+  const cell=x=>Math.floor(x/FLEET_CELL),key=(x,y,z)=>x+64*y+4096*z;
+  for(let off=0;off<bytes.length;off+=84){
+    if(off%5376===0)yield;
+    const j=off/4,x=(v[j]+v[j+7]+v[j+14])/3,y=(v[j+1]+v[j+8]+v[j+15])/3,z=(v[j+2]+v[j+9]+v[j+16])/3;
+    let n=root;
+    for(;;){
+      // Bounds include the full triangle, even when its centre is several
+      // voxels away from a corner. This prevents cracks during culling.
+      let r2=n.r*n.r;
+      for(let i=j;i<j+21;i+=7)r2=Math.max(r2,(v[i]-n.x)**2+(v[i+1]-n.y)**2+(v[i+2]-n.z)**2);
+      n.r=Math.sqrt(r2);
+      if(n.size===FLEET_LEAF)break;
+      n=fleetChild(n,(x>=n.x?1:0)|(y>=n.y?2:0)|(z>=n.z?4:0));
+    }
+    const first=off/28;
+    (n.tri||(n.tri=[])).push(first,first+1,first+2);
+    const mat=(uv[off/2+8]>>14)+4*(uv[off/2+9]>>14);
+    if(bytes[off+25]||mat===SMAT.WINDOWS||mat===SMAT.CORE){
+      const bounds=[];
+      for(let i=j;i<j+3;i++)bounds.push(Math.min(v[i],v[i+7],v[i+14])-.12,Math.max(v[i],v[i+7],v[i+14])+.12);
+      for(let a=cell(bounds[0]);a<=cell(bounds[1]);a++)
+        for(let b=cell(bounds[2]);b<=cell(bounds[3]);b++)
+          for(let c=cell(bounds[4]);c<=cell(bounds[5]);c++){
+            const k=key(a,b,c);
+            if(!lights.has(k))lights.set(k,[]);
+            lights.get(k).push(bounds);
+          }
+      continue;
+    }
+    if(mat!==SMAT.PLATE&&mat!==SMAT.RIB&&mat!==SMAT.METAL)continue;
+    const u=v[j+7]-v[j],b=v[j+8]-v[j+1],c=v[j+9]-v[j+2],d=v[j+14]-v[j],e=v[j+15]-v[j+1],f=v[j+16]-v[j+2];
+    const nx=b*f-c*e,ny=c*d-u*f,nz=u*e-b*d,len=Math.sqrt(nx*nx+ny*ny+nz*nz);
+    if(len<.5)continue;
+    const k=(nx*sn[off+12]+ny*sn[off+13]+nz*sn[off+14]<0?-1:1)/len;
+    fleetSurface(root,[[v[j],v[j+1],v[j+2]],[v[j+7],v[j+8],v[j+9]],[v[j+14],v[j+15],v[j+16]]],
+      [nx*k,ny*k,nz*k],[bytes[off+20]/180,bytes[off+21]/180,bytes[off+22]/180]);
+  }
+  // Contiguous subtree ranges let a distant module submit all its children
+  // without traversing them. Reserve the footprint of every coarser fitting.
+  const order=new Uint32Array(bytes.length/28),parents=[];
+  let cursor=0;
+  function* finish(n){
+    n.first=cursor;
+    if(n.patch){
+      const p=n.patch,near=lights.get(key(cell(p[0]),cell(p[1]),cell(p[2])));
+      if(near)for(const b of near){
+        const dx=Math.max(0,b[0]-p[0],p[0]-b[1]),dy=Math.max(0,b[2]-p[1],p[1]-b[3]),dz=Math.max(0,b[4]-p[2],p[2]-b[5]);
+        p[3]=Math.min(p[3],Math.sqrt(dx*dx+dy*dy+dz*dz));
+      }
+      for(const q of parents){
+        const dist=Math.hypot(p[0]-q[0],p[1]-q[1],p[2]-q[2]);
+        p[3]=Math.min(p[3],dist-q[3]);
+      }
+      if(p[3]<n.size*.045)n.patch=null;
+      else parents.push(p);
+    }
+    if(n.tri){order.set(n.tri,cursor);cursor+=n.tri.length;n.tri=null;}
+    if(n.children)for(const child of n.children)if(child)yield* finish(child);
+    if(n.patch)parents.pop();
+    n.end=cursor;
+    if(n.size===32)yield;
+  }
+  yield* finish(root);
+  plan.order=order;plan.visible=new Uint32Array(order.length);plan.root=root;plan.source=null;
+}
+// One set of Terran/Federation fittings for the entire fleet. A high
+// variant includes all the geometry of its low counterpart. Local +Y
+// points out of the hull, and +Z runs along the ship wherever possible.
+function emitFleetKit(kind,high){
+  const F={p:[0,0,0],R:m3Y(0)},M=SMAT;
+  const pale=[188,199,211],steel=[132,149,164],dark=[58,70,86],gold=[228,158,76],light=[255,211,146];
+  const box=(x,y,z,w,h,l,m,c,e=0)=>emitGBox(F,x,y,z,w,h,l,m,c,170,248,255,e);
+  const slab=(w,l,h,c)=>emitChamferBox(F,0,h*.42,0,w,l,w*.91,l*.91,h,.066,M.PLATE,c,180,250,255);
+  if(kind===0){
+    // Terraced observation gallery with inset windows and mullions.
+    slab(.51,.73,.19,steel);
+    box(0,.24,0,.4,.08,.58,M.WINDOWS,light,116);
+    box(0,.35,0,.47,.046,.66,M.PLATE,pale);
+    if(high){
+      for(const s of [-1,1])for(const z of [-.44,0,.44])box(s*.408,.235,z,.032,.095,.036,M.METAL,dark);
+      box(0,.40,0,.29,.032,.42,M.RIB,steel);
+      box(0,.44,0,.045,.015,.35,M.PAINT,gold);
+    }
+  }else if(kind===1){
+    // Slatted heat exchanger in a raised coaming.
+    slab(.52,.7,.13,pale);
+    box(0,.13,0,.4,.025,.54,M.VENT,dark);
+    if(high){
+      for(let j=-3;j<=3;j++)box(0,.18,j*.145,.395,.036,.026,M.METAL,steel);
+      for(const s of [-1,1])box(s*.421,.16,0,.026,.053,.6,M.PAINT,gold);
+    }
+  }else if(kind===2){
+    // Paired feed lines, isolation clamps and a lit junction.
+    box(0,.042,0,.38,.056,.81,M.GREEBLE,dark);
+    for(const s of [-1,1]){
+      if(high)emitLathe(F,s*.163,.161,0,[[-.73,.103,.103,224],[.73,.103,.103,235]],8,'z',M.METAL,steel,255);
+      else box(s*.163,.156,0,.094,.079,.73,M.PIPES,steel);
+    }
+    if(high){
+      for(const z of [-.55,.55])box(0,.197,z,.34,.087,.044,M.PAINT,pale);
+      box(0,.184,0,.31,.126,.13,M.CONDUIT,steel);
+      box(0,.32,0,.12,.016,.03,M.CORE,light,136);
+    }
+  }else{
+    // Service hatch, hinges, recessed lock and hazard markers.
+    box(0,.026,0,.57,.04,.62,M.HEAT,dark);
+    box(0,.092,0,.52,.049,.555,M.PLATE,pale);
+    if(high){
+      for(const z of [-.34,.34]){
+        box(-.52,.143,z,.058,.055,.103,M.METAL,steel);
+        box(.43,.147,z,.044,.014,.111,M.HAZARD,gold);
+      }
+      box(.18,.152,0,.182,.022,.15,M.GREEBLE,dark);
+      box(.18,.188,0,.12,.027,.028,M.METAL,steel);
+    }
+  }
+}
+const fleetKits=[];
+function fleetInit(){
+  if(fleetKits.length)return;
+  for(let i=0;i<8;i++){
+    cbo=0;CBTILE=0;cbRep=0;
+    emitFleetKit(i>>1,i&1);
+    const m=makeCharMesh();
+    gl.bindVertexArray(m.vao);gl.bindBuffer(gl.ARRAY_BUFFER,m.vbo);
+    gl.bufferData(gl.ARRAY_BUFFER,CBu.subarray(0,cbo),gl.STATIC_DRAW);
+    m.n=cbo/28;m.instances=gl.createBuffer();m.data=new Float32Array(10*128);
+    gl.bindBuffer(gl.ARRAY_BUFFER,m.instances);
+    for(let k=0;k<3;k++){
+      gl.enableVertexAttribArray(5+k);
+      gl.vertexAttribPointer(5+k,k?3:4,gl.FLOAT,false,40,k===0?0:k===1?16:28);
+      gl.vertexAttribDivisor(5+k,1);
+    }
+    gl.bindVertexArray(null);fleetKits.push(m);
+  }
+}
+function fleetAttach(m){
+  const plan=m.fleet={source:CBu.slice(0,cbo),root:null,ebo:null};
+  plan.job=fleetPartition(plan);
+}
+function fleetFree(){
+  for(const m of fleetKits){gl.deleteBuffer(m.instances);delMesh(m);}
+  fleetKits.length=0;
+}
+// Work in ship space, including actor scale and the film camera's lens
+// shift. Extract the six clip planes once, rather than per module.
+function fleetView(p,R,height){
+  const vp=relVP(p),planes=[],s2=R[0]**2+R[3]**2+R[6]**2;
+  for(let i=0;i<3;i++)for(const side of [-1,1]){
+    const x=vp[3]+side*vp[i],y=vp[7]+side*vp[4+i],z=vp[11]+side*vp[8+i];
+    const a=x*R[0]+y*R[3]+z*R[6],b=x*R[1]+y*R[4]+z*R[7],c=x*R[2]+y*R[5]+z*R[8];
+    const inv=1/(Math.hypot(a,b,c)||1);
+    planes.push(a*inv,b*inv,c*inv,(vp[15]+side*vp[12+i])*inv);
+  }
+  const x=camPos[0]-p[0],y=camPos[1]-p[1],z=camPos[2]-p[2];
+  return {planes,focal:height*Math.abs(PM[5])*.5,
+    x:(x*R[0]+y*R[3]+z*R[6])/s2,y:(x*R[1]+y*R[4]+z*R[7])/s2,z:(x*R[2]+y*R[5]+z*R[8])/s2};
+}
+function fleetSelect(plan,eye,batches,limit){
+  const planes=eye.planes,order=plan.order,visible=plan.visible;
+  for(const m of batches)m.count=0;
+  const candidates=plan.candidates||(plan.candidates=[]);
+  candidates.length=0;
+  let count=0;
+  function visit(n,inside){
+    const x=n.x,y=n.y,z=n.z;
+    if(!inside){
+      inside=true;
+      for(let i=0;i<planes.length;i+=4){
+        const d=planes[i]*x+planes[i+1]*y+planes[i+2]*z+planes[i+3];
+        if(d< -n.r)return;
+        if(d<n.r)inside=false;
+      }
+    }
+    const dx=eye.x-x,dy=eye.y-y,dz=eye.z-z;
+    const px=n.size*eye.focal/Math.max(.1,Math.sqrt(dx*dx+dy*dy+dz*dz)-n.size*.87);
+    const p=n.patch;
+    if(p&&px>=32){
+      const vx=eye.x-p[0],vy=eye.y-p[1],vz=eye.z-p[2];
+      const dist=Math.sqrt(vx*vx+vy*vy+vz*vz),coverage=n.size*eye.focal/Math.max(.1,dist);
+      if(coverage>=32&&p[3]*coverage/n.size>=2&&vx*p[4]+vy*p[5]+vz*p[6]>-.12*dist){
+        n.coverage=coverage;
+        n.priority=p[3]*coverage/n.size;
+        candidates.push(n);
+      }
+    }
+    // Inside the frustum a distant branch is just one span of the original
+    // hull, irrespective of the number of triangles or children it contains.
+    if(n.children&&(!inside||px>=60)){
+      for(const child of n.children)if(child)visit(child,inside);
+    }else if(n.end>n.first){
+      visible.set(order.subarray(n.first,n.end),count);count+=n.end-n.first;
+    }
+  }
+  visit(plan.root,false);
+  // Under load keep the largest projected features, regardless of which
+  // end of the vessel is facing the camera.
+  if(candidates.length>limit){
+    candidates.sort((a,b)=>b.priority-a.priority);
+    candidates.length=limit;
+  }
+  for(const n of candidates){
+    const level=n.size===32?0:n.size===16?1:n.size===8?2:3;
+    const kit=batches[2*level+(n.coverage>=46?1:0)],off=kit.count*10;
+    if(off===kit.data.length){
+      const bigger=new Float32Array(off*2);bigger.set(kit.data);kit.data=bigger;
+    }
+    kit.data.set(n.patch,off);
+    kit.data[off+3]*=.84*Math.min(1,(n.coverage-32)/6);
+    kit.count++;
+  }
+  return count;
+}
+let fleetFrame=-1,fleetSpent=0;
+function drawFleet(m,p,R,shadow=false){
+  const plan=m.fleet;
+  gl.bindVertexArray(m.vao);
+  if(!plan){gl.drawArrays(gl.TRIANGLES,0,m.n);return;}
+  const view=fleetView(p,R,gl.drawingBufferHeight);
+  const far=Math.hypot(view.x,view.y,view.z)>198+view.focal;
+  if(!shadow&&plan.job){
+    if(fleetFrame!==frameNo){fleetFrame=frameNo;fleetSpent=0;}
+    const start=performance.now(),budget=(isTouch?1:2)-fleetSpent;
+    if(budget>0)do{
+      if(plan.job.next().done){plan.job=null;break;}
+    }while(performance.now()-start<budget);
+    fleetSpent+=performance.now()-start;
+  }
+  if(!plan.root||far){gl.drawArrays(gl.TRIANGLES,0,m.n);return;}
+  const count=fleetSelect(plan,view,fleetKits,isTouch?420:1050);
+  if(shadow||count>=m.n*.8)gl.drawArrays(gl.TRIANGLES,0,m.n);
+  else if(count){
+    if(!plan.ebo)plan.ebo=gl.createBuffer();
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,plan.ebo);
+    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER,plan.visible,gl.STREAM_DRAW,0,count);
+    gl.drawElements(gl.TRIANGLES,count,gl.UNSIGNED_INT,0);
+  }
+  const u=shadow?PS.u:PCHAR.u;
+  gl.uniform1i(u.uFleet,1);
+  for(const kit of fleetKits)if(kit.count){
+    gl.bindVertexArray(kit.vao);gl.bindBuffer(gl.ARRAY_BUFFER,kit.instances);
+    gl.bufferData(gl.ARRAY_BUFFER,kit.data,gl.STREAM_DRAW,0,kit.count*10);
+    gl.drawArraysInstanced(gl.TRIANGLES,0,kit.n,kit.count);
+  }
+  gl.uniform1i(u.uFleet,0);
+  gl.bindVertexArray(m.vao);
+}
+
 function cineRockLod(rad,dist,H,fovRad){
   const px=(rad/Math.max(dist,1))*(H/(2*Math.tan(Math.max(0.2,fovRad)*0.5)));
   return px>=5.2?0:px>=2.8?1:px>=1.5?2:3;
@@ -54188,12 +54509,13 @@ function initCine(){
       CINE.razor={nose:nose*.52,length:(tail-nose)*.52};
     }
     if(key==='rock'+CINE.killRock.v+'_l0')CINE.killRock.contact=cineContactDepth(CINE.killRock);
-    const m=makeCharMesh();gl.bindBuffer(gl.ARRAY_BUFFER,m.vbo);gl.bufferData(gl.ARRAY_BUFFER,CBu.subarray(0,cbo),gl.STATIC_DRAW);m.n=cbo/28;CINE_MESH.set(key,m);
+    const m=makeCharMesh();gl.bindBuffer(gl.ARRAY_BUFFER,m.vbo);gl.bufferData(gl.ARRAY_BUFFER,CBu.subarray(0,cbo),gl.STATIC_DRAW);m.n=cbo/28;if(key==='dread')fleetAttach(m);CINE_MESH.set(key,m);
   };
   bake('pl',F=>emitCraftVessel(F,CINE.playerDesign,255,'flying'));
   bake('pld',F=>emitCraftVessel(F,CINE.playerDesign,255,'damaged'));
   for(let i=0;i<3;i++)bake('fed'+i,F=>emitCraftVessel(F,CINE.fedDesigns[i],255,'flying'));
   bake('dread',F=>emitDreadnought(F,255));
+  fleetInit();
   const rockCols=[[162,154,144],[144,148,156],[168,144,126],[122,124,132]];
   for(let i=0;i<4;i++){
     for(let lod=0;lod<ASTEROID_LODS.length;lod++){
@@ -54205,7 +54527,7 @@ function initCine(){
   bake('missile',F=>emitMissile(F,255));
   cbo=0;
 }
-function freeCineMeshes(){for(const m of new Set(CINE_MESH.values()))delMesh(m);CINE_MESH.clear();}
+function freeCineMeshes(){fleetFree();for(const m of new Set(CINE_MESH.values())){if(m.fleet?.ebo)gl.deleteBuffer(m.fleet.ebo);delMesh(m);}CINE_MESH.clear();}
 
 function shipFrameFromDir(pos,dir,roll=0,scale=1){
   const dl=Math.hypot(dir[0],dir[1],dir[2])||1;
@@ -55075,7 +55397,7 @@ function cineDrawShips(time,fogNear,fogFar,nFar){
     }
     if(orbital)gl.uniform1i(u.uOrbitalHull,d.role==='rock'?0:1);
     if(d.m.vao!==lastVao){gl.bindVertexArray(d.m.vao);lastVao=d.m.vao;}
-    gl.drawArrays(gl.TRIANGLES,0,d.m.n);
+    if(big)drawFleet(d.m,d.p,d.R);else gl.drawArrays(gl.TRIANGLES,0,d.m.n);
   }
   if(orbital){gl.useProgram(PCHAR.p);gl.uniform1i(u.uOrbitalHull,0);}
   if(cineMesh.n){setCharU(VP,false,fogNear,fogFar,time,1.0,cineMesh.org,true,nFar);gl.bindVertexArray(cineMesh.vao);gl.drawArrays(gl.TRIANGLES,0,cineMesh.n);}
@@ -62310,10 +62632,11 @@ function cutShipMesh(key){
   const old=[...CBORG],tile=CBTILE,rep=cbRep;
   try{
     cbo=0;CBORG[0]=CBORG[1]=CBORG[2]=0;cbRep=0;
+    if(!fleetKits.length){fleetInit();cbo=0;}
     emitArk({p:[0,0,0],R:m3Y(0)},Number(key[3]));
     const m=makeCharMesh();gl.bindBuffer(gl.ARRAY_BUFFER,m.vbo);
     gl.bufferData(gl.ARRAY_BUFFER,CBu.subarray(0,cbo),gl.STATIC_DRAW);
-    m.n=cbo/28;CINE_MESH.set(key,m);return m;
+    m.n=cbo/28;fleetAttach(m);CINE_MESH.set(key,m);return m;
   }finally{cbo=0;CBTILE=tile;cbRep=rep;for(let i=0;i<3;i++)CBORG[i]=old[i];}
 }
 function cutShipsReady(){if(typeof CINE_MESH!=='undefined'&&!CINE_MESH.has('fed0')){try{initCine();}catch(_){}}}
@@ -63575,14 +63898,14 @@ function drawStudioMeshes(VP,shadowOn,fogNear,fogFar,time){if(STUDIO.tool!=='cut
   setCharU(VP,shadowOn,fogNear,fogFar,time,1.0,a._p,true,220);setCharModel(a._R);mdl=true;gl.bindVertexArray(m.vao);gl.drawArrays(gl.TRIANGLES,0,m.n);}
  for(const a of sc.actors){if(a.type!=='ship')continue;const m=cutShipMesh(a.model||'fed0'),r=a._rt;if(!m||!m.n||!r)continue;const k=a.scale>0?a.scale:1;
   a._R=m3Y(r.yaw||0).map(v=>v*k);a._p=[r.x,r.y+cutShipBase(a)*1,r.z];a._m=m;
-  setCharU(VP,shadowOn,fogNear,fogFar,time,1.0,a._p,true,a.model==='dread'||/^ark[123]$/.test(a.model)?3600:220);setCharModel(a._R);mdl=true;gl.bindVertexArray(m.vao);gl.drawArrays(gl.TRIANGLES,0,m.n);}
+  setCharU(VP,shadowOn,fogNear,fogFar,time,1.0,a._p,true,a.model==='dread'||/^ark[123]$/.test(a.model)?3600:220);setCharModel(a._R);mdl=true;drawFleet(m,a._p,a._R);}
  if(mdl)setCharModel(null);}
 function cutAirMesh(a){const key=(a.seed>>>0)+'|'+(a.wreck?1:0);if(a._mesh&&a._meshKey===key)return a._mesh;if(a._mesh){try{delMesh(a._mesh);}catch(_){}}
  try{a._design=genScoutDesign((a.seed>>>0)||313);a._mesh=bakeScoutMesh(a._design,a.wreck?'wreck':'flying');a._meshKey=key;}catch(err){a._mesh=null;}return a._mesh;}
 function drawStudioShadows(){if(STUDIO.tool!=='cut'||!SMESH.prop||STW.cap)return;
  for(const m of [SMESH.prop,SMESH.ship])if(m.n){gl.uniformMatrix4fv(PS.u.uLVP,false,M4.at(RLVP,LVP,m.org));gl.bindVertexArray(m.vao);gl.drawArrays(gl.TRIANGLES,0,m.n);}
  for(const it of SMESH.custom)if(it.m&&it.m.n){gl.uniformMatrix4fv(PS.u.uLVP,false,M4.at(RLVP,LVP,it.m.org));gl.bindVertexArray(it.m.vao);gl.drawArrays(gl.TRIANGLES,0,it.m.n);}
- const sc=cutScene();if(sc)for(const a of sc.actors){const m_=a.type==='ship'?a._m:a.type==='airship'?a._mesh:null;if(!m_||!m_.n||!a._p)continue;gl.uniformMatrix4fv(PS.u.uLVP,false,M4.atR(RLVP,LVP,a._p,a._R));gl.bindVertexArray(m_.vao);gl.drawArrays(gl.TRIANGLES,0,m_.n);}
+ const sc=cutScene();if(sc)for(const a of sc.actors){const m_=a.type==='ship'?a._m:a.type==='airship'?a._mesh:null;if(!m_||!m_.n||!a._p)continue;gl.uniformMatrix4fv(PS.u.uLVP,false,M4.atR(RLVP,LVP,a._p,a._R));drawFleet(m_,a._p,a._R,true);}
  gl.uniformMatrix4fv(PS.u.uLVP,false,LVP);}
 // ---- voice (the browser's speech) for dialogue lines that ask for it, during playback only
 function cutVoiceStep(sc,t0,t1){if(!sc.env.voice)return;for(const d of sc.dlg){if(d.t>=t0&&d.t<t1&&d.voice!==false){const a=sc.actors.find(x=>x.id===d.a);try{const u=new SpeechSynthesisUtterance(d.text||'');const h=stHash(d.a+(a&&a.seed));
