@@ -10611,7 +10611,7 @@ void main(){vec3 ap=aP,an=aN.xyz;vMat=int(aN.w*127.+.5);vUV=vMat==13?aUV:(aUV-.5
 const HULLZFS=`#version 300 es
 precision mediump float;void main(){}`;
 const HULLFS=`#version 300 es
-precision highp float;precision highp int;precision highp sampler2DShadow;precision highp sampler3D;
+precision highp float;uniform bool uFlightLight;precision highp int;precision highp sampler2DShadow;precision highp sampler3D;
 in vec3 vW,vN,vCol,vP,vL_;in vec2 vUV;in float vAO,vSky,vEmi;in vec4 vL;flat in int vMat;
 uniform vec3 uCam,uSunDir,uSunCol,uSkyCol,uGndCol,uFogCol,uZen,uHor,uGlow;uniform vec2 uFog;uniform mat3 uMdl;
 uniform int uShadowOn,uNL;uniform sampler2DShadow uShadow;uniform float uTexel,uTime,uUnder,uNight,uSunset,uAlpha;
@@ -10788,11 +10788,23 @@ void main(){
   vec3 amb=mix(uGndCol*1.12,uSkyCol*1.18,n.y*.5+.5);float skyK=(.28+.72*sk)*sk+.1*(1.-sk);
   col+=base*(1.-metal*.75)*(amb*skyK*.85+vec3(.030,.036,.050))*ao;
   float so=clamp(pow(nv+ao,exp2(-16.*rough-1.))-1.+ao,0.,1.);vec3 Fr=F0+(max(vec3(1.-rough),F0)-F0)*pow(1.-nv,5.);
-  col+=envRefl(reflect(-V,n),rough,sun)*Fr*so*.8;
+  vec3 reflected=reflect(-V,n);
+  if(uFlightLight){
+    // The planet in the lab sky subtends a 30 degree arc from centre to limb.
+    float disc=dot(reflected,normalize(vec3(-19.,-45.,-31.)));
+    float spread=.016+.22*rough*rough;
+    float limb=1.-smoothstep(0.,spread,abs(disc-.867));
+    float planet=smoothstep(.867-spread,.867+spread,disc);
+    vec3 bounce=vec3(.12,.26,.48)*planet+vec3(.38,.72,1.)*limb*(1.-rough);
+    float polish=(1.-rough)*(1.-rough);
+    float glint=pow(max(0.,dot(reflected,L)),mix(12.,145.,polish));
+    col+=(vec3(.035,.055,.10)+bounce)*Fr*so;
+    col+=uSunCol*glint*sun*NdL*ao*(.16+1.8*polish)*mix(vec3(.65),Fr,metal*.6);
+  }else col+=envRefl(reflected,rough,sun)*Fr*so*.8;
   // the rim the space behind leaves on an edge
   col+=mix(uSkyCol,uSunCol,.5)*pow(1.-nv,3.2)*.20*(1.-rough*.6)*ao*(.35+.65*sun);
   vec3 plc=pointLights(vW,n,0.)*ao;col+=((1.-metal)*base+F0*.5)*plc;col=liftDark(col,sk,plc);
-  {float pk=max(col.r,max(col.g,col.b));if(pk>.98){float x=pk-.98;col*=(.98+.22*(1.-exp(-x/.4)))/pk;}}
+  {float pk=max(col.r,max(col.g,col.b));if(pk>.98){float x=pk-.98;col*=(.98+(uFlightLight?1.65*(1.-exp(-x/1.65)):.22*(1.-exp(-x/.4))))/pk;}}
   col+=emi*mix(1.,.72,uUnder);
   if(any(isnan(col))||any(isinf(col)))col=base*.2;
   o=vec4(fogApply(col,vW),uAlpha);
@@ -11042,7 +11054,7 @@ const COFS=`#version 300 es
 precision highp float;in vec2 vU;uniform sampler2D uScene,uBloom,uShaft,uDep;uniform float uBloomK,uShaftOn,uUnder,uTime,uPitch,uGrappleBlur,uDmgFlash;uniform vec3 uRayCol;uniform vec2 uNF,uBlur,uBlurR;out vec4 o;
 // studio camera: depth of field (x on, y focus distance m, z focal length mm, w lens constant in px) with the largest blur radius in uDofM,
 // and a grade (rgb tint, w exposure)
-uniform vec4 uDof,uGrade,uTempleBlur;uniform float uDofM;
+uniform bool uFlightGrade;uniform vec4 uDof,uGrade,uTempleBlur;uniform float uDofM;
 uniform vec4 uDiveWave;
 uniform mat4 uWaveInverse,uWaveVP;
 // Sample the scene on opposite sides of the pressure front. Depth keeps the
@@ -11123,12 +11135,27 @@ if(uGrappleBlur>0.004){
   }
 }
 c+=texture(uBloom,uv).rgb*uBloomK;c*=uGrade.rgb*uGrade.w;if(uShaftOn>0.5){vec3 sh=texture(uShaft,uv).rgb;if(uUnder>0.5){vec2 tx=1.0/vec2(textureSize(uShaft,0));sh=(sh*2.0+texture(uShaft,uv+vec2(tx.x,0.0)).rgb+texture(uShaft,uv-vec2(tx.x,0.0)).rgb+texture(uShaft,uv+vec2(0.0,tx.y)).rgb+texture(uShaft,uv-vec2(0.0,tx.y)).rgb)/6.0;}c+=sh;}
+if(uFlightGrade){
+  // Horizontal diffusion from bright engine and window blooms.
+  vec2 dx=vec2(.012,0.);
+  vec3 flare=texture(uBloom,uv-dx).rgb+texture(uBloom,uv+dx).rgb;
+  flare+=.42*(texture(uBloom,uv-3.*dx).rgb+texture(uBloom,uv+3.*dx).rgb);
+  c+=max(flare-.32,vec3(0.))*vec3(.045,.067,.095)*uBloomK;
+}
 c=tone(c);float l=dot(c,vec3(0.299,0.587,0.114));
 // Split-tone after tone mapping. Taper both tints away from pure black and white.
 float density=clamp(4.*l*(1.-l),0.,1.);
 vec3 tint=mix(vec3(-.024,.008,.035),vec3(.038,.009,-.028),smoothstep(.18,.82,l));
 c=mix(vec3(l),c,1.025-.09*smoothstep(.65,1.,l));
 c=mix(c,c*c*(3.-2.*c),.23)+density*tint;
+if(uFlightGrade){
+  float key=smoothstep(.25,.82,l);
+  c=mix(vec3(l),c,.91);
+  c+=density*mix(vec3(-.023,.012,.035),vec3(.045,.013,-.025),key);
+  c=mix(c,c*c*(3.-2.*c),.13)+vec3(.009,.014,.024)*(1.-key);
+  c*=1.-.13*smoothstep(.10,.52,dot(uv-.5,uv-.5));
+  c+=(h21(gl_FragCoord.xy+floor(uTime*24.))-.5)*.012*density;
+}
 c=clamp(c,0.,1.);
 // shadow gamma: the darkest tones are raised by a gamma under 1 (caves, tunnels, the undersides of overhangs read as dim
 // rock rather than black), fading out by the mid-tones so daylight scenes keep their contrast
@@ -54515,7 +54542,7 @@ function drawCapital(m,p,R,shadowOn,fogNear,fogFar,time){
   if(!CAPS.prog){CAPS.prog=progLate(CAP_SRC);_bindU(CAPS.prog,['uShadow',1,'uCharAlb',0,'uVox',7,'uNoise',29]);CAPS.depth=prog(HULLVS,HULLZFS);}
   const tex=capDecals(),pr=CAPS.prog,u=pr.u;setCharU(VP,shadowOn,fogNear,fogFar,time,1,p,true,3600,pr);
   gl.uniformMatrix3fv(u.uMdl,true,R);gl.uniform1i(u.uFleet,0);
-  gl.uniform4f(u.uCap,m.cap||0,m.vox?1:0,isTouch?8:12,1.45);   // (w: how fine the plating is, for hulls that stand larger than they are modelled)
+  gl.uniform1i(u.uFlightLight,fleetLab?1:0);gl.uniform4f(u.uCap,m.cap||0,m.vox?1:0,isTouch?8:12,1.45);   // (w: how fine the plating is, for hulls that stand larger than they are modelled)
   gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,tex);
   if(m.vox){gl.activeTexture(gl.TEXTURE7);gl.bindTexture(gl.TEXTURE_3D,m.vox.t);gl.uniform3fv(u.uVox0,m.vox.o);gl.uniform3fv(u.uVoxS,m.vox.s);}
   gl.activeTexture(gl.TEXTURE29);gl.bindTexture(gl.TEXTURE_2D,capNoise());
@@ -62250,7 +62277,7 @@ function studioSky(){stwSkyOverride();const k=STUDIO.sky;if(!k)return;const m=(a
 function studioPostU(u,W,H){if(!u.uDof)return;const on=STUDIO.open&&STUDIO.dofOn;
  if(on){const vf=STUDIO.fov*Math.PI/180,fmm=12/Math.tan(vf/2),N=Math.max(0.7,STUDIO.dof[0]),Kpx=(fmm*fmm/N)/24*H*0.5*STL.s;gl.uniform4f(u.uDof,1,Math.max(0.2,STUDIO.dof[1]),fmm,Kpx);gl.uniform1f(u.uDofM,STUDIO.dofMax*Math.max(1,H/900)*STL.s);}
  else gl.uniform4f(u.uDof,0,1,50,0);
- const g=STUDIO.open?STUDIO.grade:[1,1,1,1];gl.uniform4f(u.uGrade,g[0],g[1],g[2],g[3]);}
+ gl.uniform1i(u.uFlightGrade,fleetLab?1:0);const g=STUDIO.open?STUDIO.grade:[1,1,1,1];gl.uniform4f(u.uGrade,g[0],g[1],g[2],g[3]);}
 // ---- keys
 function studioKey(e){if(STW.cap){if(e.code==='Escape'){e.preventDefault();stwCapCancel();}return;}const t=e.target,tag=t&&t.tagName;if(tag==='INPUT'){if(e.code==='Escape'){e.preventDefault();t.blur();}return;}if(tag==='TEXTAREA'||tag==='SELECT'||(t&&t.isContentEditable))return;
  if($('stModal').classList.contains('on')){if(e.code==='Escape'){e.preventDefault();stModalClose();}return;}
