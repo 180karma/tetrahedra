@@ -41752,6 +41752,7 @@ function bakeScoutMesh(d,mode='flying'){
   const m=makeCharMesh();
   gl.bindBuffer(gl.ARRAY_BUFFER,m.vbo);
   gl.bufferData(gl.ARRAY_BUFFER,CBu.subarray(0,cbo),gl.STATIC_DRAW);
+  if(fleetLab)m.beacons=flightBeacons(false);
   m.n=cbo/28;
   cbo=0;
   return m;
@@ -54535,6 +54536,7 @@ function capNoise(){
 }
 // Turn what a builder has just emitted into a ship: its detail plan, its hull mesh and its occupancy
 function capBake(m,type){
+  m.beacons=flightBeacons(true);
   fleetAttach(m);capVoxels(m);capFinish(0);capSort(m);
   gl.bindBuffer(gl.ARRAY_BUFFER,m.vbo);gl.bufferData(gl.ARRAY_BUFFER,CBu.subarray(0,cbo),gl.STATIC_DRAW);m.n=cbo/28;m.cap=type;
 }
@@ -70588,11 +70590,69 @@ function closeFleetLab(){
   PM.set(f.pm);VM.set(f.vm);VP.set(f.vp);IVP.set(f.ivp);
   for(let i=0;i<3;i++)camPos[i]=f.cam[i];
   if(f.air)delMesh(f.air);
+  if(f.beaconProgram)gl.deleteProgram(f.beaconProgram.p);
   charPoseK=null;
   gl.bindVertexArray(null);gl.enable(gl.CULL_FACE);
 }
 $('bFleetLab').onclick=openFleetLab;
 window.addEventListener('blur',()=>fleetLab?.keys.clear());
+// Locate the tips once while the local hull vertices are still on the CPU.
+function flightBeacons(capital){
+  let left=0,right=0,top=0;
+  for(let j=7;j<cbo/4;j+=7){
+    if(CBf[j]<CBf[left])left=j;
+    if(CBf[j]>CBf[right])right=j;
+    if(CBf[j+1]>CBf[top+1])top=j;
+  }
+  const rand=mulberry32((Math.random()*4294967296)>>>0);
+  return (capital?[left,right,top]:[left,right]).map((j,i)=>({
+    x:CBf[j],y:CBf[j+1],z:CBf[j+2],color:i,period:1.65+rand()*2.15,phase:rand()
+  }));
+}
+function drawFlightBeacons(f,time){
+  if(!f.beaconProgram){
+    f.beaconData=new Float32Array(14*4);
+    f.beaconProgram=prog(`#version 300 es
+precision highp float;
+uniform mat4 uClip;
+uniform vec4 uLamp[14];
+out vec3 glow;
+void main(){
+  vec4 lamp=uLamp[gl_VertexID];
+  gl_Position=uClip*vec4(lamp.xyz,1.);
+  float kind=floor(lamp.w);
+  glow=(kind<.5?vec3(1.,.045,.012):kind<1.5?vec3(.035,1.,.46):vec3(.78,.89,1.))*fract(lamp.w);
+  gl_PointSize=clamp(5.+180./max(1.,gl_Position.w),5.,15.);
+}`,`#version 300 es
+precision highp float;
+in vec3 glow;
+out vec4 color;
+void main(){
+  vec2 q=gl_PointCoord*2.-1.;
+  float r=dot(q,q);
+  color=vec4(glow*(3.8*exp(-22.*r)+.56*exp(-4.*r)),0.);
+}`);
+  }
+  let count=0;
+  function add(m,R,x,y,z,h){
+    for(const b of m.beacons){
+      const t=(time/b.period+b.phase)%1*b.period;
+      if(t>.34)continue;
+      const pulse=smooth(0,.055,t)*(1-smooth(.07,.34,t));
+      const X=b.x+(b.color===0?-h:b.color===1?h:0),Y=b.y+(b.color===2?h:0),Z=b.z;
+      f.beaconData.set([x+R[0]*X+R[1]*Y+R[2]*Z,y+R[3]*X+R[4]*Y+R[5]*Z,z+R[6]*X+R[7]*Y+R[8]*Z,b.color+.99*pulse],4*count++);
+    }
+  }
+  add(f.air,f.R,...f.ship,.05);
+  f.targets.forEach((m,i)=>add(m,LAB_MODEL,i*LAB_SPACING,0,0,.15));
+  if(!count)return;
+  const {p,u}=f.beaconProgram;
+  gl.useProgram(p);gl.bindVertexArray(emptyVAO);
+  gl.uniformMatrix4fv(u.uClip,false,VP);gl.uniform4fv(u.uLamp,f.beaconData);
+  gl.enable(gl.DEPTH_TEST);gl.depthMask(false);gl.enable(gl.BLEND);gl.blendFunc(gl.ONE,gl.ONE);
+  gl.drawArrays(gl.POINTS,0,count);
+  gl.disable(gl.BLEND);gl.blendFunc(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA);gl.depthMask(true);
+}
 function fleetLabFrame(dt,time){
   const f=fleetLab;
   if(!stepShipTextures(8).done||!stepCharTextures(8).done)return;
@@ -70663,6 +70723,7 @@ function fleetLabFrame(dt,time){
     drawCapital(m,[LAB_SPACING*i,0,0],LAB_MODEL,false,6000,11000,time);
   });
   gl.useProgram(PCHAR.p);gl.uniform1i(PCHAR.u.uOrbitalHull,0);setCharModel(null);
+  gp('Navigation lights');drawFlightBeacons(f,time);
   gp('Fleet post-processing');const soft=fleetSoft(FLEET_SCALE*LAB_SCALE);blitScene(soft?gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT:gl.COLOR_BUFFER_BIT);
   postFX(time,canvas.width,canvas.height,forward);gl.bindVertexArray(null);
   }finally{
