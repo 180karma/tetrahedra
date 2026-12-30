@@ -9553,7 +9553,7 @@ in vec3 vW,vN,vCol;in vec2 vUV,vMat;in float vAO,vSky,vEmi,vRep;in vec4 vL;
 uniform vec3 uCam,uSunDir,uSunCol,uSkyCol,uGndCol,uFogCol,uZen,uHor,uGlow;uniform vec2 uFog,uNFade;
 uniform float uTemple;uniform int uShadowOn,uNL,uShip;uniform highp int uRuinStone;uniform sampler2DShadow uShadow;uniform float uTexel,uTime,uUnder,uNight,uSunset,uNormK,uAlpha,uPom,uSkin;
 uniform float uSuitRain,uSSS;uniform mat4 uLVP;
-uniform bool uOrbitalHull;
+uniform bool uOrbitalHull;uniform int uArkActors;uniform vec3 uArkFeet[6];
 ${BAYER}
 ${OCCLUDE90}
 uniform vec4 uLights[12];uniform vec3 uLCol[12];uniform vec4 uCustomTex;
@@ -10564,6 +10564,23 @@ void main(){
   if(pl>0.85){float x=pl-0.85;plc*=(0.85+0.22*(1.0-exp(-x/0.36)))/pl;}
   col+=(1.0-metal)*baseCol*plc+F0*plc*0.48*hullGloss+sssLampAcc*ao;
   col=liftDark(col,sk,plc);
+  if(uOrbitalHull&&uShip==1&&abs(vMat.x*255.-56.)<.25){
+    // A curved horizon in the canopy follows the same planet as the space pass.
+    vec3 ray=reflect(-V,normalize(vN));
+    float limb=dot(ray,normalize(vec3(-1900.,-4500.,-3100.)));
+    col+=vec3(.07,.35,.65)*smoothstep(.85,.94,limb)*.55+
+      vec3(.41,.73,.98)*exp(-abs(limb-.87)*65.)*.6+vec3(.11,.31,.48)*fres;
+  }
+  if(uArkActors>0&&abs(vW.y)<.05){
+    float shade=0.;
+    for(int j=0;j<6;j++){
+      if(j>=uArkActors)break;
+      vec2 p=vW.xz-uArkFeet[j].xy;
+      vec2 projectedShadow=(p-vec2(-.23,.28))*vec2(1.95,1.4);
+      shade=max(shade,(.35*exp(-dot(projectedShadow,projectedShadow))+.56*exp(-dot(p,p)*12.))*uArkFeet[j].z);
+    }
+    col*=1.-shade;
+  }
   if(uRigKey.w>0.)col+=stageRig(baseCol,n,V,ao,rough,col);
   // Sun, planet bounce and practical lights stack past white on light cloth and armor, then bloom.
   // The knee starts high so a shadowed side stays dark while the lit side stays under the bloom.
@@ -11064,7 +11081,7 @@ const COFS=`#version 300 es
 precision highp float;in vec2 vU;uniform sampler2D uScene,uBloom,uShaft,uDep;uniform float uBloomK,uShaftOn,uUnder,uTime,uPitch,uGrappleBlur,uDmgFlash;uniform vec3 uRayCol;uniform vec2 uNF,uBlur,uBlurR;out vec4 o;
 // studio camera: depth of field (x on, y focus distance m, z focal length mm, w lens constant in px) with the largest blur radius in uDofM,
 // and a grade (rgb tint, w exposure)
-uniform mat4 uArkShutter;uniform bool uArkPan;uniform float uArkFlash;uniform bool uFlightGrade;uniform vec4 uDof,uGrade,uTempleBlur;uniform float uDofM;
+uniform mat4 uArkShutter;uniform bool uArkPan;uniform float uArkFlash;uniform bool uArkInterior;uniform bool uFlightGrade;uniform vec4 uDof,uGrade,uTempleBlur;uniform float uDofM;
 uniform vec4 uDiveWave;
 uniform mat4 uWaveInverse,uWaveVP;
 // Sample the scene on opposite sides of the pressure front. Depth keeps the
@@ -11161,6 +11178,13 @@ if(uFlightGrade){
   vec3 flare=texture(uBloom,uv-dx).rgb+texture(uBloom,uv+dx).rgb;
   flare+=.42*(texture(uBloom,uv-3.*dx).rgb+texture(uBloom,uv+3.*dx).rgb);
   c+=max(flare-.32,vec3(0.))*vec3(.045,.067,.095)*uBloomK;
+}
+if(uArkInterior){
+  // Amber scatter from the warning lights and cooler mist in the far passage.
+  float haze=.14*smoothstep(1.7,7.,linD(uv));
+  c=mix(c,vec3(.16,.25,.34),haze);
+  vec3 spill=texture(uBloom,uv).rgb;
+  c+=spill*vec3(.67,.37,.22)*uBloomK;
 }
 c=tone(c+uArkFlash*vec3(1.,.82,.56));float l=dot(c,vec3(0.299,0.587,0.114));
 // Split-tone after tone mapping. Taper both tints away from pure black and white.
@@ -24329,6 +24353,52 @@ function emitCraftVessel(F,d,sky,mode='wreck'){
 }
 
 // The original block-built fleet: chamfered slabs bolted together. The opening's ships are these, and wrecks and scouts still roll them.
+// Eos Cradle. The flight deck, pressure glass and aft heat exchangers
+// follow one continuous roof line in flying, damaged and wrecked versions.
+function emitEosDeck(F,d,sky,wreck){
+  const M=SMAT,ivory=d.hullPal,teal=d.trimPal,rim=[118,142,151],carbon=[27,42,53],ice=[94,232,240];
+  const light=wreck?0:183;
+  const shell=(rows,mat,color,opts={})=>emitLoft(F,rows,SH_PROF.arch,mat,color,sky,
+    {open:true,smooth:true,cap0:true,cap1:true,...opts});
+  // Flared shoulder deck picks up the nose chines and narrows at the exhausts.
+  const deck=shell([[-5.74,.28,.13,0,.59],[-4.5,1.15,.39,0,.73],[-3.46,1.46,.56,0,.79],
+    [-1.3,1.68,.65,0,.8],[.36,1.77,.59,0,.8],[2.94,1.41,.44,0,.79],[4.32,.68,.22,0,.72]],M.PLATE,ivory);
+  for(const k of [0,5])loftStrip(deck,k,.14,.69,-4,3.59,M.PAINT,teal,0,.025,.42,.56);
+  const sill=[[-5.02,.16,.08,0,.94],[-4.16,.79,.36,0,1.03],[-3.1,1.1,.66,0,1.07],
+    [-2,1.13,.83,0,1.08],[-1.26,1.04,.8,0,1.1],[-.67,.96,.74,0,1.12]];
+  shell(sill.map(([z,w,h,,y])=>[z,w+.09,h+.02,0,y-.067]),M.HEAT,carbon);
+  const glassStart=cbo;
+  const pane=shell(sill,M.GLASS,[42,122,163],{fit:true,paint:(i,k)=>{
+    const side=Math.min(k,5-k);
+    return [M.GLASS,[[18,54,81],[26,99,143],[56,146,177]][side],wreck?0:17+side*8];
+  }});
+  // Reserve a roughness byte just for the pressure glass, excluding its frame.
+  for(let off=glassStart;off<cbo;off+=28)CBu[off+26]=56;
+  const rail=(pts,width,col,mat=M.METAL,e=0)=>emitTube(F,pts,width,width,6,mat,col,237,sky,e);
+  for(const k of [0,1,3,5,6])rail(pane.P.map(row=>row[k]),k===3?.023:.042,carbon);
+  for(const j of [2,4,5])rail(pane.P[j],j===5?.067:.035,rim);
+  for(const k of [0,5])loftStrip(pane,k,.21,.29,-3.93,-1.31,M.CORE,ice,light);
+  const spine=shell([[-.67,.99,.76,0,1.11],[-.39,.97,.76,0,1.1],[.62,.83,.63,0,1.1],
+    [2.26,.58,.48,0,1.06],[3.69,.34,.19,0,.99],[4.48,.12,.05,0,.81]],M.PLATE,ivory,
+    {paint:(i,k)=>i===0?[M.METAL,carbon]:k===2||k===3?[M.PAINT,teal]:null});
+  for(const k of [2,3])loftStrip(spine,k,.16,.84,.01,3.4,M.HEAT,carbon);
+  for(let i=0;i<9;i++){
+    const z=.19+.3*i;
+    for(const k of [2,3]){
+      const g=loftFrame(spine,z,k,.5,.045);
+      emitGBox(g,0,0,0,.15-.009*i,.027,.062,M.METAL,rim,184,250,sky);
+    }
+  }
+  for(const side of [-1,1]){
+    const shoulder=shell([[-2.8,.05,.09,0,.81,side*1.4],[-1.23,.35,.45,0,.85,side*1.51],
+      [.3,.46,.52,0,.82,side*1.47],[2.92,.36,.44,0,.77,side*1.26],[4.13,.14,.12,0,.73,side*.98]],M.PLATE,ivory);
+    const k=side>0?2:3;
+    loftStrip(shoulder,k,.03,.94,-.87,2.92,M.VENT,carbon);
+    for(let j=0;j<3;j++)loftStrip(shoulder,k,.23,.73,1.06+j*.39,1.26+j*.39,M.CORE,ice,light,.04);
+    rail([[side*.86,1.49,.04],[side*.77,1.46,.7],[side*.55,1.33,2.1]],.047,teal,M.PAINT);
+  }
+}
+
 function emitBlockVessel(F,d,sky,mode='wreck'){
   const M=CMAT,TILE0=CBTILE;
   CBTILE=2.2;   // hull faces repeat the ship atlas every 2.2 m
@@ -24391,7 +24461,7 @@ function emitBlockVessel(F,d,sky,mode='wreck'){
       emitChamferBox(inF,0,0,0,hw*0.18,hl*0.24,hw*0.14,hl*0.20,d.hgt*0.42,0.06,M.ARMOR,hull,184,248,sky);
       emitGBox(inF,0,0,-hl*0.23,hw*0.13,hh*0.24,0.06,SMAT.VENT,dark,140,210,sky);
     }
-    for(const rz of [-hl*0.36,0.0,hl*0.38])emitChamferBox(F,0,0.04,rz,hw*0.85,0.12,hw*0.66,0.10,d.hgt*0.72,0.04,M.METAL,metal,188,248,sky);
+    if(!d.isPlayerShip)for(const rz of [-hl*0.36,0.0,hl*0.38])emitChamferBox(F,0,0.04,rz,hw*0.85,0.12,hw*0.66,0.10,d.hgt*0.72,0.04,M.METAL,metal,188,248,sky);
     // Ventral armored thermal keel spine
     emitChamferBox(F,0,-hh*0.50,0,hw*0.46,hl*0.58,hw*0.34,hl*0.52,0.24,0.06,SMAT.HEAT,dark,162,222,sky);
   }
@@ -24405,7 +24475,7 @@ function emitBlockVessel(F,d,sky,mode='wreck'){
     emitLathe(F,0,0,-hl*0.60,[
       [-hl*0.58,hw*0.10,hh*0.14,248],[-hl*0.30,hw*0.48,hh*0.52,235],[0.08,hw*0.78,hh*0.72,205]
     ],18,'z',M.ARMOR,hull,sky);
-    emitLathe(F,0,0,-hl*0.92,[[-0.14,hw*0.34,hh*0.38,215],[0.14,hw*0.42,hh*0.45,248]],10,'z',M.TRIM,trim,sky,0,false,false);
+    if(!d.isPlayerShip)emitLathe(F,0,0,-hl*0.92,[[-0.14,hw*0.34,hh*0.38,215],[0.14,hw*0.42,hh*0.45,248]],10,'z',M.TRIM,trim,sky,0,false,false);
     emitLathe(F,0,-0.02,-hl*1.16,[[-0.85,0.03,0.03,248],[0.0,0.09,0.09,215]],8,'z',M.METAL,metal,sky);
   }else if(d.noseStyle===1){
     // Twin Forward Sensor Mandibles with Cross-Brace & Emitter Tips
@@ -24477,7 +24547,7 @@ function emitBlockVessel(F,d,sky,mode='wreck'){
     emitChamferBox(F,0,hh*0.72,-hl*0.44,hw*0.46,0.14,hw*0.40,0.12,0.20,0.03,M.VISOR,glass,225,255,sky,gE);
     emitChamferBox(F,0,hh*1.04,-hl*0.40,hw*0.38,0.14,hw*0.32,0.12,0.22,0.03,M.VISOR,glass,235,255,sky,gE);
     emitChamferBox(F,0,hh*1.34,-hl*0.24,hw*0.38,hl*0.18,hw*0.32,hl*0.14,0.14,0.04,M.TRIM,trim,210,255,sky);
-  }else{
+  }else if(!d.isPlayerShip){
     // 0: Sculpted Multi-Pane Aerospace Canopy with Glare-Shield Coaming, Glowing Console, Angled Mullion Bows & Rear Spine Fairing
     emitChamferBox(F,0,hh*0.62,-hl*0.30,hw*0.50,hl*0.32,hw*0.42,hl*0.26,0.26,0.07,M.TRIM,trim,200,252,sky);
     emitChamferBox(F,0,hh*0.72,-hl*0.34,hw*0.38,hl*0.22,hw*0.34,hl*0.18,0.16,0.04,SMAT.HEAT,dark,150,210,sky); // dark interior glare-shield tub
@@ -24499,7 +24569,8 @@ function emitBlockVessel(F,d,sky,mode='wreck'){
 
   // 4. DORSAL SUPERSTRUCTURE (7 dorsalStyles — shifted slightly aft on scout ships so the rear-cockpit weakpoint & boarding deck stay unobstructed)
   const dF=d.isScout?childFrame(F,0,-hh*0.04,hl*0.34):F;
-  if(d.dorsalStyle===0){
+  if(d.isPlayerShip)emitEosDeck(F,d,sky,isWreck);
+  else if(d.dorsalStyle===0){
     // Colony Biosphere Rib-Rings + Luminous Emerald Seed-Vault Dome
     for(const rz of [-hl*0.16,hl*0.04,hl*0.24]){
       emitArcLathe(dF,0,0.12,rz,[[-0.22,hw*1.06,hh*1.16,210],[0.22,hw*1.06,hh*1.16,240]],12,-Math.PI*0.76,Math.PI*0.76,'z',M.METAL,metal,sky);
@@ -62306,9 +62377,14 @@ function studioTick(dt,time){const rdt=Math.min(0.1,dt);if(STW.cap){stwCapTick(r
 function studioSky(){stwSkyOverride();const k=STUDIO.sky;if(!k)return;const m=(a,s)=>{a[0]*=s;a[1]*=s;a[2]*=s;};m(L.sunCol,k.sun);m(L.sky,k.amb);m(L.gnd,k.amb);if(k.fogTint){L.fog=[L.fog[0]*(1-k.fogMix)+k.fogTint[0]*k.fogMix,L.fog[1]*(1-k.fogMix)+k.fogTint[1]*k.fogMix,L.fog[2]*(1-k.fogMix)+k.fogTint[2]*k.fogMix];}}
 // post uniforms: depth of field from the studio lens, exposure and tint
 function studioPostU(u,W,H){if(!u.uDof)return;const on=STUDIO.open&&STUDIO.dofOn;
- if(on){const vf=STUDIO.fov*Math.PI/180,fmm=12/Math.tan(vf/2),N=Math.max(0.7,STUDIO.dof[0]),Kpx=(fmm*fmm/N)/24*H*0.5*STL.s;gl.uniform4f(u.uDof,1,Math.max(0.2,STUDIO.dof[1]),fmm,Kpx);gl.uniform1f(u.uDofM,STUDIO.dofMax*Math.max(1,H/900)*STL.s);}
+ const lens=fleetLab?.battle?.lens;
+ if(lens&&S.post){
+   const {mm,stop,focus}=lens,gate=20.25*Math.max(1,1.42/(W/H));
+   gl.uniform4f(u.uDof,1,focus,mm,mm*mm*H/(2*stop*gate));
+   gl.uniform1f(u.uDofM,clamp(H*.008,2.5,9));
+ }else if(on){const vf=STUDIO.fov*Math.PI/180,fmm=12/Math.tan(vf/2),N=Math.max(0.7,STUDIO.dof[0]),Kpx=(fmm*fmm/N)/24*H*0.5*STL.s;gl.uniform4f(u.uDof,1,Math.max(0.2,STUDIO.dof[1]),fmm,Kpx);gl.uniform1f(u.uDofM,STUDIO.dofMax*Math.max(1,H/900)*STL.s);}
  else gl.uniform4f(u.uDof,0,1,50,0);
- gl.uniform1f(u.uArkFlash,fleetLab?.battle?.flash||0);gl.uniform1i(u.uFlightGrade,fleetLab?1:0);const g=STUDIO.open?STUDIO.grade:[1,1,1,1];gl.uniform4f(u.uGrade,g[0],g[1],g[2],g[3]);}
+ gl.uniform1i(u.uArkInterior,lens?1:0); gl.uniform1f(u.uArkFlash,fleetLab?.battle?.flash||0);gl.uniform1i(u.uFlightGrade,fleetLab?1:0);const g=STUDIO.open?STUDIO.grade:[1,1,1,1];gl.uniform4f(u.uGrade,g[0],g[1],g[2],g[3]);}
 // ---- keys
 function studioKey(e){if(STW.cap){if(e.code==='Escape'){e.preventDefault();stwCapCancel();}return;}const t=e.target,tag=t&&t.tagName;if(tag==='INPUT'){if(e.code==='Escape'){e.preventDefault();t.blur();}return;}if(tag==='TEXTAREA'||tag==='SELECT'||(t&&t.isContentEditable))return;
  if($('stModal').classList.contains('on')){if(e.code==='Escape'){e.preventDefault();stModalClose();}return;}
@@ -68118,7 +68194,7 @@ function openStartScreen(){
 // ---- start menu music: loops while the start screen (or the settings opened from it) is up, at MENU_MUSIC.vol; follows the Sound setting
 const MENU_MUSIC={src:'https://storage.googleapis.com/wellness_app_storage/Audio/Music/Balad%20for%20The%20Ark%20(1).mp3?v=2',vol:0.5,fade:1.2};
 const MMUS={el:null,v:0,last:0,blocked:false,failed:false};
-function menuMusicWanted(){if(!S.sound||document.hidden||MMUS.failed)return false;if(typeof STUDIO!=='undefined'&&STUDIO.open)return false;if(typeof CINE!=='undefined'&&CINE.active)return false;
+function menuMusicWanted(){if(fleetLab?.battle||!S.sound||document.hidden||MMUS.failed)return false;if(typeof STUDIO!=='undefined'&&STUDIO.open)return false;if(typeof CINE!=='undefined'&&CINE.active)return false;
  if(document.body.classList.contains('boot-loading'))return false;
  const ss=$('startScreen');return !!((startOpen&&ss&&ss.classList.contains('show'))||(menuFromStart&&$('menu').classList.contains('show')));}
 function menuMusicEl(){if(MMUS.el)return MMUS.el;const el=new Audio();el.preload='auto';el.loop=true;el.volume=0;
@@ -70709,8 +70785,27 @@ const arkCuts=[0,4,7.6,10.5,14.5,17,20,23.6,26.7,30,34,37.5,41,45,49,51.8,55.3,5
 const arkBursts=[.55,.96,1.33,1.98,2.34,2.75,3.43,4.2,4.73,5.11,5.62,6.14,6.8,7.33];
 const arkMissiles=[[12,14.9,0],[16.6,19.4,1],[20.4,22.8,0],[31.8,35,0],[38,40.9,0],[42,44.7,0],[62,64.9,0],[67.9,71.2,0]];
 
+const ARK_SCORE='https://storage.googleapis.com/wellness_app_storage/Audio/Music/Human%20Being%20battle.mp3';
+function arkMusic(b,seek=false){
+  const m=b.music;
+  if(!m||m.error)return;
+  const t=b.t,play=S.sound&&!b.paused&&!document.hidden;
+  if(!play){if(!m.paused)m.pause();return;}
+  // Prime silently during the start gesture. Hold at zero while geometry loads.
+  m.volume=b.loading?0:GAME_MUSIC.vol*smooth(0,2,t)*(1-smooth(ARK_RUN-4,ARK_RUN,t))*
+    (1-.6*Math.max(smooth(44,45,t)*(1-smooth(61,62,t)),smooth(71,72,t)*(1-smooth(90,91,t))));
+  if(!b.loading&&m.readyState>=1&&m.duration>0){
+    const target=t%m.duration;
+    if(seek||(!m.seeking&&Math.abs(m.currentTime-target)>.42))m.currentTime=target;
+  }
+  if(m.paused&&!b.playPending&&!b.blocked){
+    b.playPending=true;
+    m.play().catch(e=>{if(e.name==='NotAllowedError')b.blocked=true;}).finally(()=>{b.playPending=false;});
+  }
+}
 function arkPause(b,on){
   b.paused=on;$('abPause').textContent=on?'Resume':'Pause';
+  b.blocked=false;arkMusic(b,true);
   if(on)cineStopAudio();else if(!b.loading)cineStartAudio();
 }
 function startArkBattle(){
@@ -70738,8 +70833,12 @@ function startArkBattle(){
   f.ui.append(panel);f.ui.classList.add('playArks');f.keys.clear();
   const nav=panel.querySelector('nav'),bar=panel.querySelector('input');
   const b=f.battle={panel,bar,nav,fromLab,t:0,loading:true,paused:false,lastCue:-1,show:performance.now(),sections:new Map()};
+  b.music=new Audio(ARK_SCORE);b.music.loop=true;arkMusic(b);
+  b.visibility=()=>arkMusic(b,true);
+  document.addEventListener('visibilitychange',b.visibility);
+  panel.addEventListener('pointerdown',()=>{if(b.blocked){b.blocked=false;arkMusic(b,true);}});
   panel.onpointermove=panel.onpointerdown=()=>{b.show=performance.now();nav.classList.remove('dim');};
-  bar.oninput=()=>{b.t=+bar.value;b.lastCue=b.t;b.show=performance.now();};
+  bar.oninput=()=>{b.t=+bar.value;b.lastCue=b.t;b.show=performance.now();arkMusic(b,true);};
   $('abEnd').onclick=endArkBattle;
   $('abPause').onclick=e=>{arkPause(b,!b.paused);e.currentTarget.blur();};
 }
@@ -70758,6 +70857,7 @@ function arkTick(b,dt){
   }else if(!b.paused&&!document.hidden)b.t+=dt;
   const t=b.t;
   if(t>=ARK_RUN){endArkBattle();return;}
+  arkMusic(b,t===0);
   b.bar.value=t;$('abClock').textContent=arkClock(t)+' / '+arkClock(ARK_RUN);
   b.nav.classList.toggle('dim',!b.paused&&performance.now()-b.show>2000);
   $('abCover').style.opacity=1-smooth(0,.8,t)+smooth(ARK_RUN-2,ARK_RUN,t);
@@ -70828,18 +70928,35 @@ function arkPod(t,i){
 // Bay Four and the bridge use the Studio cast and the same lighting path as
 // the exterior. Keep these sets separate from the editable Studio scene.
 function arkInteriorShot(t){
-  let eye,aim,fov=.69,bank=.016*Math.sin(t*2);
-  if(t<49){eye=[-1.8+.38*(t-45),1.48,-4.8+.48*(t-45)];aim=[-.15,1.25,.3];}
-  else if(t<51.8){eye=[-.76,1.32,-1.18];aim=[.79,1.42,.04];fov=.55;}
-  else if(t<55.3){eye=[.78,1.47,-1.58];aim=[-.22+.19*(t-51.8),1.37,.18];fov=.63;}
-  else if(t<58.5){eye=[.59,1.21,-1.43+.11*(t-55.3)];aim=[-.31,1.06,-.38];fov=.53;}
-  else if(t<61){eye=[.06,1.4,-2.3];aim=[.26,1.24,-.06];}
-  else if(t<76){eye=[1.6-.24*(t-72),1.26,-2.8];aim=[-.48,1.4,2.7];fov=.58;}
-  else if(t<78.5){eye=[1.08,1.52,1.28+(t-76)*.88];aim=[.04,1.24,2.18+(t-76)*1.69];fov=.94;}
-  else if(t<85.3){eye=[1.32-.17*(t-78.5),1.58,-2.28+.13*(t-78.5)];aim=[0,1.53,.59];fov=.48;}
-  else if(t<88.4){eye=[-.48,1.65,-.74+.06*(t-85.3)];aim=[0,1.65,.56];fov=.41;bank=0;}
-  else{eye=[2,1.14,-3.7];aim=[.2,1.2,1.4];fov=.92;}
-  return {eye,aim,fov,bank};
+  // Full-frame primes, with the focus mark independent from framing.
+  let eye,aim,mark,mm,stop=2.4;
+  if(t<49){
+    const k=smooth(45,49,t);
+    eye=[-1.66+.99*k,1.45,-5.2+1.48*k];aim=[.03,1.26,.33];mm=38;
+  }else if(t<51.8){
+    eye=[-1.42,1.34,-1.88+.12*(t-49)];aim=[.76,1.48,.05];mm=63;
+  }else if(t<55.3){
+    const k=smooth(52.3,54.7,t);
+    eye=[1.04,1.58,-2.64+.22*k];aim=[-.36+.54*k,1.5-.16*k,.26];mm=57;
+    mark=shLerp([-.43,1.59,.44],[.33,1.32,0],smooth(52.35,53.24,t));
+  }else if(t<58.5){
+    eye=[1.02,1.18,-2.31+.065*(t-55.3)];aim=[-.25,1.16,-.4];mm=72;stop=2;
+  }else if(t<61){
+    eye=[.18,1.44,-3.35+.12*(t-58.5)];aim=[.22,1.32,-.13];mm=48;
+  }else if(t<76){
+    eye=[1.67-.3*(t-72),1.45,-2.5];aim=[-.66,1.5,2.96];mm=62;
+  }else if(t<78.5){
+    const q=t-76;eye=[.87,1.52,.13+q*1.45];aim=[.04,1.34,1.71+q*1.79];mm=35;stop=3.5;
+  }else if(t<85.3){
+    const k=smooth(78.5,85.3,t);
+    eye=[1.1-.77*k,1.61,-2.89+.85*k];aim=[-.04,1.54,.55];mm=60;
+  }else if(t<88.4){
+    eye=[-.52,1.67,-1.48+.065*(t-85.3)];aim=[.04,1.65,.51];mm=82;stop=2.8;
+  }else{
+    eye=[2,1.14,-4.6-.9*(t-88.4)];aim=[.2,1.16,1.6-2.7*(t-88.4)];mm=29;stop=4;
+  }
+  const fov=2*Math.atan(10.125/mm),focus=shLen(shSub(mark||aim,eye));
+  return {eye,aim,mm,focus,stop,fov,bank:.005*Math.sin(2*t)};
 }
 function arkSet(bridge){
   cbo=0;CBORG.fill(0);CBTILE=0;cbRep=0;
@@ -70900,9 +71017,30 @@ function arkSet(bridge){
   gl.bufferData(gl.ARRAY_BUFFER,CBu.subarray(0,cbo),gl.STATIC_DRAW);mesh.n=cbo/28;cbo=0;
   return mesh;
 }
+// The patrol and the six evacuation craft share three cached human
+// airframes in addition to Eos. Keep their footprints inside the launch lanes.
+const arkPods=['arkLancer','arkKite','arkSwift','arkKite','arkLancer','pl'];
+function arkGunships(){
+  const variants=[
+    // Twin-boom patrol, lifting body and narrow interceptor.
+    ['arkLancer',1,2,4,2,5,2,[222,221,198],[238,130,47]],
+    ['arkKite',7,4,2,3,8,5,[129,173,199],[244,234,202]],
+    ['arkSwift',0,0,5,0,3,7,[223,229,236],[44,105,184]]
+  ];
+  for(const [key,hull,nose,wing,eng,pod,cock,hullPal,trimPal] of variants){
+    if(CINE_MESH.has(key))continue;
+    const d={...CINE.playerDesign,isPlayerShip:false,len:11.7,wid:4.4,hgt:2.45,wingSpan:5.1,hullPal,trimPal,
+      v:{hull,nose,wing,eng,pod,cock,dors:2,tip:2,vent:1,liv:3,num:1,tone:.88}};
+    cbo=0;CBORG.fill(0);CBTILE=0;cbRep=0;
+    emitCraftVessel({p:[0,0,0],R:MDL_ID},d,255,'flying');
+    const m=makeCharMesh();gl.bindBuffer(gl.ARRAY_BUFFER,m.vbo);
+    gl.bufferData(gl.ARRAY_BUFFER,CBu.subarray(0,cbo),gl.STATIC_DRAW);
+    m.n=cbo/28;cbo=0;CINE_MESH.set(key,m);
+  }
+}
 function arkPrepare(b){
   if(!b.cast){
-    b.cast={};b.faces=[];b.body=makeCharMesh();
+    arkGunships();b.cast={};b.faces=[];b.body=makeCharMesh();
     for(const name of ['marcus','maya','holm',2,3,4,5,6]){
       const unit=typeof name==='number';
       const e=cutMakeSoldier({id:'ark_'+name,story:unit?null:name,genesis:unit?name:0,gun:false},0,0,0);
@@ -70927,17 +71065,37 @@ function arkPrepare(b){
   return true;
 }
 function arkDispose(b){
+  document.removeEventListener('visibilitychange',b.visibility);
+  if(b.music)gameMusicStop(b.music);b.music=null;
   for(const m of [b.body,b.bay,b.bridge])if(m)delMesh(m);
   for(const k of b.created||[])if(!STUDIO.actors.some(e=>e._fhSeed+'|lod0'===k))fhDrop(k);
 }
 function arkInterior(b,t,draw){
-  const bridge=t>=78.5&&t<88.4,cast=[],pulse=Math.pow(Math.max(0,Math.sin(t*5)),6);
-  L.light=shNorm([-.58,.72,-.64]);L.sunCol=[1.45+.52*pulse,1.2,.96];L.sky=[1.12,1.47,1.84];L.gnd=[.84,.64,.52];
-  // Warm emergency strobes and the cool console key, local to this shot.
-  b.lamps??=new Float32Array([1,2.7,-1.5,3.5,-2,1.9,2,3,0,2.7,6,6]);
-  b.lamps[7]=2.2+3.4*pulse;
-  b.tints??=new Float32Array([.89,.88,1,1,.28,.09,.19,.74,1]);
-  draw(bridge?b.bridge:b.bay,[0,0,0],MDL_ID);
+  const bridge=t>=78.5&&t<88.4,cast=[];
+  // Soft key from the port hatch, cool ceiling bounce, strip lights
+  // behind the actors and a slow amber alarm reflected off the bulkhead.
+  const pulse=Math.pow(.5+.5*Math.cos((t-45)*3.55),4);
+  L.light=shNorm([.68,.49,-.53]);L.sunCol=[.93,.73,.53];
+  L.sky=[.43,.58,.79];L.gnd=[.24,.19,.21];
+  const lamps=b.lamps??=new Float32Array(24);
+  const colors=b.colors??=new Float32Array(18);
+  function lamp(i,x,y,z,w,r,g,blue){
+    lamps.set([x,y,z,w],i*4);colors.set([r,g,blue],i*3);
+  }
+  lamp(0,1.92,2.65,-1.33,bridge?2.1:2.85,1,.73,.48);
+  lamp(1,-2.37,1.97,-.6,1.14,.35,.62,1);
+  lamp(2,-1.15,2.38,2.47,bridge?4.5:3.7,.16,.65,1);
+  lamp(3,2.8,2.67,3.1,1.3+pulse*2.3,1,.23,.055);
+  if(bridge){
+    lamp(4,0,1,-.1,.47,.21,.8,1);
+    lamp(5,-2.6,2.22,1.24,.72+1.7*pulse,1,.38,.1);
+  }else{
+    lamp(4,.14,2.84,6.9,6,.24,.72,1);
+    lamp(5,1.33,1.83,2.53,1.7,1,.59,.24);
+  }
+  // Both the character and face programs read this same light list.
+  nLights=6;LU.set(lamps);LCu.set(colors);LAMPSRC[3]=0;
+  const feet=b.feet??=new Float32Array(18);
   function actor(id,x,z,yaw,run=0,tilt=0,reach=0){
     const e=b.cast[id];
     Object.assign(e,{x,z,y:Math.max(0,z-5)*.26,yaw,spdS:run*3.8,walkPhase:t*11+id.toString().length,
@@ -70976,6 +71134,12 @@ function arkInterior(b,t,draw){
       charPoseK=null;fleetLab.suit=false;
     }
   }
+  let count=0;
+  for(const e of cast)feet.set([e.x,e.z,1-smooth(.02,.42,e.y)],3*count++);
+  if(!bridge&&t<78.5)feet.set([.83,.04,1],3*count++);
+  gl.useProgram(PCHAR.p);gl.uniform3fv(PCHAR.u.uArkFeet,feet);gl.uniform1i(PCHAR.u.uArkActors,count);
+  try{draw(bridge?b.bridge:b.bay,[0,0,0],MDL_ID);}
+  finally{gl.uniform1i(PCHAR.u.uArkActors,0);}
   try{buildEnemyMesh(t,cast);}finally{anatForceCpu=false;}
   if(t>=51.8&&t<55.4){
     const p=b.cast.marcus._fr.wr1.p,u=smooth(53,54.6,t);
@@ -70989,6 +71153,7 @@ function arkInterior(b,t,draw){
 }
 
 function arkShot(b){
+  b.lens=null;
   const t=b.t,p=arkPath(t),d=shNorm(shSub(arkPath(t+.08),arkPath(t-.08)));
   let eye,aim,bank=.03*Math.sin(t),fov=.86,blur=.16;
   if(t<4){
@@ -71019,13 +71184,17 @@ function arkShot(b){
   }else if(t<26.7){
     eye=[-460,-90+(t-24)*75,510+80*(t-24)];aim=[70,0,0];bank=.18;
   }else if(arkInside(t)){
-    ({eye,aim,fov,bank}=arkInteriorShot(t));blur=0;
+    b.lens=arkInteriorShot(t);({eye,aim,fov,bank}=b.lens);blur=0;
   }else if(t<94){
-    const q=t-90;eye=[162+q*9,29-q*9,916+q*7];aim=shLerp([42,14,992],arkPod(t,1),smooth(91,94,t)*.62);bank=-.16;fov=.94;
+    const q=t-90,k=smooth(91.23,93.82,t);
+    aim=shLerp([42,14,992],arkPod(t,1),k);
+    eye=shLerp([162+q*9,29-q*9,916+q*7],shAdd(arkPod(t,1),[13,17,-25],1),k);
+    bank=-.16;fov=.94-.25*k;
   }else if(t<97.5){
-    const lead=arkPod(t,4);eye=shAdd(lead,[-64,-7,56],1);aim=lead;bank=.19;fov=1;
+    const lead=arkPod(t,4);eye=shAdd(lead,[-34,8,28],1);aim=lead;bank=.19;fov=.74;
   }else if(t<101){
-    aim=arkPod(t,5);eye=shAdd(aim,[36,12,32],1);bank=.1;fov=.82;blur=.76;
+    const q=t-97.5;aim=arkPod(t,5);
+    eye=shAdd(aim,[18-q*4,12,16+q*2],1);bank=.1;fov=.79;blur=.38;
   }else if(t<106){
     const q=t-101,lead=arkPod(t,5);eye=shAdd(lead,[125+q*30,42+q*9,72+q*36],1);aim=shLerp(lead,[0,0,912],.24);fov=1.12;bank=.08;blur=.68;
   }else if(t<110.5){
@@ -71132,7 +71301,7 @@ function drawArkBattle(f,draw){
       if(i===1&&t>=19.4)continue;
       const path=u=>arkFighter(u,i);
       const bank=.92*Math.sin(t*1.32-i*.31)+(i===0?6.28*(smooth(17,18.45,t)+smooth(38,39.3,t)-smooth(66,67.2,t)):0);
-      craft(i<2?'pl':'fed'+(1+i%2),path,t,bank,.87,i<2?blue:red,6);
+      craft(i===0?'arkSwift':i===1?'arkKite':'fed'+(1+i%2),path,t,bank,.87,i<2?blue:red,6);
       if(i<2)continue;
       for(let j=0;j<3;j++){
         const phase=.12*i+.071*j;
@@ -71201,11 +71370,11 @@ function drawArkBattle(f,draw){
     if(t<ARK_LAUNCH)break;
     if(q<=0){
       const p=arkPod(t,i),d=shNorm([p[0],p[1],0]);
-      draw(CINE_MESH.get('pl'),p,shipFrameFromDir(p,d,0,1.45).R);
+      draw(CINE_MESH.get(arkPods[i]),p,shipFrameFromDir(p,d,0,1.45).R);
       continue;
     }
     const bank=.42*smooth(.48,2.7,q)*Math.sin(i+t)+smooth(ARK_FINAL,106,t)*(i-2)*2;
-    craft('pl',u=>arkPod(u,i),t,bank,1.45,blue,6);
+    craft(arkPods[i],u=>arkPod(u,i),t,bank,1.45,blue,6);
     if(q<.62)flare(arkPod(t-q,i),9*(1-q/.62),blue);
   }
 
@@ -71288,13 +71457,8 @@ function renderFlightSpace(f,time,forward,eva,pos){
       gl.uniform3f(u.uSunDir,.36,.76,.54);gl.uniform3f(u.uSunCol,1.3,1.2,1.08);
       gl.uniform3f(u.uSkyCol,.48,.62,.85);gl.uniform3f(u.uGndCol,.29,.34,.46);
     }
-    if(f.battle&&arkInside(time)){
-      gl.uniform4fv(u.uLights,f.battle.lamps);gl.uniform3fv(u.uLCol,f.battle.tints);gl.uniform1i(u.uNL,3);
-    }else{
-      if(f.battle&&time>=ARK_LAUNCH&&m===CINE_MESH.get('pl')){
-        gl.uniform3f(u.uSkyCol,1.24,1.67,2.05);gl.uniform3f(u.uGndCol,.58,.81,1.14);
-      }
-      gl.uniform1i(u.uNL,0);
+    if(f.battle&&!arkInside(time)&&ship&&m!==CINE_MESH.get('missile')){
+      gl.uniform3f(u.uSkyCol,1.16,1.48,1.85);gl.uniform3f(u.uGndCol,.58,.81,1.14);
     }
     gl.uniform1i(u.uOrbitalHull,ship?1:0);
     drawFleet(m,p,r);
@@ -71302,8 +71466,14 @@ function renderFlightSpace(f,time,forward,eva,pos){
   if(f.battle){
     const old=[glowN,ringN,CLINE.px];
     glowN=32;ringN=16;fxo=CLINE.n=0;CLINE.px=2/(canvas.height*PM[5]);
-    try{if(arkInside(time))arkInterior(f.battle,time,draw);else drawArkBattle(f,draw);}
-    finally{[glowN,ringN,CLINE.px]=old;fxo=CLINE.n=0;}
+    try{
+      if(arkInside(time)){
+        const saved=LU.slice(0,24),rgb=LCu.slice(0,18),lamp=LAMPSRC[3];
+        try{arkInterior(f.battle,time,draw);}
+        finally{LU.set(saved);LCu.set(rgb);LAMPSRC[3]=lamp;nLights=0;}
+      }else drawArkBattle(f,draw);
+    }
+    finally{gl.useProgram(PCHAR.p);gl.uniform1i(PCHAR.u.uOrbitalHull,0);[glowN,ringN,CLINE.px]=old;fxo=CLINE.n=0;}
     GRAPPLE.blurS=f.battle.paused?0:f.battle.blur*(f.battle.shutter?.56:1);
   }else{
   gp('Scout');
