@@ -35,12 +35,15 @@ for(let id=0;id<=3;id++){
   assert.equal(new Set(p.order).size,p.order.length);
   assert(p.order.every(i=>i<p.order.length));
   assert.equal(p.root.end,p.order.length);
+  const near=q=>{let d=1e9;for(let i=0;i<cbo/4;i+=21){const c=[0,1,2].map(k=>(CBf[i+k]+CBf[i+7+k]+CBf[i+14+k])/3);const span=Math.max(...[0,7,14].map(v=>Math.hypot(...c.map((w,k)=>CBf[i+v+k]-w))));const m=CBu16[i*2+8]>>14|(CBu16[i*2+9]>>14)<<2;if((m===0||m===5||m===8)&&span>=q[3]*.8)d=Math.min(d,Math.hypot(...c.map((w,k)=>w-q[k]))-span);}return d;};
   function verify(n){
     if(n.patch){
       assert([32,16,8,4].includes(n.size));
       assert.equal(n.patch.length,10);
       assert(n.patch.every(Number.isFinite));
       assert(n.patch[3]>0&&n.patch[3]<=n.size/4);
+      // A fitting stands on a face of the hull, so some of the hull must be as near its centre as its own radius reaches.
+      if(n.size===32)assert(near(n.patch)<=n.patch[3]*1.5+.5,'fitting larger than its plate');
     }
     if(n.children)for(const child of n.children)if(child){
       assert.equal(child.size,n.size/2);
