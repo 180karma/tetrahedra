@@ -70917,7 +70917,7 @@ const arkInside=time=>time>=61&&time<98;
 const arkPursuit=time=>time>=10.5&&time<35||time>=43&&time<61;
 const arkSceneTime=time=>time<24?time:time<35?time+37:time<43?24+(time-35)*3/8:
   time<77?time-16:time-8;
-const arkCuts=[0,4,7.6,10.5,14.5,17,20,24,35,37.32,43,46,50,53.5,57,61,65,67.8,71.3,74.5,77,80,84,86.5,93.3,96.4,98,99.48,101.42,103.12,104.41,109,114,118.5];
+const arkCuts=[0,4,7.6,10.5,14.5,17,20,24,35,39.33,43,46,50,53.5,57,61,65,67.8,71.3,74.5,77,80,84,86.5,93.3,96.4,98,99.48,101.42,103.12,104.41,109,114,118.5];
 
 const arkBursts=[.55,.96,1.33,1.98,2.34,2.75,3.43,4.2,4.73,5.11,5.62,6.14,6.8,7.33];
 const arkMissiles=[[12,14.9,0],[16.6,19.4,1],[20.4,22.8,0],[31.8,35,0],[38,40.9,0],[42,44.7,0],[62,64.9,0],[67.9,71.2,0]];
@@ -71139,8 +71139,8 @@ const arkSoundEdit=(()=>{
     const ring=at>=61&&at<72||at===60.9||at===60.96;
     return [ring?at-37:at>=72?at+8:at>=26.88?at+16:at,kind];
   });
-  edit.push([35.14,'hit'],[35.6,'charge'],[35.92,'hit'],[36.63,'hit'],[37.4,'beam'],
-    [38,'kill'],[38.68,'hit'],[39.54,'crash'],[41.08,'cabin'],
+  edit.push([24.26,'drive'],[25.32,'flyby'],[35.1,'drive'],[36.79,'hit'],[36.95,'charge'],
+    [37.55,'hit'],[38.31,'hit'],[39.05,'beam'],[39.65,'kill'],[40.33,'hit'],[41.19,'crash'],[42.73,'cabin'],
     [77.34,'latch'],[77.96,'cabin'],[78.16,'hit'],[78.92,'latch'],[79.14,'hit']);
   return edit.sort((a,b)=>a[0]-b[0]);
 })();
@@ -71238,7 +71238,19 @@ function arkTick(b,dt){
   arkSoundTick(b);
   return true;
 }
-const arkCenters=[[1050,200,-180],[0,0,-900],[0,0,0],[0,0,900]],arkHits=[Infinity,8,38,ARK_FINAL+8];
+// Rebase the formation on the cut to Bay Four to preserve its local
+// launch paths while keeping the carrier clear of the Ark-02 debris.
+const arkSeparation=1800;
+const arkCenters=[[1050,200,-180],[0,0,-900],[0,0,0],[0,0,900+arkSeparation]];
+const arkBayFrame=arkCenters.map(([x,y,z])=>[x,y,z-arkSeparation]);
+const arkHits=[Infinity,8,39.65,ARK_FINAL+8];
+function arkBattery(time){
+  const centers=time<43?arkCenters:arkBayFrame;
+  const feed=centers[0],target=shLerp(shLerp(centers[1],centers[2],smooth(9,20,time)),centers[3],smooth(40.4,44,time));
+  const frame=shipFrameFromDir(feed,shNorm(shSub(target,feed)),0,2.1);
+  const point=(x,y,z)=>xformPt(frame,x,y,z);
+  return {centers,feed,frame,point,muzzle:point(0,-2.6,-131)};
+}
 // Pursuit lanes follow the outside of the habitat drums. Tangential spacing
 // keeps the wingman clear even when the leader banks back around the stern.
 // Ark-02 has three six-spoke wheels at world Z 80, -44 and -172.
@@ -71256,7 +71268,9 @@ function arkFlightHeading(path,t,span){
   return shNorm([x,y,z]);
 }
 function arkTrench(t,lane){
-  const z=400-72*(t-61);
+  // Start mid-dive. Match speed and acceleration before the radiators.
+  const dive=Math.pow(Math.max(0,(64.15-t)/3.15),2.5);
+  const z=400-72*(t-61)+206*dive;
   // Quintic easing gives zero angular speed AND acceleration at each gate.
   const ease=(a,b)=>{const k=clamp((a-z)/(a-b),0,1);return k*k*k*(10+k*(6*k-15));};
   const gate=Math.PI/24+Math.PI/6-.35;
@@ -71267,9 +71281,9 @@ function arkTrench(t,lane){
   const turn=lane===-.5?.5:1;
   const a=gate+split*Math.PI/3+(-.29+.015*lane+.34*split)*fan
     +Math.PI/3*turn*ease(-54,-156)+.18*escape;
-  const r=43+lane*.4+(34+lane*.3)*(1-ease(138,83))+20*ease(71,13)*(1-ease(13,-34))
+  const r=43+222*dive+lane*.4+(34+lane*.3)*(1-ease(138,83))+20*ease(71,13)*(1-ease(13,-34))
     +(lane===-2?156:94)*escape;
-  return [r*Math.sin(a),r*Math.cos(a),z];
+  return [r*Math.sin(a)+64*dive,r*Math.cos(a),z];
 }
 function arkPath(t,i=0){
   const u=t-30;
@@ -71294,7 +71308,12 @@ function arkBank(p,d,roll,scale){
   return m3Mul([x[0],y[0],z[0],x[1],y[1],z[1],x[2],y[2],z[2]],m3Z(roll)).map(v=>v*scale);
 }
 const arkDelay=[0,.17,.49,.79,1.09,1.39],arkLane=[0,-1,1,-.5,2,-2];
-const arkFighter=(t,i)=>arkPath(t-arkDelay[i],arkLane[i]);
+const arkFighter=(t,i)=>{
+  // The nearest interceptor dives with the gunship before it drops back
+  // to take the first wheel in single file.
+  const close=i===2&&t>=59?.32*(1-smooth(61.5,64,t)):0;
+  return arkPath(t-arkDelay[i]+close,arkLane[i]);
+};
 function arkPod(t,i){
   const q=Math.max(0,t-ARK_LAUNCH-i*ARK_INTERVAL),side=i%2?1:-1,u=Math.max(0,t-ARK_FINAL);
   // Integrate a smooth build-up of thrust. Pitch away only after the
@@ -71762,33 +71781,36 @@ function arkShot(b){
     else{
       // One continuous dolly. Travel through the same windows as the pilot,
       // keeping the interceptor in the near third until it clips the last spoke.
-      const wide=smooth(61,64.7,t),release=smooth(arkSpokeTime,72,t);
-      const lag=1.31+.15*wide-.48*release;
+      const wide=smooth(61.18,64.7,t),release=smooth(arkSpokeTime,72,t);
+      const drop=1-wide,lag=.23+1.23*wide-.48*release;
       const rail=arkTrench(t-lag,0),radial=shNorm([rail[0],rail[1],0]);
       const slide=[radial[1],-radial[0],0];
       const steer=smooth(31.66,32.54,time)*(1-smooth(32.54,33.28,time));
-      eye=shAdd(shAdd(rail,radial,2.4+4*(1-wide)-5*steer),slide,-5+6*wide+16*steer);
+      eye=shAdd(shAdd(rail,radial,2.4+14*drop-5*steer),slide,1-22*drop+16*steer);
       // Frame by angular separation so the nearer fighter doesn't drift
       // above the frame when the two paths diverge around the spoke.
       const lead=arkTrench(t+.06,0),hunter=arkTrench(t-arkDelay[3],-.5);
-      const weight=.46*(1-smooth(arkSpokeTime+.03,arkSpokeTime+.95,t));
+      const weight=.46*smooth(.84,1.27,lag)*(1-smooth(arkSpokeTime+.03,arkSpokeTime+.95,t));
       const axis=shLerp(shNorm(shSub(lead,eye)),shNorm(shSub(hunter,eye)),weight);
       aim=shAdd(eye,shNorm(axis),shLen(shSub(lead,eye))*(1-.6*weight));
-      mm=25-8*wide+5*release;
-      bank=-.1+.16*Math.sin((t-61)*.69)-.18*smooth(67,69,t)+.22*release;
+      mm=29-12*wide+5*release;
+      bank=-.1-.24*drop+.16*Math.sin((t-61)*.69)-.18*smooth(67,69,t)+.22*release;
     }
     fov=2*Math.atan(20.25/(2*mm));
     if(t<61)bank=.19*Math.sin(t*.88);
-    blur=t<61?1.06+.14*Math.cos(2*t):.58+.18*Math.sin((t-61)*.6);
+    blur=t<61?1.06+.14*Math.cos(2*t):.58+.18*Math.sin((t-61)*.6)+.73*(1-smooth(61.65,64.2,t));
   }else if(time<43){
-    // Ride the attack across the catalyst banks, then reveal the entire
-    // silhouette before the lance cuts through the centre of the ship.
-    const u=time-35;
-    if(u<2.32){
-      eye=[258-19*u,87+21*u,227-119*u];aim=[76,16,132-118*u];bank=-.23+.11*u;fov=.98;blur=.55;
+    if(time<39.33){
+      // Starboard stern to muzzle, braking as the rails reach full charge.
+      const {point}=arkBattery(time),u=clamp((time-35)/3.93,0,1);
+      const run=u+Math.sin(Math.PI*u)/Math.PI,settle=smooth(36.65,38.84,time);
+      const z=145-252*run,x=78-36*run-20*settle;
+      eye=point(x,26-17*run+6*Math.sin(2*Math.PI*run),z);
+      aim=point(23*(1-settle),-2.6+6*Math.sin(Math.PI*run),z-65+38*settle);
+      fov=1.08-.18*settle;bank=-.13+.27*Math.sin(run*Math.PI);blur=.28+1.25*(1-settle);
     }else{
-      const k=u-2.32;
-      eye=[610+32*k,193-24*k,-385+66*k];aim=[0,0,-22+4*k];bank=.12-.036*k;fov=1.04;blur=.31;
+      const k=time-39.33;
+      eye=[610+38*k,193-28*k,-385+78*k];aim=[0,0,-22+4*k];bank=.12-.036*k;fov=1.04;blur=.31;
     }
   }else if(arkInside(time)){
     b.lens=arkInteriorShot(t);({eye,aim,fov,bank}=b.lens);blur=0;
@@ -71829,7 +71851,7 @@ function arkShot(b){
 
   b.flash=0;b.focus=shLen(shSub(eye,aim));
   for(const at of arkBursts)if(t>=at)b.flash+=.07*Math.exp((at-t)*14);
-  for(const hit of [8,19.4,38,44.7,arkSpokeTime-37,ARK_FINAL+8]){
+  for(const hit of [8,19.4,arkHits[2],44.7,arkSpokeTime-37,ARK_FINAL+8]){
     if(time>=hit)b.flash+=(hit===19.4||hit===44.7?.38:hit===arkSpokeTime-37?.13:.95)*Math.exp((hit-time)*8);
     const k=time-hit;if(!arkPursuit(time)&&k>=0&&k<1.5)bank+=.023*Math.sin(k*44)*Math.exp(-k*3);
   }
@@ -71901,12 +71923,11 @@ function drawArkBattle(f,draw,paint){
     }
   };
   gp('Ark hulls');
-  const feed=arkCenters[0],target=mix(mix(arkCenters[1],arkCenters[2],smooth(9,20,time)),arkCenters[3],smooth(40,44,time));
-  const normal=shNorm(shSub(target,feed)),muzzle=along(feed,normal,262);
+  const {centers,feed,frame,point,muzzle}=arkBattery(time);
   f.targets.forEach((m,i)=>{
-    const p=arkCenters[i],age=time-arkHits[i];
-    if(age>5||!visible(p,550))return;
-    const R=i===0?shipFrameFromDir(p,normal,0,2.1).R:m3Z(i===3?.35*smooth(28.6,31,t):i===2?.35:0).map(x=>2*x);
+    const p=centers[i],age=time-arkHits[i];
+    if(age>5||i===2&&time>=43||!visible(p,550))return;
+    const R=i===0?frame.R:m3Z(i===3?.35*smooth(28.6,31,t):i===2?.35:0).map(x=>2*x);
     if(age<0){draw(m,p,R,true);return;}
     // Break at module boundaries. Each piece references the original hull buffers.
     if(!b.sections.has(i)){
@@ -71922,7 +71943,7 @@ function drawArkBattle(f,draw,paint){
   });
   gp('Fighter screen');
   // Tribunal's escorts close to firing range in two staggered lines.
-  const escort=(u,i)=>[927-4.8*u+36*i,200+(i%2?1:-1)*(230+26*i),-638+245*i+2*u];
+  const escort=(u,i)=>[927-4.8*u+36*i,200+(i%2?1:-1)*(230+26*i),-638+245*i+2*u-(time<43?0:arkSeparation)];
   for(let i=0;i<5;i++)craft('fed0',u=>escort(u,i),t,.18*Math.sin(i+t*.4),3.1,red,6);
   // Reconstruct bolts from their launch instants, including after a camera
   // cut or seek. Misses extrapolate in a straight line past the aim point.
@@ -71979,9 +72000,9 @@ function drawArkBattle(f,draw,paint){
   // Stagger return fire and point defence, even in the opening wide shot.
   for(let n=Math.floor(t*29);n>=(t-5)*29;n--){
     const at=n/29;
-    if(at>102||at>45&&at<60||at>72&&at<89||time>=38&&time<43)continue;
+    if(at>102||at>45&&at<60||at>72&&at<89||time>=arkHits[2]&&time<43)continue;
     const j=at<7?1:time<43?2:3,a=n*2.39;
-    const src=escort(at,Math.abs(n%5)),dst=along(arkCenters[j],[152,213*Math.sin(a),298*Math.cos(a*.36)],1);
+    const src=escort(at,Math.abs(n%5)),dst=along(centers[j],[152,213*Math.sin(a),298*Math.cos(a*.36)],1);
     if(n%3)bolt(src,dst,t-at,.66,.93,red);
     else bolt([89,50*Math.sin(a),dst[2]],along(src,[42,68*Math.cos(a),53],1),t-at,.72,.86,blue);
   }
@@ -71996,16 +72017,48 @@ function drawArkBattle(f,draw,paint){
   }
 
   for(let i=1;i<=3;i++){
-    const age=time-arkHits[i],c=arkCenters[i];
-    if(age< (i===2?-3.4:-2.4)||age>5)continue;
+    const age=time-arkHits[i],c=centers[i];
+    if(age<(i===2?-3.4:-2.4)||age>5||i===2&&time>=43)continue;
     if(age<.52){
-      const charge=smooth(-2.4,-.38,age);
-      star(muzzle,charge*75,violet);
+      const charge=i===2?smooth(-3.12,-.66,age):smooth(-2.4,-.38,age);
+      const close=i===2&&time<39.33;
+      if(close&&charge>0){
+        // Paired rail pulses converge on the centreline just ahead of the prongs.
+        const phase=(age+3.12)*1.85;
+        const pinch=smooth(-1.55,-.62,age),discharge=smooth(-.66,-.54,age);
+        for(const sign of [-1,1]){
+          // Trace the exposed tops of the rails, above the armoured cheeks.
+          const rail=k=>point(sign*8.3*(1-smooth(.83,1,k)),1.95-4.55*k,-94-37*k);
+          const points=Array.from({length:17},(_,j)=>rail(j/16));
+          cineLine(points,.65*charge,violet,180*charge,1.2);
+          for(let j=0;j<3;j++){
+            const u=(phase+j/3)%1;
+            flare(rail(u),3.4*charge,[118,178,255],.74);
+          }
+        }
+        // Filaments jump from each prong into a tightening ball of plasma.
+        const radius=pinch*(4.8-3.2*discharge);
+        if(radius>.01){
+          for(let j=0;j<6;j++){
+            const arc=[];
+            for(let k=0;k<=10;k++){
+              const v=k/10,a=j*Math.PI/3+time*(4+j*.5)+.18*Math.sin(51*time+j+k);
+              const r=radius*Math.sin(v*Math.PI);
+              arc.push(point((j%2?1:-1)*8.6*(1-v)+r*Math.cos(a),-2.6+r*Math.sin(a),-129-2*v-1.6*Math.sin(v*Math.PI)));
+            }
+            cineLine(arc,.13*pinch,j%2?[122,200,255]:violet,200*pinch,1.4);
+          }
+          flare(muzzle,11*pinch,[125,100,255],.9);
+        }
+        fleetFlash.set([...muzzle,3800*charge*charge]);
+      }
+      if(charge>0)star(muzzle,charge*(close?11:75),violet);
       if(age>-.6){
         const end=mix(muzzle,c,Math.min(1,(age+.6)/.6)),w=1-smooth(.2,.52,age);
-        cineLine([muzzle,end],16*w,violet,116,.23);
-        cineLine([muzzle,end],5*w,[184,142,255],255,1.6);
-        flare(end,120*w,violet);
+        const width=close?u=>w*(3+13*u):16*w;
+        cineLine([muzzle,end],width,violet,116,.23);
+        cineLine([muzzle,end],close?u=>w*(.95+4.05*u):5*w,[184,142,255],255,1.6);
+        flare(end,(close?24:120)*w,violet);
       }
     }
     if(i===2){
