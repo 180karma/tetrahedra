@@ -10652,7 +10652,7 @@ void main(){
   vec3 V=normalize(uCam-vW),N=normalize(vN),dp1=dFdx(vW),dp2=dFdy(vW);
   vec3 Ng=cross(dp1,dp2);if(dot(Ng,V)<0.)Ng=-Ng;if(dot(N,Ng)<0.)N=-N;
   float S=length(uMdl[0]),dist=length(uCam-vW);                 // S: how large the model is shown
-  vec2 uv=vUV,d1=dFdx(uv),d2=dFdy(uv);
+  vec2 uv=vMat==13||vMat==14||vMat==15?vUV:vUV*uCap.w,d1=dFdx(uv),d2=dFdy(uv);
   float px=clamp(sqrt(max(dot(d1,d1),dot(d2,d2)))*.8,1e-4,40.);   // metres of hull to a pixel
   vec3 a2=cross(dp2,N),a1=cross(N,dp1),T=a2*d1.x+a1*d2.x,B=a2*d1.y+a1*d2.y;float tm=max(dot(T,T),dot(B,B));
   if(tm>1e-20){float k=inversesqrt(tm);T*=k;B*=k;}else{T=normalize(cross(vec3(.3,.9,.2),N));B=cross(N,T);}
@@ -10700,6 +10700,11 @@ void main(){
         float r=length(rq),k=(1.-smoothstep(.12,.035,px))*0.+smoothstep(.12,.05,px);float dome=1.-smoothstep(.018,.045,r);
         bmp+=vec2(rq.y,rq.x)*dome*7.*k;base*=1.+.06*dome*k;cav=max(cav,(1.-smoothstep(.045,.075,r))*(1.-dome)*.4*k);}
     }
+    // an arm's length away: small covers screwed to the plate, and the marks of a hundred years of boots and tools
+    if(px<.06){float k=smoothstep(.06,.02,px);Plate Z=plate(uv+Q.id*11.,vec2(.74,.58),61.,2);float on=k*step(.58,fract(Q.id*71.))*step(.12,in_);
+      bmp+=Z.g*lip(Z.d,.007,.025,px)*.65*on;cav=max(cav,on*line(Z.d,.009,px)*.75);base*=1.-on*.14*Z.id;
+      vec2 zq=min(Z.q,Z.sz-Z.q)-.045;float sc=length(zq);on*=step(.3,Z.id);bmp+=zq*(1.-smoothstep(.010,.02,sc))*26.*on;cav=max(cav,on*.6*(1.-smoothstep(.0,.006,abs(zq.x+zq.y)))*(1.-smoothstep(.012,.018,sc)));
+      float sx=n2(uv*vec2(95.,3.1)+Q.id*9.),sy=n2(uv.yx*vec2(120.,4.3)+3.),mk=max(smoothstep(.80,.93,sx),smoothstep(.86,.97,sy))*k;rough=mix(rough,rough*.72,mk);base*=1.+.10*mk;rough+=.05*(n2(uv*24.)-.5)*k;}
     // wear: paint gone from edges, fine scratches, soot drawn aft along the hull, and stains below the seams
     float edge=1.-smoothstep(.0,.20+.35*wear,d1_),chip=smoothstep(.70,.80,wear*.52+fbm(uv*2.6)*.38+edge*.20);
     chip*=min(1.,.5/px+.15);
@@ -54091,10 +54096,17 @@ const CINE={
 };
 const CINE_MESH=new Map();
 // Capital ships: keep the authored hull as LOD 0. Divide ship-local space
-// into 32/16/8/4 metre modules. Each generation has two levels of fittings.
+// into 32/16/8/4/2 metre modules. Each generation has two levels of fittings.
 // A triangle belongs to one leaf for drawing, but every cell crossed by its
 // surface can carry a fitting. The ship's rotation never changes its plan.
-const FLEET_CELL=32,FLEET_DEPTH=3,FLEET_LEAF=FLEET_CELL>>FLEET_DEPTH;
+// The last split, to 2 m, is made only once the eye comes near a 4 m module, so a ship is ready as fast as before.
+const FLEET_CELL=32,FLEET_DEPTH=3,FLEET_LEAF=FLEET_CELL>>FLEET_DEPTH,FLEET_KITS=2*(FLEET_DEPTH+2),FLEET_REFINE=1.5;   // (ms a frame for that split)
+// Only what is close by is split up: a module must span this many pixels to get its fitting, and half as much again for the fine one.
+// That is about 13 times its own size away, so 2 m parts show within 26 m of the hull and the largest within 400.
+const FLEET_PX=56,FLEET_FINE=86;
+// How large the capital ships stand in the flight lab and the opening, over the metres they are modelled in, and where past their
+// modules' reach the picture starts to soften, in those metres
+const FLEET_SCALE=2.5,FLEET_CINE=1.6,FLEET_SOFT=[95,330];
 function fleetNode(x,y,z,size){
   return {x,y,z,size,r:size*.87,children:null,tri:null,patch:null};
 }
@@ -54142,8 +54154,26 @@ function fleetSurface(n,poly,normal,tint){
     // (a sliver clipped to a point has no edges to measure: it is no larger than its own corners)
     radius=Math.min(radius,Math.max(...poly.map(p=>Math.hypot(p[0]-x,p[1]-y,p[2]-z))));
     if(radius>n.size*.042&&radius>(n.patch?.[3]||0))n.patch=[x,y,z,radius,...normal,...tint];
+    if(n.size===FLEET_LEAF&&radius>FLEET_LEAF*.05)(n.faces||(n.faces=[])).push(poly,normal,tint);
   }
   if(n.size>FLEET_LEAF)fleetSplit(n,poly,0,0,normal,tint);
+}
+// Keep a fitting clear of windows, lit parts and the fittings of the modules it lies in; false when no room is left
+function fleetClear(n,p,lights,parents){
+  const cell=x=>Math.floor(x/FLEET_CELL),near=lights.get(cell(p[0])+64*cell(p[1])+4096*cell(p[2]));
+  if(near)for(const b of near){
+    const dx=Math.max(0,b[0]-p[0],p[0]-b[1]),dy=Math.max(0,b[2]-p[1],p[1]-b[3]),dz=Math.max(0,b[4]-p[2],p[2]-b[5]);
+    p[3]=Math.min(p[3],Math.sqrt(dx*dx+dy*dy+dz*dz));
+  }
+  for(const q of parents)p[3]=Math.min(p[3],Math.hypot(p[0]-q[0],p[1]-q[1],p[2]-q[2])-q[3]);
+  return p[3]>=n.size*.045;
+}
+// The last split of a 4 m module, from the faces kept for it
+function fleetRefine(n,lights){
+  const tmp=fleetNode(n.x,n.y,n.z,n.size),f=n.faces;
+  for(let i=0;i<f.length;i+=3)fleetSplit(tmp,f[i],0,0,f[i+1],f[i+2]);
+  n.minis=(tmp.children||[]).filter(c=>c&&c.patch&&fleetClear(c,c.patch,lights,n.over));
+  n.faces=n.over=null;
 }
 function* fleetPartition(plan){
   const bytes=plan.source,v=new Float32Array(bytes.buffer),uv=new Uint16Array(bytes.buffer),sn=new Int8Array(bytes.buffer);
@@ -54194,18 +54224,10 @@ function* fleetPartition(plan){
   function* finish(n){
     n.first=cursor;
     if(n.patch){
-      const p=n.patch,near=lights.get(key(cell(p[0]),cell(p[1]),cell(p[2])));
-      if(near)for(const b of near){
-        const dx=Math.max(0,b[0]-p[0],p[0]-b[1]),dy=Math.max(0,b[2]-p[1],p[1]-b[3]),dz=Math.max(0,b[4]-p[2],p[2]-b[5]);
-        p[3]=Math.min(p[3],Math.sqrt(dx*dx+dy*dy+dz*dz));
-      }
-      for(const q of parents){
-        const dist=Math.hypot(p[0]-q[0],p[1]-q[1],p[2]-q[2]);
-        p[3]=Math.min(p[3],dist-q[3]);
-      }
-      if(p[3]<n.size*.045)n.patch=null;
-      else parents.push(p);
+      if(fleetClear(n,n.patch,lights,parents))parents.push(n.patch);
+      else n.patch=null;
     }
+    if(n.faces)n.over=parents.slice();
     if(n.tri){order.set(n.tri,cursor);cursor+=n.tri.length;n.tri=null;}
     if(n.children)for(const child of n.children)if(child)yield* finish(child);
     if(n.patch)parents.pop();
@@ -54213,7 +54235,7 @@ function* fleetPartition(plan){
     if(n.size===32)yield;
   }
   yield* finish(root);
-  plan.order=order;plan.visible=new Uint32Array(order.length);plan.root=root;plan.source=null;
+  plan.order=order;plan.visible=new Uint32Array(order.length);plan.root=root;plan.lights=lights;plan.source=null;
 }
 // One set of Terran/Federation fittings for the entire fleet. A high
 // variant includes all the geometry of its low counterpart. Local +Y
@@ -54253,11 +54275,27 @@ function emitFleetKit(kind,high){
       box(0,.184,0,.31,.126,.13,M.CONDUIT,steel);
       box(0,.32,0,.12,.016,.03,M.CORE,light,136);
     }
+  }else if(kind===4){
+    // The smallest: a junction box with its cable glands, or up close the lid's bolts, a valve wheel, a gauge and a label.
+    box(-.12,.05,0,.50,.05,.60,M.HEAT,dark);
+    emitChamferBox(F,-.12,.17,0,.42,.52,.38,.48,.16,.04,M.PLATE,pale,190,250,255);
+    box(.50,.09,0,.05,.07,.74,M.PIPES,steel);
+    if(high){
+      for(const x of [-.46,.22])for(const z of [-.42,.42])emitLathe(F,x,.25,z,[[0,.045,.045,220],[.035,.045,.045,250],[.045,.02,.02,250]],6,'y',M.METAL,steel,255);
+      emitLathe(F,-.12,.25,-.16,[[0,.05,.05,200],[.12,.05,.05,235]],6,'y',M.METAL,dark,255);
+      emitLathe(F,-.12,.37,-.16,[[-.02,.17,.17,225],[.0,.19,.19,250],[.02,.17,.17,250],[.02,.12,.12,190],[-.02,.12,.12,180]],12,'y',M.METAL,gold,255,0,false,false);
+      box(-.12,.37,-.16,.155,.012,.018,M.METAL,steel);box(-.12,.37,-.16,.018,.012,.155,M.METAL,steel);
+      emitLathe(F,-.28,.25,.24,[[0,.10,.10,210],[.05,.10,.10,250],[.055,.08,.08,120]],10,'y',M.GLASS,light,255);
+      box(.06,.257,.24,.13,.006,.09,M.HAZARD,gold);box(.06,.26,.40,.03,.012,.03,M.CORE,light,190);
+      for(const z of [-.5,-.17,.17,.5]){box(.40,.13,z,.12,.03,.03,M.CONDUIT,dark);emitLathe(F,.50,.09,z,[[-.03,.085,.085,230],[.03,.085,.085,230]],8,'z',M.METAL,steel,255);}
+    }
   }else{
     // Service hatch, hinges, recessed lock and hazard markers.
     box(0,.026,0,.57,.04,.62,M.HEAT,dark);
     box(0,.092,0,.52,.049,.555,M.PLATE,pale);
     if(high){
+      for(const x of [-.44,-.15,.15,.44])for(const z of [-.48,.48])emitLathe(F,x,.138,z,[[0,.03,.03,225],[.022,.03,.03,250]],6,'y',M.METAL,steel,255);
+      box(-.18,.143,0,.20,.006,.34,M.VENT,dark);for(const s of [-1,1])box(-.18,.15,s*.36,.22,.014,.014,M.METAL,steel);
       for(const z of [-.34,.34]){
         box(-.52,.143,z,.058,.055,.103,M.METAL,steel);
         box(.43,.147,z,.044,.014,.111,M.HAZARD,gold);
@@ -54270,7 +54308,7 @@ function emitFleetKit(kind,high){
 const fleetKits=[];
 function fleetInit(){
   if(fleetKits.length)return;
-  for(let i=0;i<8;i++){
+  for(let i=0;i<FLEET_KITS;i++){
     cbo=0;CBTILE=0;cbRep=0;
     CAPS.sp.length=0;emitFleetKit(i>>1,i&1);capFinish(0,16);
     const m=makeCharMesh();
@@ -54314,6 +54352,16 @@ function fleetSelect(plan,eye,batches,limit){
   const candidates=plan.candidates||(plan.candidates=[]);
   candidates.length=0;
   let count=0;
+  const until=performance.now()+FLEET_REFINE;
+  function offer(n){
+    const p=n.patch,vx=eye.x-p[0],vy=eye.y-p[1],vz=eye.z-p[2];
+    const dist=Math.sqrt(vx*vx+vy*vy+vz*vz),coverage=n.size*eye.focal/Math.max(.1,dist);
+    if(coverage>=FLEET_PX&&p[3]*coverage/n.size>=2.5&&vx*p[4]+vy*p[5]+vz*p[6]>-.12*dist){
+      n.coverage=coverage;
+      n.priority=p[3]*coverage/n.size;
+      candidates.push(n);
+    }
+  }
   function visit(n,inside){
     const x=n.x,y=n.y,z=n.z;
     if(!inside){
@@ -54326,19 +54374,14 @@ function fleetSelect(plan,eye,batches,limit){
     }
     const dx=eye.x-x,dy=eye.y-y,dz=eye.z-z;
     const px=n.size*eye.focal/Math.max(.1,Math.sqrt(dx*dx+dy*dy+dz*dz)-n.size*.87);
-    const p=n.patch;
-    if(p&&px>=32){
-      const vx=eye.x-p[0],vy=eye.y-p[1],vz=eye.z-p[2];
-      const dist=Math.sqrt(vx*vx+vy*vy+vz*vz),coverage=n.size*eye.focal/Math.max(.1,dist);
-      if(coverage>=32&&p[3]*coverage/n.size>=2&&vx*p[4]+vy*p[5]+vz*p[6]>-.12*dist){
-        n.coverage=coverage;
-        n.priority=p[3]*coverage/n.size;
-        candidates.push(n);
-      }
+    if(n.patch&&px>=FLEET_PX)offer(n);
+    if(n.size===FLEET_LEAF&&px>=2*FLEET_PX){
+      if(n.faces&&performance.now()<until)fleetRefine(n,plan.lights);
+      if(n.minis)for(const c of n.minis)offer(c);
     }
     // Inside the frustum a distant branch is just one span of the original
     // hull, irrespective of the number of triangles or children it contains.
-    if(n.children&&(!inside||px>=60)){
+    if(n.children&&(!inside||px>=1.8*FLEET_PX)){
       for(const child of n.children)if(child)visit(child,inside);
     }else if(n.end>n.first){
       visible.set(order.subarray(n.first,n.end),count);count+=n.end-n.first;
@@ -54352,13 +54395,13 @@ function fleetSelect(plan,eye,batches,limit){
     candidates.length=limit;
   }
   for(const n of candidates){
-    const level=n.size===32?0:n.size===16?1:n.size===8?2:3;
-    const kit=batches[2*level+(n.coverage>=46?1:0)],off=kit.count*10;
+    const level=31-Math.clz32(FLEET_CELL/n.size);
+    const kit=batches[2*level+(n.coverage>=FLEET_FINE?1:0)],off=kit.count*10;
     if(off===kit.data.length){
       const bigger=new Float32Array(off*2);bigger.set(kit.data);kit.data=bigger;
     }
     kit.data.set(n.patch,off);
-    kit.data[off+3]*=.84*Math.min(1,(n.coverage-32)/6);
+    kit.data[off+3]*=.84*Math.min(1,(n.coverage-FLEET_PX+2)/12);
     kit.count++;
   }
   return count;
@@ -54432,11 +54475,17 @@ function drawCapital(m,p,R,shadowOn,fogNear,fogFar,time){
   if(!CAPS.prog){CAPS.prog=progLate(CAP_SRC);_bindU(CAPS.prog,['uShadow',1,'uCharAlb',0,'uVox',7]);}
   const tex=capDecals(),pr=CAPS.prog,u=pr.u;setCharU(VP,shadowOn,fogNear,fogFar,time,1,p,true,3600,pr);
   gl.uniformMatrix3fv(u.uMdl,true,R);gl.uniform1i(u.uFleet,0);
-  gl.uniform4f(u.uCap,m.cap||0,m.vox?1:0,isTouch?9:18,0);
+  gl.uniform4f(u.uCap,m.cap||0,m.vox?1:0,isTouch?9:18,1.45);   // (w: how fine the plating is, for hulls that stand larger than they are modelled)
   gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,tex);
   if(m.vox){gl.activeTexture(gl.TEXTURE7);gl.bindTexture(gl.TEXTURE_3D,m.vox.t);gl.uniform3fv(u.uVox0,m.vox.o);gl.uniform3fv(u.uVoxS,m.vox.s);}
   gl.activeTexture(gl.TEXTURE0);
   drawFleet(m,p,R,false,u);
+}
+// The slightest blur over the modules past the reach of the fine ones: the game's own softening of the distance, for one frame.
+// Uses the near and far planes of the projection in hand. Needs the depth copied with the picture. scale: metres to a hull metre
+function fleetSoft(scale){
+  if(!S.post)return false;
+  blurNF[0]=PM[14]/(PM[10]-1);blurNF[1]=PM[14]/(PM[10]+1);blurD[0]=FLEET_SOFT[0]*scale;blurD[1]=FLEET_SOFT[1]*scale;blurK=.85;return true;
 }
 let fleetFrame=-1,fleetSpent=0;
 function drawFleet(m,p,R,shadow=false,cu=PCHAR.u){
@@ -54444,17 +54493,17 @@ function drawFleet(m,p,R,shadow=false,cu=PCHAR.u){
   gl.bindVertexArray(m.vao);
   if(!plan){gl.drawArrays(gl.TRIANGLES,0,m.n);return;}
   const view=fleetView(p,R,gl.drawingBufferHeight);
-  const far=Math.hypot(view.x,view.y,view.z)>198+view.focal;
+  const far=Math.hypot(view.x,view.y,view.z)>198+view.focal*FLEET_CELL/FLEET_PX;
   if(!shadow&&plan.job){
     if(fleetFrame!==frameNo){fleetFrame=frameNo;fleetSpent=0;}
-    const start=performance.now(),budget=(isTouch?1:2)-fleetSpent;
+    const start=performance.now(),budget=(isTouch?2:4)*(far?.25:1)-fleetSpent;   // (the ship at hand first)
     if(budget>0)do{
       if(plan.job.next().done){plan.job=null;break;}
     }while(performance.now()-start<budget);
     fleetSpent+=performance.now()-start;
   }
   if(!plan.root||far){gl.drawArrays(gl.TRIANGLES,0,m.n);return;}
-  const count=fleetSelect(plan,view,fleetKits,isTouch?420:1050);
+  const count=fleetSelect(plan,view,fleetKits,isTouch?560:1500);
   if(shadow||count>=m.n*.8)gl.drawArrays(gl.TRIANGLES,0,m.n);
   else if(count){
     if(!plan.ebo)plan.ebo=gl.createBuffer();
@@ -55589,11 +55638,12 @@ function buildCineSpace(t){
     }
   }
   // the dreadnought and its engine bank
-  const dr=cineDreadAt(t),drF=shipFrameFromDir(dr.pos,dr.dir,0,1),dbk=[drF.R[2],drF.R[5],drF.R[8]];
+  const dr=cineDreadAt(t),// (grown from the prow, which stays where the camera and the main battery expect it)
+    drK=FLEET_CINE,drF=shipFrameFromDir(dr.pos,dr.dir,0,drK),dbk=[drF.R[2]/drK,drF.R[5]/drK,drF.R[8]/drK];for(let i=0;i<3;i++)drF.p[i]+=dbk[i]*126*(drK-1);
   D.push({m:M('dread'),p:drF.p,R:drF.R,role:'dread'});
   for(const e of tribunalPorts){const o=xformPt(drF,e[0],e[1],99);
-    fxPlasmaCone(o,dbk,68,e[2]*0.95,[255,70,52],125,16);fxPlasmaCone(o,dbk,30,e[2]*0.48,[255,214,180],165,12);
-    fxGlow(o[0],o[1],o[2],e[2]*0.55,[255,120,80],90,12);}
+    fxPlasmaCone(o,dbk,68*drK,e[2]*0.95*drK,[255,70,52],125,16);fxPlasmaCone(o,dbk,30*drK,e[2]*0.48*drK,[255,214,180],165,12);
+    fxGlow(o[0],o[1],o[2],e[2]*0.55*drK,[255,120,80],90,12);}
 
   // the pursuers still flying
   const alive=[true,t<CT.K1+.12,t<CT.K2];
@@ -55851,7 +55901,7 @@ function cineDrawShips(time,fogNear,fogFar,nFar){
     // Skip entire hulls behind a chase camera, including the capital ship.
     if(orbital&&d.role!=='rock'){
       const back=VM[2]*(d.p[0]-camPos[0])+VM[6]*(d.p[1]-camPos[1])+VM[10]*(d.p[2]-camPos[2]);
-      if(back>(big?145:16))continue;
+      if(back>(big?145*FLEET_CINE:16))continue;
     }
     if(big){
       const fn=Math.max(fogNear,900),ff=Math.max(fogFar,2400);
@@ -56131,8 +56181,8 @@ function renderCineSpace(time,W,H){
 
   // 4. through the game's own bloom, rim blur, hit flash and tone map
   const prevGBlur=GRAPPLE.blurS,prevDmg=VITAL.dmgFlash,prevHW=headWater,prevBlurK=blurK;
-  GRAPPLE.blurS=CINE.blur;VITAL.dmgFlash=CINE.dmgFlash;headWater=false;blurK=0;
-  blitScene(gl.COLOR_BUFFER_BIT);
+  GRAPPLE.blurS=CINE.blur;VITAL.dmgFlash=CINE.dmgFlash;headWater=false;blurK=0;const soft=CINE.draws.some(d=>d.role==='dread')&&fleetSoft(FLEET_CINE);
+  blitScene(soft?gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT:gl.COLOR_BUFFER_BIT);
   postFX(time,W,H,f);
   GRAPPLE.blurS=prevGBlur;VITAL.dmgFlash=prevDmg;headWater=prevHW;blurK=prevBlurK;
   fogKv=prevFogKv;fogP.set(prevFogP);L.sun=prevSun;L.light=prevLight;L.sunCol=prevSunC;L.sky=prevSky;L.gnd=prevGnd;L.night=prevNight;L.sunset=prevSunset;
@@ -63097,7 +63147,7 @@ const CUT={lib:{scenes:[],cur:null,movies:[],curMovie:null},scene:null,movie:nul
  stopVoice(){try{speechSynthesis.cancel();}catch(_){}}};
 // ships and rocks from the built-in opening cutscene (the meshes the opening itself flies)
 const CUT_SHIPS=[['pl','UNS-07 (your ship)','The ship from the opening'],['pld','UNS-07 · damaged','Re-entry damage, as it crashes'],['fed0','FSV-14 "Iron Ward"','Federation patrol corvette'],['fed1','FVI-21 "Razor Wing"','Federation interceptor'],['fed2','FVI-22 "Red Halberd"','Federation interceptor'],['dread','Dreadnought "Tribunal"','Federation capital ship, about 220 m long'],['ark1','Ark-01','Terran flagship / dorsal launch bus'],['ark2','Ark-02','Terran habitat / catalyst banks'],['ark3','Ark-03','Terran carrier / Bay Four'],['rock0','Asteroid · grey','From the opening\'s belt'],['rock1','Asteroid · blue-grey','From the opening\'s belt'],['rock2','Asteroid · rust','From the opening\'s belt'],['rock3','Asteroid · dark','From the opening\'s belt']];
-const cutShipBase=a=>/^ark[123]$/.test(a.model)?Math.max(8,60*(a.scale||1)):a.model==='dread'?90:/^rock/.test(a.model||'')?3:5;
+const cutShipBase=a=>/^ark[123]$/.test(a.model)?Math.max(8,60*(a.scale||1)):a.model==='dread'?Math.max(90,48*(a.scale||1)):/^rock/.test(a.model||'')?3:5;
 // Editor-only vessels are built once, on first use, outside opening playback.
 function cutShipMesh(key){
   if(!/^ark[123]$/.test(key)||CINE_MESH.has(key))return CINE_MESH.get(key);
@@ -63153,7 +63203,7 @@ const CUT_ASSETS=[
  {grp:'Craft Buildings (In-Game)',type:'prop',kind:'gs_solar_relay',label:'Craft · Orbital Solar Relay',sub:'In-game parabolic comm mast'},
  {grp:'Vehicles',type:'skimmer',label:'Federation skimmer',sub:'Crashed recon craft',def:{}},
  {grp:'Vehicles',type:'airship',label:'Raider airship',sub:'Hovering or wrecked',def:{wreck:false}},
- ...CUT_SHIPS.map(([m,l,sub])=>({grp:m.startsWith('ark')?'Terran Arks':'Opening cutscene',type:'ship',label:l,sub,def:{model:m,scale:m.startsWith('ark')?.15:m==='dread'?.2:1}})),
+ ...CUT_SHIPS.map(([m,l,sub])=>({grp:m.startsWith('ark')?'Terran Arks':'Opening cutscene',type:'ship',label:l,sub,def:{model:m,scale:m.startsWith('ark')?.3:m==='dread'?.4:1}})),
  {grp:'Set pieces',type:'prop',kind:'wall',label:'Wall',sub:'Any width, height, colour & PBR texture'},{grp:'Set pieces',type:'prop',kind:'screen',label:'Backdrop flat',sub:'A big painted flat: green screen, sky cloth…'},
  {grp:'Set pieces',type:'prop',kind:'platform',label:'Platform / riser'},{grp:'Set pieces',type:'prop',kind:'stairs',label:'Stairs'},{grp:'Set pieces',type:'prop',kind:'ramp',label:'Ramp'},
  {grp:'Set pieces',type:'prop',kind:'pillar',label:'Pillar'},{grp:'Set pieces',type:'prop',kind:'arch',label:'Arch / doorway'},{grp:'Set pieces',type:'prop',kind:'fence',label:'Fence'},
@@ -70364,6 +70414,7 @@ let lastHW=false,bubT=1,ventT=0;
 let last=performance.now(),fpsAcc=0,fpsN=0,hudT=1,saveT=0;
 // Fleet flight lab. Positions are local to this preview, never world/save coordinates.
 
+const FLEET_GAP=1150;
 function openFleetLab(){
   if(fleetLab)return;
   const ui=document.createElement('div');
@@ -70417,7 +70468,7 @@ function openFleetLab(){
   }
   function reset(){
     const i=$('flTarget').selectedIndex;
-    state.ship=[i*440+96,48,248];state.R=m3Y(.37);
+    state.ship=[i*FLEET_GAP+190,95,470];state.R=m3Y(.37);
     state.walk=null;state.yaw=.37;state.pitch=-.25;state.zoom=1;
     $('flTarget').blur();
   }
@@ -70467,7 +70518,7 @@ function fleetLabFrame(dt,time){
   const R=m3Mul(m3Y(f.yaw),m3X(f.pitch)),forward=[-R[2],-R[5],-R[8]];
   if(!eva)f.R=R;
   const v=forward.map((a,i)=>a*(k('KeyW')-k('KeyS'))+R[i*3]*(k('KeyD')-k('KeyA'))+(i===1?k('Space')-k('KeyC'):0));
-  const speed=(eva?7:34)*(k('ShiftLeft')||k('ShiftRight')?4:1);
+  const speed=(eva?7:52)*(k('ShiftLeft')||k('ShiftRight')?4:1);
   const length=Math.hypot(...v),dist=(eva?5.8:23)*f.zoom;
   for(let i=0;i<3;i++){
     pos[i]+=dt*speed*v[i]/Math.max(1,length);
@@ -70476,12 +70527,16 @@ function fleetLabFrame(dt,time){
   f.distance=Math.hypot(...pos.map((x,i)=>x-f.ship[i]));
   $('flBoard').textContent=!eva?'E · Exit airship':f.distance<=12?'E · Board airship':'E · Face airship';
   $('flInfo').textContent=(eva?'EVA   /   Airship '+Math.round(f.distance)+' m':'Pilot   /   '+f.design.shipName)+'    ·    '+Math.round(speed*Math.min(1,length))+' m/s';
-  resize();
-  M4.persp(PM,1,canvas.width/canvas.height,.08,12000);
+  resize();ensureTargets(canvas.width,canvas.height);
+  M4.persp(PM,1,canvas.width/canvas.height,.25,14000);
   M4.look(VM,...camPos,...camPos.map((x,i)=>x+forward[i]),0,1,0);M4.mul(VP,PM,VM);
-  gl.bindFramebuffer(gl.FRAMEBUFFER,null);gl.viewport(0,0,canvas.width,canvas.height);
+  // lit by the lab's own sun whatever the hour of the world, and drawn the way the opening is: smoothed edges, bloom, tone
+  const held=[fogKv,fogP.slice(),L.sun,L.light,L.sunCol,L.sky,L.gnd,L.night,L.sunset,headWater,blurK,GRAPPLE.blurS,VITAL.dmgFlash,nLights,blurNF.slice(),blurD.slice()],sun=shNorm([.36,.76,.54]);
+  fogKv=0;fogP[0]=fogP[1]=fogP[2]=0;L.sun=L.light=sun;L.sunCol=[2.1,1.94,1.7];L.sky=[.10,.15,.25];L.gnd=[.09,.15,.24];L.night=0;L.sunset=.1;headWater=false;GRAPPLE.blurS=VITAL.dmgFlash=0;nLights=0;
+  try{
+  gl.bindFramebuffer(gl.FRAMEBUFFER,RT.sFB);gl.viewport(0,0,canvas.width,canvas.height);
   gl.disable(gl.BLEND);gl.disable(gl.SCISSOR_TEST);gl.enable(gl.DEPTH_TEST);gl.depthMask(true);
-  gl.disable(gl.CULL_FACE);gl.clearColor(.018,.035,.064,1);gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
+  gl.disable(gl.CULL_FACE);gl.clearColor(.018,.035,.064,0);gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
   // Keep the planet beyond the inspection area, including on Ark-03 approaches.
   const sky=PSPACE.u;
   M4.inv(IVP,VP);
@@ -70502,7 +70557,7 @@ function fleetLabFrame(dt,time){
     gl.uniform1i(u.uNL,0);gl.uniform1i(u.uOrbitalHull,ship?1:0);
     drawFleet(m,p,r);
   }
-  f.targets.forEach((m,i)=>drawCapital(m,[440*i,0,0],MDL_ID,false,6000,11000,time));
+  f.targets.forEach((m,i)=>drawCapital(m,[FLEET_GAP*i,0,0],MDL_ID.map(v=>v*FLEET_SCALE),false,6000,11000,time));
   draw(f.air,f.ship,f.R);
   if(eva){
     if(!f.suit){
@@ -70514,7 +70569,12 @@ function fleetLabFrame(dt,time){
     }
     draw(charMesh,pos,m3Mul(m3Y(f.yaw),m3X(f.pitch*.65)),false);
   }
-  gl.uniform1i(PCHAR.u.uOrbitalHull,0);setCharModel(null);
+  gl.useProgram(PCHAR.p);gl.uniform1i(PCHAR.u.uOrbitalHull,0);setCharModel(null);
+  const soft=fleetSoft(FLEET_SCALE);blitScene(soft?gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT:gl.COLOR_BUFFER_BIT);
+  postFX(time,canvas.width,canvas.height,forward);gl.bindVertexArray(null);
+  }finally{
+    fogKv=held[0];fogP.set(held[1]);[L.sun,L.light,L.sunCol,L.sky,L.gnd,L.night,L.sunset,headWater,blurK,GRAPPLE.blurS,VITAL.dmgFlash,nLights]=held.slice(2,14);blurNF.splice(0,2,...held[14]);blurD.splice(0,2,...held[15]);
+  }
 }
 
 function frame(now){requestAnimationFrame(frame);
