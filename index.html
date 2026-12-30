@@ -54145,7 +54145,7 @@ function cineMusicPrime(){if(!S.sound||!CINE_MUSIC.src||CMUS.failed===CINE_MUSIC
 // The track ends with the last scene, on the frame the player gets control. No fade runs on into play.
 function cineMusicStop(){const el=CMUS.el;CMUS.on=false;CMUS.v=0;CMUS.blocked=false;if(!el)return;try{el.volume=0;el.pause();}catch(_){}}
 function cineMusicTick(){const now=performance.now(),dt=CMUS.last?Math.min(0.5,(now-CMUS.last)/1000):0.1;CMUS.last=now;
- const want=CINE.active&&S.sound&&!document.hidden&&!!CINE_MUSIC.src&&CMUS.failed!==CINE_MUSIC.src;if(!want&&!CMUS.el)return;
+ const want=!fleetLab?.battle&&CINE.active&&S.sound&&!document.hidden&&!!CINE_MUSIC.src&&CMUS.failed!==CINE_MUSIC.src;if(!want&&!CMUS.el)return;
  const el=want?cineMusicEl():CMUS.el;if(!el)return;const pos=CINE_MUSIC.from+CINE.t;
  if(want){const sk=CINE.seekN||0,jumped=sk!==CMUS.seekN;CMUS.seekN=sk;
   if(!CMUS.on||el.paused){if(!CMUS.on){CMUS.v=0;}try{el.currentTime=pos;}catch(_){}el.muted=false;if(!CMUS.blocked){const p=el.play();if(p&&p.catch)p.catch(e=>{if(e&&e.name==='NotAllowedError')CMUS.blocked=true;});}CMUS.on=true;}
@@ -70780,28 +70780,59 @@ const arkRadio=[
 ];
 const arkInside=t=>(t>=45&&t<61)||(t>=72&&t<90);
 const arkPursuit=t=>(t>=10.5&&t<23.6)||(t>=26.7&&t<45)||(t>=61&&t<72);
-const arkCuts=[0,4,7.6,10.5,14.5,17,20,23.6,26.7,30,34,37.5,41,45,49,51.8,55.3,58.5,61,65,69,72,76,78.5,85.3,88.4,90,94,97.5,101,106,110.5];
+const arkCuts=[0,4,7.6,10.5,14.5,17,20,23.6,26.7,30,34,37.5,41,45,49,51.8,52.6,55.3,58.5,61,63.7,65.5,68.25,70.4,72,76,78.5,85.3,88.4,90,94,97.5,101,106,110.5];
 
 const arkBursts=[.55,.96,1.33,1.98,2.34,2.75,3.43,4.2,4.73,5.11,5.62,6.14,6.8,7.33];
 const arkMissiles=[[12,14.9,0],[16.6,19.4,1],[20.4,22.8,0],[31.8,35,0],[38,40.9,0],[42,44.7,0],[62,64.9,0],[67.9,71.2,0]];
 
 const ARK_SCORE='https://storage.googleapis.com/wellness_app_storage/Audio/Music/Human%20Being%20battle.mp3';
+const ARK_MUSIC_IN=30;
+function arkSilenceOthers(){
+  cineMusicStop();
+  if(MMUS.el){MMUS.el.pause();MMUS.el.volume=0;MMUS.v=0;}
+  for(const m of [GMUS.cur,GMUS.bat])if(m){m.pause();m.volume=0;}
+}
 function arkMusic(b,seek=false){
   const m=b.music;
-  if(!m||m.error)return;
-  const t=b.t,play=S.sound&&!b.paused&&!document.hidden;
-  if(!play){if(!m.paused)m.pause();return;}
-  // Prime silently during the start gesture. Hold at zero while geometry loads.
-  m.volume=b.loading?0:GAME_MUSIC.vol*smooth(0,2,t)*(1-smooth(ARK_RUN-4,ARK_RUN,t))*
+  if(!m)return;
+  const t=b.t,now=performance.now();
+  if(!S.sound||b.paused||document.hidden){m.pause();return;}
+  if(m.error||b.blocked)return;
+  // One seek per cue. Repeated seeks while waiting for the next audio
+  // buffer can starve the decoder, especially at a low render rate.
+  if(seek)b.align=true;
+  const target=(ARK_MUSIC_IN+t)%(m.duration>0?m.duration:Infinity);
+  if(!b.loading&&m.readyState>=1&&!m.seeking){
+    const drift=m.readyState>=3&&!m.paused&&Math.abs(m.currentTime-target)>1.5&&now>b.checkAt;
+    if(b.align||drift){
+      m.currentTime=target;b.align=false;b.checkAt=now+3500;
+    }
+  }
+  if(!b.loading&&!b.align&&!m.seeking&&m.readyState>=2&&!m.paused&&b.fadeAt==null)b.fadeAt=t;
+  const fade=b.fadeAt==null?0:smooth(0,2,Math.max(0,t-b.fadeAt));
+  m.volume=GAME_MUSIC.vol*fade*(1-smooth(ARK_RUN-4,ARK_RUN,t))*
     (1-.6*Math.max(smooth(44,45,t)*(1-smooth(61,62,t)),smooth(71,72,t)*(1-smooth(90,91,t))));
-  if(!b.loading&&m.readyState>=1&&m.duration>0){
-    const target=t%m.duration;
-    if(seek||(!m.seeking&&Math.abs(m.currentTime-target)>.42))m.currentTime=target;
-  }
-  if(m.paused&&!b.playPending&&!b.blocked){
+  if(m.paused&&!b.playPending){
     b.playPending=true;
-    m.play().catch(e=>{if(e.name==='NotAllowedError')b.blocked=true;}).finally(()=>{b.playPending=false;});
+    m.play().catch(e=>{
+      if(b.music!==m||e.name==='AbortError')return;
+      b.blocked=true;b.retry.hidden=false;
+    }).finally(()=>{b.playPending=false;});
   }
+}
+function arkStartScore(b){
+  arkSilenceOthers();
+  const m=b.music=new Audio(ARK_SCORE);
+  b.align=true;b.checkAt=0;b.blocked=false;b.fadeAt=null;
+  b.retry=$('abSound');m.loop=true;m.preload='auto';m.volume=0;
+  m.addEventListener('error',()=>{if(b.music===m){b.retry.textContent='Retry music';b.retry.hidden=false;}});
+  b.retry.onclick=()=>{
+    b.blocked=false;b.retry.hidden=true;
+    if(m.error)m.load();
+    arkMusic(b,true);
+  };
+  // Use the start click to unlock the media element in mobile browsers.
+  arkMusic(b,true);
 }
 function arkPause(b,on){
   b.paused=on;$('abPause').textContent=on?'Resume':'Pause';
@@ -70829,16 +70860,17 @@ function startArkBattle(){
   <div id="abTitle">OPERATION GLASS CURTAIN<strong>BATTLE OF THE ARKS</strong></div>
   <div id="abRadio" hidden><b></b><span></span></div>
   <div id="abCover">PREPARING THE FLEET</div>
+  <button id="abSound" style="position:absolute;top:9%;right:2vw" hidden>Play music</button>
   <nav><span id="abClock"></span><input type="range" min="0" max="${ARK_RUN-.1}" step=".1" value="0" aria-label="Scene time"><button id="abPause">Pause</button><button id="abEnd">Exit</button></nav>`;
   f.ui.append(panel);f.ui.classList.add('playArks');f.keys.clear();
   const nav=panel.querySelector('nav'),bar=panel.querySelector('input');
   const b=f.battle={panel,bar,nav,fromLab,t:0,loading:true,paused:false,lastCue:-1,show:performance.now(),sections:new Map()};
-  b.music=new Audio(ARK_SCORE);b.music.loop=true;arkMusic(b);
+  arkStartScore(b);
   b.visibility=()=>arkMusic(b,true);
   document.addEventListener('visibilitychange',b.visibility);
-  panel.addEventListener('pointerdown',()=>{if(b.blocked){b.blocked=false;arkMusic(b,true);}});
+  panel.addEventListener('pointerdown',()=>{if(b.blocked&&!b.music.error)b.retry.click();});
   panel.onpointermove=panel.onpointerdown=()=>{b.show=performance.now();nav.classList.remove('dim');};
-  bar.oninput=()=>{b.t=+bar.value;b.lastCue=b.t;b.show=performance.now();arkMusic(b,true);};
+  bar.oninput=()=>{b.t=+bar.value;b.lastCue=b.t;b.fadeAt=0;b.show=performance.now();arkMusic(b,true);};
   $('abEnd').onclick=endArkBattle;
   $('abPause').onclick=e=>{arkPause(b,!b.paused);e.currentTarget.blur();};
 }
@@ -70857,7 +70889,8 @@ function arkTick(b,dt){
   }else if(!b.paused&&!document.hidden)b.t+=dt;
   const t=b.t;
   if(t>=ARK_RUN){endArkBattle();return;}
-  arkMusic(b,t===0);
+  arkMusic(b);
+  if(b.localArt)b.art.hidden=true;
   b.bar.value=t;$('abClock').textContent=arkClock(t)+' / '+arkClock(ARK_RUN);
   b.nav.classList.toggle('dim',!b.paused&&performance.now()-b.show>2000);
   $('abCover').style.opacity=1-smooth(0,.8,t)+smooth(ARK_RUN-2,ARK_RUN,t);
@@ -70867,7 +70900,7 @@ function arkTick(b,dt){
   if(line&&line!==b.line){radio.firstChild.textContent=line[2];radio.lastChild.textContent=line[3];}
   b.line=line;
   const cue=(at,s)=>{if(t>=at&&b.lastCue<at&&t-at<.3&&!b.paused)cineSfx(s);};
-  for(const [at,s] of [[5,'charge'],[7.3,'beam'],[8,'kill'],[19.4,'kill'],[21,'charge'],[23.4,'beam'],[24,'crash'],[28,'beam'],[28.7,'hit'],[45,'comm_bot'],[72,'hit'],[78.5,'comm_bot'],[88.4,'comm_bot'],[100.6,'charge'],[102.4,'beam'],[ARK_FINAL,'kill'],[104,'crash']])cue(at,s);
+  for(const [at,s] of [[5,'charge'],[7.3,'beam'],[8,'kill'],[19.4,'kill'],[21,'charge'],[23.4,'beam'],[24,'crash'],[28,'beam'],[28.7,'hit'],[45,'comm_bot'],[arkSpokeTime,'kill'],[arkSpokeTime+.21,'hit'],[72,'hit'],[78.5,'comm_bot'],[88.4,'comm_bot'],[100.6,'charge'],[102.4,'beam'],[ARK_FINAL,'kill'],[104,'crash']])cue(at,s);
   for(const [at] of arkMissiles)cue(at,'missile');
   for(const at of arkBursts)cue(at,'hit');
   for(let i=0;i<6;i++)cue(ARK_LAUNCH+i*ARK_INTERVAL,'missile');
@@ -70885,6 +70918,23 @@ function arkTick(b,dt){
 const arkCenters=[[1050,200,-180],[0,0,-900],[0,0,0],[0,0,900]],arkHits=[Infinity,8,24,ARK_FINAL];
 // Pursuit lanes follow the outside of the habitat drums. Tangential spacing
 // keeps the wingman clear even when the leader banks back around the stern.
+// Ark-03 is rolled .35 rad. In its own frame the six spokes of each
+// wheel start one panel clockwise of vertical. Aim halfway between them.
+const arkSpokeTime=61+(1300-755)/72+.79;
+function arkTrench(t,lane){
+  const z=1300-72*(t-61),first=Math.PI/24+Math.PI/6,spoke=Math.PI/30+Math.PI/3;
+  // Skim the drive cowling, slip between radiator booms, then weave
+  // through adjacent sectors of the smaller and larger habitat drums.
+  const bend=smooth(0,1,(884-z)/109);
+  let phi=.31+.13*Math.sin((z-1120)*.022)+lane*.047;
+  phi+=(first+lane*.035-phi)*smooth(0,1,(1058-z)/110);
+  phi+=(spoke+Math.PI/6+lane*.04-phi)*bend;
+  if(lane===-.5)phi+=(spoke-phi)*smooth(0,1,(858-z)/87);
+  const r=57+10*smooth(0,1,(1300-z)/68)-21*smooth(0,1,(1070-z)/110)
+    +20*bend+lane*1.3+68*smooth(0,1,(710-z)/130);
+  phi+=.87*smooth(0,1,(703-z)/158);
+  return [r*Math.sin(phi-.35),r*Math.cos(phi-.35),z];
+}
 function arkPath(t,i=0){
   const u=t-30;
   let a=(t-10)*.42+.22*Math.sin(t*1.14),r=184+10*Math.cos(t*1.5),z=1100+87*u+300*(1-smooth(7,18,t));
@@ -70896,12 +70946,7 @@ function arkPath(t,i=0){
     a+=k*.31*Math.sin(u*1.5);
     r+=k*(34+22*Math.sin(u));
   }
-  if(t>=55){
-    const q=t-61;
-    // Lead the interceptors away from the escape lanes and out past the bow.
-    a=1.9+q*.49+.26*Math.sin(q*1.5);r=202+22*Math.cos(q*.83)+Math.max(0,q-7)*65;
-    z=1300-q*97;
-  }
+  if(t>=55)return arkTrench(t,i);
   a+=i*.105;
   // Separate radial tracks through the reversal where longitudinal gaps close.
   r+=smooth(28,31,t)*(1-smooth(38,42,t))*({0:0,1:21,'-0.5':42,2:63,'-2':84}[i]||0);
@@ -70927,6 +70972,110 @@ function arkPod(t,i){
 
 // Bay Four and the bridge use the Studio cast and the same lighting path as
 // the exterior. Keep these sets separate from the editable Studio scene.
+// Maya's original sheet. Keep the full margins and signature inside
+// the paper border and depth-test the ink against the fingers.
+function arkLoadDrawing(b){
+  const img=b.art=new Image();
+  img.src='Story/maya.png';
+  b.paperProgram=prog(`#version 300 es
+  uniform mat4 uVP;
+  uniform vec3 uCenter,uAcross,uUp;
+  out vec2 uv;
+  void main(){
+    uv=vec2(float(gl_VertexID&1),float(gl_VertexID>>1));
+    gl_Position=uVP*vec4(uCenter+uAcross*(1.-2.*uv.x)+uUp*(1.-2.*uv.y),1.);
+  }`,`#version 300 es
+  precision highp float;
+  uniform sampler2D uPage;
+  in vec2 uv;out vec4 color;
+  void main(){
+    vec4 ink=texture(uPage,uv);
+    vec3 paper=mix(vec3(.97,.93,.84),ink.rgb,ink.a);
+    float fold=abs(uv.y-.466);
+    float shade=.95-.12*uv.y-.07*exp(-fold*115.);
+    color=vec4(paper*mix(vec3(.88,.96,1.),vec3(1.06,.99,.89),uv.x)*shade,1.);
+  }`);
+}
+// A local file preview can display a sibling PNG but may not sample
+// it in WebGL. Project it onto the same four corners in that case.
+function arkLocalPage(b,F){
+  const img=b.art,W=b.panel.clientWidth/2,H=b.panel.clientHeight/2;
+  const project=(x,y)=>{
+    const [a,c,d]=xformPt(F,x,y,-.0035);
+    const row=i=>VP[i]*a+VP[i+4]*c+VP[i+8]*d+VP[i+12],w=row(3);
+    return [(w+row(0))*W,(w-row(1))*H,0,w];
+  };
+  const w=.148,h=w*726/911,o=project(w,h);
+  const axis=(p,n)=>p.map((v,i)=>(v-o[i])/n);
+  const m=[...axis(project(-w,h),911),...axis(project(w,-h),726),0,0,1,0,...o];
+  if(!img.parentNode){
+    img.style.cssText='position:absolute;left:0;top:0;width:911px;height:726px;max-width:none;transform-origin:0 0;pointer-events:none';
+    b.panel.prepend(img);
+  }
+  img.hidden=false;img.style.transform='matrix3d('+m.join(',')+')';
+}
+function arkDrawPage(b,F){
+  const img=b.art;if(!img.naturalWidth)return;
+  if(b.localArt)return arkLocalPage(b,F);
+  gl.activeTexture(gl.TEXTURE0);
+  if(!b.ink){
+    b.ink=gl.createTexture();gl.bindTexture(gl.TEXTURE_2D,b.ink);
+    const flip=gl.getParameter(gl.UNPACK_FLIP_Y_WEBGL);
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL,false);
+    try{gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,img);}
+    catch(e){
+      if(e.name!=='SecurityError')throw e;
+      b.localArt=true;return arkLocalPage(b,F);
+    }finally{gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL,flip);}
+    gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR_MIPMAP_LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.LINEAR);
+    for(const dir of [gl.TEXTURE_WRAP_S,gl.TEXTURE_WRAP_T])gl.texParameteri(gl.TEXTURE_2D,dir,gl.CLAMP_TO_EDGE);
+    gl.generateMipmap(gl.TEXTURE_2D);
+  }else gl.bindTexture(gl.TEXTURE_2D,b.ink);
+  const {p,u}=b.paperProgram;
+  gl.useProgram(p);gl.uniform1i(u.uPage,0);gl.uniformMatrix4fv(u.uVP,false,VP);
+  gl.uniform3fv(u.uCenter,xformPt(F,0,0,-.0035));
+  gl.uniform3fv(u.uAcross,shSub(xformPt(F,.148,0,0),F.p));
+  gl.uniform3fv(u.uUp,shSub(xformPt(F,0,.148*726/911,0),F.p));
+  gl.bindVertexArray(emptyVAO);gl.disable(gl.CULL_FACE);gl.drawArrays(gl.TRIANGLE_STRIP,0,4);
+}
+function arkDrawingFrame(t){
+  const take=smooth(53.1,54.98,t);
+  return {p:[-.084+.221*take,1.32+.023*Math.sin(take*Math.PI),-1.56+.088*take],
+    R:m3Mul(m3Y(.19-.41*take),m3Z(.064-.126*take))};
+}
+function arkHandOff(F,t){
+  const M=CMAT;
+  // Matched insert: Marcus releases only once the mechanical thumb closes.
+  for(const s of [-1,1]){
+    const robot=s===1,open=robot?1-smooth(52.6,53.64,t):smooth(53.9,54.98,t);
+    const f=childFrame(F,s*(.183+.231*open),-.019-.093*open,.034,0,0,-s*.08);
+    const cuff=robot?[188,204,194]:[47,77,111],trim=robot?[131,192,51]:[209,134,64],
+      joint=[30,39,46],pad=robot?[92,112,121]:[54,49,48];
+    const oval=(x,y,z,w,h,l,col,mat=M.GRIP)=>emitEllipsoid(f,x*s,y,z,w,h,l,12,8,mat,col,188,249,255);
+    // Tapered sleeve, wrist seal, palm, knuckle joints and inner finger pads.
+    emitTube(f,[[s*.032,-.022,.024],[s*.105,-.064,.041],[s*.4,-.19,.14]],.063,.058,12,robot?M.ARMOR:M.FABRIC,cuff,226,255);
+    const wrist=childFrame(f,.077*s,-.046,.036,0,0,-s*.49);
+    emitLathe(wrist,0,0,0,[[-.026,.063,.064,200],[-.02,.071,.071,225],[.021,.071,.071,240],[.028,.061,.063,216]],14,'x',M.METAL,joint,255);
+    emitLathe(wrist,0,0,0,[[-.008,.072,.072,233],[.008,.072,.072,250]],14,'x',M.TRIM,trim,255);
+    oval(.009,-.004,.013,.062,.062,.036,pad);
+    for(let i=0;i<4;i++){
+      const y=.033-i*.021;
+      oval(-.034,y,.004,.035,.012,.016,joint);
+      oval(-.079+i*.008,y+.002,-.011,.028,.011,.014,pad);
+    }
+    const z=-.05-open*.045;
+    oval(.009,.021,-.021,.026,.031,.022,joint);
+    emitTube(f,[[s*.006,.023,-.019],[-.016*s,.034,z],[-.048*s,.04,z]],.018,.016,9,M.GRIP,pad,224,255);
+    oval(-.047,.04,z,.026,.017,.016,pad);
+    if(robot){
+      oval(-.012,.034,z-.009,.019,.02,.015,cuff,M.ARMOR);
+      oval(-.05,.04,z-.012,.018,.015,.008,cuff,M.ARMOR);
+      emitGBox(f,.027,-.007,-.023,.021,.035,.012,M.ARMOR,cuff);
+      emitGBox(f,.027,-.007,-.036,.018,.006,.002,M.TRIM,trim);
+    }
+  }
+}
 function arkInteriorShot(t){
   // Full-frame primes, with the focus mark independent from framing.
   let eye,aim,mark,mm,stop=2.4;
@@ -70935,10 +71084,14 @@ function arkInteriorShot(t){
     eye=[-1.66+.99*k,1.45,-5.2+1.48*k];aim=[.03,1.26,.33];mm=38;
   }else if(t<51.8){
     eye=[-1.42,1.34,-1.88+.12*(t-49)];aim=[.76,1.48,.05];mm=63;
-  }else if(t<55.3){
+  }else if(t<52.6){
     const k=smooth(52.3,54.7,t);
     eye=[1.04,1.58,-2.64+.22*k];aim=[-.36+.54*k,1.5-.16*k,.26];mm=57;
     mark=shLerp([-.43,1.59,.44],[.33,1.32,0],smooth(52.35,53.24,t));
+  }else if(t<55.3){
+    const p=arkDrawingFrame(t).p,k=smooth(52.6,55.3,t);
+    eye=[p[0]*.82+.065-.115*k,1.343,p[2]-1.19+.128*k];
+    aim=[p[0],p[1]-.02,p[2]];mm=58;stop=5.6;
   }else if(t<58.5){
     eye=[1.02,1.18,-2.31+.065*(t-55.3)];aim=[-.25,1.16,-.4];mm=72;stop=2;
   }else if(t<61){
@@ -71040,7 +71193,7 @@ function arkGunships(){
 }
 function arkPrepare(b){
   if(!b.cast){
-    arkGunships();b.cast={};b.faces=[];b.body=makeCharMesh();
+    arkLoadDrawing(b);arkGunships();b.cast={};b.faces=[];b.body=makeCharMesh();
     for(const name of ['marcus','maya','holm',2,3,4,5,6]){
       const unit=typeof name==='number';
       const e=cutMakeSoldier({id:'ark_'+name,story:unit?null:name,genesis:unit?name:0,gun:false},0,0,0);
@@ -71067,6 +71220,8 @@ function arkPrepare(b){
 function arkDispose(b){
   document.removeEventListener('visibilitychange',b.visibility);
   if(b.music)gameMusicStop(b.music);b.music=null;
+  if(b.ink)gl.deleteTexture(b.ink);
+  if(b.paperProgram)gl.deleteProgram(b.paperProgram.p);
   for(const m of [b.body,b.bay,b.bridge])if(m)delMesh(m);
   for(const k of b.created||[])if(!STUDIO.actors.some(e=>e._fhSeed+'|lod0'===k))fhDrop(k);
 }
@@ -71091,7 +71246,8 @@ function arkInterior(b,t,draw){
     lamp(5,-2.6,2.22,1.24,.72+1.7*pulse,1,.38,.1);
   }else{
     lamp(4,.14,2.84,6.9,6,.24,.72,1);
-    lamp(5,1.33,1.83,2.53,1.7,1,.59,.24);
+    if(t>=52.6&&t<55.3)lamp(5,-.65,1.96,-2.5,3,1,.81,.63);
+    else lamp(5,1.33,1.83,2.53,1.7,1,.59,.24);
   }
   // Both the character and face programs read this same light list.
   nLights=6;LU.set(lamps);LCu.set(colors);LAMPSRC[3]=0;
@@ -71141,15 +71297,19 @@ function arkInterior(b,t,draw){
   try{draw(bridge?b.bridge:b.bay,[0,0,0],MDL_ID);}
   finally{gl.uniform1i(PCHAR.u.uArkActors,0);}
   try{buildEnemyMesh(t,cast);}finally{anatForceCpu=false;}
-  if(t>=51.8&&t<55.4){
-    const p=b.cast.marcus._fr.wr1.p,u=smooth(53,54.6,t);
-    const page={p:shLerp(shLerp(p,[.08,1.3,.02],smooth(51.8,52.9,t)),[.65,1.32,0],u),R:m3Y(-.51*u)};
-    emitGBox(page,0,0,0,.14,.1,.003,CMAT.ARMOR,[245,231,188],250,255,255,112);
-    emitEllipsoid(page,0,0,-.005,.077,.077,.004,14,7,CMAT.ARMOR,[42,135,216],245,255,255,85);
-    for(const x of [-.042,.018,.046])emitEllipsoid(page,x,.016,-.009,.022,.032,.004,8,5,CMAT.ARMOR,[67,168,90],245,255,255,84);
+  let page=null;
+  if(t>=51.8&&t<55.3){
+    if(t<52.6){
+      page={p:shAdd(b.cast.marcus._fr.wr1.p,[.146,-.026,-.05],1),R:m3Y(.19)};
+    }else{
+      page=arkDrawingFrame(t);
+      arkHandOff(page,t);
+    }
+    emitGBox(page,0,0,0,.151,.121,.002,CMAT.ARMOR,[245,231,188],250,255,255,70);
   }
   b.body.n=cbo/28;streamUpload(b.body,CBu.subarray(0,cbo));cbo=0;
   draw(b.body,[0,0,0],MDL_ID,false);drawGenesis(PCHAR,cast);drawFaceHeads(VP,false,6000,11000,t,cast);
+  if(page)arkDrawPage(b,page);
 }
 
 function arkShot(b){
@@ -71177,9 +71337,24 @@ function arkShot(b){
     else if(t<37.5){eye=shAdd(arkFighter(t,2),out,21);aim=shLerp(arkFighter(t,2),p,.41);mm=14;}
     else if(t<41){eye=shAdd(shAdd(p,d,-27),side,8);eye[1]+=5;aim=shAdd(p,d,5);mm=19;}
     else if(t<45){eye=shAdd(p,out,69-7*(t-41));aim=shLerp(arkFighter(t,2),p,.81);mm=28;}
-    else if(t<65){eye=shAdd(shAdd(p,d,-37),out,10);aim=shAdd(p,d,7);mm=22;}
-    else if(t<69){eye=shAdd(shAdd(p,d,52),side,-10);aim=shAdd(p,d,-13);mm=35;}
-    else{eye=shAdd(shAdd(arkFighter(t,2),d,-26),out,16);aim=arkFighter(t,2);mm=18;}
+    else if(t<63.7){
+      eye=shAdd(shAdd(p,d,-24),out,8);aim=shAdd(p,d,5);mm=18;
+    }else if(t<65.5){
+      eye=shAdd(arkFighter(t,2),out,6);eye[2]+=19;aim=shLerp(p,arkFighter(t,2),.35);mm=20;
+    }else if(t<68.25){
+      // Stay on the pilot's track through the first opening.
+      eye=arkTrench(t-.35,0);eye[1]+=3;aim=shLerp(p,arkTrench(t+.3,0),.25);mm=15;
+    }else if(t<70.4){
+      // Track the interceptor from the incoming side of the spoke.
+      // Brake the camera as it strikes and recoil with the debris.
+      const k=Math.min(t,arkSpokeTime),back=smooth(arkSpokeTime,70.4,t);
+      const victim=arkFighter(k,3);
+      eye=shAdd(victim,[9+back*4,8,31+back*21],1);
+      aim=shLerp(victim,arkFighter(arkSpokeTime,3),.19);
+      mm=21+4*smooth(68.25,69.3,t);
+    }else{
+      eye=shAdd(arkTrench(t-.41,0),out,9);aim=p;mm=24;
+    }
     fov=2*Math.atan(20.25/(2*mm));bank=.34*Math.sin(t*1.32);blur=1.48+.37*Math.cos(3*t);
   }else if(t<26.7){
     eye=[-460,-90+(t-24)*75,510+80*(t-24)];aim=[70,0,0];bank=.18;
@@ -71205,8 +71380,8 @@ function arkShot(b){
 
   b.flash=0;b.focus=shLen(shSub(eye,aim));
   for(const at of arkBursts)if(t>=at)b.flash+=.07*Math.exp((at-t)*14);
-  for(const hit of [8,19.4,24,28.7,ARK_FINAL]){
-    if(t>=hit)b.flash+=(hit===19.4||hit===28.7?.38:.95)*Math.exp((hit-t)*8);
+  for(const hit of [8,19.4,24,28.7,arkSpokeTime,ARK_FINAL]){
+    if(t>=hit)b.flash+=(hit===19.4||hit===28.7||hit===arkSpokeTime?.38:.95)*Math.exp((hit-t)*8);
     const k=t-hit;if(k>=0&&k<1.5)bank+=.037*Math.sin(k*44)*Math.exp(-k*3);
   }
   const dir=shNorm(shSub(aim,eye)),right=shNorm(shCross(dir,t>=30&&t<41?[p[0],p[1],0]:[0,1,0]));
@@ -71297,16 +71472,19 @@ function drawArkBattle(f,draw){
     if(age<.045)flare(src,w*6,col);
   }
   if(t>=5&&t<78){
+    const wreck=arkFighter(arkSpokeTime,3);
+    blast(wreck,t-arkSpokeTime,12,934);
+    blast(along(wreck,[3,4,-3],1),t-arkSpokeTime-.14,6,735);
     for(let i=0;i<6;i++){
-      if(i===1&&t>=19.4)continue;
+      if((i===1&&t>=19.4)||(i===3&&t>arkSpokeTime+5))continue;
       const path=u=>arkFighter(u,i);
-      const bank=.92*Math.sin(t*1.32-i*.31)+(i===0?6.28*(smooth(17,18.45,t)+smooth(38,39.3,t)-smooth(66,67.2,t)):0);
-      craft(i===0?'arkSwift':i===1?'arkKite':'fed'+(1+i%2),path,t,bank,.87,i<2?blue:red,6);
+      const bank=.92*Math.sin(t*1.32-i*.31)+(i===0?6.28*(smooth(17,18.45,t)+smooth(38,39.3,t)-smooth(66.77,67.72,t)):0);
+      if(i!==3||t<arkSpokeTime)craft(i===0?'arkSwift':i===1?'arkKite':'fed'+(1+i%2),path,t,bank,.87,i<2?blue:red,6);
       if(i<2)continue;
       for(let j=0;j<3;j++){
         const phase=.12*i+.071*j;
         for(let at=Math.floor((t-phase)/.87)*.87+phase;at>t-5;at-=.87){
-          if(at<7||at>72||at>45&&at<60)continue;
+          if(at<7||at>72||at>45&&at<60||i===3&&at>=arkSpokeTime)continue;
           const flight=.13+arkDelay[i]*.42,aim=arkPath(at+flight,(j===0?-1:1)*(.56+.13*i));
           bolt(path(at),aim,t-at,flight,.15,red);
         }
