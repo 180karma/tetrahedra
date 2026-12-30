@@ -55459,6 +55459,7 @@ function cineStartAudio(){
   }catch(_){CINE.audio=null;}
 }
 function cineStopAudio(){
+  arkCutMix(CINE);
   const a=CINE.audio;CINE.audio=null;
   if(!a||!AC)return;
   try{
@@ -55468,24 +55469,33 @@ function cineStopAudio(){
     setTimeout(()=>{try{a.o1.stop();a.o2.stop();a.ns.stop();a.master.disconnect();}catch(_){}},380);
   }catch(_){}
 }
+document.addEventListener('visibilitychange',()=>{
+  if(CINE.active&&document.hidden)cineStopAudio();
+});
 function cineUpdateAudio(t){
+  if(document.hidden||!S.sound){if(CINE.audio||CINE.mix)cineStopAudio();return;}
+  if(!CINE.audio&&AC?.state==='running'){arkLoadSounds();cineStartAudio();}
   const a=CINE.audio;if(!a||!AC||AC.state!=='running')return;
   try{
     const now=AC.currentTime;
+    const mix=CINE.mix??=arkMix(AC,AC.destination);
+    // Leave room for the radio transient and the first words of each line.
+    const comm=CINE_LINES.some(l=>t>=l.t0-.06&&t<l.t0+.32);
+    mix.input.gain.setTargetAtTime(comm?.64:1,now,comm?.024:.14);
     const roar=t>=CT.G&&t<CT.IMPACT?smooth(CT.G,CT.G+4.5,t)*(t<CT.HIT1?1:0.6):0,after=t>=CT.IMPACT;
     const tense=smooth(CT.B,CT.G,t)+0.5*smooth(CT.E,CT.FIRE,t)*(t<CT.F?1:0);
     const keel=smooth(2.4,4.8,t)*(1-smooth(6.8,8.75,t));
-    a.dg.gain.setTargetAtTime(after?.018:.075+.05*tense+.11*keel,now,.12);
+    a.dg.gain.setTargetAtTime(after?.009:.031+.021*tense+.055*keel,now,.12);
     a.lp.frequency.setTargetAtTime(after?115:165+240*tense+320*roar,now,0.12);
     a.o1.frequency.setTargetAtTime(after?55:48+18*roar-13*keel,now,0.15);
-    a.ng.gain.setTargetAtTime(after?0.015:0.002+0.20*roar,now,0.10);
+    a.ng.gain.setTargetAtTime(after?.006:.002+.11*roar,now,.1);
     a.bp.frequency.setTargetAtTime(320+760*roar,now,0.12);
   }catch(_){}
 }
 function cineSfx(kind){
-  if(!AC||!S.sound||AC.state!=='running')return;
+  if(!AC||!S.sound||document.hidden||AC.state!=='running')return;
   try{
-    const t=AC.currentTime,out=AC.destination;
+    const t=AC.currentTime,out=CINE.mix?.input||AC.destination;
     const tone=(type,f0,f1,dur,vol,dl=0)=>{const o=AC.createOscillator(),g=AC.createGain();o.type=type;o.frequency.setValueAtTime(f0,t+dl);if(f1!==f0)o.frequency.exponentialRampToValueAtTime(f1,t+dl+dur);
       g.gain.setValueAtTime(0.0001,t+dl);g.gain.exponentialRampToValueAtTime(vol,t+dl+Math.min(0.02,dur*0.2));g.gain.exponentialRampToValueAtTime(0.0001,t+dl+dur);o.connect(g);g.connect(out);o.start(t+dl);o.stop(t+dl+dur+0.03);};
     const hiss=(ftype,f0,f1,dur,vol,dl=0,q=1)=>{const ns=AC.createBufferSource();ns.buffer=noiseBuf;ns.loop=true;const fl=AC.createBiquadFilter();fl.type=ftype;fl.Q.value=q;fl.frequency.setValueAtTime(f0,t+dl);if(f1!==f0)fl.frequency.exponentialRampToValueAtTime(f1,t+dl+dur);
@@ -56307,30 +56317,30 @@ function stepIntroCutscene(dt){
   const cue=(key,at,fn)=>{if(t>=at&&!CINE.cues.has(key)){CINE.cues.add(key);if(t-at<0.34)fn();}};
   for(let bi=0;bi<CINE_BOLT_SPEC.length;bi++){
     const b=CINE_BOLT_SPEC[bi];
-    cue('b'+bi,b[0],()=>cineSfx(b[1]===3?'plaser':'laser'));
-    if(b[3]==='shield'||b[3]==='fhit')cue('h'+bi,b[0]+b[2],()=>{cineSfx('shield');if(b[3]==='shield')CINE.shake=Math.max(CINE.shake,0.45);});
+    cue('b'+bi,b[0],()=>introSound(b[1]===3?'plaser':'laser',b[0],b[1]===1?-.7:b[1]===2?.7:.18*Math.sin(b[0])));
+    if(b[3]==='shield'||b[3]==='fhit')cue('h'+bi,b[0]+b[2],()=>{introSound(b[3]==='shield'?'shield':'hit',b[0]+b[2]);if(b[3]==='shield')CINE.shake=Math.max(CINE.shake,0.45);});
   }
-  CINE_ROCK_HITS.forEach((ts,i)=>cue('r'+i,ts,()=>{cineSfx('hit');CINE.shake=Math.max(CINE.shake,0.35);}));
-  for(const [i,at] of [.57,1.33,1.86,2.39].entries())cue('over'+i,at,()=>cineSfx('pass'));
-  cue('pass',9.38,()=>cineSfx('pass'));
-  cue('split',21.1,()=>cineSfx('pass'));
-  cue('k1',CT.K1,()=>{cineSfx('kill');CINE.shake=Math.max(CINE.shake,0.9);});
-  cue('k2',CT.K2,()=>{cineSfx('kill');CINE.shake=Math.max(CINE.shake,0.5);});
-  cue('chg',CT.E,()=>cineSfx('charge'));
-  cue('beam',CT.FIRE,()=>{cineSfx('beam');CINE.shake=Math.max(CINE.shake,0.5);});
-  cue('cut',CT.CUT,()=>{cineSfx('kill');CINE.shake=1.1;CINE.dmgFlash=0.9;});
-  cue('msl',CT.F+0.25,()=>cineSfx('missile'));
-  cue('flr',CT.FLARE,()=>cineSfx('flare'));
-  CINE_MISSILES.forEach((m,i)=>{if(i<5)cue('m'+i,m.t1,()=>{cineSfx('hit');CINE.shake=Math.max(CINE.shake,i===4?0.6:0.25);});});
-  cue('mhit',CT.MHIT,()=>{cineSfx('kill');CINE.shake=1.2;CINE.dmgFlash=0.95;});
-  cue('hit1',CT.HIT1,()=>{cineSfx('crash');cineSfx('skid');CINE.shake=1.2;CINE.dmgFlash=0.5;
+  CINE_ROCK_HITS.forEach((ts,i)=>cue('r'+i,ts,()=>{introSound('rock',ts,CINE.shards[i].side*.78);CINE.shake=Math.max(CINE.shake,0.35);}));
+  for(const [at,kind,pan] of introBeds)cue('bed'+at,at,()=>introSound(kind,at,pan));
+  cue('pass',9.38,()=>introSound('flyby',9.38));
+  cue('split',21.1,()=>introSound('flyby',21.1));
+  cue('k1',CT.K1,()=>{introSound('kill',CT.K1);CINE.shake=Math.max(CINE.shake,0.9);});
+  cue('k2',CT.K2,()=>{introSound('kill',CT.K2);CINE.shake=Math.max(CINE.shake,0.5);});
+  cue('chg',CT.E,()=>introSound('charge',CT.E));
+  cue('beam',CT.FIRE,()=>{introSound('beam',CT.FIRE);CINE.shake=Math.max(CINE.shake,0.5);});
+  cue('cut',CT.CUT,()=>{introSound('shear',CT.CUT);CINE.shake=1.1;CINE.dmgFlash=0.9;});
+  CINE_MISSILES.forEach((m,i)=>cue('msl'+i,m.t0,()=>introSound('missile',m.t0,m.side*.78)));
+  cue('flr',CT.FLARE,()=>introSound('flare',CT.FLARE));
+  CINE_MISSILES.forEach((m,i)=>{if(i<5)cue('m'+i,m.t1,()=>{introSound('hit',m.t1,m.side*.55);CINE.shake=Math.max(CINE.shake,i===4?0.6:0.25);});});
+  cue('mhit',CT.MHIT,()=>{introSound('kill',CT.MHIT);CINE.shake=1.2;CINE.dmgFlash=0.95;});
+  cue('hit1',CT.HIT1,()=>{introSound('ground',CT.HIT1);introSound('skid',CT.HIT1);CINE.shake=1.2;CINE.dmgFlash=0.5;
     const w=cineWorldShipAt(CT.HIT1).pos;
     sparks(w[0],w[1]-0.4,w[2],[255,182,58],22,11);
     smoke(w[0],w[1]-0.2,w[2],[126,118,108],14,1.35,2.8,3.2);});
-  cue('imp',CT.IMPACT,()=>{cineSfx('crash');CINE.shake=1.4;CINE.dmgFlash=0.9;
+  cue('imp',CT.IMPACT,()=>{introSound('crash',CT.IMPACT);CINE.shake=1.4;CINE.dmgFlash=0.9;
     sparks(CINE.crashX,CINE.crashY+1.4,CINE.crashZ,[255,172,52],28,13);
     smoke(CINE.crashX,CINE.crashY+1.2,CINE.crashZ,[112,110,108],18,1.65,3.2,4.0);});
-  cue('fly',CT.AFT+1.6,()=>cineSfx('flyby'));
+  cue('fly',CT.AFT+1.6,()=>introSound('flyby',CT.AFT+1.6));
   CINE.shake=Math.max(0,CINE.shake-dt*1.9);
   CINE.dmgFlash=Math.max(0,CINE.dmgFlash-dt*1.6);
 
@@ -56530,7 +56540,7 @@ function startIntroCutscene(isReplay=false){
   $('cineFlash').style.opacity='1';$('cineFlash').style.background='#000';
   updateMinimapVis();
   if($('touch'))$('touch').hidden=true;
-  cineStartAudio();
+  arkLoadSounds();cineStartAudio();
   stepIntroCutscene(0);
   pushBackState('cine');
 }
@@ -56559,6 +56569,7 @@ function skipIntroCutscene(){finishIntroCutscene(true);}
 function seekIntroCutscene(sec){
   if(!CINE.active)startIntroCutscene(true);
   CINE.t=clamp(+sec||0,0,CINE_DUR-0.05);CINE.seekN=(CINE.seekN||0)+1;
+  cineStopAudio();cineStartAudio();
   CINE.lastLineIdx=-1;CINE.cues.clear();CINE.shake=0;CINE.dmgFlash=0;
   if(CINE.t<CT.AFT+0.1){if(RAGDOLL.active)stopRagdoll(false);CINE.rose=false;}
   if(CINE.t<CT.RISE+2.2)CINE.rose=false;
@@ -68582,7 +68593,7 @@ function poseSpaceMenu(dt){
   poseMenuVista();
 }
 function beginNewGamePan(){
-  audioInit();
+  audioInit();arkLoadSounds();
   GAME_FS.userExited=false;
   GAME_FS.userExited=false;enterGameFullscreen();
   const needReset=!!(hasSavedGame||everPlayed);
@@ -70988,6 +70999,24 @@ const arkSamples={
   "punch": "impactPunch_heavy_000",
   "shard": "impactMining_000"
 };
+// Opening edit in film seconds. Start the air rush before each closest
+// pass. The slower fourth tail gives way to the Tribunal's sub-bass.
+const introBeds=[
+  [.16,'sower',.19],[.96,'intercept',.42],[1.46,'intercept',-.84],[2.02,'intercept',.86],
+  [2.72,'keel'],[6.96,'drive'],[10.94,'drive'],[13.04,'debris',-.84],
+  [15.46,'drive'],[17.29,'debris',.83],[19.48,'debris',-.69],[21.73,'drive'],
+  [24.03,'debris',.91],[28.51,'drive'],[31.97,'cabin'],[38.36,'cabin'],
+  [44.42,'entry'],[48.77,'entry'],[51.32,'flyby',-.87],[52.94,'descent'],
+  [56.32,'strain'],[61.18,'settle'],[65.31,'latch'],[66.15,'servo']
+];
+function introSound(kind,at,pan){
+  if(!S.sound||document.hidden||AC?.state!=='running')return;
+  const fallback=({sower:'pass',intercept:'pass',rock:'hit',shear:'kill',ground:'crash',debris:'pass'})[kind]||kind;
+  const key=({pass:'burn',flyby:'burn',laser:'bolt',plaser:'snap',shield:'charge',
+    hit:'steel',kill:'breakup',crash:'breakup',beam:'bolt',missile:'burn',flare:'snap',skid:'shard'})[fallback];
+  if(key&&!arkBuffers.has(key)){cineSfx(fallback);return;}
+  if(CINE.mix)arkSoundAt(CINE.mix,kind,at,AC.currentTime,pan,true);
+}
 const arkBuffers=new Map(),arkPending=new Set();
 function arkLoadSounds(){
   if(!AC||!S.sound)return;
@@ -71038,8 +71067,8 @@ function arkCutMix(b){
 }
 // at is the film cue. now is the audio clock time for that cue.
 // Rates slide through the pass, and the sound moves across the stereo field.
-function arkSoundAt(mix,kind,at,now){
-  const {ctx,input,voices}=mix,side=Math.sin(13*at),pitch=1+.08*Math.cos(41*at);
+function arkSoundAt(mix,kind,at,now,pan,opening=false){
+  const {ctx,input,voices}=mix,side=pan??Math.sin(13*at),pitch=1+.08*Math.cos(41*at);
   function layer(id,level,rate,pan=0,delay=0,endRate=rate,endPan=pan,span=10,attack=.006,hz=16000){
     const buf=arkBuffers.get(id);
     if(!buf||voices.size>=40)return;
@@ -71064,6 +71093,76 @@ function arkSoundAt(mix,kind,at,now){
     src.start(start);src.stop(end);
   }
   switch(kind){
+    case 'sower':case 'intercept':{
+      const hero=kind==='sower',speed=hero?1.18:1.68*pitch;
+      layer('pass',hero?.31:.2,speed,side,0,speed*.39,-side*.28,1.55,.38,5300);
+      layer('burn',hero?.66:.39,speed*1.13,side,.05,.53,-side*.43,1.32,.34,9800);
+      layer('blast',hero?.29:.13,1.37,side*.35,.42,.83);
+      break;
+    }
+    case 'keel':
+      layer('drive',.21,.64,-.08,0,.43,.14,5.12,1.65,275);
+      layer('burn',.43,.61,.51,.43,.35,-.28,4.5,1.5,860);
+      layer('steel',.18,.21,.46,1.62,.16,-.2,1.62,.039,950);
+      layer('blast',.29,.44,0,1.97,.33);
+      break;
+    case 'debris':
+      layer('pass',.1,2,side*.24,0,.75,side,.58,.1,3400);
+      layer('shard',.14,1.31,side,.09,.68,side*.59);
+      break;
+    case 'shield':
+      layer('charge',.19,1.26,side*.47,0,.57,-side*.45,.57,.008,4800);
+      layer('punch',.4,.83,0);
+      layer('glass',.17,.68,side*.7,.025);
+      break;
+    case 'rock':
+      layer('blast',.32,1.15,side*.34);
+      layer('breakup',.27,1.41,side,.018,.64,side*.55,1.7,.007,4800);
+      for(let i=0;i<4;i++)layer('shard',.19-i*.034,1.26-.21*i,side,.062+i*.083,.48,-side,.48);
+      break;
+    case 'shear':
+      layer('punch',.64,.51,-.3);
+      layer('steel',.52,.52,-.41,.01,.21,-.94,1.5);
+      layer('breakup',.42,.94,-.22,.032,.48,-.88,2.3);
+      layer('blast',.58,.69,0,.06);
+      layer('glass',.28,.54,-.7,.17);
+      break;
+    case 'flare':
+      for(let i=0;i<6;i++)layer('snap',.055,1.7-.1*i,i%2?.26:-.26,.061*i,.71,i%2?.93:-.93,.32);
+      break;
+    case 'entry':case 'descent':{
+      const dive=kind==='descent';
+      layer('burn',dive?.62:.48,.56,-.28,0,1.26,.32,5.28,1.1,dive?4100:2600);
+      layer('drive',.13,.56,.16,.06,.96,-.23,4.82,.48,540);
+      layer('steel',.19,.24,.57,1.33,.19,-.42,1.6,.08,1200);
+      break;
+    }
+    case 'strain':
+      layer('pass',.28,.46,.52,0,1.49,-.56,1.52,.42,3600);
+      layer('burn',.57,.65,-.51,0,1.56,.24,1.74,.5,6100);
+      break;
+    case 'ground':
+      layer('blast',.66,.56,0);
+      layer('punch',.64,.53,0,.015);
+      layer('breakup',.45,.85,-.35,.018,.52,.43,2.2);
+      layer('lock',.43,.52,.29,.08);
+      break;
+    case 'skid':
+      layer('burn',.47,.97,-.36,0,.43,.59,2.76,.22,2400);
+      for(let i=0;i<10;i++){
+        const p=Math.sin(i*4.7);
+        layer(i%3?'shard':'steel',.24+.08*p,.43+.17*p,p*.64,.11+.19*i+.007*i*i,.29,p*.32,.7,.014,2600);
+      }
+      break;
+    case 'settle':
+      layer('steel',.16,.21,-.46,.22,.17,-.4,1.45,.08,900);
+      layer('glass',.11,.68,.55,.51);
+      layer('shard',.09,.54,.61,.79);
+      break;
+    case 'servo':
+      layer('pass',.11,.72,.2,0,1.27,0,.73,.12,1800);
+      layer('lock',.19,.91,.12,.49);
+      break;
     case 'drive':
       layer('drive',.072,.91*pitch,side*.19,0,.63,0,4.92,.84,360);
       layer('burn',.27,.76,-side*.56,.18,.43,side*.5,4.95,.92,1500);
@@ -71108,8 +71207,17 @@ function arkSoundAt(mix,kind,at,now){
       layer('burn',.54,1.19,-.29,.08,.48,.25,2.68,.05,3800);
       layer('drive',.14,.8,0,.12,.42,0,2.7,.35,235);
       break;
-    case 'charge':layer('charge',.14,.32,0,0,.56,0,2.2,.62,3400);break;
+    case 'charge':
+      if(opening){
+        layer('drive',.13,.48,0,0,1.29,0,2.5,.7,690);
+        layer('charge',.12,.42,-.53,.16,.71,.46,2.23,.65,5600);
+      }
+      layer('charge',.14,.32,0,0,.56,0,2.2,.62,3400);break;
     case 'beam':
+      if(opening){
+        layer('blast',.53,.67,0);
+        layer('burn',.55,1.33,-.78,.012,.66,.85,1.48,.038,5800);
+      }
       layer('bolt',.4,.55,-.36,0,.36,.44);
       layer('burn',.32,.72,0,0,.5,0,1.4,.06);break;
     case 'latch':layer('lock',.33,.74,-.12,0,.59,-.12,.75,.005,2700);break;
