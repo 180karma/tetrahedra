@@ -110,7 +110,7 @@ for(const seed of [1,9109,-27441]){
   }
   console.log('Seed',seed,'connected all 18 halls across',count,'air samples');
 }
-assert.equal(kinds.size,16);
+assert.equal(kinds.size,17);
 // Run the real chunk/slice loops on a dry, flat plateau. Verify the streaming
 // budget cannot change the carved volume, rock material or pool coverage.
 const terrain=setup+section('function noise3','function fbm2')+
@@ -123,8 +123,8 @@ const generate=new Function('Worker',terrain+`
   const mouthOf=()=>null,BIO_TEMPLE=57,BIO_ONSEN=58,BIO_TI=40,BIO_POTASH=56,BIO_PEAKS=3,BIO_ICESPIKES=4,BIO_GLACIER=5;
   const CLGEN=1,mouthProfile=()=>({shape:"round",span:1,rise:12});let CLLX;
   const chunks=new Map(),mods=new Map(),ck=(x,z)=>x+'/'+z;
-  const CL={wl:230,rt:0},lastMM=0,FCG=0,creekPrep=()=>{},creekCarve=(x,z,h)=>h,creekAt=()=>false;
-  const nodeMat=()=>0,terrainAt=()=>265,colSetup=()=>({bio:0,top:1,sub:2,subD:3,iceY:230});
+  const CL={wl:230,rt:0,isl:0,fl:265},lastMM=0,FCG=0,creekPrep=()=>{},creekCarve=(x,z,h)=>h,creekAt=()=>false;
+  const nodeMat=()=>0,terrainAt=()=>265,bedAt=terrainAt,colSetup=()=>({bio:0,top:1,sub:2,subD:3,iceY:230});
   SEEDN=-27441;seedNoise(mulberry32(SEEDN));
   return (x,z,step,worker=false)=>{
     if(worker){

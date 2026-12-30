@@ -100,6 +100,7 @@ Modeled on multi-noise climate sampling with a **direct-mapped column cache**:
 - **`deepN(x, z)`**: At most 1 basin per `DCELL = 7000` m cell (`hash3 <= 0.6`), radius `1150–1550` m, excluded within `R + 2600` m of spawn. Pulls continentalness toward `-0.6` when `dn > 0.28`.
 - **`deepTerrain`**: Sea floor `SEA - 60 - 40*core` with terraces (`*9`), canyons (`-(14+12*core)`), core trenches (`-22*core`), and `400` m-cell seamounts (`30–66` m tall, clamped `<= SEA - 7`).
 - **`deepStruct`**: 10 structural types (`ty = 0..9`) on `128` m cells (`hash3 <= 0.82`): spire gardens, arches/bridges, drowned marble temples, hydrothermal sulfur/obsidian vent fields, hexagonal basalt columns (`cs = 2.6`), sea stacks, boulder clusters, and knife-edged rock ribs.
+- **Sky islands (`skyCell`, `skyIsleAt`)**: one candidate per `SKC = 1150` m cell, kept only where the deep ocean (`deepN > .55`) reaches past its whole shore. Radius 218–264 m, base height `SEA + 56..104`, up to seven islets at heights of their own. Each carries 2–3 tiny temples (real `templeCellInfo` sites, keys from `SKYA = 4e6`) and 2–3 ruins. On such a column `CL.isl = 1`, `CL.h = CL.rt` is the island's top, `CL.rb` its underside and `CL.fl` the sea bed: anything that grows or is built on land uses `terrainAt`, while chunk and tile builders, water and caves use `bedAt`.
 - **`deepIslandAt`**: `440` m-cell islands inside deep basins (`dp >= 0.50`, radius `22–52` m).
 
 ### 3.3 Exotic Biomes & Regional Rich Beds (`L2057–2060`, `L2227–2683`)
@@ -273,6 +274,7 @@ Located at `L22068–24113`.
 ### 8.1 Placement & Sector Streaming
 - `RSEC = 384` m sectors, `RUIN_RARITY = 1/9`. `ensureRuinSectors()` keeps 3×3 sectors around the player, registers flora suppression footprints (`footRuin`) within `900` m, and settles `r.y` from a 9×9 elevation grid (`ruinSiteY`) once chunks load within `190` m.
 - `findDryRuinSpot` runs up to 60 tries rejecting `< 420` m from spawn, `< 260` m from existing ruins, explored areas, `< SEA + 2.6`, and water biomes, scoring flatness across a 5×5 grid + 8-ray rings.
+- **Buried ruins**: rocky cave halls may become a `Sunken Archive` (a ruin of any style) or a `Buried Sanctum` (`HYPOGEUM`, a whole low temple built by `emitHypogeum`). `ensureRuinSectors()` registers those within three cells in both storeys (`r.under`, floor at the hall's `y`); they are built only within 96 m and 46 m up or down, and are found by coming near or with the scanner.
 - `planPrecinct` / `buildPrecinct` adds an entry avenue (braziers, columns, gateway, slabs) and a perimeter ring (shrines, halls, colonnades, caches, fallen stones, walls).
 
 ### 8.2 Foundations, Stairs & 10 Architectural Styles
