@@ -8198,11 +8198,12 @@ o=vec4(fogApply(col*uTint,vW),keepA);}`;
 // ---- water: waves, refraction of the scene behind it, depth absorption, sky reflection, sun glints, shoreline foam, interactive wakes/ripples
 const WVS=`#version 300 es
 precision highp float;
-layout(location=3) in vec4 aLip;out vec3 vLip;
+layout(location=3) in vec4 aLip;centroid out vec3 vLip;
 layout(location=0) in vec3 aP;layout(location=1) in vec4 aN;layout(location=2) in vec4 aC;
 uniform mat4 uVP,uLVP;uniform float uTime;uniform vec3 uCam;
 uniform vec4 uPWake;uniform vec4 uPWakeDir;
-out vec3 vW;centroid out float vD;out float vM;out float vT;out float vK;out vec2 vFd;out float vFo;out float vH;out vec3 vN0;out vec3 vNw;out vec4 vL;out float vCov;out float vOcean;out float vSt;
+// Keep shallow-angle MSAA interpolation inside the covered water triangle.
+centroid out vec3 vW;centroid out float vD;centroid out float vM;centroid out float vT;centroid out float vK;centroid out vec2 vFd;centroid out float vFo;centroid out float vH;centroid out vec3 vN0;centroid out vec3 vNw;centroid out vec4 vL;centroid out float vCov;centroid out float vOcean;centroid out float vSt;
 void main(){vec3 p=aP;float ty=aC.b,an=aC.r*6.2832;vK=ty<0.2?2.0:ty<0.6?1.0:0.0;vOcean=step(0.78,ty);vSt=ty>0.202&&ty<0.39?(ty*255.0-52.0)/47.0:0.0;vFd=vec2(cos(an),sin(an));vH=vK>1.5?(ty*255.0-1.0)*0.5:0.0;vFo=vK>1.5?aC.a:clamp((ty-0.392)/0.157,0.0,1.0);
 float lipAngle=aLip.w*6.2832;vLip=vK>1.5?vec3(0.,0.,-aLip.z):vec3(aLip.z*vec2(cos(lipAngle),sin(lipAngle)),aLip.z);
 if(vK>1.5){float su=dot(p.xz,vec2(-vFd.y,vFd.x));p.xz+=vFd*sin(uTime*3.1+p.y*1.9+su*2.3)*0.035*aC.a;}   // (a falling sheet sways a little)
@@ -8234,8 +8235,9 @@ vec3 nMesh=vK>0.5?normalize(aN.xyz):normalize(vec3(-dhx,1.0,-dhz));
 vCov=clamp(aN.w,0.0,1.0);vW=p;vD=aC.a*10.0;vM=vK>0.5?0.0:smoothstep(0.25,0.75,aC.r);vT=aC.g;vN0=aN.xyz;vNw=nMesh;vL=uLVP*vec4(aP,1.0);gl_Position=uVP*vec4(p,1.0);}`;
 const WFS=`#version 300 es
 precision highp float;
-in vec3 vLip;
-in vec3 vW;centroid in float vD;in float vM;in float vT;in float vK;in vec2 vFd;in float vFo;in float vH;in vec3 vN0;in vec3 vNw;in vec4 vL;in float vCov;in float vOcean;in float vSt;
+centroid in vec3 vLip;
+// Keep shallow-angle MSAA interpolation inside the covered water triangle.
+centroid in vec3 vW;centroid in float vD;centroid in float vM;centroid in float vT;centroid in float vK;centroid in vec2 vFd;centroid in float vFo;centroid in float vH;centroid in vec3 vN0;centroid in vec3 vNw;centroid in vec4 vL;centroid in float vCov;centroid in float vOcean;centroid in float vSt;
 uniform highp sampler2DShadow uShadow;uniform int uShadowOn;uniform float uTexel;
 uniform vec3 uCam,uSunDir,uSunCol,uSkyCol,uGndCol,uFogCol,uZen,uHor,uGlow,uTint;uniform vec2 uFog,uFadeIn,uFadeOut,uRes,uNF;uniform int uInMask,uHasScene;
 uniform float uTime,uUnder,uNight,uSunset,uLift;uniform sampler2D uScene,uDepth,uWMap,uRipN;uniform mat4 uVP;uniform int uWQ;
@@ -8502,9 +8504,14 @@ vec3 wT=cross(N0,vec3(0.0,0.0,1.0));if(dot(wT,wT)<1e-6)wT=vec3(1.0,0.0,0.0);wT=n
 vec3 n=normalize(wT*(-slope.x)+wB*(-slope.y)+N0+(vec3(sdir.x,0.0,sdir.y)*swD*0.58+vec3(stan.x,0.0,stan.y)*swT*0.32)*fade);
 // raindrops ringing out on the water
 if(uRain.z>0.01&&!below&&dist<40.0){float fk=uRain.z*(1.0-smoothstep(16.0,40.0,dist));vec4 rr=rainRip(vW.xz*1.7,uTime)+rainRip(vW.xz*2.9+vec2(3.7,8.1),uTime*1.21+0.3)*0.7;n=normalize(n+vec3(rr.x,0.0,rr.y)*0.4*fk);}
-float ndv=max(dot(n,V),0.0),F=0.02+0.98*pow(1.0-ndv,5.0);
+float ndv=clamp(dot(n,V),0.0,1.0),F=0.02+0.98*pow(1.0-ndv,5.0);
 vec3 R=reflect(-V,n);R.y=abs(R.y);vec3 refl=skyC(R);
-float sd=max(dot(R,uSunDir),0.0),shW=uShadowOn==1?shadowF(vL):1.0;vec3 glint=uSunCol*(pow(sd,950.0)*44.0+pow(sd,95.0)*0.62+pow(sd,24.0)*0.05)*(1.0-uNight*0.5)*shW*wSunSh;
+// Broaden subpixel reflections while conserving the lobe's energy.
+vec3 rx=dFdx(R),ry=dFdy(R);
+float spread=1.0+min(64.0,(dot(rx,rx)+dot(ry,ry))*(950.0/12.0));
+float sd=clamp(dot(R,uSunDir),0.0,1.0),shW=uShadowOn==1?shadowF(vL):1.0;
+float spark=pow(sd,950.0/spread)*44.0/spread;
+vec3 glint=uSunCol*(spark+pow(sd,95.0)*0.62+pow(sd,24.0)*0.05)*(1.0-uNight*0.94)*shW*wSunSh;
 // sea colour by climate (vT: 0 polar, 0.5 temperate, 1 tropical): tropical seas clear turquoise, polar seas dark blue
 vec3 dC=vT<0.5?mix(vec3(0.016,0.06,0.15),vec3(0.02,0.11,0.16),vT*2.0):mix(vec3(0.02,0.11,0.16),vec3(0.01,0.19,0.19),vT*2.0-1.0);
 vec3 deep=dC*(uSkyCol*1.5+uSunCol*0.55)+vec3(0.0,0.008,0.012);
@@ -71143,6 +71150,19 @@ const arkCenters=[[1050,200,-180],[0,0,-900],[0,0,0],[0,0,900]],arkHits=[Infinit
 // keeps the wingman clear even when the leader banks back around the stern.
 // Ark-03 is rolled .35 rad. In its own frame the six spokes of each
 // wheel start one panel clockwise of vertical. Aim halfway between them.
+// Average flight tangents on a raised cosine window. Equal weight per
+// unit direction keeps bursts of speed from snapping the nose around.
+// Sampling in shot time also makes seeking and low frame rates deterministic.
+function arkFlightHeading(path,t,span){
+  let prev=path(t-span),x=0,y=0,z=0;
+  for(let j=0;j<10;j++){
+    const next=path(t+span*((j+1)*.2-1));
+    const dx=next[0]-prev[0],dy=next[1]-prev[1],dz=next[2]-prev[2];
+    const w=(1-Math.cos((j+.5)*Math.PI*.2))/Math.max(.00001,Math.hypot(dx,dy,dz));
+    x+=dx*w;y+=dy*w;z+=dz*w;prev=next;
+  }
+  return shNorm([x,y,z]);
+}
 function arkTrench(t,lane){
   const z=1300-72*(t-61),first=Math.PI/24+Math.PI/6,spoke=Math.PI/30+Math.PI/3;
   // Skim the drive cowling, slip between radiator booms, then weave
@@ -71620,12 +71640,14 @@ function arkShot(b){
       aim=shLerp(p,arkTrench(t+.14,0),.18);mm=19;
       bank=-.54+1.07*Math.sin(k*Math.PI);
     }else if(t<70.26){
-      // The second pilot misses the turn. Lock off just before impact.
-      const k=Math.min(t,arkSpokeTime),back=smooth(arkSpokeTime,70.26,t);
-      const victim=arkFighter(k,3),push=smooth(68.22,arkSpokeTime,k);
-      eye=shAdd(victim,[6+back*9,7+4*push,19+10*push+back*18],1);
-      aim=shLerp(victim,arkFighter(arkSpokeTime,3),.15);
-      mm=21+5*push-8*back;bank=.27-.52*push+.16*back;
+      // Keep travelling down the clear slot as the interceptor hits the spoke.
+      // Only the focus point stops at impact. Close the gap above the pursuers.
+      const dodge=smooth(68.44,arkSpokeTime+.24,t),pass=smooth(arkSpokeTime-.31,arkSpokeTime+.43,t);
+      const lag=1.13-.79*smooth(arkSpokeTime+.21,70.42,t);
+      const lane=shAdd(arkFighter(t-lag+arkDelay[3],3),[6,7,0],1);
+      eye=shLerp(lane,shAdd(arkTrench(t-lag,0),[0,7,0],1),dodge);
+      aim=shLerp(arkFighter(Math.min(t,arkSpokeTime),3),p,pass);
+      mm=21-6*dodge+10*pass;bank=.27-.52*dodge+.36*pass;
     }else{
       // Reverse on the survivor with the burning spoke receding over its shoulder.
       const k=smooth(70.26,72,t);
@@ -71711,7 +71733,7 @@ function drawArkBattle(f,draw,paint){
   };
   const craft=(key,path,q,bank,scale,col,length)=>{
     const p=path(q);if(!visible(p,length*scale*2))return;
-    const d=shNorm(shSub(path(q+.02),path(q-.02))),R=scale===.87?arkBank(p,d,bank,scale):shipFrameFromDir(p,d,bank,scale).R;
+    const d=arkFlightHeading(path,q,key==='missile'?.08:.8),R=scale===.87?arkBank(p,d,bank,scale):shipFrameFromDir(p,d,bank,scale).R;
     const mesh=CINE_MESH.get(key);
     draw(mesh,p,R);
     // Burn from the actual nozzle lips, with a narrow white core inside the ion plume.
