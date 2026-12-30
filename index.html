@@ -2072,6 +2072,7 @@ const CANOPY=[[-0.3,1.25],[-0.6,0.72],[0,1],[0.3,1.7],[0.1,1.1]];
 const LIGHTCOL=[null,[0.35,0.95,1.0,0.95],[1.0,0.72,0.4,1.5],[1.0,0.42,0.12,1.7]];
 // what glows underground, by hue: 1 teal, 2 violet, 3 amber, 4 rose, 5 green, 6 ice, 7 ember. Light kinds 10+hue are crystals
 // (strong), 20+hue mushrooms and other small glowing plants (faint)
+const CAVES={k:0},CAVE_LIGHT=.15;   // how far into a cave you are (0 to 1, eased), and the share of the light without a source that is left there
 const CAVEA0=[.0235,.0265,.0335],CAVEA=CAVEA0.slice(),CAVEF=[.02,.03,.04,0,0],GLADE_AIR=[150,180,140];   // light with no source, and the colour, share and clock of the air
 const CAVE_HUE=[[1,1,1],[.35,.95,1],[.72,.45,1],[1,.68,.28],[1,.45,.74],[.5,1,.48],[.74,.88,1],[1,.38,.14]];
 CAVE_HUE.forEach((c,i)=>{LIGHTCOL[10+i]=[...c,1.5];LIGHTCOL[20+i]=[...c,.85];});
@@ -2318,6 +2319,9 @@ const MOUTH_STYLES=(()=>{
  set(BIO_CRYSTAL_SPIRES,'spire',.89,15,.02,[M_MARBLE,M_GRAVEL],[M_MARBLE,M_BASALT,M_MARBLE,M_STONE],M_MARBLE);
  return styles;
 })();
+// A region's materials for the inside of a cave's mouth: where its ground is green, mostly the bare rock instead.
+const GREENS=new Set([M_GRASS,M_LUSHGRASS,M_DRYGRASS,M_MOSS,M_PODZOL,M_LITTER,M_MYCEL,M_ALGAE]),
+bareK=S=>S?S.bare??=GREENS.has(S.K[0][0])?[[S.K[0][0],S.K[1][0],M_GRAVEL,S.K[1][2]],S.K[1].map((m,i)=>GREENS.has(m)?S.K[1][i-1]??M_STONE:m),GREENS.has(S.K[2])?S.K[1][0]:S.K[2]]:S.K:null;
 function mouthProfile(x,z){
  // Sample before raising the cliff. Avoid recursively looking up this mouth.
  const temp=lastTemp;
@@ -3614,20 +3618,51 @@ const DEEP_BIOMES=[
   {name:'Selenite Fault',rock:M_APATITE,light:[126,248,255],animal:'Shardwing',hz:1160,prism:true},
   {name:'Cinder Caldera',rock:M_OBSIDIAN,light:[255,87,22],animal:'Cinder bat',hz:88,pool:'lava'},
   {name:'Organ Pipe Vault',rock:M_BASALT,light:[255,159,79],animal:'Soot swift',hz:160,basalt:true},
-  {name:'Sporewood Hollow',rock:M_MYCEL,light:[255,134,209],animal:'Orchid moth',hz:440,fungi:true}
+  {name:'Sporewood Hollow',rock:M_MYCEL,light:[255,134,209],animal:'Orchid moth',hz:440,fungi:true},
+  // Plain rock, the commonest caves by far, in three degrees. veg: how much grows there; wet: how readily pools gather;
+  // falls: springs in the walls; lava: how often what gathers is molten (in the lower storey only)
+  {name:'Barren Cavern',rock:M_STONE,light:[158,172,190],animal:'Grey bat',hz:190,rocky:true,veg:.05,wet:.36,falls:2,lava:.25},
+  {name:'Weathered Cavern',rock:M_STONE,light:[146,186,186],animal:'Cave swift',hz:300,rocky:true,veg:.2,wet:.2,falls:3,lava:.18},
+  {name:'Mossbound Cavern',rock:M_STONE,light:[138,204,160],animal:'Moss moth',hz:420,rocky:true,veg:.45,wet:.06,falls:5,lava:.1}
 ];
 const deepHalls=new Map(),wormCells=new Map();
 function deepHall(i,j,lower=false){
   const key=SEEDN+'/'+i+'/'+j+'/'+(+lower);
   let h=deepHalls.get(key);if(h)return h;
-  const types=lower?[9,10,11,12,2,10,4,3]:[0,1,6,3,4,5,6,7,8,7];
+  const types=lower?[13,13,13,13,14,14,15,9,10,11,12,2,4,3]:[13,13,13,13,13,14,14,14,15,15,0,1,3,4,5,6,7,8];
   const k=types[Math.floor(hash3(i,lower?8101:8031,j)*types.length)],bio=DEEP_BIOMES[k];
   const y=lower?28+Math.floor(hash3(i,8102,j)*31):154+Math.floor(hash3(i,8032,j)*25);
-  h={key,i,j,lower,x:i*112+56,z:j*112+56,y,k,bio,level:y-1.2-hash3(i,8033,j)*1.7,
+  h={key,i,j,lower,x:i*112+56,z:j*112+56,y,k,bio,pool:null,level:y,
     r:(bio.forest?44:bio.ruin?33:35)+hash3(i,8034,j)*5,
     height:(bio.forest?42:bio.ruin?20:26)+hash3(i,8035,j)*10};
+  // What lies on the floor: one broad lake, or a scatter of small pools. R: how far out it may reach, D: its depth below y
+  const kind=bio.rocky?(lower&&hash3(i,8037,j)<bio.lava?'lava':'water'):bio.pool;
+  if(kind){
+    const salt=lower?50:0,q=hash3(i,8033+salt,j),lake=bio.ruin||hash3(i,8036+salt,j)<(bio.rocky?.12:.55);
+    h.level=lake?y-1-q*.9:y-.6-q*.35;
+    h.pool={kind,lake,R:bio.ruin?14:lake?21+8*hash3(i,8038+salt,j):h.r-7,D:lake?7:3.3,f:lake?.055:.1,dry:bio.wet??.1};
+  }
   if(deepHalls.size>=1024)deepHalls.delete(deepHalls.keys().next().value);
   deepHalls.set(key,h);return h;
+}
+// The shape of a hall's pools, drawn by Perlin noise: over 0 inside, about 0 on the shore, -1 far from any.
+function poolAt(a,x,z){
+  const p=a.pool;if(!p)return -1;const r=Math.hypot(x-a.x,z-a.z);if(r>=p.R)return -1;
+  const n=noise2(x*p.f+a.y*3.1,z*p.f-a.y)+.35*noise2(x*p.f*2.7-9,z*p.f*2.7+a.y);
+  return Math.min(p.lake?.8-1.05*(r/p.R)**2+n*.6:(n-p.dry)*1.5,(p.R-r)/5-.35);
+}
+// Its cells, side s, with their places [x,z] (kept with the hall)
+function poolCells(a,s,min=-.12){
+  const K=a.cells??=new Map();let L=K.get(s);if(L)return L;L=[];const n=a.pool?Math.ceil(a.pool.R/s):0;
+  for(let j=-n;j<n;j++)for(let i=-n;i<n;i++){const x=a.x+(i+.5)*s,z=a.z+(j+.5)*s;if(poolAt(a,x,z)>min)L.push([x,z]);}
+  K.set(s,L);return L;
+}
+// A few places well inside them, apart from each other
+function poolSpots(a){
+  if(a.spots)return a.spots;const L=a.spots=[];
+  for(const c of poolCells(a,2,.12).map(([x,z])=>[x,z,poolAt(a,x,z)]).sort((p,q)=>q[2]-p[2]))
+    if(L.length<4&&L.every(q=>Math.hypot(q[0]-c[0],q[1]-c[1])>9))L.push(c);
+  return L;
 }
 function hallAt(x,z,y=160){return deepHall(Math.floor(x/112),Math.floor(z/112),y<114);}
 
@@ -3747,10 +3782,11 @@ function caveWindow(x,z,h,C){
 function caveSection(a,dx,dz,r,x,z,ground,window){
   if(r>a.r+4||ground<a.y+32)return null;
   const u=Math.abs(dx),v=Math.abs(dz),rough=noise2(x*.081,z*.081),edge=a.r+rough*3.5-r;
-  const pool=a.bio.pool&&r<16,basin=pool?7*(1-smooth(10,16,r)):0;
   const rise=smooth(16,30,r),ridge=noise2(x*.054+11,z*.054);
   const lv=smooth(17,a.r,r)*5.2+ridge*1.7,st=Math.floor(lv/1.45),ledge=(st+smooth(.62,1,lv/1.45-st))*1.45;
-  const floor=a.y-basin+(a.bio.ruin?0:rise*(ledge+rough*.5));
+  let floor=a.y+(a.bio.ruin?0:rise*(ledge+rough*.5));
+  // (round the pools the floor never dips below their shores)
+  if(a.pool&&r<a.pool.R+4){floor=Math.max(floor,a.y);const w=smooth(-.25,.35,poolAt(a,x,z));if(w>0)floor+=(a.y-a.pool.D-floor)*w;}
   let roof=Math.min(ground-6,a.y+a.height*Math.sqrt(clamp(edge/a.r*1.65,0,1))+rough*3+ridge*2);
   // terraces: the rising floor steps up in broad ledges, each with a short steep riser
   // (and in a tall dry hall a bridge of rock may cross from wall to wall)
@@ -3760,7 +3796,7 @@ function caveSection(a,dx,dz,r,x,z,ground,window){
   const gx=Math.round(dx/6),gz=Math.round(dz/6),rand=hash3(a.x+gx,a.y,a.z+gz);
   const d=Math.hypot(dx-gx*6+rand*2-1,dz-gz*6+hash3(gz,a.y,gx)*2-1);
   // a few great columns reach from floor to roof, thick at both ends; everything smaller is a rock of its own (see caveDress)
-  const spikes=r>19&&edge>4&&(!a.bio.ruin||r>28)&&Math.min(u,v)>5&&!window&&rand>.84,gap=roof-floor;
+  const spikes=r>19&&floor>=a.y&&edge>4&&(!a.bio.ruin||r>28)&&Math.min(u,v)>5&&!window&&rand>.84,gap=roof-floor;
   const up=spikes?Math.max(0,1-d/3.1)*gap*1.25:0;
   const down=spikes?Math.max(0,1-d/3.6)*gap*1.15:0;
   const post=a.bio.ruin&&Math.abs(u-18)<2&&v<14;
@@ -3870,20 +3906,26 @@ const SHELL=6;
 const CAVE_ROCK=[[[M_MOSS,M_PODZOL,M_MOSS,M_GRAVEL],[M_STONE,M_MOSS,M_BASALT,M_STONE],M_MOSS],[[M_GRAVEL,M_ALGAE,M_MARBLE,M_CLAY],[M_MARBLE,M_STONE,M_MARBLE,M_TERRA_W],M_MARBLE],[[M_BASALT,M_OBSIDIAN,M_GRAVEL,M_SULFUR],[M_BASALT,M_OBSIDIAN,M_BASALT,M_IRON],M_BASALT],
 [[M_SANDSTONE,M_SAND,M_MOSS,M_GRAVEL],[M_SANDSTONE,M_TERRA_O,M_SANDSTONE,M_TERRA_W],M_SANDSTONE],[[M_STONE,M_GRAVEL,M_APATITE,M_MYCEL],[M_STONE,M_APATITE,M_BASALT,M_STONE],M_STONE],[[M_MOSS,M_CLAY,M_ALGAE,M_GRAVEL],[M_TERRA_B,M_STONE,M_ALGAE,M_TERRA_B],M_STONE],
 [[M_MOSS,M_LUSHGRASS,M_MOSS,M_MUD],[M_MARBLE,M_MOSS,M_STONE,M_MARBLE],M_MOSS],[[M_MARBLE,M_CLAY,M_TERRA_W,M_GRAVEL],[M_MARBLE,M_TERRA_W,M_SANDSTONE,M_MARBLE],M_MARBLE],[[M_ALGAE,M_GRAVEL,M_MOSS,M_MUD],[M_STONE,M_ALGAE,M_BASALT,M_STONE],M_ALGAE],
-[[M_GRAVEL,M_STONE,M_TERRA_W,M_APATITE],[M_STONE,M_TERRA_W,M_APATITE,M_STONE],M_STONE],[[M_OBSIDIAN,M_BASALT,M_SULFUR,M_BASALT],[M_OBSIDIAN,M_BASALT,M_TERRA_R,M_BASALT],M_OBSIDIAN],[[M_BASALT,M_GRAVEL,M_MYCEL,M_BASALT],[M_BASALT,M_BASALT,M_STONE,M_BASALT],M_BASALT],[[M_MYCEL,M_PODZOL,M_MOSS,M_MUD],[M_STONE,M_MYCEL,M_TERRA_R,M_STONE],M_MYCEL]];
+[[M_GRAVEL,M_STONE,M_TERRA_W,M_APATITE],[M_STONE,M_TERRA_W,M_APATITE,M_STONE],M_STONE],[[M_OBSIDIAN,M_BASALT,M_SULFUR,M_BASALT],[M_OBSIDIAN,M_BASALT,M_TERRA_R,M_BASALT],M_OBSIDIAN],[[M_BASALT,M_GRAVEL,M_MYCEL,M_BASALT],[M_BASALT,M_BASALT,M_STONE,M_BASALT],M_BASALT],[[M_MYCEL,M_PODZOL,M_MOSS,M_MUD],[M_STONE,M_MYCEL,M_TERRA_R,M_STONE],M_MYCEL],
+[[M_STONE,M_GRAVEL,M_STONE,M_BASALT],[M_STONE,M_BASALT,M_STONE,M_GRAVEL],M_STONE],[[M_STONE,M_GRAVEL,M_CLAY,M_STONE],[M_STONE,M_STONE,M_BASALT,M_SANDSTONE],M_STONE],[[M_MOSS,M_STONE,M_GRAVEL,M_MOSS],[M_STONE,M_MOSS,M_STONE,M_BASALT],M_STONE]];
 // Give the skin of the caves between two heights its materials: moss and mud where water gathers, scree and clay on the
 // floors, bands of rock round the walls that dip and fold, and trails of moss down them. Ores and crystal keep their own.
 // Near the open air a cave is an overgrown place: moss, ferns, roots and creepers, as in the woods outside. What glows only
 // begins further down. dep: metres of ground overhead.
-const CAVE_GLADE=44,gladeAt=(x,y,z,g)=>{const n=noise2(x*.05+31,z*.05)*7;if(g-y+n<CAVE_GLADE)return true;const M=mouthOf(x,z);return !!M&&Math.hypot(x-M.x,(y-M.y)*1.5,z-M.z)+n<60;},GLADE_ROCK=[[M_MOSS,M_LUSHGRASS,M_MOSS,M_PODZOL],[M_STONE,M_MOSS,M_STONE,M_GRAVEL],M_MOSS];
+const CAVE_GLADE=44,gladeAt=(x,y,z,g)=>{const n=noise2(x*.05+31,z*.05)*7;if(g-y+n<CAVE_GLADE)return true;const M=mouthOf(x,z);return !!M&&Math.hypot(x-M.x,(y-M.y)*1.5,z-M.z)+n<60;},GLADE_ROCK=[[M_MOSS,M_STONE,M_GRAVEL,M_STONE],[M_STONE,M_BASALT,M_STONE,M_GRAVEL],M_STONE];
+// how much of what could grow at a point of a cave does: little at the way in and in the rocky halls, and that in patches
+const caveVeg=(x,y,z,g)=>{const v=gladeAt(x,y,z,g)?.16:hallAt(x,z,y).bio.veg??1;return v>=1?1:v*clamp(1+1.9*noise2(x*.07+17,z*.07+y*.04),0,2.4);},
+caveGrows=(x,y,z,g)=>{const v=caveVeg(x,y,z,g);return v>=1||hash4(Math.floor(x*8),Math.floor(y*8),Math.floor(z*8),19837)<v;};
 // Match the ground cover, exposed strata and weathered apron at both LODs.
 function mouthMaterial(M,s,t,y,n,n2,up,under){
  const [ground,rock]=M.style.K,q=n+.5*n2;
  if(up){
-  if(s>2&&t<5+n*3)return q>.1?ground[1]:M_GRAVEL;
+  const green=GREENS.has(ground[0]);   // (greenery holds on in patches; sand and snow lie everywhere)
+  if(s>2&&t<5+n*3)return q>(green?.45:.1)?ground[1]:M_GRAVEL;
+  if(green)return q>.58?ground[0]:q>.32?ground[1]:q>-.2?ground[2]:M_GRAVEL;
   return ground[q>.05?0:q>-.45?1:2];
  }
- if(under)return ground[1];
+ if(under)return GREENS.has(ground[1])&&n2<.3?bareK(M.style)[2]:ground[1];
  const mesa=M.style.shape==='mesa';
  return rock[Math.floor((y-M.y)*(mesa?.435:.3)+n*(mesa?.32:2)+n2*.4)&3];
 }
@@ -3896,8 +3938,8 @@ function cavePaint(c,y0,y1){const d=c.den,m=c.mat,ox=c.cx*16,oz=c.cz*16;y0=Math.
 for(let k=0;k<256;k++){const top=Math.min(y1,Math.floor(c.gh[k])-8);if(top<y0)continue;const x=ox+(k&15),z=oz+(k>>4);let n1=null,n2=0,n3=0,style;
  for(let y=y0;y<=top;y++){const i=y*256+k,v=d[i];if(v<=0||v>60)continue;const old=m[i];if(old&&old!==M_STONE&&old!==M_DIRT)if(old!==DEEP_BIOMES[hallAt(x,z,y).k].rock)continue;if(md&&md.has(i))continue;
   if(n1===null){n1=noise2(x*.055+4,z*.055);n2=noise2(x*.17-8,z*.17+3);n3=noise2(x*.021,z*.021+9);}
-  const h=hallAt(x,z,y),K=gladeAt(x,y,z,c.gh[k])?(style??=entranceStyle(mouth,x,z,c.gh[k])?.K||GLADE_ROCK):CAVE_ROCK[h.k],up=d[i+256]<=0,dn=d[i-256]<=0;
-  if(up){const q=n1+n2*.45+.12*Math.sin(y*.6),r=Math.hypot(x-h.x,z-h.z);m[i]=h.bio.pool==='water'&&r<17&&y<h.level?(n2>.1?M_GRAVEL:K[0][1]):q>.16?K[0][0]:q>-.12?K[0][1]:q>-.4?K[0][2]:K[0][3];}
+  const h=hallAt(x,z,y),K=gladeAt(x,y,z,c.gh[k])?(style??=bareK(entranceStyle(mouth,x,z,c.gh[k]))||GLADE_ROCK):CAVE_ROCK[h.k],up=d[i+256]<=0,dn=d[i-256]<=0;
+  if(up){const q=n1+n2*.45+.12*Math.sin(y*.6),wet=y<h.level&&y>h.y-9&&h.pool&&poolAt(h,x,z)>-.3;m[i]=wet?h.pool.kind==='lava'?(n2>0?M_OBSIDIAN:M_BASALT):n2>.1?M_GRAVEL:K[0][1]:q>.16?K[0][0]:q>-.12?K[0][1]:q>-.4?K[0][2]:K[0][3];}
   else if(dn)m[i]=n1+n2*.5>-.05?K[2]:K[1][0];
   else{const b=y*.29+n3*7+n1*1.6;m[i]=n2*.8+n1*.7+.25*Math.sin(y*.21+n3*9)>.42&&K[0].includes(M_MOSS)?M_MOSS:K[1][((Math.floor(b)%4)+4)%4];}}}}
 // is a point in or just over the water of a cave
@@ -3909,6 +3951,11 @@ const caveWet=(c,x,y,z)=>{const w=waterUnder(x,y+.3,z);return !!w&&w.kind!==5&&w
 function keepCavePlant(x,y,z){
   return hash4(Math.floor(x*8),Math.floor(y*8),Math.floor(z*8),19831)<.5;
 }
+// where a hall's springs come out: [x,y,z, and the rock behind it x,z]. Only from a wall some metres thick, never a lone pillar.
+function hallFalls(h){if(h.fallsAt)return h.fallsAt;const L=h.fallsAt=[],n=h.bio.falls||3,s=h.lower?9:0;for(let j=0;j<n;j++){if(hash4(h.x,h.z,j+s,1931)>.8)continue;const y=Math.round(h.y+6+hash4(h.x,h.z,j+s,1935)*8);let hit=false;
+ for(let u=0;u<20&&!hit;u++){const a=(j+hash4(h.x,h.z,j+s,1933)*.8+u*.39*n)*6.283/n,X=q=>Math.round(h.x+Math.cos(a)*q),Z=q=>Math.round(h.z+Math.sin(a)*q),S=q=>{const x=X(q),z=Z(q),c=hallColumn(x,z,terrainAt(x,z),0);return !c||hallDensity(c,y,5)>.3;};
+  let was=false;for(let q=14;q<h.r+20;q++){const now=S(q);if(now&&!was&&q>14&&S(q+1)&&S(q+2.5)&&S(q+4)&&L.every(f=>Math.hypot(f[0]-X(q),f[2]-Z(q))>9)){L.push([X(q-1),y,Z(q-1),X(q),Z(q)]);hit=true;break;}was=now;}}}
+ return L;}
 const GLADE_BIO={};
 function caveDress(c){const y0=Math.max(6,c.deepY+2),ox=c.cx*16,oz=c.cz*16,d=c.den,md=mods.get(ck(c.cx,c.cz)),V=c.cv||(c.cv={props:[],rocks:[],bush:[],from:CH});if(y0>=V.from)return;const y9=V.from;V.from=y0;
 const P_=[],R_=[],B_=[],at=[],busy=(x,y,z,r)=>at.some(q=>(q[0]-x)**2+(q[2]-z)**2<(q[3]+r)**2&&Math.abs(q[1]-y)<q[3]+r+2),n0=[V.rocks.length,V.props.length,V.bush.length];
@@ -3916,19 +3963,21 @@ let nR=0,nT=0,nC=0;const N=isTouch?30:46;
 for(let t=0;t<N;t++){const lx=(hash4(c.cx,c.cz,t,1901)*16)|0,lz=(hash4(c.cx,c.cz,t,1903)*16)|0,k=lz*16+lx,x=ox+lx,z=oz+lz,top=Math.min(y9,Math.floor(c.gh[k])-7);
  for(let y=y0;y<top;y++){const a=d[y*256+k],b=d[(y+1)*256+k];if(a>0===b>0)continue;const floor=a>0,H=n=>hash4(x,z,y*31+n,1907);if(H(1)>.62)continue;const i0=(floor?y:y+1)*256+k;if(md&&(md.has(i0)||md.has(i0+(floor?256:-256))))continue;
   let gap=0;for(let u=1;u<30;u++){const q=floor?y+u:y+1-u;if(q<2||d[q*256+k]>0)break;gap=u;}if(gap<3)continue;
-  const Y=y+a/(a-b),h=hallAt(x,z,y),glade=gladeAt(x,y,z,c.gh[k]),near=glade&&mouthOf(x,z),style=glade&&entranceStyle(near,x,z,c.gh[k]),F=glade?gladeFlora(style):hallFlora(h),T=F?F.T:[],has=q=>T.includes(q),r=Math.hypot(x-h.x,z-h.z),inH=r<h.r+2&&y>h.y-9&&y<h.y+h.height+6,bio=glade?GLADE_BIO:h.bio,u=H(2),v=H(3),edge=Math.min(lx,15-lx,lz,15-lz)+.45,hue=bio.pool==='lava'?7:h.k===4?2:h.k===9?1:h.k===3||h.k===11?3:h.k===12?4:h.k===0||h.k===6?5:h.k===7?6:1;
-  if(inH&&bio.ruin&&Math.abs(x-h.x)<24&&Math.abs(z-h.z)<15)continue;if(inH&&bio.pool&&r<16.5&&floor)continue;
-  const X=x+(H(4)-.5)*.5,Z=z+(H(5)-.5)*.5,K=glade?style?.K||GLADE_ROCK:CAVE_ROCK[h.k];
+  const Y=y+a/(a-b),h=hallAt(x,z,y),glade=gladeAt(x,y,z,c.gh[k]),near=glade&&mouthOf(x,z),style=glade&&entranceStyle(near,x,z,c.gh[k]),F=glade?gladeFlora(style):hallFlora(h),T=F?F.T:[],has=q=>T.includes(q),r=Math.hypot(x-h.x,z-h.z),inH=r<h.r+2&&y>h.y-9&&y<h.y+h.height+6,bio=glade?GLADE_BIO:h.bio,u=H(2),v=H(3),edge=Math.min(lx,15-lx,lz,15-lz)+.45,rocky=glade||bio.rocky,veg=caveVeg(x,y,z,c.gh[k]),hue=glade?1:caveHue(h);
+  if(inH&&bio.ruin&&Math.abs(x-h.x)<24&&Math.abs(z-h.z)<15)continue;if(inH&&floor&&poolAt(h,x,z)>-.3)continue;
+  const X=x+(H(4)-.5)*.5,Z=z+(H(5)-.5)*.5,K=glade?bareK(style)||GLADE_ROCK:CAVE_ROCK[h.k];
   if(near&&style&&Y>near.y-10&&mouthS(near,x,z)>-12&&Math.abs(mouthT(near,x,z))<5&&(floor||gap<9))continue;
-  const rock=(tp,R,L,mat,dir,lean)=>{const lim=tp?edge/1.12:edge/1.25;R=Math.min(R,lim);if(R<.28||nR>=(isTouch?6:10)||busy(X,Y,Z,R))return false;nR++;at.push([X,Y,Z,R*1.1]);const mossy=has('moss')||has('jungle');R_.push({id:'q'+x+','+y+','+z,x:X,z:Z,h:Y,R,n:[0,1,0],mt:0,bio:0,seed:H(6),cv:{tp,L,mat,dir,lean,top:mossy&&dir>0&&tp!==3?M_MOSS:0}});return true;};
+  const rock=(tp,R,L,mat,dir,lean)=>{const lim=tp?edge/1.12:edge/1.25;R=Math.min(R,lim);if(R<.28||nR>=(isTouch?6:10)*(rocky?1.7:1)||busy(X,Y,Z,R))return false;nR++;at.push([X,Y,Z,R*1.1]);const mossy=has('moss')||has('jungle');R_.push({id:'q'+x+','+y+','+z,x:X,z:Z,h:Y,R,n:[0,1,0],mt:0,bio:0,seed:H(6),cv:{tp,L,mat,dir,lean,top:mossy&&dir>0&&tp!==3?M_MOSS:0}});return true;};
   if(floor){
    if([c.pT,c.pT2].some(p=>p&&p[k]>Y+.05&&p[k]<Y+20))continue;
    const slope=d[(y+1)*256+(lz*16+Math.min(15,lx+1))]>0||d[(y+1)*256+(Math.min(15,lz+1)*16+lx)]>0;
    if(!glade&&(has('crystal')?u<.44:u<.075)&&nC<(has('crystal')?6:2)){const s=Math.min(gap*.28,has('crystal')&&inH?.7+v*v*2.3:.45+v*.6);if(!busy(X,Y,Z,s*.6)){nC++;at.push([X,Y,Z,s*.7]);P_.push({id:'qc'+x+','+y+','+z,type:'crystal',x:X,z:Z,y:Y-.3*s,seed:H(7),hue:has('crystal')&&v<.35?6:hue,s});}continue;}
    if(bio.basalt||has('hot')){if(u<(bio.basalt?.5:.26)){const n=2+(H(8)*4|0);let any=false;for(let j=0;j<n;j++){const aa=j*2.4+v*6,q=j?.62*Math.sqrt(j):0,R=.36,px=Math.cos(aa)*q,pz=Math.sin(aa)*q;if(Math.min(lx+px,15.5-lx-px,lz+pz,15.5-lz-pz)<.6)continue;const L=Math.min(gap*.42,.5+(1-j/n)*(1.4+H(9)*3.4));R_.push({id:'q'+x+','+y+','+z+','+j,x:X+px,z:Z+pz,h:Y,R,n:[0,1,0],mt:0,bio:0,seed:0,cv:{tp:3,L,mat:M_BASALT,dir:1}});any=true;}if(any){nR+=2;at.push([X,Y,Z,1.4]);}continue;}}
-   if(F&&F.tree.length&&nT<(inH?3:1)&&gap>9&&u<(has('fungi')?.62:.52)&&edge>1.6&&!slope){const S_=F.tree[(H(10)*F.tree.length)|0],th=Math.min(gap-3,S_.th0+(H(11)*S_.thv|0))|0,R=Math.min(S_.R0+H(12)*S_.Rv,gap*.4);if(th>=3&&!busy(X,Y,Z,R*.75)){nT++;at.push([x+.5,Y,z+.5,R*.75]);P_.push({id:'qt'+x+','+y+','+z,type:'tree',x:x+.5,z:z+.5,y:Y-.3,T:{x,z,y0:y,sp:SP_SHROOM,k:S_.k,th,R,r:H(13),r2:H(14)}});continue;}}
+   if(F&&F.tree.length&&nT<(inH?3:1)&&gap>9&&u<(has('fungi')?.62:.52)*Math.min(1,veg)&&edge>1.6&&!slope){const S_=F.tree[(H(10)*F.tree.length)|0],th=Math.min(gap-3,S_.th0+(H(11)*S_.thv|0))|0,R=Math.min(S_.R0+H(12)*S_.Rv,gap*.4);if(th>=3&&!busy(X,Y,Z,R*.75)){nT++;at.push([x+.5,Y,z+.5,R*.75]);P_.push({id:'qt'+x+','+y+','+z,type:'tree',x:x+.5,z:z+.5,y:Y-.3,T:{x,z,y0:y,sp:SP_SHROOM,k:S_.k,th,R,r:H(13),r2:H(14)}});continue;}}
    if(has('jungle')&&bio.forest&&inH&&nT<4&&gap>14&&u<.75&&edge>1&&TBIO[BIO_RAINFOREST].length){const L=TBIO[BIO_RAINFOREST],k2=L[(H(10)*L.length)|0],S_=TREESP[k2],th=Math.min(gap*.6,S_.th0*.8+H(11)*S_.thv)|0,R=S_.R0*.8+H(12)*S_.Rv;if(th>4&&!busy(X,Y,Z,R*.6)){nT++;at.push([x+.5,Y,z+.5,R*.6]);P_.push({id:'qt'+x+','+y+','+z,type:'tree',x:x+.5,z:z+.5,y:Y-.35,T:{x,z,y0:y,sp:S_.arch,k:k2,th,R,r:H(13),r2:H(14)}});continue;}}
-   if(F&&F.bush.length&&H(15)<(glade?.62:.42)&&B_.length<9){if(!busy(X,Y,Z,.5)){const S_=F.bush[(H(16)*F.bush.length)|0];at.push([X,Y,Z,.6]);B_.push({x:X,z:Z,h:Y,sp:S_.id,s:.75+H(17)*.55,f:H(18)<.5,key:(H(19)*16777216)|0});}continue;}
+   if(F&&F.bush.length&&H(15)<.42*Math.min(1,veg)&&B_.length<9){if(!busy(X,Y,Z,.5)){const S_=F.bush[(H(16)*F.bush.length)|0];at.push([X,Y,Z,.6]);B_.push({x:X,z:Z,h:Y,sp:S_.id,s:.75+H(17)*.55,f:H(18)<.5,key:(H(19)*16777216)|0});}continue;}
+   // rock fallen from the roof: great blocks, and the rubble between them
+   if(rocky&&H(23)<.72){const w=H(24);rock(0,.4+w*w*w*4.2,.35+w*w*(1.3+1.5*v),K[1][(H(21)*4)|0],1,.35);continue;}
    if(u<.62){const q=H(20),damp=!has('hot');
     if(damp&&q<.5)rock(1,.3+v*.75,Math.min(gap*.4,.7+v*3.1),K[1][0],1,.05);
     else if(damp&&q<.66)rock(4,.7+v*1.1,Math.min(gap*.3,.8+v*1.5),has('pale')?M_MARBLE:K[1][0],1,0);
@@ -3942,17 +3991,16 @@ for(let t=0;t<N;t++){const lx=(hash4(c.cx,c.cz,t,1901)*16)|0,lz=(hash4(c.cx,c.cz
 // reroll rocks, crystals or the vegetation outside the cave mouth.
 const interiorBushes=B_.length;
 // Regional talus, frost teeth or column clusters along the flanks.
-const MO=y9===CH?mouthOf(ox+8,oz+8):null;if(MO&&Math.hypot(ox+8-MO.x,oz+8-MO.z)<62)for(let t=0;t<22;t++){const H=n=>hash4(c.cx*41+t,c.cz,n,1977),lx=1.5+H(1)*13,lz=1.5+H(2)*13,x=ox+lx,z=oz+lz,k=(Math.round(lz)<<4)+Math.round(lx),Y=c.surf[k],ms=mouthS(MO,x,z),mt=Math.abs(mouthT(MO,x,z));
+const MO=y9===CH?mouthOf(ox+8,oz+8):null;if(MO&&Math.hypot(ox+8-MO.x,oz+8-MO.z)<62)for(let t=0;t<34;t++){const H=n=>hash4(c.cx*41+t,c.cz,n,1977),lx=1.5+H(1)*13,lz=1.5+H(2)*13,x=ox+lx,z=oz+lz,k=(Math.round(lz)<<4)+Math.round(lx),Y=c.surf[k],ms=mouthS(MO,x,z),mt=Math.abs(mouthT(MO,x,z));
  if(Y<0||ms<-26||ms>38||mt>MO.W+20||(ms>-3&&mt<6)||ROCKCUT.size&&md&&md.has(Math.round(Y)*256+k))continue;let lo=Y,hi=Y;for(const q of [k-1,k+1,k-16,k+16]){lo=Math.min(lo,c.surf[q]);hi=Math.max(hi,c.surf[q]);}
  const {shape,K}=MO.style;
- if(H(3)<.24&&ms>0){const R=Math.min(.5+H(4)*H(4)*2,Math.min(lx,15.5-lx,lz,15.5-lz)/1.25);if(R>.4&&!busy(x,Y,z,R)){const tp=shape==='column'?3:shape==='spire'||shape==='frost'?1:shape==='mesa'||shape==='buttress'?4:0;
+ if(H(3)<.82&&ms>-8){const R=Math.min(.45+H(4)**3*4.4,Math.min(lx,15.5-lx,lz,15.5-lz)/1.25);if(R>.4&&!busy(x,Y,z,R)){const tp=H(11)<.5?0:shape==='column'?3:shape==='spire'||shape==='frost'?1:shape==='mesa'||shape==='buttress'?4:0;
   const mat=tp===3?M_BASALT:tp===1?K[2]:K[1][H(7)*4|0],cap=K[0][0];
   at.push([x,Y,z,R]);R_.push({id:'qm'+c.cx+','+c.cz+','+t,x,z,h:lo,R,n:[0,1,0],mt:0,bio:0,seed:H(5),cv:{tp,L:tp?Math.min(5,R*(1.5+2*H(6))):R*(.7+.3*H(6)),mat,dir:1,lean:tp?.06:.3,top:cap===M_MOSS||cap===M_SNOW?cap:0}});}}
- else if(hi-lo<2.4&&B_.length<16&&!busy(x,Y,z,.4)){const L=gladeFlora(MO.style).bush;if(L.length){const S_=L[(H(7)*L.length)|0];at.push([x,Y,z,.5]);B_.push({x,z,h:Y,sp:S_.id,s:.8+H(8)*.6,f:H(9)<.5,key:(H(10)*16777216)|0});}}}
-// springs in the walls of the halls that hold a lake: each runs down the rock and across the floor to it
-for(const low of [false,true]){const h=hallAt(ox+8,oz+8,low?60:160);if(h.bio.pool!=='water'||h.y-10<y0||h.y>y9)continue;for(let j=0;j<3;j++){if(hash4(h.x,h.z,j+(low?9:0),1931)>.75)continue;const a=(j+hash4(h.x,h.z,j,1933)*.8)*2.09,cx_=Math.cos(a),sz=Math.sin(a),y=Math.round(h.y+6+hash4(h.x,h.z,j,1935)*8);
- for(let q=14;q<h.r+7;q++){const x=Math.round(h.x+cx_*q),z=Math.round(h.z+sz*q),x2=Math.round(h.x+cx_*(q+1.2)),z2=Math.round(h.z+sz*(q+1.2));if(x>>4!==c.cx||z>>4!==c.cz)continue;const i=y*256+wK(x,z),n=wCol(x2,z2)||(x2>>4===c.cx&&z2>>4===c.cz?c:null);if(d[i]>0)break;if(!n||n.den[y*256+wK(x2,z2)]<=0)continue;if(md&&md.has(i))break;
-  (c.nX||(c.nX=new Map())).set(i,y+1);const O=c.nO||(c.nO=new Set());for(const e of [i-256,...W_DX.map((dx,p)=>((x+dx)>>4===c.cx&&(z+W_DZ[p])>>4===c.cz)?y*256+wK(x+dx,z+W_DZ[p]):-1)])if(e>0)O.add(e);c.springs=(c.springs||[]);c.springs.push([x,y,z]);break;}}}
+ else if(hi-lo<2.4&&B_.length<16&&H(3)>.93&&!busy(x,Y,z,.4)){const L=gladeFlora(MO.style).bush;if(L.length){const S_=L[(H(7)*L.length)|0];at.push([x,Y,z,.5]);B_.push({x,z,h:Y,sp:S_.id,s:.8+H(8)*.6,f:H(9)<.5,key:(H(10)*16777216)|0});}}}
+// springs in the walls of the halls that hold water: each runs down the rock to the floor
+for(const low of [false,true]){const h=hallAt(ox+8,oz+8,low?60:160);if(h.pool?.kind!=='water'||h.y-10<y0||h.y>y9)continue;for(const [x,y,z,x2,z2] of hallFalls(h)){if(x>>4!==c.cx||z>>4!==c.cz)continue;const i=y*256+wK(x,z),n=wCol(x2,z2)||(x2>>4===c.cx&&z2>>4===c.cz?c:null);if(d[i]>0||n&&n.den[y*256+wK(x2,z2)]<=0||md&&md.has(i))continue;
+  (c.nX||(c.nX=new Map())).set(i,y+1);const O=c.nO||(c.nO=new Set());for(const e of [i-256,...W_DX.map((dx,p)=>((x+dx)>>4===c.cx&&(z+W_DZ[p])>>4===c.cz)?y*256+wK(x+dx,z+W_DZ[p]):-1)])if(e>0)O.add(e);c.springs=(c.springs||[]);c.springs.push([x,y,z]);}}
 const props=P_.filter(p=>p.type!=='tree'||keepCavePlant(p.x,p.y,p.z));
 V.rocks.push(...R_);V.props.push(...props);
 for(let i=0;i<B_.length;i++){
@@ -4215,19 +4263,19 @@ function caveFarMesh(d){const {x:tx,z:tz,sp,y0,ny,cols,rock,pools,small}=d,N=16,
   for(const e of T){const a=MCA[e],w=MCB[e],da=g[b+S[a]],dw=g[b+S[w]],t=da/(da-dw);EXs[e*3]=tx+(i+(a&1)+((w&1)-(a&1))*t)*sp;EXs[e*3+1]=y0+(k+(a>>1&1)+((w>>1&1)-(a>>1&1))*t)*sp;EXs[e*3+2]=tz+(j+(a>>2)+((w>>2)-(a>>2))*t)*sp;}
   const C=cols[j*A+i],K=rock[C.k],n1=C.n1,n2=C.n2;
   for(let t=0;t<T.length;t+=3){const P=e=>[EXs[e*3],EXs[e*3+1],EXs[e*3+2]],a=P(T[t]),p=P(T[t+1]),c=P(T[t+2]),ux=p[0]-a[0],uy=p[1]-a[1],uz=p[2]-a[2],vx=c[0]-a[0],vy=c[1]-a[1],vz=c[2]-a[2];let nx=uy*vz-uz*vy,nY=uz*vx-ux*vz,nz=ux*vy-uy*vx;const l=Math.hypot(nx,nY,nz);if(l<1e-6)continue;nx/=l;nY/=l;nz/=l;
-   const cx=(a[0]+p[0]+c[0])/3,cy=(a[1]+p[1]+c[1])/3,cz=(a[2]+p[2]+c[2])/3,GL=C.h-cy<CAVE_GLADE,R_=GL?(C.lip||rock[13]):K,Q=n1+n2*.45;
+   const cx=(a[0]+p[0]+c[0])/3,cy=(a[1]+p[1]+c[1])/3,cz=(a[2]+p[2]+c[2])/3,GL=C.h-cy<CAVE_GLADE,R_=GL?(C.lip||rock[rock.length-1]):K,Q=n1+n2*.45;
    const mat=nY>.5?R_[0][Q>.16?0:Q>-.12?1:Q>-.4?2:3]:nY<-.45?R_[2]:R_[1][((Math.floor(cy*.13+n1*1.6)%4)+4)%4];
    // how shut in it is, from the samples in front of the face
    const X=Math.max(0,Math.min(N,Math.round((cx-tx)/sp+nx*1.6))),Y=Math.max(0,Math.min(ny,Math.round((cy-y0)/sp+nY*1.6))),Z=Math.max(0,Math.min(N,Math.round((cz-tz)/sp+nz*1.6))),op=Math.min(1,Math.max(0,-g[(Y*A+Z)*A+X]/sp));
    tri(a,p,c,nx,nY,nz,Math.min(255,128*(.92+hash3(Math.floor(cx),Math.floor(cy),Math.floor(cz))*.16)),150+90*op,24,0,mat);
    // what glows in the distance stands about as thick as it does near by
    if(GL||l<sp*sp*.25)continue;const H=n=>hash3(Math.floor(cx*2),n,Math.floor(cz*2)+Math.floor(cy)*7),ar=l*.5,u=H(1);
-   if(nY>.75){const L=C.lit;if(L.length&&u<ar/(small?420:260))mushroom(cx,cy,cz,4.5+H(2)*6,2+H(3)*1.9,L[H(4)*L.length|0]);
+   if(nY>.75){const L=C.lit;if(L.length&&u<ar/(small?420:260)*C.veg)mushroom(cx,cy,cz,4.5+H(2)*6,2+H(3)*1.9,L[H(4)*L.length|0]);
     else if(u>1-ar/(C.xt?150:900))crystal(cx,cy-.3,cz,(C.xt?1:.7)+H(5)*1.5,0,C.hue);
-    else if(!small&&C.tuft.length&&sp<5&&H(6)<ar/34){const hu=C.tuft[H(7)*C.tuft.length|0],w=.35+H(8)*.3,e=H(9)*3.1,cs=Math.cos(e)*w,sn=Math.sin(e)*w,tp=[cx,cy+w*2.2,cz],pp=[cx,cy-9,cz];face([cx-cs,cy,cz-sn],[cx+cs,cy,cz+sn],tp,[cx+sn,cy,cz-cs],230,2|hu<<3,M_CLAY);face([cx-cs,cy,cz-sn],[cx+cs,cy,cz+sn],tp,[cx-sn,cy,cz+cs],230,2|hu<<3,M_CLAY);}}
+    else if(!small&&C.tuft.length&&sp<5&&H(6)<ar/34*C.veg){const hu=C.tuft[H(7)*C.tuft.length|0],w=.35+H(8)*.3,e=H(9)*3.1,cs=Math.cos(e)*w,sn=Math.sin(e)*w,tp=[cx,cy+w*2.2,cz],pp=[cx,cy-9,cz];face([cx-cs,cy,cz-sn],[cx+cs,cy,cz+sn],tp,[cx+sn,cy,cz-cs],230,2|hu<<3,M_CLAY);face([cx-cs,cy,cz-sn],[cx+cs,cy,cz+sn],tp,[cx-sn,cy,cz+cs],230,2|hu<<3,M_CLAY);}}
    else if(nY<-.7&&u<ar/(C.xt?170:1100))crystal(cx,cy+.3,cz,.7+H(5)*1.3,1,C.hue);}}
  // the lakes: a sheet of water, or of fire
- for(const p of pools)for(let k=0;k<12;k++){const a=k*.5236,b=a+.5236;face([p.x,p.y,p.z],[p.x+Math.cos(a)*16.5,p.y,p.z+Math.sin(a)*16.5],[p.x+Math.cos(b)*16.5,p.y,p.z+Math.sin(b)*16.5],[p.x,p.y-9,p.z],p.fire?255:200,p.fire?2|7<<3:0,p.fire?M_CLAY:M_ICE);}
+ for(const p of pools)for(const [x,z] of p.cells){const s=p.s,P=(a,b)=>[x+a*s,p.y,z+b*s],u=[x,p.y-9,z],f=p.fire?2|7<<3:0,m=p.fire?M_CLAY:M_ICE,l=p.fire?255:200;face(P(-1,-1),P(1,-1),P(1,1),u,l,f,m);face(P(-1,-1),P(1,1),P(-1,1),u,l,f,m);}
  return {buf:buf.slice(0,o),o,lo,hi};}
 function caveFarSource(){const k={GY,YOFF,DSCALE,M_STEM,M_CLAY,M_CRYSTAL,M_ICE,CAVE_GLADE,MC_TRI:MC_TRI.map(t=>[...t]),MCA:[...MCA],MCB:[...MCB]};
  return 'const '+Object.keys(k).map(n=>n+'='+JSON.stringify(k[n])).join(',')+',DMAX=127/DSCALE,smooth='+smooth+';let OFX,OFZ,grad3,perm,pm12,SEEDN;\n'+[noise3,hash4,hash3,vtx,hallDensity0,hallDensity,caveFarMesh].join('\n')+
@@ -4241,11 +4289,11 @@ function* caveFarCols(w){const N=CF_N+1,{x:tx,z:tz,sp,b}=w,cols=[],pools=[],G=Ma
  const cut=q=>q&&({...q,a:{y:q.a.y,bio:{ruin:!!q.a.bio.ruin}}}),looks=new Map();
  for(let j=0;j<N;j++){for(let i=0;i<N;i++){const x=tx+i*sp,z=tz+j*sp,u=i*sp/16,v=j*sp/16,a=Math.min(G-2,u|0),c=Math.min(G-2,v|0),p=u-a,q=v-c,h=(gh[c*G+a]*(1-p)+gh[c*G+a+1]*p)*(1-q)+(gh[c*G+G+a]*(1-p)+gh[c*G+G+a+1]*p)*q;
    const H=hallColumn(x,z,h,0),a0=hallAt(x,z,b?160:60);let K=looks.get(a0);
-   if(!K){const F=hallFlora(a0),T=F?F.T:[],hot=a0.bio.pool==='lava';K={k:a0.k,lit:hot||!F?[]:F.tree.map(S=>S.cvHue),tuft:!F?[]:F.ids.map(id=>SPECIES[id].hue).filter(v=>v),xt:T.includes('crystal'),hue:caveHue(a0)};looks.set(a0,K);
-    if(a0.bio.pool&&a0.x>=tx&&a0.x<tx+CF_N*sp&&a0.z>=tz&&a0.z<tz+CF_N*sp)pools.push({x:a0.x,y:a0.level,z:a0.z,fire:hot});}
-   cols.push({h,lip:b?entranceStyle(mouthOf(x,z),x,z,h)?.K:null,hall:H&&{...H,top:cut(H.top),low:cut(H.low)},...K,n1:noise2(x*.055+4,z*.055),n2:noise2(x*.17-8,z*.17+3)});}yield;}
+   if(!K){const F=hallFlora(a0),T=F?F.T:[],hot=a0.pool?.kind==='lava';K={k:a0.k,veg:a0.bio.veg??1,lit:hot||!F?[]:F.tree.map(S=>S.cvHue),tuft:!F?[]:F.ids.map(id=>SPECIES[id].hue).filter(v=>v),xt:T.includes('crystal'),hue:caveHue(a0)};looks.set(a0,K);
+    if(a0.pool){const s=a0.pool.lake?6:4,cells=poolCells(a0,s,0).filter(([x,z])=>x>=tx&&x<tx+CF_N*sp&&z>=tz&&z<tz+CF_N*sp);if(cells.length)pools.push({cells,s:s/2+.2,y:a0.pool.lake?a0.level+.2:a0.y+.35,fire:hot});}}
+   cols.push({h,lip:b?bareK(entranceStyle(mouthOf(x,z),x,z,h)):null,hall:H&&{...H,top:cut(H.top),low:cut(H.low)},...K,n1:noise2(x*.055+4,z*.055),n2:noise2(x*.17-8,z*.17+3)});}yield;}
  const y0=CF_BAND[b][0];return {key:w.k,x:tx,z:tz,sp,y0,ny:(CF_BAND[b][1]-y0)/sp,cols,pools,rock:[...CAVE_ROCK,GLADE_ROCK],small:isTouch,OFX,OFZ,grad3,perm,pm12,SEEDN};}
-const caveHue=h=>h.bio.pool==='lava'?7:h.k===4?2:h.k===9?1:h.k===3||h.k===11?3:h.k===12?4:h.k===0||h.k===6?5:h.k===7?6:1;
+const caveHue=h=>h.pool?.kind==='lava'?7:h.bio.rocky?[6,1,5][h.k-13]:h.k===4?2:h.k===9?1:h.k===3||h.k===11?3:h.k===12?4:h.k===0||h.k===6?5:h.k===7?6:1;
 // which tiles to have, nearest first: a 128 m square is split in four within 190 m
 function caveFarPlan(){const b=camY>=128?1:camY<100?0:CFAR.pb===0?0:1,key=SEEDN+'|'+OFX+'|'+OFZ;if(CFAR.key!==key)caveFarClear();
  if(Math.abs(P.x-CFAR.px)<12&&Math.abs(P.z-CFAR.pz)<12&&CFAR.pb===b&&!(CFAR.tick++%120===0))return;CFAR.px=P.x;CFAR.pz=P.z;CFAR.pb=b;
@@ -4264,6 +4312,8 @@ function caveFarWork(ms){if(!P.ready||AR.on||STUDIO.open)return;if(!caveView()){
   const r=CFAR.col.g.next();if(!r.done)continue;CFAR.col=null;CFAR.jobs.set(r.value.key,performance.now());
   if(!CFAR.off&&typeof Worker!=='undefined')try{if(!CFAR.w){const u=URL.createObjectURL(new Blob([caveFarSource()],{type:'text/javascript'}));try{CFAR.w=new Worker(u);}finally{URL.revokeObjectURL(u);}CFAR.w.onerror=CFAR.w.onmessageerror=caveFarStop;CFAR.w.onmessage=e=>caveFarPut(e.data);}CFAR.w.postMessage(r.value);continue;}catch{caveFarStop();CFAR.jobs.set(r.value.key,performance.now());}
   caveFarPut({k:r.value.key,...caveFarMesh(r.value)});return;}}
+// how high the open space under the ground of a chunk (and of the borders of the next ones) reaches
+function caveTop(near){let t=-1;for(const c of near)if(c)for(let k=0;k<256;k++){let y=Math.min(CH-2,Math.floor(c.gh[k])-4);for(;y>t&&y>c.deepY;y--)if(c.den[y*256+k]<=0){t=y;break;}}return t;}
 // is there a tile to stand in for a chunk
 const caveFarHas=c=>{for(const [sp,s] of [[4,64],[8,128]]){const t=CFAR.tiles.get(CFAR.pb+'|'+sp+'|'+Math.floor(c.cx*16/s)*s+'|'+Math.floor(c.cz*16/s)*s);if(t)return true;}return false;};
 // chunks that show the cave as it is, down to where it is being filled in; the rest are left to the tiles
@@ -4676,7 +4726,7 @@ function rockNormal(r,x,y,z){const S_=r.shape,e=0.06,F=(a,b,c)=>rockF(S_,r.seed,
 const BUSHBIO=[0,0.05,0.16,0.42,0.06,0.1,0.06,0.1,0.38,0.5,0.34,0.08,0.3,0.3,0.24,0,0.04,0,0,0,0,0.3,0.26,0.18,0,0.65,0.36,0.46,0.18,0.38,0,0.04,0,0.06,0.02,0.02,0.38,0.08,0.08,0.24,0,0.06,0.16,0.04,0.42,0.12,.01,0,.42,.06,.025,.26,0,0,.46,.01,0,0.04];
 let BUSHSP=[],VINESP=[],CAVESP=[],CAVEFL=[];
 // what each cave biome (the order of DEEP_BIOMES) offers to what grows there
-const CAVE_TAGS=['moss fungi jungle','wet pale moss','hot','ruin moss fungi','crystal pale fungi','wet ruin moss','jungle moss wet','pale wet moss','wet fungi moss','crystal pale','hot','hot fungi','fungi moss'].map(t=>t.split(' '));
+const CAVE_TAGS=['moss fungi jungle','wet pale moss','hot','ruin moss fungi','crystal pale fungi','wet ruin moss','jungle moss wet','pale wet moss','wet fungi moss','crystal pale','hot','hot fungi','fungi moss','wet','wet moss','moss wet fungi'].map(t=>t.split(' '));
 function bushesIn(x0,z0,x1,z1){const CELL=3.5,out=[];if(!BUSHSP.length)return out;
 const garden=springGarden(x0,z0,x1,z1);
 if(garden){
@@ -4891,7 +4941,7 @@ const ox=c.cx*16,oz=c.cz*16,sy0=c.secY0,sy1=c.secY1,lights=[],grass=[],wgrass=[]
 const RK=(c.rockNear||[]).filter(r=>!removed.has(r.id)),vines=[],vseen=new Set();
 c.bush=bushesIn(ox,oz,ox+16,oz+16).filter(B=>{const sh=c.surf?c.surf[((Math.floor(B.z)-oz)<<4)+(Math.floor(B.x)-ox)]:B.h;return Math.abs(sh-B.h)<1.2&&!(RK.length&&inRock(RK,B.x,B.h+0.3,B.z))&&!(creekAt(B.x,B.z)&&CKI.d<CKI.hw+0.8);});
 let nbY=c.maxY,dY=c.deepY||0;for(const [a,b] of [[1,0],[0,1],[1,1]]){const n=getChunk(c.cx+a,c.cz+b);if(n&&n.maxY>nbY)nbY=n.maxY;if(n&&(n.deepY||0)<dY)dY=n.deepY||0;}const ymax=Math.min(CH-2,nbY+1),ymin=Math.max(0,dY-1);padTop=ymax+1;let part=false;
-const near4=[c,getChunk(c.cx+1,c.cz),getChunk(c.cx,c.cz+1),getChunk(c.cx+1,c.cz+1)];part=!near4[1]||!near4[2]||!near4[3];c.mDeep=Math.max(...near4.map(n=>n?n.deepY:CH));
+const near4=[c,getChunk(c.cx+1,c.cz),getChunk(c.cx,c.cz+1),getChunk(c.cx+1,c.cz+1)];part=!near4[1]||!near4[2]||!near4[3];c.mDeep=Math.max(...near4.map(n=>n?n.deepY:CH));c.caveY=caveTop(near4);
 for(let y=ymin,pi=ymin*PLANE;y<=padTop;y++)for(let z=0;z<PW;z++)for(let q=0;q<2;q++){const src=near4[(z>>4)*2+q],n=q?1:16;if(!src){PD[pi]=-DMAX;PMt[pi]=0;PSg[pi]=0;for(let x=1;x<n;x++){PD[pi+x]=-DMAX;PMt[pi+x]=0;PSg[pi+x]=0;}pi+=n;continue;}
  const D_=src.den,M_=src.mat;for(let x=0,i=(y*16+(z&15))*16;x<n;x++,i++,pi++){const v=D_[i];PD[pi]=v/DSCALE;PMt[pi]=M_[i];PSg[pi]=v>0?1:0;}}
 c.part=part;let oo=0,nf=0;
@@ -4927,13 +4977,13 @@ const px=ax+(bx-ax)*u+(qx-ax)*v,py=ay+(by-ay)*u+(qy-ay)*v,pz=az+(bz-az)*u+(qz-az
 // in a cave: plants on what floor there is, and hanging from roofs and overhanging walls
 else if(sky<150&&cy<ghAt(Math.floor(cx),Math.floor(cz))-7&&cy>12){
  if(ny>.6){if(mm!==M_CRYSTAL&&mm!==M_GOLD){const u0=hash3(Math.floor(cx*8),Math.floor(cy*8),Math.floor(cz*8)),v0=hash3(Math.floor(cx*8)+97,Math.floor(cy*8),Math.floor(cz*8)+53),fl=u0+v0>1,u=fl?1-u0:u0,v=fl?1-v0:v0,px=ax+(bx-ax)*u+(qx-ax)*v,py=ay+(by-ay)*u+(qy-ay)*v,pz=az+(bz-az)*u+(qz-az)*v;
-   if(keepCavePlant(px,py,pz)&&!caveWet(c,px,py,pz)&&!(RK.length&&inRock(RK,px,py,pz)))grass.push(px,py,pz,M_CAVEFL);}}
- else if(ny<.1&&keepCavePlant(cx,cy,cz)&&hash3(Math.floor(cx*3)+701,Math.floor(cy*3),Math.floor(cz*3))<(ny<-.4?.06:.034)){const F=caveFlora(cx,cy,cz),L=F&&F.vine;
+   if(keepCavePlant(px,py,pz)&&caveGrows(px,py,pz,ghAt(Math.floor(px),Math.floor(pz)))&&!caveWet(c,px,py,pz)&&!(RK.length&&inRock(RK,px,py,pz)))grass.push(px,py,pz,M_CAVEFL);}}
+ else if(ny<.1&&keepCavePlant(cx,cy,cz)&&caveGrows(cx,cy,cz,ghAt(Math.floor(cx),Math.floor(cz)))&&hash3(Math.floor(cx*3)+701,Math.floor(cy*3),Math.floor(cz*3))<(ny<-.4?.06:.034)){const F=caveFlora(cx,cy,cz),L=F&&F.vine;
   if(L&&L.length&&noise2((cx+OFX)*.07+5,(cz+OFZ)*.07-3+cy*.05)>-.12){let best=L[0],bv=-1e9;for(const S_ of L){const o=S_.nOff,v=noise2((cx+OFX)*.06+o[0],(cz+OFZ)*.06+o[1]);if(v>bv){bv=v;best=S_;}}
    if(ny<-.4){const a=hash3(Math.floor(cx*5),3,Math.floor(cz*5))*6.283;cvine.push(cx,cy,cz,Math.cos(a),0,Math.sin(a),best.id,cx,cy,cz,-Math.sin(a),0,Math.cos(a),best.id);}
    else cvine.push(cx,cy,cz,nx,ny,nz,best.id);}}}
 // the cliff over a mouth is hung with creepers, thickest along the arch
-else if(MO_&&ny<.5&&sky>60&&cy>MO_.y+2&&hash3(Math.floor(cx*3)+701,Math.floor(cy*3),Math.floor(cz*3))<MO_.style.vines&&mouthS(MO_,cx,cz)>-16&&mouthS(MO_,cx,cz)<26&&Math.abs(mouthT(MO_,cx,cz))<MO_.W+16){
+else if(MO_&&ny<.5&&sky>60&&cy>MO_.y+2&&hash3(Math.floor(cx*3)+701,Math.floor(cy*3),Math.floor(cz*3))<MO_.style.vines*.3&&mouthS(MO_,cx,cz)>-16&&mouthS(MO_,cx,cz)<26&&Math.abs(mouthT(MO_,cx,cz))<MO_.W+16){
  const L=gladeFlora(MO_.style).vine,vk=Math.floor(cx/1.3)+','+Math.floor(cy/1.6)+','+Math.floor(cz/1.3);if(L.length&&!vseen.has(vk)&&noise2(cx*.11,cz*.11+cy*.05)>-.25){vseen.add(vk);let best=L[0],bv=-1e9;for(const S_ of L){const o=S_.nOff,v=noise2(cx*.08+o[0],cz*.08+o[1]);if(v>bv){bv=v;best=S_;}}
   if(ny<-.4){const a=hash3(Math.floor(cx*5),3,Math.floor(cz*5))*6.283;cvine.push(cx,cy,cz,Math.cos(a),0,Math.sin(a),best.id);}else cvine.push(cx,cy,cz,nx,ny,nz,best.id);}}
 // vines: rare, in patches, on steep sunlit rock faces above the water
@@ -5015,7 +5065,7 @@ const W_TICK=.2,W_Q=new Set(),W_FALL=16,W_SRC=32,W_DX=[1,-1,0,0],W_DZ=[0,0,1,-1]
 function natColumns(c){const nT=c.nT=new Float32Array(256).fill(-1e9),nB=c.nB=new Int16Array(256),d=c.den;
 for(let k=0;k<256;k++){const T=SEA+c.wl[k];if(c.gh[k]>=T)continue;let y=T-1;if(d[y*256+k]>0){if(d[T*256+k]>0)continue;nT[k]=T;nB[k]=y;continue;}while(y>0&&d[(y-1)*256+k]<=0)y--;nT[k]=T;nB[k]=y;}
 if(c.deepY<=205)natPools(c);}
-function natPools(c){c.pT=c.pT2=null;const ox=c.cx*16,oz=c.cz*16;for(const lower of [false,true]){let T=null,B=null;for(let k=0;k<256;k++){const x=ox+(k&15),z=oz+(k>>4),h=hallAt(x,z,lower?60:160);if(h.bio.pool!=='water'||c.gh[k]<h.y+32||Math.hypot(x-h.x,z-h.z)>16.5)continue;
+function natPools(c){c.pT=c.pT2=null;const ox=c.cx*16,oz=c.cz*16;for(const lower of [false,true]){let T=null,B=null;for(let k=0;k<256;k++){const x=ox+(k&15),z=oz+(k>>4),h=hallAt(x,z,lower?60:160);if(h.pool?.kind!=='water'||c.gh[k]<h.y+32||poolAt(h,x,z)<-.27)continue;
  let y=Math.ceil(h.level)-1;if(y<c.deepY||c.den[y*256+k]>0)continue;if(!T){T=new Float32Array(256).fill(-1e9);B=new Int16Array(256);}while(y>c.deepY&&c.den[(y-1)*256+k]<=0)y--;T[k]=h.level;B[k]=y;}
  if(T){if(lower){c.pT2=T;c.pB2=B;}else{c.pT=T;c.pB=B;}}}}
 // the level of the natural water that fills cell y of column k, or 0
@@ -6863,7 +6913,7 @@ function caveFlora(x,y,z){
  const g=ghAt(Math.floor(x),Math.floor(z));
  return gladeAt(x,y,z,g)?gladeFlora(entranceStyle(mouthOf(x,z),x,z,g)):hallFlora(hallAt(x,z,y));
 }
-function cavePlantAt(x,y,z,r1,r2){const h=hallAt(x,z,y),F=caveFlora(x,y,z);if(!F?.ids.length)return -1;PLANT_PK=treePK(x,y,z);const damp=noise2((x+OFX)*.045+3,(z+OFZ)*.045-y*.05)+(h.bio.pool==='water'?.25*(1-smooth(16,30,Math.hypot(x-h.x,z-h.z))):0),id=maskPick(F,x+y*.7,z-y*.4,.16);
+function cavePlantAt(x,y,z,r1,r2){const h=hallAt(x,z,y),F=caveFlora(x,y,z);if(!F?.ids.length)return -1;PLANT_PK=treePK(x,y,z);const damp=noise2((x+OFX)*.045+3,(z+OFZ)*.045-y*.05)+(h.pool?.kind==='water'?.25*smooth(-.7,-.2,poolAt(h,x,z)):0),id=maskPick(F,x+y*.7,z-y*.4,.16);
 if(MASKV>.14+(r1-.5)*.4-damp*.25)return id;return r2<.75+damp*.6?F.moss:-1;}
 function plantAt(x,y,z,mm,r1,r2){if(mm===M_CAVEFL)return cavePlantAt(x,y,z,r1,r2);if(underTemple(x,z,1.2,y))return -1;const hab=habAt(x,y,z,mm),[gx,gz]=patchOf(x,z,GCELL),G=guildAt(hab,gx,gz);PLANT_PK=hab+':'+gx+':'+gz;if(!G)return -1;
 // forbs grow in their own clumps (about 4-6 m across); between the clumps, grass swathes (10-15 m). Flowering forbs
@@ -7666,16 +7716,21 @@ vec3 uwCol(vec3 v){return uFogCol*mix(0.32,1.45,smoothstep(-0.75,0.9,v.y));}
 vec3 uwAtt(float y,float mx){float cl=floor(mod(uFogP.w,64.0)*0.5)/16.0,de=${SEA}.0-y;de=min(de,30.0)+max(de-30.0,0.0)*0.35;return mix(vec3(1.0),exp(-de*vec3(0.07,0.035,0.025)*mix(1.0,0.42,cl)),mx*mix(1.0,0.72,cl));}
 // mean density along a ray between two heights, for air falling off exponentially with height (rate b)
 float odH(float h0,float h1,float b){float dh=h1-h0;return abs(dh)>0.05?(exp(-b*h0)-exp(-b*h1))/(b*dh):exp(-b*h0);}
-vec3 fogApply(vec3 col,vec3 W){vec3 d=W-uCam;float dist=length(d);if(uUnder>0.5){float rq=floor(uFogP.w/64.0),rm=uFogP.w-rq*64.0,cq=floor(rm*0.5),uw=rm-cq*2.0;vec3 ab=(uw<0.5?mix(vec3(0.1,0.048,0.034),vec3(0.075,0.034,0.026),uw*2.0):mix(vec3(0.075,0.034,0.026),vec3(0.04,0.018,0.016),uw*2.0-1.0))*mix(1.0,0.36,cq/16.0),tr=exp(-dist*ab)*(1.0-smoothstep(rq*9.5,rq*15.0,dist));return col*tr+uwCol(d/max(dist,1e-4))*(1.0-tr);}
+// In a cave there is no mist: what is far off sinks into shadow, and with every few metres it loses a little of its colour.
+// What shines carries further. (uFogK holds the haze, and on top of it twice the cave's share in 64ths)
+vec3 caveShade(vec3 c,float dist,float k){float q=dist/11.0,st=floor(q)+smoothstep(0.55,1.0,fract(q)),b=max(c.r,max(c.g,c.b));
+float lt=mix(exp(-max(dist-10.0,0.0)/80.0),exp(-dist/230.0),smoothstep(0.3,0.95,b));
+return mix(c,mix(vec3(dot(c,vec3(0.3,0.59,0.11))),c,max(0.25,pow(0.955,st)))*lt,k);}
+vec3 fogApply(vec3 col,vec3 W){vec3 d=W-uCam;float dist=length(d),cv=floor(uFogK*0.5+0.004)/64.0,open=1.0-cv;if(cv>0.0)col=caveShade(col,dist,cv);if(uUnder>0.5){float rq=floor(uFogP.w/64.0),rm=uFogP.w-rq*64.0,cq=floor(rm*0.5),uw=rm-cq*2.0;vec3 ab=(uw<0.5?mix(vec3(0.1,0.048,0.034),vec3(0.075,0.034,0.026),uw*2.0):mix(vec3(0.075,0.034,0.026),vec3(0.04,0.018,0.016),uw*2.0-1.0))*mix(1.0,0.36,cq/16.0),tr=exp(-dist*ab)*(1.0-smoothstep(rq*9.5,rq*15.0,dist));return col*tr+uwCol(d/max(dist,1e-4))*(1.0-tr);}
 vec3 v=d/max(dist,1e-4);float fg=smoothstep(uFog.x,uFog.y,dist);vec3 air=hazeAir(v,uFogCol,uFogS,uSunDir,uSunCol,uFogG,uFogP);
 // aerial perspective in two layers: the broad air (scale height ~80 m) and a low mist that pools in valleys and over
 // water (scale height ~12 m, thickest at dawn). Blue scatters out of the view ray first, so far land turns blue-grey
 // while its reds hold on longest; the light scattered in is the colour of the air in that direction
-float tA=uFogK*dist*odH(max(uCam.y-${SEA}.0,0.0),max(W.y-${SEA}.0,0.0),0.012),tM=uFogP.x*max(dist-20.0,0.0)*odH(max(uCam.y-${SEA}.0-1.0,0.0),max(W.y-${SEA}.0-1.0,0.0),0.085);
+float tA=mod(uFogK,2.0)*open*dist*odH(max(uCam.y-${SEA}.0,0.0),max(W.y-${SEA}.0,0.0),0.012),tM=uFogP.x*open*max(dist-20.0,0.0)*odH(max(uCam.y-${SEA}.0-1.0,0.0),max(W.y-${SEA}.0-1.0,0.0),0.085);
 vec3 eA=exp(-tA*vec3(0.78,0.94,1.22));float eM=exp(-tM);
 vec3 mist=mix(air,vec3(dot(air,vec3(0.3,0.55,0.15)))*1.05+uSunCol*0.07,0.55);
 col=col*eA+air*(1.0-eA);col=col*eM+mist*(1.0-eM);
-return mix(col,air,fg);}`;
+return mix(col,air,fg*open);}`;
 const H21=`float h21(vec2 p){return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453);}`;
 const TVS=`#version 300 es
 precision highp float;
@@ -13913,7 +13968,7 @@ const tPool=(x,z,y)=>TFLORA?TEMPLE_BIOME.poolAt(x,z,y):null;   // the pools of t
 function caveBasin(x,y,z){
   if(y<19||y>232)return null;
   const h=hallAt(x,z,y);
-  if(!h.bio.pool||y<h.y-7.4||y>h.y+h.height||Math.hypot(x-h.x,z-h.z)>16)return null;
+  if(!h.pool||y<h.y-7.4||y>h.y+h.height||poolAt(h,x,z)<-.2)return null;
   return ghAt(Math.floor(x),Math.floor(z))>=h.y+32?h:null;
 }
 // is this point in water deep enough to swim in (a creek under 0.9 m deep is only waded)
@@ -15686,7 +15741,7 @@ const wxN=(t,a)=>wxNoise3(t,a,a*1.7)*0.62+wxNoise3(t*2.31,a+9.1,a*0.3)*0.38;
 let caveDropAt=0;
 function caveSound(a,t,gust){
   // The same ambient buses fade back to their surface settings on exit.
-  const heat=a.bio.pool==='lava',wet=a.bio.pool==='water',hz=a.bio.hz;
+  const heat=a.pool?.kind==='lava',wet=a.pool?.kind==='water',hz=a.bio.hz;
   rainHi.gain.setTargetAtTime(0,t,.34);
   rainGain.gain.setTargetAtTime(heat?.023:wet?.012:.003,t,.4);
   rainFilt.frequency.setTargetAtTime(heat?1800:740,t,.5);
@@ -17071,12 +17126,15 @@ if(playing&&!CINE.active&&!STUDIO.open){
 }
 if(CINE.active&&CINE.t>=CT.W){L.sky=L.sky.map(v=>v*CINE_AMBIENT);L.gnd=L.gnd.map(v=>v*CINE_AMBIENT);}
 // the little light there is where no sky reaches: a grey everywhere, in a cave tinted by what glows there
-{const c=caveView(),MO=c||AR.on||!P.ready?null:mouthOf(P.x,P.z),nm=MO?1-smooth(22,60,Math.hypot(P.x-MO.x,P.z-MO.z)):0,kd=c?smooth(CAVE_GLADE-10,CAVE_GLADE+12,ghAt(Math.floor(P.x),Math.floor(P.z))-P.y):0,b=c?hallAt(P.x,P.z,P.y).bio.light.map((v,i)=>GLADE_AIR[i]+(v-GLADE_AIR[i])*kd):null,t_=performance.now(),k=1-Math.exp(-Math.min(1.5,(t_-(CAVEF[4]||0))/1000)*2.2);CAVEF[4]=t_;CAVEF[3]+=((c?hallAt(P.x,P.z,P.y).bio.forest?.45:.25+.65*kd:0)-CAVEF[3])*k;for(let i=0;i<3;i++){const v=b?CAVEA0[i]+(.09+.36*b[i]/255)*(b[2]<60?2:1):CAVEA0[i]+GLADE_AIR[i]*1.2e-3*nm;CAVEA[i]+=(v-CAVEA[i])*k;if(b)CAVEF[i]+=(.05+(b[2]<60?.62:.4)*b[i]/255-CAVEF[i])*k;}}
+{const cs=caveIn();CAVES.k+=(cs-CAVES.k)*(1-Math.exp(-Math.min(1.5,(performance.now()-(CAVEF[4]||0))/1000)*2.2));if(CAVES.k<.004&&!cs)CAVES.k=0;
+const c=caveView(),MO=c||AR.on||!P.ready?null:mouthOf(P.x,P.z),nm=MO?1-smooth(22,60,Math.hypot(P.x-MO.x,P.z-MO.z)):0,kd=c?smooth(CAVE_GLADE-10,CAVE_GLADE+12,ghAt(Math.floor(P.x),Math.floor(P.z))-P.y):0,b=c?hallAt(P.x,P.z,P.y).bio.light.map((v,i)=>GLADE_AIR[i]+(v-GLADE_AIR[i])*kd):null,t_=performance.now(),k=1-Math.exp(-Math.min(1.5,(t_-(CAVEF[4]||0))/1000)*2.2);CAVEF[4]=t_;CAVEF[3]+=((c?hallAt(P.x,P.z,P.y).bio.forest?.45:.25+.65*kd:0)-CAVEF[3])*k;for(let i=0;i<3;i++){const v=b?CAVEA0[i]+(.09+.36*b[i]/255)*(b[2]<60?2:1):CAVEA0[i]+GLADE_AIR[i]*1.2e-3*nm;CAVEA[i]+=(v*(1-(1-CAVE_LIGHT)*cs)-CAVEA[i])*k;if(b)CAVEF[i]+=(.05+(b[2]<60?.62:.4)*b[i]/255-CAVEF[i])*k;}}
 {const K=climAt(Math.floor(P.x),Math.floor(P.z));uwW=clamp(0.5+K.t*1.35,0,1);uwDeep=smooth(0.3,0.8,K.dp);}
 // underwater: tropical seas glow turquoise and see far, polar seas are dark blue and close in
 const uwA=uwW<0.5?[0.015,0.045,0.09]:[0.022,0.07,0.11],uwB=uwW<0.5?[0.05,0.2,0.34]:[0.09,0.36,0.46],uwC=uwW<0.5?[0.022,0.07,0.11]:[0.03,0.1,0.11],uwD=uwW<0.5?[0.09,0.36,0.46]:[0.1,0.44,0.46],uk=uwW<0.5?uwW*2:uwW*2-1;
 L.fog=headWater?mix3(mix3(uwA,uwC,uk),mix3(uwB,uwD,uk),day).map(v=>v*(0.45-0.22*uwDeep*smooth(15,60,SEA-camPos[1])+0.55*Math.exp(-Math.max(0,SEA-camPos[1])*0.05))):L.hor;
-if(!headWater&&CAVEF[3]>.01)L.fog=mix3(L.fog,CAVEF,CAVEF[3]);}
+if(!headWater&&CAVEF[3]>.01)L.fog=mix3(L.fog,CAVEF,CAVEF[3]);
+// deep in a cave no more than a share of the light of the sky, or of the mist, is left
+if(CAVES.k){const m=1-(1-CAVE_LIGHT)*CAVES.k;for(let i=0;i<3;i++){L.sky[i]*=m;L.gnd[i]*=m;L.fog[i]*=m;}}}
 
 // ================= third-person camera & collision =================
 const camPos=[0,0,0];let attractYaw=0;
@@ -41149,14 +41207,45 @@ function buildStructMesh(){
 }
 // Nearby cave life uses small, unrigged creatures like the surface flocks.
 const caveScene={hall:null,lights:[],animals:[],plants:[],clock:0,refresh:0,heat:0,mesh:null,survey:0};
-// far under the ground, with no way out in sight: the far land is not drawn then, what the rock hides is left out, and
-// (dark) no shadows of the sun are worked out unless a hall that is open to the sky is near
-const DEEPDN={dark:false,sky:false};   // (sky: this hall itself is open to it; elsewhere a gap still to be filled in shows mist)
-function deepDown(){
-  if(!playing||!caveView()||CINE.active||camPos[1]>SEA-20||camPos[1]>ghAt(Math.floor(camPos[0]),Math.floor(camPos[2]))-40)return null;
-  for(const a of [-1,1])for(const b of [-1,1]){const M=mouthOf(P.x+a*78,P.z+b*78);if(M&&Math.hypot(M.x-P.x,M.z-P.z)<78)return null;}
-  DEEPDN.dark=true;for(let a=-1;a<2;a++)for(let b=-1;b<2;b++)if(deepHall(Math.floor(P.x/112)+a,Math.floor(P.z/112)+b).bio.forest)DEEPDN.dark=false;
-  DEEPDN.sky=hallAt(P.x,P.z,P.y).bio.forest;return DEEPDN;
+// how far into a cave you are, 0 to 1: a little way past its mouth it begins. A hall that is open to the sky keeps some light.
+function caveIn(){
+  if(!playing||CINE.active||!caveView()||!underground())return 0;
+  const M=mouthOf(P.x,P.z),d=M?Math.hypot(P.x-M.x,P.y-M.y,P.z-M.z):99,g=ghAt(Math.floor(P.x),Math.floor(P.z));
+  const k=d<75&&P.y>M.y-26?smooth(10,38,d):smooth(6,20,g-P.y);
+  return hallAt(P.x,P.z,P.y).bio.forest?k*.6:k;
+}
+// Can the open air be seen from here? Feelers go out from the eye through the caves, a few each frame, in every direction in
+// turn, toward the nearest mouth, and from where you will be in a moment. One that comes out above the ground settles it.
+const OUTSEE={i:0,at:-1e9,since:-1e9,frame:-1,hid:false,pts:[]};   // (at, since: frame numbers; pts: where feelers came out lately [x,y,z,frame])
+function seesOut(){
+  const O=OUTSEE,t=frameNo,N=isTouch?240:420,W=30;if(O.frame===t)return t-O.at<W||t-O.since<W;O.frame=t;O.pts=O.pts.filter(q=>t-q[3]<W);
+  const run=(x,y,z,a,b,c,far)=>{for(let s=.8;s<far;){const X=x+a*s,Y=y+b*s,Z=z+c*s;if(Y>=CH-2)return true;const d=densAt(X,Y,Z);if(d>0)return false;if(Y>ghAt(Math.floor(X),Math.floor(Z))+.6){O.pts.push([X,Y,Z,t]);return true;}s+=Math.max(1,-d*.8);}return false;};
+  const [ex,ey,ez]=camPos,ax=P.x+P.vx*1.2,ay=P.y+1.6+P.vy*.6,az=P.z+P.vz*1.2,ahead=densAt(ax,ay,az)<-.3&&enemyClear(P.x,P.y+1.6,P.z,ax,ay,az);
+  for(let n=0;n<(isTouch?10:18);n++){O.i=(O.i+1)%N;const y=1-2*(O.i+.5)/N,q=Math.sqrt(1-y*y),a=O.i*2.39996;if(run(ahead&&n&1?ax:ex,ahead&&n&1?ay:ey,ahead&&n&1?az:ez,q*Math.cos(a),y,q*Math.sin(a),150))O.at=t;}
+  const M=mouthOf(P.x,P.z);
+  if(M&&Math.hypot(M.x-ex,M.z-ez)<150)for(let n=0;n<4;n++){const u=(hash3(O.i,n,3)-.5)*1.7*M.W,x=M.x+M.ux*5-M.uz*u,y=M.y+1+hash3(O.i,n,5)*11,z=M.z+M.uz*5+M.ux*u,dx=x-ex,dy=y-ey,dz=z-ez,l=Math.hypot(dx,dy,dz)||1;let ok=true;for(let s=.8;s<l&&ok;){const d=densAt(ex+dx/l*s,ey+dy/l*s,ez+dz/l*s);if(d>0)ok=false;s+=Math.max(1,-d*.8);}if(ok){O.at=t;O.pts.push([x,y,z,t]);}}
+  return t-O.at<W||t-O.since<W;
+}
+const byTemple=()=>{for(const T of TEMPLE_BIOME.loaded.values())if(Math.hypot(T.ox-P.x,T.oz-P.z)<T.R+24)return true;return false;};
+const enemyClear=(x,y,z,X,Y,Z)=>{const l=Math.hypot(X-x,Y-y,Z-z);for(let s=.5;s<l;s+=.8)if(densAt(x+(X-x)*s/l,y+(Y-y)*s/l,z+(Z-z)*s/l)>0)return false;return true;};
+// Past the entrance of a cave, with no way out in sight, the land outside is not drawn: neither the far land, the sky and the
+// sun's shadows nor (hide) the ground over the caves; and what rock hides is left out. deep: far enough down that only the
+// caves round you need to be loaded. dark: no hall open to the sky is near; sky: this hall is
+const DEEPDN={dark:false,sky:false,deep:false,hide:false,inside:false};   // (inside: past the entrance, whatever can be seen)
+function deepDown(f,fov,asp){
+  DEEPDN.inside=false;
+  const X=Math.floor(camPos[0]),Z=Math.floor(camPos[2]),over=ghAt(X,Z)-camPos[1];
+  if(!playing||!caveView()||CINE.active||STUDIO.open||over<8||!underground()){OUTSEE.since=frameNo;return null;}
+  const D=DEEPDN;D.deep=over>=40&&camPos[1]<=SEA-20;
+  if(D.deep)for(const a of [-1,1])for(const b of [-1,1]){const M=mouthOf(P.x+a*78,P.z+b*78);if(M&&Math.hypot(M.x-P.x,M.z-P.z)<78)D.deep=false;}
+  const M=mouthOf(P.x,P.z);if(!D.deep&&M&&Math.hypot(P.x-M.x,P.y-M.y,P.z-M.z)<16){OUTSEE.since=frameNo;return null;}   // (still in the entrance)
+  D.inside=true;const out=seesOut();D.hide=!out;
+  // an opening that is behind you, or off to the side, does not count
+  if(out&&frameNo-OUTSEE.since>=30&&f){const t=Math.tan(fov/2),c=Math.cos(Math.min(1.5,Math.atan(t*Math.hypot(1,asp))+.16));D.hide=!OUTSEE.pts.some(q=>{const x=q[0]-camPos[0],y=q[1]-camPos[1],z=q[2]-camPos[2],l=Math.hypot(x,y,z);return l<6||(x*f[0]+y*f[1]+z*f[2])/l>c;});}
+  if(!D.deep&&!D.hide)return null;
+  D.sky=!D.hide&&hallAt(P.x,P.z,P.y).bio.forest;D.dark=!out;
+  if(out&&D.deep)D.dark=true;if(out&&D.deep)for(let a=-1;a<2;a++)for(let b=-1;b<2;b++)if(deepHall(Math.floor(P.x/112)+a,Math.floor(P.z/112)+b).bio.forest)D.dark=false;
+  return D;
 }
 function caveView(){
   return P.ready&&!AR.on&&!STUDIO.open&&P.y<ghAt(Math.floor(P.x),Math.floor(P.z))-5;
@@ -41176,13 +41265,13 @@ function stepUnderways(dt){
   if(c.hall!==h){
     if(c.lastVisit!==h.key){toast(h.bio.name+' / '+h.bio.animal+' habitat');c.lastVisit=h.key;}
     c.hall=h;c.refresh=0;c.animals.length=0;
-    const fish=h.bio.pool==='water';
+    const spots=h.pool?.kind==='water'?poolSpots(h):[],fish=spots.length>0;
     for(let i=0;i<(fish?10:6);i++){
-      const a=hash3(h.x,i,h.z)*Math.PI*2,d=fish?6:10;
-      c.animals.push({x:h.x+d*Math.cos(a),y:fish?h.level-1.45:h.y+5,z:h.z+d*Math.sin(a),a,phase:i*1.9,size:.65+hash3(h.z,i,h.x)*.56});
+      const a=hash3(h.x,i,h.z)*Math.PI*2,d=fish?1.5:10,o=fish?spots[i%spots.length]:[h.x,h.z];
+      c.animals.push({o,x:o[0]+d*Math.cos(a),y:fish?h.level-1.45:h.y+5,z:o[1]+d*Math.sin(a),a,phase:i*1.9,size:.65+hash3(h.z,i,h.x)*.56});
     }
   }
-  const hot=h.bio.pool==='lava',fish=h.bio.pool==='water';
+  const hot=h.pool?.kind==='lava',fish=h.pool?.kind==='water'&&poolSpots(h).length>0;
   if(hot&&P.y<h.level+.06&&caveBasin(P.x,P.y,P.z)&&c.clock>=c.heat){
     damagePlayer(16,'Lava');c.heat=c.clock+.5;
     burst(P.x,P.y+.45,P.z,[255,101,24],8,true);
@@ -41190,47 +41279,46 @@ function stepUnderways(dt){
   if(c.clock>=c.refresh){
     c.refresh=c.clock+1;c.lights.length=0;
     const col=h.bio.light.map(v=>v/255);
-    if(hot)for(let i=0;i<4;i++)c.lights.push([h.x+9*Math.cos(i*1.571),h.level+.8,h.z+9*Math.sin(i*1.571),10,[...col,2.6]]);
+    if(hot)for(const q of poolSpots(h))c.lights.push([q[0],h.level+.8,q[1],10,[1,.42,.13,2.6]]);
   }
   for(const b of c.animals){
     const dx=b.x-P.x,dz=b.z-P.z,near=Math.hypot(dx,dz)<5&&Math.abs(b.y-P.y)<4;
-    const tx=b.x-h.x,tz=b.z-h.z,dist=Math.hypot(tx,tz);
-    const steer=dist>(fish?8:14)?Math.atan2(-tz,-tx):near?Math.atan2(dz,dx):Math.atan2(tz,tx)+1.52+.27*Math.sin(c.clock+b.phase);
+    const tx=b.x-b.o[0],tz=b.z-b.o[1],dist=Math.hypot(tx,tz);
+    const steer=dist>(fish?6:14)?Math.atan2(-tz,-tx):near?Math.atan2(dz,dx):Math.atan2(tz,tx)+1.52+.27*Math.sin(c.clock+b.phase);
     b.a+=clamp(wrapAng(steer-b.a),-1,1)*Math.min(1,dt*5);
     const step=Math.min(.25,dt*(near?6:fish?1.7:3)),x=b.x+Math.cos(b.a)*step,z=b.z+Math.sin(b.a)*step;
     const y=(fish?h.level-1.65:h.y+5)+Math.sin(c.clock*1.5+b.phase)*(fish?.75:2.1);
-    if(Math.hypot(x-h.x,z-h.z)<(fish?10:17)&&densAt(x,y,z)<-.35){b.x=x;b.z=z;b.y=y;}
+    if((fish?poolAt(h,x,z)>.02:Math.hypot(x-h.x,z-h.z)<17)&&densAt(x,y,z)<-.35){b.x=x;b.z=z;b.y=y;}
     else b.a+=Math.PI*.67;
   }
 }
 function emitCaveLife(c,h){
-  const col=h.bio.light,fish=h.bio.pool==='water',hot=h.bio.pool==='lava',time=c.clock;
+  const col=h.bio.light,hot=h.pool?.kind==='lava',fish=h.pool?.kind==='water'&&poolSpots(h).length>0,time=c.clock,PR_=h.pool?h.pool.R:0;
   // Cull before tessellation and upload. Keep full detail at the basin rim.
-  const basin=hot&&boxVis(h.x-16,h.level-1,h.z-16,h.x+16,h.level+6,h.z+16);
+  const basin=hot&&boxVis(h.x-PR_,h.level-1,h.z-PR_,h.x+PR_,h.level+6,h.z+PR_);
   const dist=Math.hypot(camPos[0]-h.x,camPos[1]-h.level,camPos[2]-h.z);
   const lod=dist>44?2:dist>26?1:0;
   const frame=(x,y,z,a=0)=>({p:[x,y,z],R:m3Y(a)});
   const bud=(f,x,y,z,w,b,d,t,e)=>emitEllipsoid(f,x,y,z,w,b,d,6,4,CMAT.ARMOR,t,180,255,125,e);
   if(basin){
     // The basin extends into solid banks so the terrain clips its edge. (Lakes of water are part of the terrain's own water.)
-    const f=frame(h.x,h.level,h.z),N=lod===2?24:lod?36:56,rings=lod===2?6:lod?10:16;
-    const vertex=(i,j)=>{
-      const a=i*2*Math.PI/N,r=j*16/rings,x=r*Math.cos(a),z=r*Math.sin(a);
+    const f=frame(h.x,h.level,h.z),s=lod===2?3:lod?2:1.25;
+    const vertex=(x,z)=>{
       const wave=Math.sin(.76*x+time*1.3)+Math.sin(.68*z-time)+Math.sin(.6*x+.84*z+time*.7);
       const melt=hot?smooth(.14,.57,Math.abs(wave*.63+Math.sin(x*.33-z*.43+time*.28))):0;
       const t=hot?[88+166*melt,29+(87+wave*16)*melt,23]:[18,127+12*wave,149+16*wave];
-      emitV(f,x,wave*.028,z,0,1,0,CMAT.ARMOR,i/N,j/rings,t,240,126,hot?46+200*melt:65);
+      emitV(f,x,wave*.028,z,0,1,0,CMAT.ARMOR,x/34+.5,z/34+.5,t,240,126,hot?46+200*melt:65);
     };
-    for(let i=0;i<N;i++)for(let j=0;j<rings;j++){
-      vertex(i,j);vertex(i+1,j+1);vertex(i,j+1);
-      if(j){vertex(i,j);vertex(i+1,j);vertex(i+1,j+1);}
+    for(const [px,pz] of poolCells(h,s,-.2)){
+      const x0=px-h.x-s/2,z0=pz-h.z-s/2,x1=x0+s,z1=z0+s;
+      vertex(x0,z0);vertex(x1,z1);vertex(x1,z0);vertex(x0,z0);vertex(x0,z1);vertex(x1,z1);
     }
   }
   // Cinders lift from molten seams and cool as they drift.
   if(basin)for(let i=0;i<(42>>lod);i++){
     const t=(time*(.14+.11*hash3(h.x,i,h.z))+i*.381966)%1;
-    const a=i*2.39996,r=12*Math.sqrt(hash3(h.z,i,h.x)),s=.043*(1-t*t);
-    const spark=frame(h.x+r*Math.cos(a)+Math.sin(a+5*t)*t,h.level+.08+5*t,h.z+r*Math.sin(a)+t*.6);
+    const a=i*2.39996,S_=poolSpots(h);if(!S_.length)break;const o=S_[i%S_.length],r=(h.pool.lake?6:2.5)*Math.sqrt(hash3(h.z,i,h.x)),s=.043*(1-t*t);
+    const spark=frame(o[0]+r*Math.cos(a)+Math.sin(a+5*t)*t,h.level+.08+5*t,o[1]+r*Math.sin(a)+t*.6);
     emitEllipsoid(spark,0,0,0,s,s*2,s,4,2,CMAT.CORE,[255,195-125*t,44],240,255,160,250*(1-t));
   }
   // Reliefs sit on the terrain-built arch. Remove their ornaments when mined.
@@ -41260,7 +41348,7 @@ function emitCaveLife(c,h){
   }
   // Spores and motes of light adrift in the air, each in its own box of space that moves along with you; and water
   // dripping from the roof: a drop swells, falls and breaks.
-  const motes=h.bio.pool==='lava'||gladeAt(P.x,P.y,P.z,ghAt(Math.floor(P.x),Math.floor(P.z)))?0:isTouch?18:42;
+  const motes=h.bio.rocky||h.pool?.kind==='lava'||gladeAt(P.x,P.y,P.z,ghAt(Math.floor(P.x),Math.floor(P.z)))?0:isTouch?18:42;
   for(let i=0;i<motes;i++){const H=n=>hash3(i,n,77),B=24,w=(v,o,p)=>{const q=(((v-p)%B)+B)%B;return p-B/2+((q+B/2)%B);};
     const x=w(H(1)*B+Math.sin(time*.21+i)*1.6,0,P.x),y=w(H(2)*B+time*(.09+.1*H(4))+Math.sin(time*.5+i*2)*.3,0,P.y+3),z=w(H(3)*B+Math.cos(time*.17+i*1.7)*1.6,0,P.z);
     if(!boxVis(x-.04,y-.04,z-.04,x+.04,y+.04,z+.04)||densAt(x,y,z)>-.2)continue;const p=.45+.55*Math.sin(time*(1+H(5))+i*4),q=.016+.02*H(6);emitEllipsoid(frame(x,y,z),0,0,0,q,q,q,4,2,CMAT.CORE,col,150,255,120,70+150*Math.max(0,p));}
@@ -42144,8 +42232,9 @@ function stepScoutShip(e,dt,time){
   const dx=P.x-e.x,dz=P.z-e.z,distH=Math.hypot(dx,dz);
   const ridden=isPlayerOnScout(e);
   if(e.aggroT>0)e.aggroT=Math.max(0,e.aggroT-dt);
-  if((e.losT=(e.losT||0)-dt)<=0){e.losT=.35;e.sees=ridden||distH<120&&enemyLineOfSight(e.x,e.y,e.z,P.x,P.y+1.2,P.z);}
+  if((e.losT=(e.losT||0)-dt)<=0){e.losT=.35;e.sees=ridden||distH<120&&!outOfSight(e)&&enemyLineOfSight(e.x,e.y,e.z,P.x,P.y+1.2,P.z);}
   e.hidT=e.sees?0:(e.hidT||0)+dt;
+  if(e.aggro&&!ridden&&outOfSight(e)&&e.hidT>1.5){e.aggro=false;e.aggroT=0;e.aiState='patrol';}
   if(!e.aggro&&(distH<88&&e.sees||ridden))e.aggro=true;
   else if(e.aggro&&!ridden&&e.aggroT<=0&&(distH>240||e.hidT>6)){e.aggro=false;e.aiState='patrol';}
   e.stateT+=dt;
@@ -42495,6 +42584,8 @@ function ensureEnemySectors(){
   ensureRuinSectors();
 }
 
+// You are under the ground, and whoever looks for you is on it or over it
+const outOfSight=e=>P.hidden&&!(e.y<ghAt(Math.floor(e.x),Math.floor(e.z))-3);
 function enemyLineOfSight(ox,oy,oz,tx,ty,tz){
   const dx=tx-ox,dy=ty-oy,dz=tz-oz,dist=Math.hypot(dx,dy,dz);
   if(dist<0.4)return true;
@@ -43997,7 +44088,7 @@ function wildHunt(a,t,d){
   const radius=t.leviathan?34:15;
   const sea=t.medium==='ocean';
   if(sea)d=P.water?Math.hypot(d,swimCenter(a)-swimCenter(P)):Infinity;
-  let target=d<radius?P:null,best=target?d:radius+1;
+  let target=d<radius&&!outOfSight(a)?P:null,best=target?d:radius+1;
   for(const q of wild.animals){
     if(q.stored||q.type===a.type||q.mode==='Dead'||q.perched||q===wildRide||(!sea&&Math.abs(q.y-a.y)>(t.medium==='air'?14:3)))continue;
     if(sea&&!q.swimming&&wildType(q.type).medium!=='ocean')continue;
@@ -45820,6 +45911,7 @@ function wildStep(dt){
     wild.animals=wild.animals.filter(a=>a.mode==='Dead'?a.until>wild.time:a.stored||(a.mode==='Free'&&wildDistance(a,P)<wildFar()+10)||a.mode!=='Wild'||a.sleep||a.held>wild.time||giantId(a.type)||wildDistance(a,P)<wildFar()+10);
     wildSpawn();
   }
+  P.hidden=P.ready&&!AR.on&&P.y<ghAt(Math.floor(P.x),Math.floor(P.z))-3&&underground();
   const airborneFoes=ENEMIES.filter(e=>!e.dead&&!e.neutralised);
   stepPerks(dt,airborneFoes);
   const foes=airborneFoes.filter(e=>e.kind!=='scout');
@@ -45905,6 +45997,7 @@ function wildStep(dt){
         if(dist<22&&trap.bait===a.type&&(t.temper!=='Aggressive'||hash3(a.type,trap.serial,Math.floor(a.hx))<.18))target=trap;
       }
       if(a.held>wild.time)continue;
+      if(a.fightUntil>wild.time&&outOfSight(a))a.fightUntil=0;
       if(a.fightUntil>wild.time)target=P;
       else if(a.fleeUntil>wild.time){target=P;away=true;speed*=1.6;}
       if(!target&&t.temper==='Afraid'){
@@ -47682,7 +47775,7 @@ function wildBuild(time,vp){
   const range=wildFar(),mixed=[];frustum(vp);wildTurn++;
   for(const a of wild.animals){
     const dist=wildDistance(P,a),R=giantId(a.type)?range*1.35:range;
-    if(a.stored||dist>R)continue;
+    if(a.stored||dist>R||OUTSEE.hid&&a.y>ghAt(Math.floor(a.x),Math.floor(a.z))-3)continue;
     const t=wildType(a.type);let q=wildLods.get(a);
     {const b=t.body,m=1+t.s*2.2*(b.len+b.width+b.height+(b.tail||0));if(a!==wildRide&&a!==wildGlider&&!a.perched&&dist>12+m&&!boxVis(a.x-m,a.y-m,a.z-m,a.x+m,a.y+m,a.z+m)){if(q)q.pose=null;continue;}}   // out of sight, and too far for its shadow to show
     const want=wildLevel(a,t,dist,wildPeripheral(a,t,vp),q?.level??0);
@@ -49650,10 +49743,10 @@ function stepCombat(dt,time){
     const dx=P.x-e.x,dy=(P.y+1.1)-e.y,dz=P.z-e.z,dist=Math.hypot(dx,dz);
     if(dist>(e.fmcDispatch?260:105))continue;
     if((e.losT=(e.losT||0)-dt)<=0){e.losT=.28+Math.random()*.12;const eye=e.kind==='drone'?e.y:e.y+1.5;
-      e.sees=dist<2.5||enemyLineOfSight(e.x,eye,e.z,P.x,P.y+1.35,P.z)||enemyLineOfSight(e.x,eye,e.z,P.x,P.y+.45,P.z);}
+      e.sees=!outOfSight(e)&&(dist<2.5||enemyLineOfSight(e.x,eye,e.z,P.x,P.y+1.35,P.z)||enemyLineOfSight(e.x,eye,e.z,P.x,P.y+.45,P.z));}
     e.hidT=e.sees?0:(e.hidT||0)+dt;
     if(!e.aggro&&dist<38&&e.sees)e.aggro=true;
-    else if(e.aggro&&(dist>62||e.hidT>4))e.aggro=false;
+    else if(e.aggro&&(dist>62||e.hidT>(outOfSight(e)?1:4)))e.aggro=false;
     e.strafeT-=dt;if(e.strafeT<=0){e.strafeT=1.6+Math.random()*2.2;e.strafeDir=-e.strafeDir;}
     if(e.kind==='humanoid'){
       if(e.stunT>0){
@@ -49712,7 +49805,7 @@ function stepCombat(dt,time){
         if(e.fireCd<=0){
           e.fireCd=1.35+Math.random()*0.85;
           const ox=e.x-Math.sin(e.yaw)*0.45,oy=e.y+1.32,oz=e.z-Math.cos(e.yaw)*0.45;
-          if(enemyLineOfSight(ox,oy,oz,P.x,P.y+1.05,P.z)){
+          if(!outOfSight(e)&&enemyLineOfSight(ox,oy,oz,P.x,P.y+1.05,P.z)){
             const tx=P.x+(Math.random()-0.5)*1.05,ty=P.y+1.0+(Math.random()-0.5)*0.65,tz=P.z+(Math.random()-0.5)*1.05;
             const lx=tx-ox,ly=ty-oy,lz=tz-oz,ll=Math.hypot(lx,ly,lz)||1,bspd=34;
             pushLaser({x:ox,y:oy,z:oz,vx:lx/ll*bspd,vy:ly/ll*bspd,vz:lz/ll*bspd,fromPlayer:false,attacker:e,dmg:11,srcName:'Hostile Trooper',life:2.2,col:[255,92,38],core:[255,232,188]});
@@ -49758,7 +49851,7 @@ function stepCombat(dt,time){
         if(e.fireCd<=0){
           e.fireCd=1.05+Math.random()*0.75;
           const ox=e.x,oy=e.y-0.28,oz=e.z;
-          if(enemyLineOfSight(ox,oy,oz,P.x,P.y+1.05,P.z)){
+          if(!outOfSight(e)&&enemyLineOfSight(ox,oy,oz,P.x,P.y+1.05,P.z)){
             const px=P.x+(Math.random()-0.5)*1.2,py=P.y+1.0+(Math.random()-0.5)*0.7,pz=P.z+(Math.random()-0.5)*1.2;
             const lx=px-ox,ly=py-oy,lz=pz-oz,ll=Math.hypot(lx,ly,lz)||1,bspd=38;
             pushLaser({x:ox,y:oy,z:oz,vx:lx/ll*bspd,vy:ly/ll*bspd,vz:lz/ll*bspd,fromPlayer:false,attacker:e,dmg:8,srcName:'Attack Drone',life:2.0,col:[255,58,42],core:[255,218,175]});
@@ -55026,9 +55119,9 @@ const rl0=Math.hypot(f[0],f[2]),rl=rl0||1,right=rl0>1e-6?[-f[2]/rl,0,f[0]/rl]:[1
 const cRl=Math.hypot(f[2],f[0])||1,cR=rl0>1e-6?[-f[2]/cRl,0,f[0]/cRl]:[1,0,0],cU=[cR[1]*f[2]-cR[2]*f[1],cR[2]*f[0]-cR[0]*f[2],cR[0]*f[1]-cR[1]*f[0]];
 const stCam=STUDIO.open&&STUDIO.camOn,asp=W/H,fov=vaultShot?vaultShot.fov:PCINE.f?PCINE.fov*(asp<1?1.25:1):cineWorld?cineFov(CINE.fov*Math.PI/180,asp):stCam?STUDIO.fov*Math.PI/180:(S.fov+CAM3.fovAdd)*Math.PI/180,nearFar=Math.max(cineWorld?380:0,Math.hypot((S.rd+1.5)*16*1.45,Math.max(0,camPos[1]))+16);
 M4.persp(PM,fov,asp,0.05,nearFar);if(STUDIO.open&&!cineWorld)studioLens(PM);{let ux=0,uy=1,uz=0;if(stCam&&STUDIO.upV){ux=STUDIO.upV[0];uy=STUDIO.upV[1];uz=STUDIO.upV[2];}else if(stCam&&STUDIO.roll){const rl=Math.hypot(f[0],f[2])||1,rx=-f[2]/rl,rz=f[0]/rl,u0x=-f[1]*rz*0+(rz*f[1]-0),u0y=rl,u0z=-rx*f[1];const c=Math.cos(STUDIO.roll),s_=Math.sin(STUDIO.roll);ux=(-f[0]*f[1]/rl)*c+rx*s_;uy=rl*c;uz=(-f[2]*f[1]/rl)*c+rz*s_;}
-STUP[0]=ux;STUP[1]=uy;STUP[2]=uz;M4.look(VM,camPos[0],camPos[1],camPos[2],camPos[0]+f[0],camPos[1]+f[1],camPos[2]+f[2],ux,uy,uz);}M4.mul(VP,PM,VM);M4.inv(IVP,VP);
+STUP[0]=ux;STUP[1]=uy;STUP[2]=uz;OUTSEE.hid=!!DEEPDN.on;M4.look(VM,camPos[0],camPos[1],camPos[2],camPos[0]+f[0],camPos[1]+f[1],camPos[2]+f[2],ux,uy,uz);}M4.mul(VP,PM,VM);M4.inv(IVP,VP);
 gp('build: animals');if(P.ready)wildBuild(time,VP);gp('set-up and culling');
-const lodOn=S.lod>0&&!AR.on,DD=DDG=deepDown(),fogFar=lodOn?S.lod*0.98:S.rd*16*0.98,fogM=FOGM[S.fogI],fogNear=fogM?fogFar*0.42:(lodOn?Math.max(S.rd*16*0.9,fogFar*0.22):fogFar*0.56);fogKv=fogM*(0.0007+2.2/fogFar);if(!headWater&&(WEATHER.wet>0.12||WEATHER.snow>0.12))fogKv*=1+WEATHER.wet*0.75+WEATHER.snow*0.5;updateHaze(fogM,fogFar);
+const lodOn=S.lod>0&&!AR.on,DD=deepDown(f,fov,asp),HID=DEEPDN.on=!!DD&&DD.hide,fogFar=lodOn?S.lod*0.98:S.rd*16*0.98,fogM=FOGM[S.fogI],fogNear=fogM?fogFar*0.42:(lodOn?Math.max(S.rd*16*0.9,fogFar*0.22):fogFar*0.56);DDG=DD&&DD.deep?DD:null;fogKv=fogM*(0.0007+2.2/fogFar);if(!headWater&&(WEATHER.wet>0.12||WEATHER.snow>0.12))fogKv*=1+WEATHER.wet*0.75+WEATHER.snow*0.5;fogKv+=2*Math.round(CAVES.k*64);updateHaze(fogM,fogFar);
 // haze thickens from close by (a fixed density per metre) as well as with the view distance, and distant land softens
 blurNF[1]=nearFar;blurD[0]=Math.max(56,S.rd*16*0.72);blurD[1]=Math.max(blurD[0]+28,S.rd*16*1.08);blurK=[0,0.28,0.46,0.62][S.fogI]*(S.post?1:0);
 const maxD2=((S.rd+0.8)*16)**2;updateMask(maxD2);
@@ -55069,32 +55162,32 @@ if(STUDIO.open)drawStudioShadows();
 gp('shadows: leaves and plants');gl.useProgram(PSF.p);gl.uniformMatrix4fv(PSF.u.uLVP,false,LVP);gl.uniform1f(PSF.u.uTime,time);setFloraU(PSF.u);if(PSF.u.uObj)gl.uniform1i(PSF.u.uObj,0);for(const c of near)if(c.gF&&c.gF.n){gl.bindVertexArray(c.gF.vao);gl.drawArrays(gl.TRIANGLES,0,c.gF.n);}
 for(const O of DYN)if(O.gF&&O.gF.n&&Math.abs(O.bb[0]-cx)<lim&&Math.abs(O.bb[2]-cz)<lim){dynLeaf(PSF.u,O);gl.bindVertexArray(O.gF.vao);gl.drawArrays(gl.TRIANGLES,0,O.gF.n);}dynLeaf(PSF.u,null);
 gl.disable(gl.POLYGON_OFFSET_FILL);}
-gp('sky and clouds');gl.bindFramebuffer(gl.FRAMEBUFFER,RT.sFB);gl.viewport(0,0,W,H);{const k=DD&&!DD.sky?.14:1;gl.clearColor(L.fog[0]*k,L.fog[1]*k,L.fog[2]*k,0);}gl.depthMask(true);gl.colorMask(true,true,true,true);gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);   // clear() obeys the depth mask, which post-processing leaves off
+gp('sky and clouds');gl.bindFramebuffer(gl.FRAMEBUFFER,RT.sFB);gl.viewport(0,0,W,H);{const k=DD&&!DD.sky?0:1;gl.clearColor(L.fog[0]*k,L.fog[1]*k,L.fog[2]*k,0);}gl.depthMask(true);gl.colorMask(true,true,true,true);gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);   // clear() obeys the depth mask, which post-processing leaves off
 gp('near land: choosing sections');frustum(VP);
 // ---- LOD0: visible sections, last frame's occlusion results, front-to-back order
 const F0=fadeFor(0),bandS=F0.o[0],cutR=F0.o[1];
 // In enclosed halls test nearer sections for occlusion too, with a safety
 // margin for third-person camera displacement and oversized rock bounds.
-const caveQueryRadius=DD?10+Math.hypot(camPos[0]-P.x,camPos[1]-camY,camPos[2]-P.z):20;
+const caveQueryRadius=DD||DEEPDN.inside?10+Math.hypot(camPos[0]-P.x,camPos[1]-camY,camPos[2]-P.z):20;
 const queryMinSq=rm=>Math.min(20,caveQueryRadius+rm)**2;
 secN=0;const visC=[];
-if(!AR.on)for(const c of chunks.values()){if(!c.meshed||(DD&&!caveShown(c)))continue;if(STW.on&&!stwChunk(c))continue;const x0=c.cx*16,z0=c.cz*16,ddx=x0+8-P.x,ddz=z0+8-P.z;if(ddx*ddx+ddz*ddz>maxD2)continue;
+if(!AR.on)for(const c of chunks.values()){if(!c.meshed||(DDG&&!caveShown(c)))continue;if(STW.on&&!stwChunk(c))continue;const x0=c.cx*16,z0=c.cz*16,ddx=x0+8-P.x,ddz=z0+8-P.z;if(ddx*ddx+ddz*ddz>maxD2)continue;
 const [chm,chx]=tdist(x0,z0,16);if(chm>cutR)continue;const band=chx>bandS;
 const rm=c.rkM||0;if(!boxVis(x0-rm,-1,z0-rm,x0+16+rm,Math.max(c.maxY,c.rkY||0,c.trY1||0)+12,z0+16+rm))continue;
 if(!c.sq){c.sq=[];for(let s=0;s<NSEC;s++)c.sq.push({q:null,pending:false,occl:false});}let anyVis=false;
-for(let s=0;s<NSEC;s++){const y0=c.secY0[s],y1=c.secY1[s];if(y1<y0)continue;if(!boxVis(x0-rm,y0,z0-rm,x0+16+rm,y1,z0+16+rm)){stats.secFr++;continue;}
+for(let s=0;s<NSEC;s++){const y0=c.secY0[s],y1=c.secY1[s];if(y1<y0||HID&&y0>c.caveY+4)continue;if(!boxVis(x0-rm,y0,z0-rm,x0+16+rm,y1,z0+16+rm)){stats.secFr++;continue;}
 const sq=c.sq[s];if(sq.pending&&gl.getQueryParameter(sq.q,gl.QUERY_RESULT_AVAILABLE)){sq.occl=!gl.getQueryParameter(sq.q,gl.QUERY_RESULT);sq.pending=false;}
-const dx=Math.max(x0-P.x,0,P.x-x0-16),dy=Math.max(y0-camY,0,camY-y1),dz=Math.max(z0-P.z,0,P.z-z0-16),dd=dx*dx+dy*dy+dz*dz;if(dd<queryMinSq(rm)||!(S.occ||DD))sq.occl=false;
+const dx=Math.max(x0-P.x,0,P.x-x0-16),dy=Math.max(y0-camY,0,camY-y1),dz=Math.max(z0-P.z,0,P.z-z0-16),dd=dx*dx+dy*dy+dz*dz;if(dd<queryMinSq(rm)||!(S.occ||DD||DEEPDN.inside))sq.occl=false;
 // hd: across the ground only. The leaves fade with ground distance (as the impostors that take over from them do), so
 // they are kept or dropped by it too: seen from high above, close trees keep their leaves
 let e=SECPOOL[secN];if(!e)e=SECPOOL[secN]={};secN++;e.c=c;e.s=s;e.dd=dd;e.hd=dx*dx+dz*dz;e.x0=x0;e.z0=z0;e.y0=y0;e.y1=y1;e.rm=rm;e.sq=sq;e.band=band;if(!sq.occl)anyVis=true;}
-c.allOccl=!anyVis;visC.push(c);}
+c.allOccl=!anyVis;c.noTree=HID&&!c.cv?.props.some(p=>p.type==='tree');visC.push(c);}
 const secs=SECPOOL.slice(0,secN).sort((a,b)=>a.dd-b.dd);
 const cd=c=>Math.hypot(c.cx*16+8-P.x,c.cz*16+8-P.z),trunkDist=c=>Math.hypot(c.cx*16+8-camPos[0],c.cz*16+8-camPos[2]),trOut=[Math.min(TRUNK0,F0.o[0]),Math.min(TRUNK1,F0.o[1])];
 // ---- What the near ground will cover. The sky and all the far land are drawn before it and lie wholly behind it, so the ground first
 // puts depth 0 into its pixels, and nothing of theirs is worked out there. The depth is cleared again before the near land is drawn.
 const cover=lodOn&&!DD&&!headWater&&!STUDIO.open&&!STW.on&&!!PCOVER&&!DBG.noCover;
-if(cover)gp('near land: what it covers');const templeFirst=!AR.on&&AR.phase!=='blend'&&!STUDIO.open&&!STW.on&&!cineWorld&&!DBG.noCover&&TEMPLE_BIOME.plan(VP,shadowOn,fogNear,fogFar,time,lodOn&&!headWater?S.rd*16:Infinity);
+if(cover)gp('near land: what it covers');const templeFirst=!AR.on&&!(HID&&!byTemple())&&AR.phase!=='blend'&&!STUDIO.open&&!STW.on&&!cineWorld&&!DBG.noCover&&TEMPLE_BIOME.plan(VP,shadowOn,fogNear,fogFar,time,lodOn&&!headWater?S.rd*16:Infinity);
 gl.enable(gl.DEPTH_TEST);gl.depthFunc(gl.LEQUAL);
 if(cover){if(templeFirst){gl.depthRange(0,0);TEMPLE_BIOME.cover();}gl.useProgram(PCOVER.p);gl.uniformMatrix4fv(PCOVER.u.uVP,false,VP);if(PCOVER.u.uObj)gl.uniform1i(PCOVER.u.uObj,0);
 gl.disable(gl.BLEND);gl.colorMask(false,false,false,false);gl.depthRange(0,0);gl.enable(gl.CULL_FACE);gl.cullFace(gl.BACK);
@@ -55130,14 +55223,14 @@ if(vlTex&&S.grass&&!DBG.noVD)for(let Lv=NL;Lv>=1;Lv--){const ts=G[Lv].vd;if(!ts.
 for(const t of ts){gl.bindVertexArray(t.gVD.vao2);gl.drawArraysInstanced(gl.TRIANGLE_STRIP,0,4,t.gVD.n*dk);stats.splats+=t.gVD.n;}}
 gl.blendFuncSeparate(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA,gl.ONE,gl.ONE_MINUS_SRC_ALPHA);}
 gl.disable(gl.BLEND);gl.depthMask(true);gl.clear(gl.DEPTH_BUFFER_BIT);}
-if(DD)caveFarDraw(asp,fov,fogNear,fogFar,time);
+if(DD&&camY<228)caveFarDraw(asp,fov,fogNear,fogFar,time);
 gp('near land: choosing sections');frustum(VP);
 if(STW.cap)studioCapPlug(fogNear,fogFar,time);   // capturing a set's panorama: its own ground still hides what lies under it
 gl.enable(gl.DEPTH_TEST);gl.depthFunc(gl.LEQUAL);gl.depthMask(true);
 if(templeFirst){gp('temples: depth');TEMPLE_BIOME.cover();}
 gp('near terrain');gl.enable(gl.CULL_FACE);gl.cullFace(gl.BACK);gl.useProgram(PT.p);setTerrainU(PT.u,VP,false,shadowOn,fogNear,fogFar,time);
 for(const e of secs){if(e.sq.occl){stats.secOccl++;continue;}stats.secDrawn++;if(!e.band)drawOpaque(e.c,e.s,e.x0,e.y0,e.z0,e.x0+16,e.y1,e.z0+16,camPos[0],camPos[1],camPos[2],false);}
-gp('near trunks');if(!impForce&&!tlodForce){if(PT.u.uTreeMask)gl.uniform1i(PT.u.uTreeMask,1);for(const c of visC){if(!c.gTr||!c.gTr.n||c.allOccl)continue;if(trunkDist(c)+14<trOut[0]){gl.bindVertexArray(c.gTr.vao);gl.drawArrays(gl.TRIANGLES,0,c.gTr.n);}}
+gp('near trunks');if(!impForce&&!tlodForce){if(PT.u.uTreeMask)gl.uniform1i(PT.u.uTreeMask,1);for(const c of visC){if(!c.gTr||!c.gTr.n||c.allOccl||c.noTree)continue;if(trunkDist(c)+14<trOut[0]){gl.bindVertexArray(c.gTr.vao);gl.drawArrays(gl.TRIANGLES,0,c.gTr.n);}}
 if(PT.u.uTreeMask)gl.uniform1i(PT.u.uTreeMask,0);}
 // (2D card particles are rendered in the translucent billboard pass via PPART below — no 3D polygon particles!)
 // felled trees and flying pieces, textured in their own frame
@@ -55155,15 +55248,15 @@ if(structMesh.n||STRUCT_PARTS.some(p=>p.m&&p.m.n)||wildMesh.n||enemyMesh.n||wrec
   gp('enemies');if(enemyMesh.n){setCharU(VP,shadowOn,fogNear,fogFar,time,1.0,enemyMesh.org);gl.bindVertexArray(enemyMesh.vao);gl.drawArrays(gl.TRIANGLES,0,enemyMesh.n);}
   if(STUDIO.actors.some(e=>e._genMesh)){setCharU(VP,shadowOn,fogNear,fogFar,time,1,enemyMesh.org);drawGenesis(PCHAR);}
   if(SKIN_DRAWS.length)drawAnatSkins(VP,shadowOn,fogNear,fogFar,time);
-  gp('wrecks and distress sites');if(wreckMesh.n){setCharU(VP,shadowOn,fogNear,fogFar,time,1.0,wreckMesh.org,true,180);gl.bindVertexArray(wreckMesh.vao);gl.drawArrays(gl.TRIANGLES,0,wreckMesh.n);}
-  if(distressShipMesh.n){setCharU(VP,shadowOn,fogNear,fogFar,time,1.0,distressShipMesh.org,true,180);gl.bindVertexArray(distressShipMesh.vao);gl.drawArrays(gl.TRIANGLES,0,distressShipMesh.n);}
+  gp('wrecks and distress sites');if(wreckMesh.n&&!HID){setCharU(VP,shadowOn,fogNear,fogFar,time,1.0,wreckMesh.org,true,180);gl.bindVertexArray(wreckMesh.vao);gl.drawArrays(gl.TRIANGLES,0,wreckMesh.n);}
+  if(distressShipMesh.n&&!HID){setCharU(VP,shadowOn,fogNear,fogFar,time,1.0,distressShipMesh.org,true,180);gl.bindVertexArray(distressShipMesh.vao);gl.drawArrays(gl.TRIANGLES,0,distressShipMesh.n);}
   if(distressCharMesh.n){setCharU(VP,shadowOn,fogNear,fogFar,time,1.0,distressCharMesh.org);rigU(PCHAR.u);gl.bindVertexArray(distressCharMesh.vao);gl.drawArrays(gl.TRIANGLES,0,distressCharMesh.n);}
   if(STUDIO.open)drawStudioMeshes(VP,shadowOn,fogNear,fogFar,time);
   gp('faces');if(enemyMesh.n||distressCharMesh.n||STUDIO.actors.length){try{drawFaceHeads(VP,shadowOn,fogNear,fogFar,time);}catch(err){if(!FH.warned){FH.warned=1;console.warn('soldier heads',err);}}}
   gp('airships and missiles');if(hasScoutOrMsl){
     let drewMdl=false;
     for(const e of ENEMIES){
-      if(e.kind!=='scout'||!e.mesh||!e.mesh.n||Math.hypot(e.x-P.x,e.z-P.z)>280||(STUDIO.open&&(STUDIO.hideWorld||STW.hideAll)))continue;
+      if(e.kind!=='scout'||!e.mesh||!e.mesh.n||Math.hypot(e.x-P.x,e.z-P.z)>280||HID||(STUDIO.open&&(STUDIO.hideWorld||STW.hideAll)))continue;
       setCharU(VP,shadowOn,fogNear,fogFar,time,1.0,[e.x,e.y,e.z],true,220);setCharModel(e.R);gl.uniform1f(PCHAR.u.uHurt,0);drewMdl=true;
       gl.bindVertexArray(e.mesh.vao);gl.drawArrays(gl.TRIANGLES,0,e.mesh.n);
     }
@@ -55185,11 +55278,11 @@ if(structMesh.n||STRUCT_PARTS.some(p=>p.m&&p.m.n)||wildMesh.n||enemyMesh.n||wrec
   gl.enable(gl.CULL_FACE);
 }
 // 3rd-person PBR explorer character & transforming multi-tool (opaque when camera is clear; deferred to smooth depth-prepass blend when camera pulls close)
-gp('portal, vaults, chests, puzzles');const portalNear=portalDist()<(lodOn&&!headWater&&!(STW.on&&STW.noLod)?S.rd*16:fogFar)&&!cineWorld&&!(STUDIO.open&&(STUDIO.hideWorld||STW.hideAll));if(portalNear)drawPortalStone(VP,false,shadowOn,fogNear,fogFar,time);if(!cineWorld&&!STUDIO.open)drawVaults(VP,shadowOn,fogNear,fogFar,time);
-gp('temples');if(typeof TEMPLE_BIOME!=='undefined'&&!(STUDIO.open&&(STUDIO.hideWorld||STW.hideAll)))TEMPLE_BIOME.drawOpaque(VP,shadowOn,fogNear,fogFar,time,lodOn&&!headWater&&!(STW.on&&STW.noLod)?S.rd*16:Infinity);
+gp('portal, vaults, chests, puzzles');const portalNear=!HID&&portalDist()<(lodOn&&!headWater&&!(STW.on&&STW.noLod)?S.rd*16:fogFar)&&!cineWorld&&!(STUDIO.open&&(STUDIO.hideWorld||STW.hideAll));if(portalNear)drawPortalStone(VP,false,shadowOn,fogNear,fogFar,time);if(!cineWorld&&!STUDIO.open)drawVaults(VP,shadowOn,fogNear,fogFar,time);
+gp('temples');if(typeof TEMPLE_BIOME!=='undefined'&&!(HID&&!AR.on&&!byTemple())&&!(STUDIO.open&&(STUDIO.hideWorld||STW.hideAll)))TEMPLE_BIOME.drawOpaque(VP,shadowOn,fogNear,fogFar,time,lodOn&&!headWater&&!(STW.on&&STW.noLod)?S.rd*16:Infinity);
 gp('player');if(charMesh.n&&CHAR.alpha>=0.99){gl.disable(gl.CULL_FACE);setCharU(VP,shadowOn,fogNear,fogFar,time,1.0,charMesh.org);bindPlayerSkin(PCHAR);hurtU(1);gl.bindVertexArray(charMesh.vao);gl.drawArrays(gl.TRIANGLES,0,charMesh.n);gl.enable(gl.CULL_FACE);}
 gp('trunks, middle distance');gl.useProgram(PTS.p);setTerrainU(PTS.u,VP,false,shadowOn,fogNear,fogFar,time,true);
-if(!impForce&&!tlodForce){let trSet=false;if(PTS.u.uTreeMask)gl.uniform1i(PTS.u.uTreeMask,1);for(const c of visC){if(!c.gTr||!c.gTr.n||c.allOccl)continue;const dc=trunkDist(c);if(dc+14>=trOut[0]&&dc-14<=trOut[1]){if(!trSet){setFadeU(PTS.u,{i:OFFI,o:trOut,m:0});trSet=true;}gl.bindVertexArray(c.gTr.vao);gl.drawArrays(gl.TRIANGLES,0,c.gTr.n);}}
+if(!impForce&&!tlodForce){let trSet=false;if(PTS.u.uTreeMask)gl.uniform1i(PTS.u.uTreeMask,1);for(const c of visC){if(!c.gTr||!c.gTr.n||c.allOccl||c.noTree)continue;const dc=trunkDist(c);if(dc+14>=trOut[0]&&dc-14<=trOut[1]){if(!trSet){setFadeU(PTS.u,{i:OFFI,o:trOut,m:0});trSet=true;}gl.bindVertexArray(c.gTr.vao);gl.drawArrays(gl.TRIANGLES,0,c.gTr.n);}}
   if(NEAR_TR.size){
     setFadeU(PTS.u,{i:OFFI,o:TRUNK_FINE,m:0});
     gl.enable(gl.POLYGON_OFFSET_FILL);gl.polygonOffset(-1,-1);
@@ -55209,7 +55302,7 @@ gl.uniform1i(u.uShadowOn,shadowOn?1:0);gl.uniform1f(u.uTexel,1/SM);gl.uniform1f(
 let lastVao=null;for(const e of secs){if(DBG.noFol||e.sq.occl||!e.c.gF||!e.c.folBuilt)continue;const n=e.c.fCnt[e.s];if(!n||(DD?.dark?e.dd:e.hd)>(FOLD+2)**2)continue;if(lastVao!==e.c.gF.vao){lastVao=e.c.gF.vao;gl.bindVertexArray(lastVao);}gl.drawArrays(gl.TRIANGLES,e.c.fFst[e.s],n);}
 for(const O of DYN)if(O.gF&&O.gF.n&&boxVis(O.bb[0],O.bb[1],O.bb[2],O.bb[3],O.bb[4],O.bb[5])){dynLeaf(PF.u,O);gl.bindVertexArray(O.gF.vao);gl.drawArrays(gl.TRIANGLES,0,O.gF.n);}dynLeaf(PF.u,null);
 // ---- mid tree LOD: billboard trunks + single camera-facing leaf cards (copy of LOD 0), handing off to tree impostors
-gp('trees, middle distance');if(!DBG.noFol&&!impForce){const ok=c=>c.tlBuilt&&!c.allOccl&&((c.gTB&&c.gTB.n)||(c.gTL&&c.gTL.n)),
+gp('trees, middle distance');if(!DBG.noFol&&!impForce){const ok=c=>c.tlBuilt&&!c.allOccl&&!c.noTree&&((c.gTB&&c.gTB.n)||(c.gTL&&c.gTL.n)),
 tv=tlodForce?[]:visC.filter(c=>ok(c)&&c.folBuilt&&trunkDist(c)+14>Math.min(TLOD0,trOut[0])&&trunkDist(c)-14<TIMP1),
 tb=visC.filter(c=>ok(c)&&(tlodForce||!c.folBuilt)&&trunkDist(c)-14<TIMP1);
 if(tv.length||tb.length){const drawTL=(L,fi)=>{
@@ -55218,7 +55311,7 @@ if(L.some(c=>c.gTL&&c.gTL.n)){setTreeLodU(VP,cR,cU,fi,[TIMP0,TIMP1],F0.o,shadowO
 if(tv.length)drawTL(tv,[TLOD0,TLOD1]);if(tb.length)drawTL(tb,OFFI);}}
 // ---- tree impostors past the single-card mid tree LOD (they fade in exactly where it fades out)
 // chunks whose mid LOD or full leaves are not built yet fall back cleanly so trees never stand bare
-gp('tree impostors');{const ok=c=>c.gS&&c.gS.n&&!c.allOccl,
+gp('tree impostors');{const ok=c=>c.gS&&c.gS.n&&!c.allOccl&&!c.noTree,
 sv=visC.filter(c=>ok(c)&&(impForce||(c.tlBuilt&&cd(c)+14>TIMP0))),
 sb1=(impForce||tlodForce)?[]:visC.filter(c=>ok(c)&&!c.tlBuilt&&c.folBuilt&&cd(c)+14>TLOD0),
 sb0=impForce?[]:visC.filter(c=>ok(c)&&!c.tlBuilt&&(tlodForce||!c.folBuilt));
@@ -55247,8 +55340,8 @@ if(vb.length){const cl=r=>r[1]<F0.o[1]?r:F0.o;
   for(const c of vb){const dc=cd(c);if(dc+12<Fi[0]||dc-12>Fo[1])continue;gl.bindVertexArray(c.gV.vao);gl.drawArraysInstanced(gl.TRIANGLE_STRIP,0,4,c.gV.n);stats.splats+=c.gV.n;}}}}
 if(cf)gl.enable(gl.CULL_FACE);}
 // ---- occlusion queries: one box per section, tested against this frame's depth, read next frame
-gp('hidden-section tests');if(S.occ||DD){gl.useProgram(PB.p);gl.uniformMatrix4fv(PB.u.uVP,false,VP);gl.bindVertexArray(boxVAO);gl.colorMask(false,false,false,false);gl.depthMask(false);
-for(const e of secs){if(e.dd<queryMinSq(e.rm)||e.sq.pending||(DD&&!S.occ&&(e.s+e.c.cx*3+e.c.cz*5+frameNo&(e.sq.occl?1:7))))continue;   // (deep down each is asked every eighth frame, or every other while hidden)
+gp('hidden-section tests');if(S.occ||DD||DEEPDN.inside){gl.useProgram(PB.p);gl.uniformMatrix4fv(PB.u.uVP,false,VP);gl.bindVertexArray(boxVAO);gl.colorMask(false,false,false,false);gl.depthMask(false);
+for(const e of secs){if(e.dd<queryMinSq(e.rm)||e.sq.pending||(!S.occ&&(e.s+e.c.cx*3+e.c.cz*5+frameNo&(e.sq.occl?1:7))))continue;   // (deep down each is asked every eighth frame, or every other while hidden)
 if(!e.sq.q)e.sq.q=gl.createQuery();gl.beginQuery(gl.ANY_SAMPLES_PASSED_CONSERVATIVE,e.sq.q);
 gl.uniform3f(PB.u.uMin,e.x0-0.1-e.rm,e.y0-0.6,e.z0-0.1-e.rm);gl.uniform3f(PB.u.uSize,16.2+2*e.rm,e.y1-e.y0+1.2,16.2+2*e.rm);gl.drawArrays(gl.TRIANGLES,0,36);gl.endQuery(gl.ANY_SAMPLES_PASSED_CONSERVATIVE);e.sq.pending=true;stats.queries++;}
 gl.colorMask(true,true,true,true);}
@@ -67615,7 +67708,7 @@ function surveyCave(){
       let k=denW(x,y,z)<=0?1:denW(x,y+2,z)<=0?3:denW(x,y-2,z)<=0?2:0;
       const h=hallAt(x,z,y);
       if(Math.abs(y-h.y)<10&&ghAt(x,z)>=h.y+32){
-        if(h.bio.pool&&Math.hypot(x-h.x,z-h.z)<13)k=h.bio.pool==='water'?4:5;
+        if(poolAt(h,x,z)>0)k=h.pool.kind==='water'?4:5;
         if(h.bio.ruin&&Math.abs(Math.abs(x-h.x)-18)<2&&Math.abs(z-h.z)<12)k=6;
       }
       cells+=k;

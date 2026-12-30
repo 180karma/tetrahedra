@@ -82,7 +82,7 @@ for(const seed of [1,9109,-27441]){
   api.seed(seed);kinds.clear();
   for(let i=-6;i<6;i++)for(let j=-6;j<6;j++)for(const lower of [false,true]){
     const a=deepHall(i,j,lower);kinds.set(a.k,a);
-    if(a.bio.pool==='lava')assert(a.y<65);
+    if(a.pool?.kind==='lava')assert(a.y<65);
     const d=sample(a.x,a.z);
     assert(d[a.y+5]<0&&d[0]>0&&d[a.y-9]>0);
     if(a.bio.forest){
@@ -110,7 +110,7 @@ for(const seed of [1,9109,-27441]){
   }
   console.log('Seed',seed,'connected all 18 halls across',count,'air samples');
 }
-assert.equal(kinds.size,13);
+assert.equal(kinds.size,16);
 // Run the real chunk/slice loops on a dry, flat plateau. Verify the streaming
 // budget cannot change the carved volume, rock material or pool coverage.
 const terrain=setup+section('function noise3','function fbm2')+
@@ -151,7 +151,9 @@ for(const h of kinds.values()){
   assert.deepEqual(full.den,sliced.den);
   assert.deepEqual(full.mat,sliced.mat);
   assert.deepEqual(full.pT,sliced.pT);
-  if(h.bio.pool==='water')assert(full.pT?.[136]>h.y-4);
-  if(h.bio.pool==='lava')assert(!full.pT||full.pT[136]>140);
+  // Water stands at the hall's level and never over dry floor. Lava is not water.
+  for(const T of [full.pT,full.pT2])if(T)for(const v of T)assert(v<0||v>20);
+  if(h.pool?.kind==='lava'){const T=h.lower?full.pT2:full.pT;assert(!T||T.every(v=>v<0));}
+  if(h.pool?.lake&&h.pool.kind==='water')assert((h.lower?full.pT2:full.pT)?.some(v=>v>h.y-4));
 }
 console.log('Full, worker and incremental generation match');
