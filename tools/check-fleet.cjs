@@ -31,10 +31,6 @@ for(let id=0;id<=3;id++){
   const p=m.fleet;
   while(!p.job.next().done){}
   assert.equal(p.source,null);
-  assert.equal(p.order.length,cbo/28);
-  assert.equal(new Set(p.order).size,p.order.length);
-  assert(p.order.every(i=>i<p.order.length));
-  assert.equal(p.root.end,p.order.length);
   const near=q=>{let d=1e9;for(let i=0;i<cbo/4;i+=21){const c=[0,1,2].map(k=>(CBf[i+k]+CBf[i+7+k]+CBf[i+14+k])/3);const span=Math.max(...[0,7,14].map(v=>Math.hypot(...c.map((w,k)=>CBf[i+v+k]-w))));const m=CBu16[i*2+8]>>14|(CBu16[i*2+9]>>14)<<2;if((m===0||m===5||m===8)&&span>=q[3]*.8)d=Math.min(d,Math.hypot(...c.map((w,k)=>w-q[k]))-span);}return d;};
   function verify(n){
     if(n.patch){
@@ -48,7 +44,6 @@ for(let id=0;id<=3;id++){
     if(n.minis)for(const c of n.minis){assert.equal(c.size,2);verify(c);}
     if(n.children)for(const child of n.children)if(child){
       assert.equal(child.size,n.size/2);
-      assert(child.first>=n.first&&child.end<=n.end);
       verify(child);
     }
   }
@@ -59,8 +54,7 @@ for(let id=0;id<=3;id++){
     for(const y of [1000,620,410,318,218,165,124,72,45,28,20,14]){
       const eye={x:0,y,z:0,planes:new Float32Array(24),focal:720};
       for(let k=0;k<150;k++)fleetSelect(p,eye,batches,limit);   // (the last split comes a few modules a frame)
-      assert.equal(fleetSelect(p,eye,batches,limit),p.order.length);
-      assert.deepEqual(p.visible,p.order);
+      fleetSelect(p,eye,batches,limit);
       let total=0;
       for(const [k,b] of batches.entries()){
         if(b.count)levels.add(k);
@@ -75,10 +69,21 @@ for(let id=0;id<=3;id++){
     assert.equal(batches.slice(4).reduce((s,b)=>s+b.count,0),0);
   }
   verify(p.root);
-  const clipped=fleetSelect(p,{x:0,y:80,z:0,planes:[0,0,1,0],focal:720},batches,560);
-  assert(clipped>0&&clipped<p.order.length);
-  const kept=new Set(p.visible.subarray(0,clipped));
-  for(let i=0;i<p.order.length;i++)if(CBf[i*7+2]>=0)assert(kept.has(i),'visible hull vertex culled');
-  console.log(id?'Ark-0'+id:'Tribunal',p.order.length/3,'hull triangles, all '+FLEET_KITS+' detail levels passed');
+  // The hull is only reordered: every triangle is still there once, in the run of its own module.
+  const tri=()=>{const a=[];for(let i=0;i<cbo/4;i+=21)a.push(CBf.subarray(i,i+9).join());return a.sort().join('|');},before=tri();
+  capSort(m);
+  assert.equal(tri(),before);
+  let at=0;for(const c of m.cells){assert.equal(c.first,at);at+=c.n[3];assert(c.n[0]<=c.n[1]&&c.n[1]<=c.n[2]&&c.n[2]<=c.n[3]);}
+  assert.equal(at,m.signs[0]);assert.equal(at+m.signs[1],cbo/28);
+  const drawn=eye=>{capRuns(m,eye);let n=0;for(let i=0;i<CAPR.n;i++)n+=CAPR.c[i];return n/3;};
+  const all=new Float32Array(24),shown=drawn({x:0,y:20,z:0,planes:all,focal:400}),far=drawn({x:0,y:460,z:0,planes:all,focal:400});
+  assert(shown>cbo/84*.7&&far<shown);
+  // Culling never drops a module with a corner in sight.
+  capRuns(m,{x:0,y:20,z:0,planes:[0,0,1,0],focal:1e6});
+  const kept=new Uint8Array(cbo/28);for(let i=0;i<CAPR.n;i++)kept.fill(1,CAPR.f[i],CAPR.f[i]+CAPR.c[i]);
+  let clipped=0;for(let i=0;i<m.signs[0];i++){if(CBf[i*7+2]>=0)assert(kept[i],'visible hull vertex culled');clipped+=kept[i];}
+  assert(clipped<m.signs[0]);
+  console.log('  modules',m.cells.length,'· triangles from 20 m',shown,'· from 460 m',far);
+  console.log(id?'Ark-0'+id:'Tribunal',cbo/84,'hull triangles, all '+FLEET_KITS+' detail levels passed');
 }
 `)(assert);
