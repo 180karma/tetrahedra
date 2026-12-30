@@ -1998,7 +1998,7 @@ textarea{width:100%;min-height:90px;padding:8px;font:11px ui-monospace,monospace
 const $=id=>document.getElementById(id);
 let fleetLab=null;
 for(const type of ['keydown','keyup'])window.addEventListener(type,e=>{
-  if(!fleetLab)return;
+  if(!fleetLab||e.code==='F8'||e.code==='F9')return;
   e.stopImmediatePropagation();
   if(e.code==='Escape'){closeFleetLab();return;}
   if(e.target.tagName==='SELECT'&&e.code!=='KeyE')return;
@@ -58838,9 +58838,13 @@ function profEnd(){
   const S_=profSum();for(const k in PROF.now){const a=PROF.now[k];for(const q in S_)S_[q]+=a[q];}
   const m=performance.memory,heap=m?m.usedJSHeapSize/1048576:0;let gc=0;if(heap&&PROF.heap-heap>3){gc=PROF.heap-heap;PROF.gcN=(PROF.gcN||0)+1;}PROF.heap=heap;
   if(DRS.s!==PROF.drs){if(PROF.drs!=null)profEvent('Resolution scale '+PROF.drs+' → '+DRS.s);PROF.drs=DRS.s;}
-  if(dt>0&&dt<5000&&(playing||CINE.active)){
+  if(dt>0&&dt<5000&&(playing||CINE.active||fleetLab)){
     if(!(PROF.probe>0))PROF.recent.push(dt);if(PROF.recent.length>240)PROF.recent.shift();if(PROF.log.length%30===0){const a=[...PROF.recent].sort((x,y)=>x-y);PROF.med=a[a.length>>1]||16.7;}
     const f={t:now,dt,cpu,g:PROF.rec,s:S_,parts:PROF.acc,heap,gc,x:Math.round(P.x),y:Math.round(P.y-YOFF),z:Math.round(P.z),yaw:Math.round((P.yaw*57.3%360+360)%360),W:canvas.width,H:canvas.height,sec:stats.secDrawn,lod:stats.lod,spl:stats.splats,an:wild.animals.length,en:ENEMIES.length,probe:PROF.probe>0};
+    if(fleetLab){
+      const [x,y,z]=fleetLab.walk||fleetLab.ship;
+      Object.assign(f,{x:Math.round(x),y:Math.round(y),z:Math.round(z),yaw:Math.round((fleetLab.yaw*57.3%360+360)%360),sec:0,lod:0,spl:0,an:0,en:0});
+    }
     if(PROF.probe>0)PROF.probe--;
     PROF.log.push(f);if(PROF.log.length>PROF_MAX+2000)PROF.log.splice(0,2000);PROF.nF=(PROF.nF||0)+1;
     for(const k in PROF.now){const a=PROF.now[k];if(!k||!(a.calls||a.upN||a.cpu>.004))continue;const T=PROF.tot[k]||=PZERO();for(const q of ['calls','tris','inst','pts','prog','tex','fb','upN','upB','upMs','cpu'])T[q]+=a[q];T.n++;T.px=a.px||T.px;if(a.tris>T.maxT)T.maxT=a.tris;}
@@ -58863,6 +58867,7 @@ function profHud(){
     d.querySelector('.pfR').onclick=profRecToggle;d.querySelector('.pfM').onclick=()=>{PROF.more=!PROF.more;profHud();};d.querySelector('.pfX').onclick=()=>setProf(false);document.body.appendChild(d);return d;})();
   const L=PROF.log,n=L.length,A=L.slice(Math.max(0,n-120)).filter((f,i,q)=>!f.probe||q.length<4),now=performance.now(),rb=el.querySelector('.pfR'),mb=el.querySelector('.pfM'),set=(b,x)=>{if(b.textContent!==x)b.textContent=x;};
   set(rb,PROF.recAt?'■ Stop and save '+Math.floor((now-PROF.recAt)/1000)+' s':'● Record log');rb.classList.toggle('on',!!PROF.recAt);set(mb,PROF.more?'Less':'Details');el.classList.toggle('more',PROF.more);
+  if(fleetLab&&!A.length&&n)A.push(...L.slice(-120));
   const T=el.querySelector('.pfT');if(!A.length){set(T,'Waiting for play…');return;}
   const av=g=>A.reduce((a,f)=>a+g(f),0)/A.length,fr=av(f=>f.dt),w=A.reduce((a,f)=>f.dt>a.dt?f:a),cpu=av(f=>f.cpu),g=PROF.gpu,cur=A[A.length-1].s;
   {const c=el.querySelector('.pfG'),x=c.getContext('2d'),G=L.slice(-150);x.clearRect(0,0,300,44);x.fillStyle='#ffffff22';for(const v of [16.7,33.3])x.fillRect(0,44-v*.88,300,1);G.forEach((f,i)=>{const h=Math.min(44,f.dt*.88),k=Math.min(h,f.cpu*.88);x.fillStyle=f.dt>34?'#ff6f7d':f.dt>20?'#ffc45c':'#57f2c8';x.fillRect(i*2,44-h,1.6,h);x.fillStyle='#06101499';x.fillRect(i*2,44-k,1.6,k);});}
@@ -70414,12 +70419,14 @@ let lastHW=false,bubT=1,ventT=0;
 let last=performance.now(),fpsAcc=0,fpsN=0,hudT=1,saveT=0;
 // Fleet flight lab. Positions are local to this preview, never world/save coordinates.
 
-const FLEET_GAP=1150;
+const LAB_SCALE=1.5,LAB_SPACING=1150*LAB_SCALE,LAB_MODEL=MDL_ID.map(v=>v*FLEET_SCALE*LAB_SCALE);
 function openFleetLab(){
   if(fleetLab)return;
   const ui=document.createElement('div');
   ui.id='fleetLab';
   ui.innerHTML=`<style>
+  body:has(#fleetLab) #profHud{left:auto;right:8px;z-index:2147483647;max-width:min(560px,calc(100vw - 310px));pointer-events:auto}
+  @media(max-width:800px){body:has(#fleetLab) #profHud{zoom:.67;max-width:calc(149vw - 320px)}}
   #fleetLab{position:fixed;inset:0;z-index:2147483646;color:#e6fffa;font:14px system-ui;touch-action:none}
   #fleetLab .flPanel{background:#08171eee;border:1px solid #478580;border-radius:14px;padding:14px;display:grid;gap:10px;box-shadow:0 10px 40px #0005}
   #fleetLab button,#fleetLab select{background:#173238;color:white;border:1px solid #386064;padding:8px;border-radius:7px;cursor:pointer;font:inherit}
@@ -70435,6 +70442,7 @@ function openFleetLab(){
     <div class="row"><b>FLEET / FLIGHT LAB</b><button id="flFlightClose">Exit</button></div>
     <label>Rendezvous<select id="flTarget"><option>Tribunal</option><option>Ark-01</option><option>Ark-02</option><option>Ark-03</option></select></label>
     <button id="flReset">Reset approach</button>
+    <button id="flProfiler">Frame profiler (F8)</button>
     <div id="flName"></div>
     <details id="flParts"><summary>Airship components</summary></details>
     <button id="flRoll">Randomize airship</button>
@@ -70468,7 +70476,7 @@ function openFleetLab(){
   }
   function reset(){
     const i=$('flTarget').selectedIndex;
-    state.ship=[i*FLEET_GAP+190,95,470];state.R=m3Y(.37);
+    state.ship=[i*LAB_SPACING+190*LAB_SCALE,95*LAB_SCALE,470*LAB_SCALE];state.R=m3Y(.37);
     state.walk=null;state.yaw=.37;state.pitch=-.25;state.zoom=1;
     $('flTarget').blur();
   }
@@ -70483,6 +70491,7 @@ function openFleetLab(){
       state.yaw=Math.atan2(-x,-z);state.pitch=Math.atan2(y,Math.hypot(x,z));
     }
   };
+  $('flProfiler').onclick=()=>setProf(!PROF.on);
   $('flBoard').onclick=state.board;$('flFlightClose').onclick=closeFleetLab;
   $('flRoll').onclick=roll;$('flTarget').onchange=$('flReset').onclick=reset;
   const look=$('flLook');
@@ -70538,6 +70547,7 @@ function fleetLabFrame(dt,time){
   gl.disable(gl.BLEND);gl.disable(gl.SCISSOR_TEST);gl.enable(gl.DEPTH_TEST);gl.depthMask(true);
   gl.disable(gl.CULL_FACE);gl.clearColor(.018,.035,.064,0);gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
   // Keep the planet beyond the inspection area, including on Ark-03 approaches.
+  gp('Orbital sky');
   const sky=PSPACE.u;
   M4.inv(IVP,VP);
   gl.colorMask(true,true,true,true);gl.depthFunc(gl.ALWAYS);gl.useProgram(PSPACE.p);
@@ -70557,9 +70567,14 @@ function fleetLabFrame(dt,time){
     gl.uniform1i(u.uNL,0);gl.uniform1i(u.uOrbitalHull,ship?1:0);
     drawFleet(m,p,r);
   }
-  f.targets.forEach((m,i)=>drawCapital(m,[FLEET_GAP*i,0,0],MDL_ID.map(v=>v*FLEET_SCALE),false,6000,11000,time));
+  f.targets.forEach((m,i)=>{
+    gp(i?'Ark-0'+i:'Tribunal');
+    drawCapital(m,[LAB_SPACING*i,0,0],LAB_MODEL,false,6000,11000,time);
+  });
+  gp('Scout');
   draw(f.air,f.ship,f.R);
   if(eva){
+    gp('Spacewalk');
     if(!f.suit){
       const saved=[S.cam3p,S.pLod,CHAR.bodyYaw,CHAR.jetS,CHAR.airS];
       try{
@@ -70570,7 +70585,7 @@ function fleetLabFrame(dt,time){
     draw(charMesh,pos,m3Mul(m3Y(f.yaw),m3X(f.pitch*.65)),false);
   }
   gl.useProgram(PCHAR.p);gl.uniform1i(PCHAR.u.uOrbitalHull,0);setCharModel(null);
-  const soft=fleetSoft(FLEET_SCALE);blitScene(soft?gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT:gl.COLOR_BUFFER_BIT);
+  gp('Fleet post-processing');const soft=fleetSoft(FLEET_SCALE*LAB_SCALE);blitScene(soft?gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT:gl.COLOR_BUFFER_BIT);
   postFX(time,canvas.width,canvas.height,forward);gl.bindVertexArray(null);
   }finally{
     fogKv=held[0];fogP.set(held[1]);[L.sun,L.light,L.sunCol,L.sky,L.gnd,L.night,L.sunset,headWater,blurK,GRAPPLE.blurS,VITAL.dmgFlash,nLights]=held.slice(2,14);blurNF.splice(0,2,...held[14]);blurD.splice(0,2,...held[15]);
@@ -70578,7 +70593,16 @@ function fleetLabFrame(dt,time){
 }
 
 function frame(now){requestAnimationFrame(frame);
-if(fleetLab){try{fleetLabFrame(clamp((now-last)/1000,0,.05),now/1000);}catch(e){closeFleetLab();console.error(e);toast("Flight lab failed to load");}last=now;return;}
+if(fleetLab){
+  PROF.tick++;
+  try{
+    profBegin();profGpu(true);
+    try{fleetLabFrame(clamp((now-last)/1000,0,.05),now/1000);}
+    finally{profGpu(false);}
+    pm('Fleet flight');profEnd();
+  }catch(e){closeFleetLab();console.error(e);toast("Flight lab failed to load");}
+  last=now;return;
+}
 gameMusicTick(Math.min(0.5,Math.max(0,(now-last)/1000)));
 if($('petPanel').open||$('shrinePanel').open){last=now;return;}
 if(gl.isContextLost())return;
