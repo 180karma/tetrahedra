@@ -8323,6 +8323,14 @@ ${DUSKFN}
 uniform mat4 uLVP;
 // animated caustics (interference of distorted sine fields)
 ${CAUSTIC_LIGHT}
+// The distant pass loses its depth when the near pass starts. Carry the
+// horizontal handoff weight in opaque alpha, above the temple tag (<.94).
+uniform vec2 uLandRange;
+float landBand(float d,vec2 band){
+ if(band.y<=0.||band.y>1.e7)return 0.;
+ float feather=max(8.,.33*(band.y-band.x));
+ return smoothstep(band.x-feather,band.x+feather,d)*(1.-smoothstep(band.y-feather,band.y+feather,d));
+}
 void main(){float keepA=1.0;
 if(uTreeMask==1&&occlCamPlayer(vW))discard;
 if(uStipple==1){
@@ -8542,6 +8550,17 @@ if(hue>0){vec3 hc=hue==1?vec3(.35,.95,1.):hue==2?vec3(.66,.4,1.):hue==3?vec3(1.,
   // a crystal is lit from inside: brightest where you look into it, its edges clear; a cap glows softly under its own skin
   if(emi){float in_=pow(clamp(dot(n,V),0.,1.),1.5);col=ha*(.55+1.5*in_)*(.92+.1*sin(uTime*1.3+vW.x+vW.z))+fres*hc*.7;}else col=col*mix(vec3(1.),hc*1.5,.85)+ha*(1.+1.5*smoothstep(45.,170.,dist))*(.6+.15*sin(uTime*.9+vW.x*.4+vW.z*.3))*mix(vAO*vAO,1.,.15)*(n.y<-.1?1.25:1.);}
 else if(emi){col=alb*(vM.x>0?2.2:2.0)*(0.9+0.12*sin(uTime*2.0+vW.x+vW.z))+fres*alb*1.5;}
+if(uLandRange.x>0.&&uTreeMask==0&&uObj==0){
+ float groundD=length(vW.xz-uCam.xz);
+ float farK=smoothstep(.48,1.30,groundD/uLandRange.x);
+ // A thin high-altitude haze remains above the low valley mist.
+ float heightK=smoothstep(20.,110.,vW.y-${SEA}.0);
+ col=mix(col,uFogCol,farK*(.055+.10*heightK)*uLandRange.y);
+ if(uStipple==1&&uAlphaFade==0&&uInMask!=2){
+  float ring=max(landBand(groundD,uFadeIn),landBand(groundD,uFadeOut));
+  keepA=1.-.05*max(ring,.38*farK);
+ }
+}
 o=vec4(fogApply(col*uTint,vW),keepA);}`;
 // ---- water: waves, refraction of the scene behind it, depth absorption, sky reflection, sun glints, shoreline foam, interactive wakes/ripples
 const WVS=`#version 300 es
@@ -11586,7 +11605,7 @@ void main(){
 const COFS=`#version 300 es
 precision highp float;in vec2 vU;uniform highp sampler2D uScene,uBloom,uShaft,uDep;uniform float uBloomK,uShaftOn,uUnder,uTime,uPitch,uGrappleBlur,uDmgFlash;uniform vec3 uRayCol;uniform vec2 uNF,uBlur,uBlurR;out vec4 o;
 uniform sampler2D uSSAO;
-uniform bool uUseSSAO;
+uniform bool uUseSSAO,uLandBlur;
 uniform vec2 uDepthProj;
 float ambientShadow(vec2 uv){
  float depth=texture(uDep,uv).r;
@@ -11672,7 +11691,15 @@ if(uTempleBlur.z>0.0&&uUnder<0.5&&uDof.x<0.5&&s0.a>0.55&&s0.a<0.94){
 }
 // distant land softens: a small ring of taps, each weighted by how far it is too, so a near silhouette never bleeds into the
 // distance behind it (sky taps count as far, which softens the skyline; the sky itself is left alone)
-if(!templeBlurred&&uBlurR.x>0.0&&uUnder<0.5&&s0.a>0.5&&uDof.x<0.5){float k=bw(uv);if(k>0.02){vec3 acc=c;float ws=1.0;for(int i=0;i<${FARTAP};i++){float a=float(i)*${(6.2832/FARTAP).toFixed(4)}+0.4,r=(i%2==0)?1.0:0.55;vec2 q=uv+vec2(cos(a),sin(a))*uBlurR*(k*r);vec4 t=texture(uScene,q);float w=t.a<0.5?1.0:bw(q);acc+=t.rgb*w;ws+=w;}c=mix(c,acc/ws,k);}}
+if(!templeBlurred&&uBlurR.x>0.0&&uUnder<0.5&&s0.a>0.5&&uDof.x<0.5){float k=bw(uv);
+float ring=uLandBlur&&s0.a>.943?clamp((1.-s0.a)*20.,0.,1.)*smoothstep(.01,.42,k):0.;
+if(k>0.02){vec3 acc=c;float ws=1.0;for(int i=0;i<${FARTAP};i++){float a=float(i)*${(6.2832/FARTAP).toFixed(4)}+0.4,r=(i%2==0)?1.0:0.55;vec2 offset=uBlurR*(k*r);
+if(ring>0.){
+ vec2 px=1./vec2(textureSize(uScene,0));
+ offset=mix(offset,px*(1.55*max(1.,1./(900.*px.y))*(.55+.45*r)),ring);
+}
+vec2 q=uv+vec2(cos(a),sin(a))*offset;
+vec4 t=texture(uScene,q);float w=t.a<0.5?1.0:bw(q);acc+=t.rgb*w;ws+=w;}c=mix(c,acc/ws,k);}}
 // Project the visible point into the camera at shutter open. Preserve the
 // tracking subject in the centre and limit streak length during snap rolls.
 if(uArkPan){
@@ -54242,7 +54269,10 @@ function duskLight(){
   const c=mix3(L.sun[0]>0?[1.0,0.60,0.44]:[1.0,0.50,0.25],[1.0,0.80,0.56],smooth(0.08,0.40,sy));
   for(let i=0;i<3;i++)DUSK[i]=c[i]*k*1.15;return DUSK;
 }
-function setTerrainU(u,vp,lod,shadowOn,fogNear,fogFar,time,stipple){const ta=gl.getParameter(gl.ACTIVE_TEXTURE);gl.activeTexture(gl.TEXTURE4);gl.bindTexture(gl.TEXTURE_2D_ARRAY,tileTex);gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,trailTex);gl.activeTexture(gl.TEXTURE15);gl.bindTexture(gl.TEXTURE_2D,matLutTex);gl.activeTexture(ta);gl.uniformMatrix4fv(u.uVP,false,vp);gl.uniformMatrix4fv(u.uLVP,false,LVP);gl.uniform3fv(u.uCam,camPos);gl.uniform3fv(u.uSunDir,L.light);gl.uniform3fv(u.uSunCol,L.sunCol);
+function setTerrainU(u,vp,lod,shadowOn,fogNear,fogFar,time,stipple){
+const land=S.lod&&!headWater&&!AR.on&&!STUDIO.open&&!CINE.active&&!DEEPDN.inside&&!caveView();
+gl.uniform2f(u.uLandRange,land?S.rd*16:0,Math.min(1.25,.42+.58*FOGM[S.fogI]));
+const ta=gl.getParameter(gl.ACTIVE_TEXTURE);gl.activeTexture(gl.TEXTURE4);gl.bindTexture(gl.TEXTURE_2D_ARRAY,tileTex);gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,trailTex);gl.activeTexture(gl.TEXTURE15);gl.bindTexture(gl.TEXTURE_2D,matLutTex);gl.activeTexture(ta);gl.uniformMatrix4fv(u.uVP,false,vp);gl.uniformMatrix4fv(u.uLVP,false,LVP);gl.uniform3fv(u.uCam,camPos);gl.uniform3fv(u.uSunDir,L.light);gl.uniform3fv(u.uSunCol,L.sunCol);
 gl.uniform3fv(u.uSkyCol,L.sky);gl.uniform3fv(u.uGndCol,L.gnd);bindCaveAmbient(u);gl.uniform3fv(u.uFogCol,L.fog);gl.uniform2f(u.uFog,fogNear,fogFar);gl.uniform1f(u.uFogK,fogKv);gl.uniform3fv(u.uFogG,fogG);gl.uniform3fv(u.uFogS,L.sun);gl.uniform4fv(u.uFogP,fogP);gl.uniform1i(u.uShadowOn,shadowOn?1:0);
 gl.uniform1f(u.uTexel,1/SM);gl.uniform1f(u.uTime,time);gl.uniform1f(u.uUnder,headWater?1:0);gl.uniform4fv(u.uLights,LU);if(u.uLampSrc)gl.uniform4fv(u.uLampSrc,LAMPSRC);gl.uniform3fv(u.uLCol,LCu);gl.uniform1i(u.uNL,lod?0:nLights);gl.uniform1f(u.uLift,LIFTV[S.gam]);gl.uniform2f(u.uMaskO,maskOX,maskOZ);gl.uniform3fv(u.uTint,TINT[0]);if(u.uObj)gl.uniform1i(u.uObj,0);if(u.uPom)gl.uniform1f(u.uPom,(S.pom&&!lod)?1:0);if(u.uRain)gl.uniform3f(u.uRain,WEATHER.wetS,WEATHER.wetS*WEATHER.wetS,lod?0:WEATHER.rainNow);if(u.uTrailC)gl.uniform4f(u.uTrailC,TRAIL.cx/TRAIL_PPM,TRAIL.cz/TRAIL_PPM,TRAIL_W,(S.foot&&TRAIL.active&&!lod)?TRAIL_N:0);if(u.uAlphaFade)gl.uniform1i(u.uAlphaFade,0);if(u.uStipple)gl.uniform1i(u.uStipple,stipple?1:0);if(u.uTreeMask)gl.uniform1i(u.uTreeMask,0);setOcclU(u);setSssU(u);}
 function setFadeU(u,F,Lv=0){gl.uniform2f(u.uFadeIn,F.i[0],F.i[1]);gl.uniform2f(u.uFadeOut,F.o[0],F.o[1]);gl.uniform1i(u.uInMask,F.m);gl.uniform3fv(u.uTint,TINT[dbgLOD?Math.min(Lv,TINT.length-1):0]);}
@@ -58040,7 +58070,12 @@ STUP[0]=ux;STUP[1]=uy;STUP[2]=uz;OUTSEE.hid=!!DEEPDN.on;M4.look(VM,camPos[0],cam
 gp('build: animals');if(P.ready)wildBuild(time,VP);gp('set-up and culling');
 const lodOn=S.lod>0&&!AR.on,DD=deepDown(f,fov,asp),HID=DEEPDN.on=!!DD&&DD.hide,fogFar=lodOn?S.lod*0.98:S.rd*16*0.98,fogM=FOGM[S.fogI],fogNear=fogM?fogFar*0.42:(lodOn?Math.max(S.rd*16*0.9,fogFar*0.22):fogFar*0.56);DDG=DD&&DD.deep?DD:null;fogKv=fogM*(0.0007+2.2/fogFar);if(!headWater&&(WEATHER.wet>0.12||WEATHER.snow>0.12))fogKv*=1+WEATHER.wet*0.75+WEATHER.snow*0.5;fogKv+=2*Math.round(CAVES.k*64);updateHaze(fogM,fogFar);
 // haze thickens from close by (a fixed density per metre) as well as with the view distance, and distant land softens
-blurNF[1]=nearFar;blurD[0]=Math.max(56,S.rd*16*0.72);blurD[1]=Math.max(blurD[0]+28,S.rd*16*1.08);blurK=[0,0.28,0.46,0.62][S.fogI]*(S.post?1:0);
+blurNF[0]=.05;blurNF[1]=nearFar;blurD[0]=Math.max(56,S.rd*16*0.72);blurD[1]=Math.max(blurD[0]+28,S.rd*16*1.08);blurK=[0,0.28,0.46,0.62][S.fogI]*(S.post?1:0);
+const landBlur=!!(S.post&&lodOn&&!headWater&&!cineWorld&&!STUDIO.open&&!DEEPDN.inside&&!caveView());
+if(landBlur){
+ blurD[0]=S.rd*16*.48;blurD[1]=S.rd*16*.93;
+ blurK=[.58,.68,.78,.88][S.fogI];
+}
 if(DD&&camY<228)selectCaveTiles();else caveCover.clear();
 const maxD2=((S.rd+0.8)*16)**2;updateMask(maxD2);
 for(const k in stats)if(k!=='fps'&&k!=='meshedIn'&&k!=='totalIn')stats[k]=0;
@@ -58399,9 +58434,9 @@ if(cineWorld){
   postFX(time,W,H,f);
   GRAPPLE.blurS=pGB;VITAL.dmgFlash=pDF;
   camPos[0]=prevCamPos[0];camPos[1]=prevCamPos[1];camPos[2]=prevCamPos[2];
-}else postFX(time,W,H,f);
+}else postFX(time,W,H,f,landBlur);
 gl.bindVertexArray(null);}
-function postFX(time,W,H,f){gl.disable(gl.DEPTH_TEST);gl.disable(gl.CULL_FACE);gl.disable(gl.BLEND);gl.depthMask(false);gl.bindVertexArray(emptyVAO);
+function postFX(time,W,H,f,landBlur=false){gl.disable(gl.DEPTH_TEST);gl.disable(gl.CULL_FACE);gl.disable(gl.BLEND);gl.depthMask(false);gl.bindVertexArray(emptyVAO);
 gp('finish: bloom');const fx=S.post;let shaftK=0;
 if(fx){// bloom: threshold + downsample chain, then tent upsample adding back up the chain
 gl.useProgram(PDN.p);gl.uniform1i(PDN.u.uSrc,7);gl.activeTexture(gl.TEXTURE7);let src=RT.cCol,sw=W,sh=H;
@@ -58434,6 +58469,7 @@ if(useSSAO){
 gp('finish: colour, fog and blur');gl.bindFramebuffer(gl.FRAMEBUFFER,null);gl.viewport(0,0,W,H);gl.useProgram(PCO.p);
 studioPostU(PCO.u,W,H);
 gl.uniform1i(PCO.u.uUseSSAO,useSSAO?1:0);
+gl.uniform1i(PCO.u.uLandBlur,landBlur?1:0);
 gl.uniform2f(PCO.u.uDepthProj,PM[10],PM[14]);
 gl.activeTexture(gl.TEXTURE7);gl.bindTexture(gl.TEXTURE_2D,RT.ssao);
 const wave=!STUDIO.open&&!CINE.active&&SHOCKS.find(s=>s.dive&&s.r<8.3);
