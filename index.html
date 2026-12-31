@@ -45502,6 +45502,22 @@ function wildDamage(a,n,melee=false,hit=null,player=melee){
   wildBleed(a,t,hit);saveDirty=true;
 }
 function coreHeight(t){return t.body.height+t.body.depth+.2;}
+// Local-space anatomical targets. Reuse bounds across frames and ignore preview rigs.
+const wildTargets=new WeakMap();
+function beginWildTargets(a){
+  let pose=wildTargets.get(a);
+  if(!pose){pose={boxes:[]};wildTargets.set(a,pose);}
+  pose.time=wild.time;pose.type=a.type;
+  for(const b of pose.boxes)if(b)b.used=false;
+  return pose.boxes;
+}
+function extendWildTarget(boxes,id,x,y,z){
+  const b=boxes[id]??={};
+  if(!b.used){b.used=true;b.x=b.X=x;b.y=b.Y=y;b.z=b.Z=z;return;}
+  if(x<b.x)b.x=x;if(x>b.X)b.X=x;
+  if(y<b.y)b.y=y;if(y>b.Y)b.Y=y;
+  if(z<b.z)b.z=z;if(z>b.Z)b.Z=z;
+}
 function wildRay(L,dx,dy,dz,limit,hook=false,minT=0){
   let best,weak=false;
   for(const a of wild.animals){
@@ -45522,14 +45538,21 @@ function wildRay(L,dx,dy,dz,limit,hook=false,minT=0){
       const entry=Math.max(0,(-B-Math.sqrt(disc))/A);
       if(entry>=minT&&entry<limit){best=a;weak=core;limit=entry;}
     }
-    if(a.sleep)hit(width,0,height+.1,width+.08,len+.32);
+    const pose=wildTargets.get(a),boxes=pose?.type===a.type&&wild.time-pose.time<.5?pose.boxes:null;
+    const grow=t.leviathan?1:1.2;
+    if(a.sleep)hit(width,0,(height+.1)*grow,(width+.08)*grow,(len+.32)*grow);
     else{
       if(t.leviathan){
         const q=coreCenters.get(a),x=q?(q.x-a.x)/s:0,z=q?(q.z-a.z)/s:0;
         hit(q?(q.y-a.y)/s:coreHeight(t),x*sn+z*cs,.26,.26,.26,x*cs-z*sn,true);
       }
-      hit(height,0,width+.1,depth+.11,len+.19);
-      hit(height+rise,-len-.32-rise*.41,head+.06,head+.06,head*1.32);
+      hit(height,0,(width+.1)*grow,(depth+.11)*grow,(len+.19)*grow);
+      if(!boxes?.[0]?.used)
+        hit(height+rise,-len-.32-rise*.41,head*1.2+.08,head*1.2+.08,head*1.55);
+    }
+    if(boxes)for(const b of boxes)if(b?.used){
+      const pad=.065+.045/s;
+      hit((b.y+b.Y)*.5,(b.z+b.Z)*.5,(b.X-b.x)*.65+pad,(b.Y-b.y)*.65+pad,(b.Z-b.z)*.65+pad,(b.x+b.X)*.5);
     }
   }
   return best?{best,limit,weak}:null;
@@ -48641,6 +48664,7 @@ function emitWildAnimal(a,t,time,dist,count,mint,ivory,peripheral=false,level=nu
       /octopus|squid|manta|skate/.test(t.name)||/worm|seal|hopper/.test(t.form)?0:
       sea||t.parts||/snake|Drake|gecko/.test(t.form)?1:2;
     const coatId=1+family*6+t.id%6;
+    const targets=!cbLocal&&!t.leviathan&&a.mode!=='Dead'?beginWildTargets(a):null;
     const core=t.leviathan?{x:0,y:0,z:0,n:0}:null;
     const detailed=level==null?!peripheral&&dist<14+9*s:level===0;
     const distantDino=t.parts&&!cbLocal&&a!==wildRide&&!a.perched&&dist>Math.max(32,25+6*s);
@@ -49138,6 +49162,16 @@ function emitWildAnimal(a,t,time,dist,count,mint,ivory,peripheral=false,level=nu
       const color=v.wing?ink:v.collar&&a.mode!=='Wild'&&!down?mint:v.collar&&a.held>wild.time?ivory:paint[v.pigment]??v.color;
       if(v.core&&core){
         core.x+=a.x+s*(x*cs+z*sn);core.y+=Y+s*y;core.z+=a.z+s*(z*cs-x*sn);core.n++;
+      }
+      if(targets&&!v.wing&&!v.card){
+        // 0 skull, 1..6 tail, then upper and lower segments per limb.
+        let id=-1;
+        if(channel===3&&body.tail>0)id=1+clamp(Math.floor(w*6),0,5);
+        else if(channel===1||channel===4||channel===6){
+          const slot=v.legSlot>=0?v.legSlot:(channel===4?0:2)+(side>0?1:0);
+          id=7+2*slot+(w>.52?1:0);
+        }else if(!channel&&v.z<-body.len-.32-body.rise*.41+body.head*.95)id=0;
+        if(id>=0)extendWildTarget(targets,id,x,y+(Y-a.y)/s,z);
       }
       // cbVtx written out: passing it these numbers would make a dozen heap objects for every point of every animal
       {
