@@ -10042,30 +10042,73 @@ vec3 sceneLamps(vec3 W,vec3 n,vec3 V){
 }
 float rH2(vec2 p){return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453);}
 float rN2(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*(3.0-2.0*f);return mix(mix(rH2(i),rH2(i+vec2(1,0)),f.x),mix(rH2(i+vec2(0,1)),rH2(i+vec2(1,1)),f.x),f.y);}
-// Fifteen coat markings in rest-space hide coordinates: u runs nose to tail (.25 to .75 is the trunk), v belly to back
-// (.5 is the spine height). Edges widen with the pixel footprint, so markings melt into the coat at a distance.
-float animalMarking(float s,vec2 uv,float seed){
-  vec2 q=uv*vec2(4.,2.);float o=seed*1.7,px=length(fwidth(q));
-  vec2 wob=vec2(rN2(q*2.3+o),rN2(q*2.3+o+9.))-.5;
-  float back=smoothstep(.62,1.05,q.y+wob.x*.2),m=0.,e=.06;
-  if(s<1.5){float x=q.x*7.+wob.x*3.2+q.y*1.1;m=abs(fract(x)-.5)*2.;m=smoothstep(.52,.72,m+(q.y-.9)*.35);e=.12;}                       // tiger
-  else if(s<2.5){float x=q.x*11.+wob.x*2.2+sin(q.y*4.)*.5;m=smoothstep(.42,.58,abs(fract(x)-.5)*2.);e=.09;}                            // zebra
-  else if(s<5.5){                                                                                                            // cell based
-    float k=s<3.5?6.5:s<4.5?8.5:4.6;vec2 p=q*k+wob*.7,c=floor(p);float d1=9.,d2=9.;
-    for(int j=-1;j<=1;j++)for(int i=-1;i<=1;i++){vec2 g=c+vec2(i,j),h=g+.5+.72*(vec2(rH2(g+o),rH2(g+o+7.))-.5)-p;float d=length(h);if(d<d1){d2=d1;d1=d;}else d2=min(d2,d);}
-    m=s<3.5?smoothstep(.17,.25,d1)*(1.-smoothstep(.36,.46,d1+wob.y*.16)):s<4.5?1.-smoothstep(.24,.33,d1):smoothstep(.07,.15,d2-d1);e=1./k;  // rosette, spots, giraffe
+// Rest-space pigmentation. Perlin supplies broad gradients, simplex bends
+// their flow, Worley separates pigment colonies and ridged fBm adds veins.
+// All four fields share a small arithmetic hash, no per-animal texture maps.
+vec2 coatHash(vec2 cell){
+  vec3 h=fract(cell.xyx*vec3(.1031,.1030,.0973));
+  h+=dot(h,h.yzx+33.33);
+  return fract((h.xx+h.yz)*h.zy);
+}
+vec2 coatGradient(vec2 cell){
+  vec2 g=coatHash(cell)*2.-1.;
+  return g*inversesqrt(max(dot(g,g),.00001));
+}
+float coatPerlin(vec2 p){
+  vec2 i=floor(p),f=fract(p),u=f*f*f*(f*(f*6.-15.)+10.);
+  const vec2 x=vec2(1.,0.),y=vec2(0.,1.);
+  return mix(mix(dot(coatGradient(i),f),dot(coatGradient(i+x),f-x),u.x),
+             mix(dot(coatGradient(i+y),f-y),dot(coatGradient(i+1.),f-1.),u.x),u.y);
+}
+float coatSimplex(vec2 p){
+  const float F=.366025404,G=.211324865;
+  vec2 i=floor(p+(p.x+p.y)*F),a=p-i+(i.x+i.y)*G;
+  vec2 j=a.x>a.y?vec2(1.,0.):vec2(0.,1.),b=a-j+G,c=a-1.+2.*G;
+  vec3 w=max(.5-vec3(dot(a,a),dot(b,b),dot(c,c)),0.);
+  w*=w;
+  return 96.*dot(w*w,vec3(dot(coatGradient(i),a),dot(coatGradient(i+j),b),dot(coatGradient(i+1.),c)));
+}
+float coatWorley(vec2 p){
+  vec2 i=floor(p),f=fract(p);
+  float first=8.,second=8.;
+  for(int y=-1;y<=1;y++)for(int x=-1;x<=1;x++){
+    vec2 cell=vec2(x,y),v=cell+.08+.84*coatHash(i+cell)-f;
+    float d=dot(v,v);
+    second=min(second,max(first,d));first=min(first,d);
   }
-  else if(s<6.5)m=smoothstep(1.02,1.12,q.y+wob.x*.22);                                                                                    // dorsal saddle
-  else if(s<7.5)m=1.-smoothstep(.62,.86,q.y+wob.x*.25);                                                                                     // two-tone underside
-  else if(s<8.5)m=smoothstep(.5,.56,rN2(q*2.6+o)*.75+rN2(q*6.1+o)*.25);                                                                     // cow patches
-  else if(s<9.5){float x=q.x*3.6+o;m=smoothstep(.55,.63,abs(fract(x)-.5)*2.);}                                                             // broad bands
-  else if(s<10.5){vec2 p=q*vec2(13.,11.);p.x+=.5*mod(floor(p.y),2.);vec2 f=fract(p)-.5;m=(1.-smoothstep(.16,.36,abs(f.x)+abs(f.y)))*(.35+.65*back);e=.07;}  // diamonds
-  else if(s<11.5){float n=rN2(q*7.+o+wob*3.),r=sin((q.x+wob.x*1.3)*26.+n*7.)+sin((q.y+wob.y*1.3)*24.+n*6.);m=smoothstep(-.15,.35,r);e=.1;}   // labyrinth
-  else if(s<12.5){m=smoothstep(.66,.76,rN2(q*21.+o))*(.4+.6*back);e=.05;}                                                                  // speckle
-  else if(s<13.5){float y=q.y+wob.x*.05;m=max(smoothstep(.05,.03,abs(y-.86)),smoothstep(.034,.018,abs(y-.7)));e=.05;}                         // flank stripes
-  else if(s<14.5){float x=q.x*5.+abs(q.y-.8)*3.2;m=smoothstep(.5,.62,abs(fract(x)-.5)*2.);e=.12;}                                           // chevrons
-  else m=max(1.-smoothstep(.5,.72,q.x+wob.x*.2),smoothstep(3.05,3.3,q.x+wob.y*.2));                                                         // mask and dipped tail
-  return m*(1.-smoothstep(e*.6,e*2.2,px));
+  return sqrt(second)-sqrt(first);
+}
+float animalMarking(float style,vec2 uv,float seed){
+  // Unfold across the crown using the packed transverse bind position.
+  // Nothing is sampled in screen or world space, including on a moving leg.
+  float side=abs((vRep*127.+64.)/63.);
+  vec2 p=vec2((uv.x-.5)*4.,uv.y*2.-.29*side);
+  float id=mod(style,4.),variant=floor(style*.25);
+  p*=vec2(2.4+.74*variant,2.65+.39*mod(variant+2.,4.));
+  p+=vec2(seed*1.71+style*.83,style*3.23-seed*.68);
+  float px=length(fwidth(p)),fine=1.-smoothstep(.065,.29,px);
+  if(px>.87)return 0.;
+  float flow=coatPerlin(p*.59),drift=coatSimplex(p*.47+4.);
+  vec2 q=p+vec2(drift,flow)*(.55+.19*variant);
+  float pigment;
+  if(id<.5){
+    // Broken swathes with a second octave rotated out of the lattice.
+    pigment=coatPerlin(q)+.35*fine*coatPerlin(mat2(1.6,-1.4,1.4,1.6)*q)+.26*drift;
+  }else if(id<1.5){
+    // Warped cell boundaries vary in thickness and merge in darker patches.
+    float gap=coatWorley(q*1.27);
+    pigment=(.20-gap)*1.36+flow*.51+drift*.22;
+  }else if(id<2.5){
+    pigment=.66*coatSimplex(q)+.52*flow+.24*fine*coatSimplex(q*2.2+drift);
+  }else{
+    float ridge=abs(coatSimplex(q*.88));
+    ridge+=fine*(.46*abs(coatPerlin(q*2.17))+.19*abs(coatSimplex(q*4.35)));
+    pigment=.36-ridge+flow*.51;
+  }
+  float threshold=.025+variant*.035-.065*drift;
+  float feather=.115+.30*px;
+  return smoothstep(threshold-feather,threshold+feather,pigment)
+    *(.78+.22*flow)*(1.-smoothstep(.3,.87,px));
 }
 // Multi-scale procedural bump heightfield for ancient ruins (ashlar mortar grooves, chiseled bevels, weathered pitting & carved glyphs)
 // Integer hashes: steady at any distance from the world's origin, where a sine hash breaks into stripes.
@@ -10690,17 +10733,11 @@ void main(){
       n=N;
       rough=feather?.46:.74;
     }else if(coat>0.&&plain){
-      // Bind projected markings to the undeformed hide, including mirrored flanks.
       vec2 p=vUV*vec2(18.,5.)+coat;
-      p+=.38*vec2(rN2(p*.72),rN2(p*.72+3.7));
-      float band=mod(coat,4.),spot=length(fract(p)-.5);
-      float mark=band<.5?sin(p.x*3.7+sin(p.y*3.)):
-        band<1.5?1.-spot*3.:band<2.5?1.-abs(spot-.29)*10.:rN2(p*.8)*2.-1.;
-      float mask=(1.-smoothstep(.88,.945,vAO))*smoothstep(.23,.53,mark)*(1.-smoothstep(.16,.7,fwidth(p.x)+fwidth(p.y)));
-      // Genome markings: style in the low five bits of vMat.x, second colour in the low four of the sky byte.
+      // Legacy animals also receive a seeded field, using their own palette.
       float style=mod(floor(vMat.x*255.+.5),32.);
+      float mask=(1.-smoothstep(.88,.945,vAO))*animalMarking(style>.5?style:mod(coat,16.),vUV,coat);
       if(style>.5){
-        mask=(1.-smoothstep(.88,.945,vAO))*animalMarking(style,vUV,coat);
         float hueId=floor(vSky*255.+.5)-240.,lumB=max(.16,dot(baseCol,vec3(.3,.55,.15)));
         vec3 ink=hueId>14.5?vec3(.93,.89,.78):hueId>13.5?vec3(.055,.05,.065):hueId>12.5?baseCol*.3:
           (.52+.48*cos(6.2832*(hueId/13.+vec3(0.,.67,.33))))*clamp(.62+lumB*.55,.5,1.05);
@@ -45846,7 +45883,7 @@ function wildSpawn(){
       if(used.has(id)||wild.cool[id])continue;
       const ground=surfaceY(x,z),water=waterTop(x,z,ground,true);
       if(ground<1||t.medium==='ocean'&&water-ground<t.s*.9||t.medium==='land'&&(water>ground||Math.abs(terrainAt(x+1,z)-h)>1))continue;
-      const y=t.medium==='ocean'?water-t.s*.86:t.medium==='air'?Math.max(ground,water)+3:ground;
+      const y=t.medium==='ocean'?water-t.s*.86:t.medium==='air'?Math.max(ground,water)+FLIGHT_CLEARANCE:ground;
       wild.animals.push({id,type,x,y,z,hx:x,hz:z,hp:t.hp,yaw:k,mode:'Wild',cd:0,food:0,output:0});
       const newborn=wild.animals[wild.animals.length-1];newborn.born=Math.floor(wild.time);wildIndividual(newborn);
       used.add(id);tally[ring]++;break;
@@ -46553,6 +46590,15 @@ function walkingHeight(x,z,t){
   }
   return sum/weight;
 }
+// Clearance is measured at the animal's feet. Mount controls, traps,
+// knockouts and an intentional touchdown are separate from free flight.
+const FLIGHT_CLEARANCE=6;
+function cruiseHeight(y,floor,ahead,dt){
+  // Hold the local clearance even on a rising slope. Limit descent over a
+  // cliff so a sharp drop cannot teleport a flyer down to the valley floor.
+  const safe=floor+FLIGHT_CLEARANCE;
+  return Math.max(safe,y+clamp(Math.max(safe,ahead)-y,-8*dt,8*dt));
+}
 function wildMove(a,t,dt,speed,low,target=null){
   if(t.leviathan){leviSwim(a,t,dt,speed*animalSpeedScale,target);return;}
   if(a.pen){penSwim(a,t,dt,speed*animalSpeedScale,target);return;}
@@ -46577,20 +46623,23 @@ function wildMove(a,t,dt,speed,low,target=null){
   const step=a.moving?dt*speed*pace:0;
   let flightFloor=0,travel=step;
   a.flightFloor=0;
-  if(air&&step>0&&!a.exhausted&&!(a.held>wild.time)){
-    const reach=Math.max(4,speed*.95),clearance=low?.26:1.6+t.s*.7;
+  const landing=air&&(low||a.exhausted||a.held>wild.time);
+  if(air&&step>0&&!landing){
+    const reach=Math.max(4,speed*.95);
     const ridge=yaw=>{
       let top=0;
       for(const d of [1,reach*.5,reach]){
         const x=a.x-Math.sin(yaw)*d,z=a.z-Math.cos(yaw)*d;
-        top=Math.max(top,groundSmooth(x,z)+clearance-d*.23);
+        const bed=groundSmooth(x,z);
+        if(bed>0)top=Math.max(top,Math.max(bed,waterTop(x,z,bed,true))+FLIGHT_CLEARANCE-d*.65);
       }
       return top;
     };
     flightFloor=a.flightFloor=ridge(a.yaw);
-    if(flightFloor>ground+2.4){
+    if(flightFloor>ground+2.4&&!a.landed){
       if(!(a.avoidUntil>wild.time)){a.avoidSign=ridge(a.yaw+.94)<ridge(a.yaw-.94)?1:-1;a.avoidUntil=wild.time+.85;}
       a.yaw+=a.avoidSign*dt*2.4;travel*=.22;
+      flightFloor=a.flightFloor=ridge(a.yaw);
     }
   }
   const x=a.x-Math.sin(a.yaw)*travel,z=a.z-Math.cos(a.yaw)*travel;
@@ -46617,8 +46666,9 @@ function wildMove(a,t,dt,speed,low,target=null){
     }
     if(!swimming&&((!a.swimming&&Math.abs(h-ground)>1.25+(a.hop||0))||rockSolid(x,h+.5,z,null,true)))return;
   }
-  if(flightFloor&&(h>ground+.14||rockSolid(x,ground+.35,z,null,true))){
-    a.y=ground+dt*6;a.landed=false;return;
+  // Climb in place before entering a steep step. Never snap up a cliff.
+  if(air&&!landing&&(Math.max(h,w)+FLIGHT_CLEARANCE>ground+Math.max(.42,dt*8)||rockSolid(x,ground+.35,z,null,true))){
+    a.y=ground+dt*8;a.landed=false;return;
   }
   if(structSolidAt(x,ground+.45,z)||templeBodyBlocked(x,ground,z)||animalContacts(a,t.s*t.body.width,t.s*(t.body.height+t.body.depth),x,z)){
     if(a.leap){
@@ -46629,8 +46679,13 @@ function wildMove(a,t,dt,speed,low,target=null){
   }
   a.x=x;a.z=z;a.swimming=swimming;
   if(swimming){a.hop=0;a.jumpPhase=0;}
-  const land=air&&!wet&&(a.exhausted||low||!a.moving||a.held>wild.time);
-  let y=air?land?h:Math.max(h,w)+(low?.35:2.6+.6*Math.sin(wild.time)):
+  const land=landing&&!wet;
+  if(air&&!land){
+    a.y=cruiseHeight(ground,Math.max(h,w),flightFloor,dt);
+    a.landed=a.freeFall=false;
+    return;
+  }
+  let y=air?h:
     swimming?Math.max(h,w-t.s*(sea?.86:t.body.height*.84)):h;
   if(sea&&swimming){
     const top=w-(t.body.height+t.body.depth)*t.s;
@@ -46654,7 +46709,6 @@ function wildMove(a,t,dt,speed,low,target=null){
     a.hop=a.leap||0;
   }else a.leap=0;
   a.freeFall=!swimming&&ground-y>(a.freeFall?.16:.35);
-  if(air&&(!land||flightFloor>ground+.35))y=Math.max(y,flightFloor);
   const follow=swimming||a.freeFall||a.leap?1:1-Math.exp(-dt*(air?6:16));
   const next=ground+clamp((y-ground)*follow,-dt*4.8,dt*(air?6:4.8));
   // Ease over steps while the foot solver keeps the paws on the surface.
@@ -46706,7 +46760,7 @@ function flockHabitat(x,z,fish){
     return [bed+.34,water-.38];
   }
   const floor=Math.max(water,bed);
-  return [floor+1.6,floor+16];
+  return [floor+FLIGHT_CLEARANCE,floor+16];
 }
 function spawnFlock(fish,tier=0){
   const r=mulberry32(xmur3(seedStr+'|flock|'+(flock.serial++))());
@@ -46715,11 +46769,11 @@ function spawnFlock(fish,tier=0){
     const a=P.yaw+(r()-.5)*2.6,d=fish?4+r()*15:9+r()*23;
     const x=P.x-Math.sin(a)*d,z=P.z-Math.cos(a)*d,range=flockHabitat(x,z,fish);
     if(!range||flock.groups.some(g=>g.fish===fish&&Math.hypot(g.x-x,g.z-z)<9))continue;
-    const y=fish?clamp(P.y-1+(r()-.5)*8,range[0]+.15,range[1]-.48):range[0]+2+r()*5;
+    const y=fish?clamp(P.y-1+(r()-.5)*8,range[0]+.15,range[1]-.48):range[0];
     const members=[];
     for(let i=0;i<count;i++){
-      const u=x+(r()-.5)*(fish?4:8),w=z+(r()-.5)*(fish?4:8),v=y+(r()-.5)*(fish?1:3);
-      const habitat=flockHabitat(u,w,fish);
+      const u=x+(r()-.5)*(fish?4:8),w=z+(r()-.5)*(fish?4:8);
+      const habitat=flockHabitat(u,w,fish),v=fish?y+(r()-.5):habitat?.[0];
       if(!habitat||v<habitat[0]||v>habitat[1]||waterAt(u,v,w)!==fish||densAt(u,v,w)>0)continue;
       const speed=(fish?1.4:3.6)*animalSpeedScale;
       // Every school shares one fish size and mesh.
@@ -46747,10 +46801,10 @@ function flockTick(g,h){
     const x=a.x-P.x,y=a.y-P.y-.85,z=a.z-P.z,d=Math.hypot(x,y,z)||.01;
     const flee=1-smooth(1,fish?5:9,d),repel=flee*speed*8/d;
     const ahead=flockHabitat(a.x+a.vx*.55,a.z+a.vz*.55,fish);
-    const goal=ahead?clamp(g.y+Math.sin(g.angle+a.phase)*.6,ahead[0],ahead[1]):g.y;
+    const goal=ahead?(fish?clamp(g.y+Math.sin(g.angle+a.phase)*.6,ahead[0],ahead[1]):ahead[0]):g.y;
     const w=h/(n||1);
     let vx=a.vx+ax*w+h*((cx-a.x)*.4+x*repel);
-    let vy=a.vy+ay*w+h*((goal-a.y)*2.1+y*repel+(fish?0:8*flee)-a.vy*.88);
+    const vy=fish?a.vy+ay*w+h*((goal-a.y)*2.1+y*repel-a.vy*.88):clamp((goal-a.y)*2,-speed*.6,speed*.6);
     let vz=a.vz+az*w+h*((cz-a.z)*.4+z*repel);
     if(!ahead){vx+=h*(g.x-a.x)*4;vz+=h*(g.z-a.z)*4;}
     const magnitude=Math.hypot(vx,vy,vz)||.01;
@@ -46759,13 +46813,13 @@ function flockTick(g,h){
   }
   for(const a of members){
     const x=a.x+a.dx*h,z=a.z+a.dz*h,hab=flockHabitat(x,z,fish);
-    const y=a.y+a.dy*h;
-    if(!hab||y<hab[0]-(fish?0:.75)||y>hab[1]+(fish?0:.75)||waterAt(x,y,z)!==fish||
+    const y=fish||!hab?a.y+a.dy*h:cruiseHeight(a.y,hab[0]-FLIGHT_CLEARANCE,0,h);
+    if(!hab||y<hab[0]||fish&&y>hab[1]||!fish&&y>a.y+.65||waterAt(x,y,z)!==fish||
        densAt(x,y,z)>0||rockSolid(x,y,z,null,true)||structSolidAt(x,y,z)){
       a.vx*=-.75;a.vz*=-.75;a.vy=fish?-.45*a.vy:1.2;
       continue;
     }
-    a.x=x;a.y=y;a.z=z;a.vx=a.dx;a.vy=a.dy;a.vz=a.dz;
+    a.vy=fish?a.dy:(y-a.y)/h;a.x=x;a.y=y;a.z=z;a.vx=a.dx;a.vz=a.dz;
   }
 }
 function stepFlocks(dt){
@@ -47275,24 +47329,28 @@ function wildStep(dt){
     // Feet stay committed to a swing, so a sidestep during the wind-up makes it miss.
     if(attacking(a,t))speed*=t.medium==='land'?.12:.45;
     // Track the opponent vertically instead of landing beneath an airborne target.
-    const chase=!a.exhausted&&t.medium==='air'&&attack&&(escort||target.kind==='drone'||target.kind==='scout'||
-      target.type!=null&&wild.animals.includes(target)&&wildType(target.type).medium==='air'||target===P&&!P.ground);
+    const chase=!a.exhausted&&t.medium==='air'&&attack&&(target.kind==='drone'||target.kind==='scout'||
+      target.type!=null&&wild.animals.includes(target)&&wildType(target.type).medium==='air'&&!target.landed||target===P&&!P.ground);
     const priorY=a.y;
-    wildMove(a,t,dt,speed,!escort&&!chase&&(attack||target?.size!=null||pet&&gap<11),target);
+    // A destination on the ground only authorises descent at contact.
+    // A wild flyer pausing between waypoints continues to hover.
+    const touchDown=!chase&&(attack?gap<=meleeRange+.2:
+      !escort&&(target?.size!=null&&gap<1.5||pet&&!a.moving));
+    wildMove(a,t,dt,speed,t.medium==='air'?touchDown:!escort&&!chase&&(attack||target?.size!=null||pet&&gap<11),target);
     if(escort&&!attack){
       const h=templeFloorY(a.x,a.z,a.y,groundSmooth(a.x,a.z)),floor=Math.max(h,waterTop(a.x,a.z,h,true));
-      const goal=Math.max(a.flightFloor||0,floor+2.6,P.y+2.8+.35*Math.sin(wild.time*1.6));
-      const y=Math.max(floor+.45,priorY+clamp(goal-priorY,-dt*10,dt*10));
+      const goal=Math.max(a.flightFloor||0,floor+FLIGHT_CLEARANCE,P.y+2.8);
+      const y=Math.max(a.y,priorY+clamp(goal-priorY,-dt*10,dt*10));
       if(!rockSolid(a.x,y,a.z,null,true)&&!structSolidAt(a.x,y,a.z))a.y=y;
       else a.y=priorY;
       a.landed=a.freeFall=false;a.flying=true;
       a.ridePitch=(a.ridePitch||0)+(clamp((goal-a.y)*.16,-.55,.55)-(a.ridePitch||0))*(1-Math.exp(-dt*5));
     }else if(chase){
-      const floor=templeFloorY(a.x,a.z,a.y,groundSmooth(a.x,a.z)),goal=Math.max(a.flightFloor||0,(escort?Math.max(floor,waterTop(a.x,a.z,floor,true)):floor)+.35,target.y+.3-t.body.height*t.s);
-      const y=priorY+clamp(goal-priorY,-dt*6.4,dt*6.4);
+      const floor=templeFloorY(a.x,a.z,a.y,groundSmooth(a.x,a.z)),goal=Math.max(a.flightFloor||0,Math.max(floor,waterTop(a.x,a.z,floor,true))+FLIGHT_CLEARANCE,target.y+.3-t.body.height*t.s);
+      const y=Math.max(a.y,priorY+clamp(goal-priorY,-dt*6.4,dt*6.4));
       if(!rockSolid(a.x,y,a.z,null,true)&&!structSolidAt(a.x,y,a.z)&&!templeBodyBlocked(a.x,y,a.z))a.y=y;
       a.landed=false;a.ridePitch=clamp(Math.atan2(goal-a.y,Math.max(2,gap)),-.83,.83);
-    }else if(t.medium==='air')a.ridePitch*=Math.exp(-dt*9);
+    }else if(t.medium==='air')a.ridePitch=(a.ridePitch||0)*Math.exp(-dt*9);
     if(attack&&!a.moving&&a.cd<=0&&(!a.pen||a.penIn)&&Math.abs(t.medium==='ocean'?swimCenter(a)-swimCenter(target):a.y-target.y)<(t.leviathan?t.s*.45:2.4)&&Math.cos(aim-a.yaw)>(t.leviathan?.9:.55)){
       if((pet||t.cave)&&!enemyLineOfSight(a.x,a.y+t.body.height*t.s,a.z,target.x,target.y+.7,target.z))continue;
       startAttack(a,t,target,beastPower(a));a.cd=Math.max(1.7-.08*a.skill,attackSpan(a,t)+.25);
@@ -47512,14 +47570,136 @@ function hideGrain(V,H,L){
   }
   V.ratio=clamp(Math.round(7+3*Math.log2(Math.max(.05,L/H))),1,14);
 }
+// Close range only. Refine the continuous skin, leaving bill halves, eyes,
+// toes, flight spars, feathers and equipment at their authored resolution.
+// One vertex per shared edge, even where a leg meets its torso socket.
+function refineWildSkin(V,I,axisEnd,legs,sockets,t,point,addNormal){
+  const {width:W,depth:D,len:L,height:H}=t.body;
+  const n=V.length,skin=new Uint8Array(n),pinned=new Uint8Array(n);
+  skin.fill(1,0,axisEnd);
+  for(const [start,end] of legs)skin.fill(1,start,end);
+  // Edges along openings stay intact. The mouth and wing grids can still
+  // stitch to their original rings without cracks or extra rig channels.
+  const edges=new Map(),faces=[],sum=new Float32Array(4*n);
+  function link(a,b,c){
+    const key=a<b?a*n+b:b*n+a;
+    let e=edges.get(key);
+    if(e){e.other=c;return e;}
+    e={a,b,c,other:-1,mid:-1};edges.set(key,e);
+    for(const i of [a,b]){
+      const p=V[i===a?b:a],k=4*i;
+      sum[k]+=p.x;sum[k+1]+=p.y;sum[k+2]+=p.z;sum[k+3]++;
+    }
+    return e;
+  }
+  const original=I.length;
+  for(let i=0;i<original;i+=3){
+    const a=I[i],b=I[i+1],c=I[i+2];
+    if(skin[a]&&skin[b]&&skin[c])faces.push([i,link(a,b,c),link(b,c,a),link(c,a,b)]);
+  }
+  for(const e of edges.values()){
+    if(e.other<0){pinned[e.a]=pinned[e.b]=1;continue;}
+    const a=V[e.a],b=V[e.b],c=V[e.c],d=V[e.other];
+    // Loop edge stencil, evaluated on bind coordinates before animation.
+    const mid=k=>(3*(a[k]+b[k])+c[k]+d[k])*.125;
+    const i=e.mid=point(mid('x'),mid('y'),mid('z'),a.color===b.color?a.color:t.col);
+    const v=V[i],limb=a.joint?a:b;
+    v.joint=limb.joint;v.legSlot=limb.legSlot;v.weight=(a.weight+b.weight)*.5;
+    if(a.skull&&b.skull)v.skull=true;
+    if(a.ring&&b.ring)v.ring=[(a.ring[0]+b.ring[0])*.5,(a.ring[1]+b.ring[1])*.5];
+    else if(limb.ring)v.ring=limb.ring;
+    // Preserve the palette blend on the ventral boundary and at the cuffs.
+    if(a.collar&&b.collar)v.collar=true;
+    if(a.color!==b.color)v.blend=[e.a,e.b];
+  }
+  for(let i=0;i<n;i++){
+    const k=4*i,count=sum[k+3];
+    if(!count||pinned[i])continue;
+    const v=V[i],beta=(count===3?.1875:.375/count)*.74;
+    v.x+=beta*(sum[k]-count*v.x);
+    v.y+=beta*(sum[k+1]-count*v.y);
+    v.z+=beta*(sum[k+2]-count*v.z);
+  }
+  // A smooth union of soft tissue volumes fills the crease under each
+  // shoulder and haunch. Use local distances in metres, never voxelise
+  // the bounding box or change the number of bones. Limit displacement
+  // to preserve the silhouette and leave lower legs free to articulate.
+  const muscles=[];
+  for(const {ports,loop,side} of sockets){
+    if(typeof ports!=='number'||t.medium!=='land')continue;
+    const z=(V[loop[1]].z+V[loop[4]].z)*.5;
+    const hind=ports===t.body.pairs;
+    muscles.push([side*W*.77,H-D*.39,z,Math.min(W*(hind?.71:.55),D*.68),
+      Math.min(H*.45,D*(hind?1.06:.92)),Math.min(L*.37,D*(hind?.83:.69))]);
+  }
+  const join=Math.min(D,W)*.39;
+  function union(a,b){
+    const k=Math.max(join-Math.abs(a-b),0);
+    return Math.min(a,b)-.25*k*k/join;
+  }
+  // Approximate signed distance to an ellipsoid. The shortest radius
+  // bounds the step on highly elongated or flattened species.
+  function lobe(x,y,z,w,h,l){
+    return (Math.sqrt((x/w)**2+(y/h)**2+(z/l)**2)-1)*Math.min(w,h,l);
+  }
+  function field(x,y,z){
+    let d=union(lobe(x,y-H,z+.48*L,W*1.03,D*1.1,L*.59),
+      lobe(x,y-H-.05*D,z-.51*L,W,D,L*.52));
+    d=union(d,lobe(x,y-H,z,W*.82,D*.86,L*.73));
+    for(const m of muscles)d=union(d,lobe(x-m[0],y-m[1],z-m[2],m[3],m[4],m[5]));
+    return d;
+  }
+  const e=join*.02;
+  if(join>0&&L>0&&H>0)for(let i=0;i<V.length;i++){
+    if(i<n&&(!skin[i]||pinned[i]))continue;
+    const v=V[i],{x,y,z}=v;
+    const mask=(1-smooth(.68,.97,Math.abs(z)/L))*(1-smooth(.18,.55,v.weight));
+    if(mask<=0||v.joint===3)continue;
+    const d=field(x,y,z);
+    if(Math.abs(d)>1.55*join)continue;
+    const dx=field(x+e,y,z)-d,dy=field(x,y+e,z)-d,dz=field(x,y,z+e)-d;
+    const step=-mask*clamp(d,-.39*join,.19*join)*.72*(1-smooth(.6,1.55,Math.abs(d)/join))/(Math.hypot(dx,dy,dz)||1);
+    v.x+=step*dx;v.y+=step*dy;v.z+=step*dz;
+  }
+  // Boundary triangles may have only one or two interior edges.
+  for(const [i,ab,bc,ca] of faces){
+    const a=I[i],b=I[i+1],c=I[i+2],x=ab.mid,y=bc.mid,z=ca.mid;
+    if(x>=0&&y>=0&&z>=0){
+      I[i+1]=x;I[i+2]=z;
+      I.push(x,b,y,z,y,c,x,y,z);
+    }else{
+      // Rotate the unsplit edge to AB, preserving winding.
+      const [p,q,r,m,l]=x<0?[a,b,c,y,z]:y<0?[b,c,a,z,x]:[c,a,b,x,y];
+      if(m<0&&l<0)continue;
+      I[i]=p;I[i+1]=q;I[i+2]=m>=0?m:l;
+      if(m>=0&&l>=0)I.push(p,m,l,l,m,r);
+      else if(m>=0)I.push(p,m,r);
+      else I.push(l,q,r);
+    }
+  }
+  for(const v of V)v.nx=v.ny=v.nz=0;
+  for(let i=0;i<I.length;i+=3)addNormal(I[i],I[i+1],I[i+2]);
+}
+// Palette interpolation is shared across instances. Do not allocate a
+// colour for every midpoint during skinning.
+const smoothPalettes=new WeakMap();
+function smoothWildPaint(p){
+  let q=smoothPalettes.get(p);
+  if(!q){
+    q=p.slice();
+    for(let a=0;a<5;a++)for(let b=0;b<5;b++)q.push(p[a].map((v,i)=>(v+p[b][i])*.5));
+    smoothPalettes.set(p,q);
+  }
+  return q;
+}
 function wildModel(t,detail,perched=false,armor=null){
   const wear=armor&&!t.leviathan?'|'+armor.key:'';
   if(wear){const L=t.body.wears??=[];if(!L.includes(wear)){L.push(wear);if(L.length>8){const old=L.shift();for(const k in t.body.models)if(k.endsWith(old))delete t.body.models[k];}}}
   if(detail==='mid'||detail==='far')return t.body.models[detail+wear]??=wildSimplify(wildModel(t,0,false,armor),t,detail);
   if(wear&&detail===-1)detail=0;
-  const lod=t.leviathan?detail:0,cacheKey=(perched?'perched':detail)+wear;
+  const lod=t.leviathan?detail:0,cacheKey=(perched?'perched'+detail:detail)+wear;
   if(t.leviathan)detail=lod<2;
-  const body=t.body,m=t.anatomy;
+  const body=t.body,m=t.anatomy,closeUp=detail===2&&!t.leviathan;
   if(body.models[cacheKey])return body.models[cacheKey];
   const {len:L,width:W,depth:D,height:H,rise:N,head:R,pairs,tail:T,span:S,flare}=body;
   const f=t.form,sea=t.medium==='ocean',air=t.medium==='air',crab=f==='Dune crab',
@@ -47604,9 +47784,8 @@ function wildModel(t,detail,perched=false,armor=null){
     for(let i=0;i<12;i++){
       const x=Math.cos(TAU*i/12),v=Math.sin(TAU*i/12);
       let paint=v<-.45?belly:color;
-      if(v>.8&&body.pattern===1)paint=dark;
-      if(Math.abs(v)<.12&&body.pattern===2)paint=b;
-      if(v>.45&&body.pattern===3&&z>-.7*L)paint=soft;
+      // Keep only anatomical countershading in the cage. Pigment boundaries
+      // come from the same continuous shader field at every detail level.
       row.push(point(rx*x,y+ry*v,z+tilt*v,paint));
     }
     if(prev){
@@ -47761,6 +47940,7 @@ function wildModel(t,detail,perched=false,armor=null){
   }
   section(H+N*.43,-L-.08-N*.24,Math.max(.59*R,.53*W),D*.67,t.mane?dark:c,0,N*.22);
   collar=prev;
+  for(const i of collar)vertices[i].collar=true;
   const terrestrial=!air&&!sea&&!m.undulate;
   const bip=terrestrial&&pairs===1,stocky=heavy||m.pillar||m.dig;
   const haunch=clamp(body.haunch,.91,1.10),rib=clamp(body.chest,.94,1.09);
@@ -47822,7 +48002,7 @@ function wildModel(t,detail,perched=false,armor=null){
     const axial=!sea&&!air&&m.undulate?.78+.28*Math.sin(Math.PI*u)+.08*Math.sin(2*Math.PI*u):1;
     // Deep flight keel under the wing roots, tapered abdomen aft.
     const keel=flyer?Math.exp(-(((u-.34)/.24)**2)):0;
-    section(h-D*.09*keel,z,W*fullness*axial,D*(fullness*axial+.135*keel),m.worm?(i%2?c:i%4?b:dark):(shell||body.pattern===0)&&i%2?dark:c,ports);
+    section(h-D*.09*keel,z,W*fullness*axial,D*(fullness*axial+.135*keel),m.worm&&i%2===0?dark:c,ports);
   }
   section(H,L,W*.56,D*.62,c);
   }
@@ -47843,9 +48023,11 @@ function wildModel(t,detail,perched=false,armor=null){
       +.044*u+(fluffy?.31*Math.sin(Math.PI*u):t.tail==='Club'?.18*smooth(.69,.94,u):.07*Math.sin(Math.PI*u))):
       flyer?W*(.11+.43*(1-u)**1.45):t.leviathan?W*(.12+.61*(1-u)**2):m.roo?W*.64*(1-.92*u):m.worm||m.snake?W*.62*(1-.93*u):(sea||pairs===1||drake?.17*(1-u*.79):fluffy?.07+.12*Math.sin(u*Math.PI):.088*(1-.63*u))*
       (t.tail==='Club'&&u>.7&&!sea?2:1);
-    section(y,z,bird?r*2.4:r,air&&!drake?r*.43:r,i===segments?b:i%3?c:dark);
+    section(y,z,bird?r*2.4:r,air&&!drake?r*.43:r,i===segments?b:c);
   }
   const [ty,tz]=tailAt(1);cap(prev,point(0,ty,tz+.1,b));
+  const axisEnd=vertices.length,legRanges=[];
+  let legStart=0,addedFrom=0,addedTo=0;
   if(flyer&&!moth){
     // Rectrices fan out from a narrow rump, with shorter coverts over the roots.
     const count=detail?7:4;
@@ -47867,6 +48049,7 @@ function wildModel(t,detail,perched=false,armor=null){
   // Toes are built around a common palm. Extending the heel changes the
   // contact patch, while the grip determines digit direction and webbing.
   function digits(x,y,z,s,r,fore){
+    if(closeUp)legRanges.push([legStart,vertices.length]);
     const grip=m.grip,hoof=m.stance==='Unguligrade',claw=m.dig&&fore;
     const curled=m.ape&&fore,web=m.web&&(sea||!fore);
     const spread=claw?.96:web?1.24:m.climb?1.16:.87;
@@ -48115,6 +48298,7 @@ function wildModel(t,detail,perched=false,armor=null){
       }
       joint=weight=0;continue;
     }
+    legStart=vertices.length;
     const back=ports===pairs,fore=!back;
     if(pairs>2)legSlot=(ports-1)*2+(s>0?1:0);
     joint=s*(fore?4:1);weight=0;
@@ -48276,6 +48460,11 @@ function wildModel(t,detail,perched=false,armor=null){
       if(m.climb&&fore)for(let i=armStart;i<vertices.length;i++)vertices[i].ring??=[footX,z-.043];
     }
     joint=weight=0;legSlot=-1;
+  }
+  if(closeUp){
+    addedFrom=vertices.length;
+    refineWildSkin(vertices,indices,axisEnd,legRanges,sockets,t,point,addNormal);
+    addedTo=vertices.length;
   }
   // A recessed oral disc, lips and a separate mandible share the muzzle axis.
   const insect=moth||mantis||crab,round=m.worm||eel,wideM=cat||f==='Marsh hopper'||sea;
@@ -48822,11 +49011,12 @@ function wildModel(t,detail,perched=false,armor=null){
   for(let i=0;i<roots;i++){
     const v=vertices[i];
     if(!v.plate&&!v.glow&&(v.color===c||v.color===soft||v.color===dark||v.color===belly))v.coat=true;
-    hairs+=tuft(v);
+    if(i<addedFrom||i>=addedTo)hairs+=tuft(v);
   }
   // over the limit the tufts are thinned evenly and each is made a little wider
   const thin=Math.min(1,(detail?300:110)/(hairs||1)),broad=Math.min(1.35,thin**-.5);
   for(let i=0;i<roots;i++){
+    if(i>=addedFrom&&i<addedTo)continue;
     const v=vertices[i],chance=tuft(v);if(!chance||rng()>chance*thin)continue;
     const dense=longHair(v);
     const len=Math.hypot(v.nx,v.ny,v.nz);if(len<1e-7)continue;
@@ -48847,10 +49037,15 @@ function wildModel(t,detail,perched=false,armor=null){
   for(const v of vertices){
     const len=Math.hypot(v.nx,v.ny,v.nz)||1;v.nx/=len;v.ny/=len;v.nz/=len;
   }
-  for(const i of collar)vertices[i].collar=true;
   hideGrain(vertices,H,L);
   const pigment=[c,b,dark,soft,belly];
   for(const v of vertices)v.pigment=pigment.indexOf(v.color);
+  for(let i=addedFrom;i<addedTo;i++){
+    const v=vertices[i];if(!v.blend)continue;
+    const a=vertices[v.blend[0]],b=vertices[v.blend[1]];
+    if(a.pigment>=0&&b.pigment>=0)v.pigment=5+a.pigment*5+b.pigment;
+    v.blend=null;
+  }
   // Cache leg groups once, including digit and fur vertices. Multi-legged
   // rigs reuse gait channels, so group those by their physical socket.
   const legs=new Map();
@@ -49369,13 +49564,14 @@ function idleVertex(v,b,idle,x,y,z,nx,ny,nz){
 }
 // How far animals are drawn, and which model each distance gets. Big ones keep their detail for longer; a little slack at each
 // step stops one flickering between two models.
-const wildFar=()=>clamp(S.rd*16-6,84,160),WILD_STEP=[13,30,58],WILD_FADE=.45,wildLods=new WeakMap();
+const wildFar=()=>clamp(S.rd*16-6,84,160),WILD_STEP=[6.5,13,30,58],WILD_FADE=.45,wildLods=new WeakMap();
 function wildLevel(a,t,dist,peripheral,was){
   if(t.leviathan)return Math.min(3,monsterLOD(Math.hypot(dist,a.y-P.y)/1.5)+Number(peripheral));
   if(a===wildRide||a.perched||a===wildGlider)return 0;
-  const d=dist/(.72+.4*t.s);let l=0;
-  while(l<3&&d>WILD_STEP[l]*(was>l?.93:1.05))l++;
-  return Math.max(l,peripheral?1:0);
+  // A bird high overhead can have zero horizontal distance.
+  const d=Math.hypot(dist,a.y-P.y)/(.72+.4*t.s);let l=0;
+  while(l<WILD_STEP.length&&d>WILD_STEP[l]*(was>l?.93:1.05))l++;
+  return Math.max(l,peripheral?2:0);
 }
 const runner0=m=>m.biped,quad0=(b,m,sea,t)=>b.pairs===2&&!sea&&t.medium==='land'&&!m.jump&&!m.undulate;
 function emitWildAnimal(a,t,time,dist,count,mint,ivory,peripheral=false,level=null){
@@ -49388,13 +49584,13 @@ function emitWildAnimal(a,t,time,dist,count,mint,ivory,peripheral=false,level=nu
     const coatId=1+family*6+t.id%6;
     const targets=!cbLocal&&!t.leviathan&&a.mode!=='Dead'?beginWildTargets(a):null;
     const core=t.leviathan?{x:0,y:0,z:0,n:0}:null;
-    const detailed=level==null?!peripheral&&dist<14+9*s:level===0;
+    const detailed=level==null?!peripheral&&dist<14+9*s:level<2;
     const distantDino=t.parts&&!cbLocal&&a!==wildRide&&!a.perched&&dist>Math.max(32,25+6*s);
-    const detail=level!=null?(t.leviathan?level:[1,0,'mid','far'][level]):t.leviathan?Math.min(3,monsterLOD(Math.hypot(dist,a.y-P.y))+Number(peripheral)):distantDino?-1:Number(detailed);
+    const detail=level!=null?(t.leviathan?level:[2,1,0,'mid','far'][level]):t.leviathan?Math.min(3,monsterLOD(Math.hypot(dist,a.y-P.y))+Number(peripheral)):distantDino?-1:cbLocal||detailed&&dist<6.5?2:Number(detailed);
     const onShoulder=a===wildGlider&&a.perched&&!shoulderHunts.has(a);
     const flexTail=onShoulder&&body.tail>=.72;
-    const mesh=wildModel(t,flexTail?1:detail,flexTail,a.armor?armorSpec(a.armor):null),base=cbo/28;
-    const paint=animalPaint(t,animalCoatRoll(a)),ink=t.wing?.skin===3?wingInk(t,paint):null;
+    const mesh=wildModel(t,flexTail?2:detail,flexTail,a.armor?armorSpec(a.armor):null),base=cbo/28;
+    const palette=animalPaint(t,animalCoatRoll(a)),paint=detail===2||flexTail?smoothWildPaint(palette):palette,ink=t.wing?.skin===3?wingInk(t,paint):null;
     wildReserve(count+mesh.indices.length);
     for(let i=0;i<mesh.indices.length;i++)wildIndices[count++]=base+mesh.indices[i];
     const down=a.sleep||a.mode==='Dead',moving=a.moving&&!down,m=t.anatomy;
@@ -65418,7 +65614,7 @@ function rigAnimalModel(form){
  const id=xmur3(form)(),t={form,id,col:[78,148,163],accent:[219,182,101],long:1,wide:1,
  medium:['Drake','Kite','Moth'].includes(form)?'air':wildLimbs[form]?.[0]==='Natatorial'?'ocean':'land',size:2,s:1,parts:dinosaurForms.get(form)?.parts};
  t.body=wildBody(t,mulberry32(id));wildAdapt(t);
- const mesh=wildModel(t,1);let extent=1;
+ const mesh=wildModel(t,2);let extent=1;
  for(const v of mesh.vertices)extent=Math.max(extent,Math.abs(v.x),Math.abs(v.z),v.y);
  return rigAnimal={form,mesh,body:t.body,scale:1.85/extent,points:new Float32Array(mesh.vertices.length*6)};
 }

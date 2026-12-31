@@ -28,19 +28,38 @@ src+=slice('const CONSUMABLES=','\n];')+'\n];'+
   fn('wildAction')+
   fn('wildHunt')+
   fn('grantDigElements');
+// Check the skin in isolation, before variable fur cards and equipment.
+const refineCall='refineWildSkin(vertices,indices,axisEnd,legRanges,sockets,t,point,addNormal);';
+assert(src.includes(refineCall));
+src=src.replace(refineCall,'const before=borders(vertices,indices);'+refineCall+'assert.deepEqual(borders(vertices,indices),before,t.form);');
 const run=code=>new Function('assert',src+code)(assert);
 run(`
 seedStr="test";const wildTypes=new Map(),isOceanB=b=>b===0,homeCalm=()=>false,PERCH_LINKS=18,INSECT_HIND=.24;
+// Subdivision must not leave new open edges between the legs and trunk.
+function borders(vertices,I){
+ const n=vertices.length,edges=new Map();
+ for(let i=0;i<I.length;i+=3)for(let j=0;j<3;j++){
+   const a=I[i+j],b=I[i+(j+1)%3],key=Math.min(a,b)*n+Math.max(a,b);
+   edges.set(key,1+(edges.get(key)||0));
+ }
+ const open=new Set();
+ for(const [key,v] of edges)if(v===1)open.add(Math.floor(key/n)+','+key%n);
+ return open;
+}
 let totals={},beaks=0,caves=0,forms=new Set();
 for(let i=0;i<240;i++){
  const slot=i%8,id=genoType(i*777,i*83,i%17,slot),t=genomeType(id);
  assert(!isMarine(id));assert(!!t.cave===(slot>=6));
  if(t.cave){caves++;assert(t.temper===(slot===6?'Aggressive':'Neutral'))}
  forms.add(t.form);
- for(const d of [1,0,'mid','far',...(t.parts?[-1]:[])]){
+ for(const d of [2,1,0,'mid','far',...(t.parts?[-1]:[])]){
  const mesh=wildModel(t,d),V=mesh.vertices,I=mesh.indices;
  assert.strictEqual(mesh,wildModel(t,d));assert(I.length>0&&I.length%3===0&&I.every(k=>k<V.length));
- assert(V.every(v=>Number.isFinite(v.x+v.y+v.z+v.nx+v.ny+v.nz)),[t.form,d]);
+ assert(V.every(v=>Number.isFinite(v.x+v.y+v.z+v.nx+v.ny+v.nz+v.weight)),[t.form,d]);
+ if(d===2){
+   const base=wildModel(t,1);
+   assert(I.length>base.indices.length);assert(V.some(v=>v.collar));
+ }
  if(d===1){assert(V.some(v=>v.plate===40),t.form);if(t.genes.beak){
  beaks++;assert(V.some(v=>v.plate===41&&v.mandible===1));assert(V.some(v=>v.plate===41&&!v.mandible));}}
  totals[d]=(totals[d]||0)+I.length/3;
@@ -48,7 +67,7 @@ for(let i=0;i<240;i++){
  wildTypes.clear();
 }
 assert(beaks>0&&caves===60);
-assert(totals[1]>totals[0]&&totals[0]>totals.mid&&totals.mid>totals.far);
+assert(totals[2]>totals[1]&&totals[1]>totals[0]&&totals[0]>totals.mid&&totals.mid>totals.far);
 console.log('240 genomes passed across',forms.size,'forms including',beaks,'beaks and',caves,'cave animals');
 `);
 
@@ -89,4 +108,36 @@ for(let j=0;j<60;j++){
 }
 assert(n>180&&n<270);
 console.log('loot, mining, crafting, footing, line of sight, spawn cap OK, aggressive',n);
+`);
+
+src+=slice('const FLIGHT_CLEARANCE=', 'function wildSettle(')+fn('flockHabitat')+fn('flockTick')+
+  slice('const wildFar=')+fn('wildLevel');
+run(`
+let slope=.25,water=0;
+const wild={time:0},wildRide=null,wildGlider=null,P={x:100,y:30,z:100},animalSpeedScale=1,dinosaurPace=()=>1,beastSpeed=()=>1;
+const surfaceY=(x,z)=>20-slope*z,groundSmooth=surfaceY,waterTop=()=>water,templeFloorY=(x,z,y,h)=>h,
+  rockSolid=()=>false,structSolidAt=()=>false,templeBodyBlocked=()=>false,animalContacts=()=>false,waterAt=()=>false,densAt=()=>-1;
+const t={medium:'air',body:{height:1,depth:1,width:1},anatomy:{},s:1};
+const a={mode:'Wild',x:0,y:26,z:0,moving:true,yaw:0};
+assert.equal(wildLevel({...a,y:100},t,0,false,0),4);
+assert.deepEqual([2,10,20,44,70].map(d=>wildLevel(a,t,d,false,0)),[0,1,2,3,4]);
+for(let i=0;i<60;i++){
+ wildMove(a,t,1/30,3,false);
+ assert.equal(a.y,surfaceY(a.x,a.z)+6);
+}
+assert(a.z < -5);
+a.moving=false;wildMove(a,t,.1,3,false);assert.equal(a.y,surfaceY(a.x,a.z)+6);
+slope=0;
+for(let i=0;i<30;i++)wildMove(a,t,.1,0,true);
+assert(a.landed);
+wildMove(a,t,.1,0,false);assert(a.y>20&&a.y<21&&!a.landed);
+water=35;
+for(let i=0;i<40;i++)wildMove(a,t,.1,0,false);
+assert.equal(a.y,41);
+water=0;wildMove(a,t,.1,0,false);assert(a.y>=40&&a.y<41);
+const bird={x:0,y:26,z:0,vx:2,vy:3,vz:1,phase:0};
+const g={x:0,y:26,z:0,angle:0,fish:false,members:[bird]};
+for(let i=0;i<90;i++){flockTick(g,1/30);assert.equal(bird.y,26)}
+assert(bird.x!==0);
+console.log('Five LODs and autonomous flight over slopes, water, drops, landings and flock hover OK');
 `);
