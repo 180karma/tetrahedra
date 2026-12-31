@@ -5369,16 +5369,27 @@ CNR[0]=v;CNR[1]=smooth(.35,.85,hi-lo);return CNR[0];}
 const WCX=[-1,1,1,-1],WCZ=[-1,-1,1,1],WE1=[1,0,3,0],WE2=[2,3,2,1];   // corners -- +- ++ -+; the two on each side (+x -x +z -z)
 // is the running water in this column fed at this height (so a natural sheet ends at the column's side)
 const wRuns=(x,z,y)=>{const n=wCol(x,z);if(!n||!n.wv)return false;const k=wK(x,z);return n.den[y*256+k]<=0&&n.wv.has(y*256+k)&&!natTop(n,k,y);};
-// Replace the last two blocks of the surface with the waterfall approach.
-// Keep its shared vertices so bends, islands and corners stay watertight.
-// Spare water vertex bytes store proximity and the downhill direction.
+// Measure continuous upstream water once per lip segment, up to three blocks.
+function lipRun(e){
+ const x=(e[0]+e[2])*.5,z=(e[1]+e[3])*.5,h=(e[4]+e[5])*.5;
+ let run=1;
+ for(let i=1;i<=2;i++){
+  const X=Math.round(x-e[6]*(i+.25)),Z=Math.round(z-e[7]*(i+.25)),c=wCol(X,Z);
+  if(!c?.nT)break;
+  const k=wK(X,Z),y=Math.floor(h+.15);
+  if(![y,y-1,y+1].some(j=>wCell(c,k,j)&&Math.abs(wTopOf(c,k,j)-h)<.65))break;
+  run++;
+ }
+ return run;
+}
 function waterApproach(to,edges){
   if(!edges.length)return;
   const bins=new Map();
   for(const e of edges){
-    const [x,z,X,Z]=e;
-    for(let j=Math.floor((Math.min(z,Z)-2)/2);j<=Math.floor((Math.max(z,Z)+2)/2);j++)
-    for(let i=Math.floor((Math.min(x,X)-2)/2);i<=Math.floor((Math.max(x,X)+2)/2);i++){
+    const [x,z,X,Z]=e,R=lipRun(e);
+    e.run=R;
+    for(let j=Math.floor((Math.min(z,Z)-R)/2);j<=Math.floor((Math.max(z,Z)+R)/2);j++)
+    for(let i=Math.floor((Math.min(x,X)-R)/2);i<=Math.floor((Math.max(x,X)+R)/2);i++){
       const k=i*1e7+j;
       if(!bins.has(k))bins.set(k,[]);
       bins.get(k).push(e);
@@ -5389,18 +5400,25 @@ function waterApproach(to,edges){
     const q=o>>2,x=STf[q],y=STf[q+1],z=STf[q+2];
     const near=bins.get(Math.floor(x/2)*1e7+Math.floor(z/2));
     if(!near)continue;
-    let best=4,angle=0;
+    let best=Infinity,edge,lip;
     for(const e of near){
       const dx=x-e[0],dz=z-e[1],ax=e[2]-e[0],az=e[3]-e[1];
       if(dx*e[6]+dz*e[7]>.06)continue;
       const f=clamp((dx*ax+dz*az)/(ax*ax+az*az||1),0,1);
       const d=(dx-f*ax)**2+(dz-f*az)**2;
-      if(d>=best)continue;
+      if(d>=best||d>=e.run*e.run)continue;
       const rise=y-(e[4]+f*(e[5]-e[4]));
       if(rise<-.24||rise>.9)continue;
-      best=d;angle=angB(e[6],e[7]);
+      best=d;edge=e;lip=y-rise;
     }
-    if(best<4){STu[o+22]=Math.round(255*(1-Math.sqrt(best)*.5));STu[o+23]=angle;}
+    if(!edge)continue;
+    // Shape the actual shared surface, meeting the first curtain vertex exactly.
+    const t=1-Math.sqrt(best)/edge.run,dx=edge[6],dz=edge[7];
+    const depth=edge[8]??FALL_BR,slope=2*depth*t/edge.run;
+    const n=127/Math.hypot(1,slope);
+    STf[q+1]=y+(lip+depth-y)*smooth(0,.85,t)-depth*t*t;
+    STi[o+12]=Math.round(dx*slope*n);STi[o+13]=Math.round(n);STi[o+14]=Math.round(dz*slope*n);
+    STu[o+22]=Math.round(255*t);STu[o+23]=angB(dx,dz);
   }
 }
 function runWaterMesh(c,to,falls,lips){let lo=1e9,hi=-1e9;const ox=c.cx*16,oz=c.cz*16;
@@ -5426,7 +5444,9 @@ const sides=(X,Z,h,y,nat,dv)=>{for(let q=0;q<4;q++){const dx=W_DX[q],dz=W_DZ[q],
  if(D>=RW_DROP){// the curtain reaches past the column's side into the rock beside the drop, where there is rock
   const wy=Math.max(1,Math.ceil(h)-1),ext=e=>{const sx=dx||WCX[e],sz=dz||WCZ[e],g=wCol(X+sx,Z+sz);return g&&g.den[wy*256+wK(X+sx,Z+sz)]>0?.45:0;},a=ext(e1),b=ext(e2),tx=dx?0:1,tz=dz?0:1;
   SG.push(x1+tx*WCX[e1]*a,z1+tz*WCZ[e1]*a,x2+tx*WCX[e2]*b,z2+tz*WCZ[e2]*b,h1,h2,Math.min(l1,h1-.1),Math.min(l2,h2-.1),dx,dz);
-  lips.push(SG.slice(-10,-4).concat(dx,dz));
+  const dip=Math.min(FALL_BR,D*.32);
+  SG[SG.length-6]-=dip;SG[SG.length-5]-=dip;
+  lips.push(SG.slice(-10,-4).concat(dx,dz,dip));
   const low=Math.min(l1,l2);if(D>1.2)falls.push((x1+x2)/2,(h1+h2)/2,(z1+z2)/2,dx,dz,low,dry?0:1);if(low-.2*D-.2<lo)lo=low-.2*D-.2;if(h1>hi)hi=h1;continue;}
  l1=Math.min(l1,h1)-.03;l2=Math.min(l2,h2)-.03;room(6);const nx=dx*127,nz=dz*127,sk=dry?52:99;
  for(const p of [[x1,h1,z1],[x1,l1,z1],[x2,l2,z2],[x1,h1,z1],[x2,l2,z2],[x2,h2,z2]])put(p[0],p[1],p[2],nx,60,nz,ang,sk,dv);}};
@@ -5464,12 +5484,12 @@ if(SG.length)to=drawRunFalls(to,SG);return [to,lo-1,hi+1];}
 // P holds [ax,az,bx,bz, top a,top b, foot a,foot b, outward x,z] per piece
 function drawRunFalls(to,P){const E=new Map(),NR=FALLR.length,end=(x,z,t,b,nx,nz)=>{const K=Math.round(x*64)*1e8+Math.round(z*64);let a=E.get(K);if(!a)E.set(K,a=[]);let e=a.find(q=>Math.abs(q.t-t)<.4);if(!e)a.push(e={x,z,t,b,nx:0,nz:0,n:0,R:null});e.t=Math.max(e.t,t);e.b=Math.min(e.b,b);e.nx+=nx;e.nz+=nz;e.n++;return e;};
 const L=[];for(let k=0;k<P.length;k+=10)L.push([end(P[k],P[k+1],P[k+4],P[k+6],P[k+8],P[k+9]),end(P[k+2],P[k+3],P[k+5],P[k+7],P[k+8],P[k+9]),P[k+8],P[k+9]]);
-const col=e=>{if(e.R)return e;const l=Math.hypot(e.nx,e.nz)||1,dx=e.nx/l,dz=e.nz/l,H=(e.t-e.b)*1.13+.12,R=e.R=new Float32Array(NR*6);e.hc=1+Math.min(49,Math.round(H*2));
+const col=e=>{if(e.R)return e;const l=Math.hypot(e.nx,e.nz)||1,dx=e.nx/l,dz=e.nz/l,H=(e.t-e.b)*1.13+.12,R=e.R=new Float32Array(NR*6);e.drop=H;e.hc=1+Math.min(49,Math.round(H*2));
  
- for(let s=0;s<NR;s++){const d=H*FALLR[s],xo=fallX(d+FALL_BR),y=e.t-d,fx=e.x+dx*xo,fz=e.z+dz*xo;let b=-1;for(let t=.06,tm=xo+1.1;t<=tm;t+=.2)if(densAt(fx-dx*t,y,fz-dz*t)>0){b=t;break;}
+ for(let s=0;s<NR;s++){const d=H*fallRow(s,H),xo=fallX(d+FALL_BR),y=e.t-d,fx=e.x+dx*xo,fz=e.z+dz*xo;let b=-1;for(let t=.06,tm=xo+1.1;t<=tm;t+=.2)if(densAt(fx-dx*t,y,fz-dz*t)>0){b=t;break;}
   const th=s?b<0?.25+.15*FALLR[s]:Math.max(b,.05):.02,q=s*6;R[q]=fx;R[q+1]=y;R[q+2]=fz;R[q+3]=fx-dx*th;R[q+4]=y;R[q+5]=fz-dz*th;}return e;};
 for(const [a,b,nx,nz] of L){const A=col(a),B=col(b),ang=angB(nx,nz);while(to+(NR-1)*24*24>ST.byteLength)growT();
- const V=(e,s,o,an)=>{const q=s*6+o;vtx(STf,STi,STu,to,e.R[q],e.R[q+1],e.R[q+2],0,127,0,an,0,e.hc,Math.round(FALLR[s]*255),255,2);to+=24;};
+ const V=(e,s,o,an)=>{const q=s*6+o;vtx(STf,STi,STu,to,e.R[q],e.R[q+1],e.R[q+2],0,127,0,an,0,e.hc,Math.round(fallRow(s,e.drop)*255),255,2);to+=24;};
  for(let s=1;s<NR;s++){for(const o of [0,3]){V(A,s-1,o,ang);V(A,s,o,ang);V(B,s,o,ang);V(A,s-1,o,ang);V(B,s,o,ang);V(B,s-1,o,ang);}
   for(const [e,f] of [[A,B],[B,A]])if(e.n<2){const an=angB(e.x-f.x,e.z-f.z);V(e,s-1,0,an);V(e,s,0,an);V(e,s,3,an);V(e,s-1,0,an);V(e,s,3,an);V(e,s-1,3,an);}}}
 return to;}
@@ -5503,15 +5523,21 @@ return to;}
 // has body: behind its front a back face runs down the rock (found by feeling back from the front at each height, or a
 // sheet's thickness behind it where there is no rock near), and sides close its free ends. Front, back and sides all
 // carry the same streaming water (the texture is laid out across the fall and down it, so it lines up on every face).
-const FALL_BR=0.3,FALL_K=5.67,FALLR=[0,.0004,.0016,.004,.009,.02,.036,.06,0.13,0.23,0.36,0.52,0.7,0.87,1];
-function fallX(s){const slope=2*FALL_BR/3;
- return (Math.sqrt(slope*slope+4*FALL_K*Math.max(0,s-FALL_BR))-slope)/(2*FALL_K);}
+const FALL_BR=0.3,FALLR=[0,.0004,.0016,.004,.009,.02,.036,.06,0.13,0.23,0.36,0.52,0.7,0.87,1];
+// Rounded shoulder followed by a steep sheet. Fixed distances keep tall
+// waterfalls from stretching the bend into a single long triangle.
+function fallRow(i,h){const t=FALLR[i],u=Math.min(1,2/h);return t*u+(1-u)*t*t*t;}
+function fallX(s){
+ const d=Math.max(0,s-FALL_BR),r=.68,m=.2;
+ const arc=h=>Math.sqrt(r*r*(1+m*m)-(r-h)**2)-r*m;
+ return d<=r?arc(d):arc(r)+.12*(Math.sqrt(1+d-r)-1);
+}
 function drawFallsC(to,SG,lips){const E=new Map(),K=(x,z)=>Math.round(x*256)*1e8+Math.round(z*256),NR=FALLR.length;
 for(let k=0;k<SG.length;k+=9)for(const o of [0,2]){const key=K(SG[k+o],SG[k+o+1]);let e=E.get(key);if(!e){e=[0,0,0,0,-1e9,null];E.set(key,e);}const H=SG[k+4]-SG[k+8];
 e[0]+=SG[k+5];e[1]+=SG[k+6];if(H>e[2])e[2]=H;e[3]++;if(SG[k+4]>e[4])e[4]=SG[k+4];}
 // an end's column down the curtain, worked out once: per row its front point and its back point
 const col=(x,z,e)=>{if(e[5])return e[5];const l=Math.hypot(e[0],e[1])||1,dx=e[0]/l,dz=e[1]/l,H=Math.max(e[2],FALL_BR+0.05),w=e[4],R=new Float32Array(NR*6),P=new Uint8Array(NR);
- for(let s=0;s<NR;s++){const f=FALLR[s],d=FALL_BR+(H-FALL_BR)*f,xo=fallX(d)+0.1*Math.sin(f*3.1416)*Math.min(H,4)/4,y=w-d,fx=x+dx*xo,fz=z+dz*xo;
+ for(let s=0;s<NR;s++){const f=fallRow(s,H-FALL_BR),d=FALL_BR+(H-FALL_BR)*f,xo=fallX(d)+0.1*Math.sin(f*3.1416)*Math.min(H,4)/4,y=w-d,fx=x+dx*xo,fz=z+dz*xo;
   let b=-1;for(let t=0.06,tm=xo+1.3;t<=tm;t+=0.2)if(densAt(fx-dx*t,y,fz-dz*t)>0){b=t;break;}
   const th=b<0?0.3+0.15*f:Math.max(b-0.07,0.03),q=s*6;R[q]=fx;R[q+1]=y;R[q+2]=fz;R[q+3]=fx-dx*th;R[q+4]=y;R[q+5]=fz-dz*th;P[s]=Math.round(d/H*255);}
  return e[5]={H,free:e[3]<=1?255:0,R,P,hc:1+Math.min(49,Math.round(H*2))};};
@@ -5587,29 +5613,14 @@ const FOC=new Float32Array(17*17);for(let j=0;j<17;j++)for(let i=0;i<17;i++)FOC[
 // contour of that share runs along a straight lip but cuts diagonally across the steps of a lip that runs at an angle,
 // so the edge over which the water pours is a smooth line. Over the last three metres before it the surface curves down
 // (falling BR m by the edge, and tilting its normal to suit), and the curtain leaves the contour at that angle.
-const BR=FALL_BR,T_=0.52,mC=(w,ix,iz)=>((LV(ix-1,iz-1)>w-0.6)+(LV(ix,iz-1)>w-0.6)+(LV(ix-1,iz)>w-0.6)+(LV(ix,iz)>w-0.6))*0.25;
-// Distance to the low side of a fall. Shared corner samples include the chunk halo.
-const approaches=new Map();
-function approach(w,i,j){
- let cache=approaches.get(w);
- if(!cache)approaches.set(w,cache=new Float32Array(19*19).fill(-1));
- const key=(j+1)*19+i+1;
- if(cache[key]>=0)return cache[key];
- let d=3;
- for(let z=-3;z<3;z++)for(let x=-3;x<3;x++){
-  if(LV(i+x,j+z)>w-.6)continue;
-  d=Math.min(d,Math.hypot(Math.max(0,x,-1-x),Math.max(0,z,-1-z)));
- }
- return cache[key]=d;
-}
+const T_=0.52,mC=(w,ix,iz)=>((LV(ix-1,iz-1)>w-0.6)+(LV(ix,iz-1)>w-0.6)+(LV(ix-1,iz)>w-0.6)+(LV(ix,iz)>w-0.6))*0.25;
 const SG=[],SBS=4,PX=new Float32Array(25),PZ=new Float32Array(25),PF=new Float32Array(25);
 const brink=(lx,lz,w,c00,c10,c01,c11,ins,dv,tr,fo)=>{const X0=ox+lx-0.5,Z0=oz+lz-0.5;
-const a00=approach(w,lx,lz),a10=approach(w,lx+1,lz),a01=approach(w,lx,lz+1),a11=approach(w,lx+1,lz+1);
 const gcx=(c10-c00)*0.5+(c11-c01)*0.5,gcz=(c01-c00)*0.5+(c11-c10)*0.5,gl_=Math.hypot(gcx,gcz),f0=flowAt(ox+lx,oz+lz),ang=gl_>0.05?angB(-gcx,-gcz):angB(f0[0],f0[1]);
 for(let b=0;b<=SBS;b++)for(let a=0;a<=SBS;a++){const u=a/SBS,v=b/SBS,q=b*5+a;PX[q]=X0+u;PZ[q]=Z0+v;PF[q]=c00*(1-u)*(1-v)+c10*u*(1-v)+c01*(1-u)*v+c11*u*v;}
 // a vertex of the brink: height, normal and foam from the share field there
-const V=(x,z,f)=>{const u=x-X0,v=z-Z0,d=f<=T_?0:((a00*(1-u)+a10*u)*(1-v)+(a01*(1-u)+a11*u)*v)/3,k=2*BR*(1-d)/3,gx=((a10-a00)*(1-v)+(a11-a01)*v)*k,gz=((a01-a00)*(1-u)+(a11-a10)*u)*k,l=Math.hypot(gx,1,gz);
-const fm=fo?fo[0]*(1-u)*(1-v)+fo[1]*u*(1-v)+fo[2]*(1-u)*v+fo[3]*u*v:0;vtx(STf,STi,STu,to,x,w-BR*(1-d)*(1-d),z,Math.round(-gx/l*127),Math.round(127/l),Math.round(-gz/l*127),ang,tr,100+Math.round(fm*40),dv,255,2);to+=24;};
+const V=(x,z,f)=>{const u=x-X0,v=z-Z0;
+const fm=fo?fo[0]*(1-u)*(1-v)+fo[1]*u*(1-v)+fo[2]*(1-u)*v+fo[3]*u*v:0;vtx(STf,STi,STu,to,x,w,z,0,127,0,ang,tr,100+Math.round(fm*40),dv,255,2);to+=24;};
 // where the contour crosses an edge; worked out from its lower end so both cells sharing the edge get the same point
 const X_=(p,q)=>{if(PX[q]<PX[p]||PZ[q]<PZ[p]){const t=p;p=q;q=t;}const t=(T_-PF[p])/(PF[q]-PF[p]);return [PX[p]+(PX[q]-PX[p])*t,PZ[p]+(PZ[q]-PZ[p])*t];};
 for(let b=0;b<SBS;b++)for(let a=0;a<SBS;a++){const C=[b*5+a,b*5+a+1,(b+1)*5+a+1,(b+1)*5+a],P=[];let ni=0;
@@ -5626,10 +5637,7 @@ if(own<0&&cl<0)continue;const tr=ins?Math.round(clamp(0.5+climAt(X,Z).t*1.35,0,1
 if(own>=0){const w=own,c00=mC(w,lx,lz),c10=mC(w,lx+1,lz),c01=mC(w,lx,lz+1),c11=mC(w,lx+1,lz+1),dv=clamp((w-LV(lx,lz)+(w-(ins?G_[(lz<<4)+lx]:ghAt(X,Z))))/10,0,1)*255|0;
 const fo=ins?[FOC[lz*17+lx],FOC[lz*17+lx+1],FOC[(lz+1)*17+lx],FOC[(lz+1)*17+lx+1]]:null;if(ins&&w+1>hiW)hiW=w+1;
 if(Math.min(c00,c10,c01,c11)>=1){if(!ins)continue;const f=flowAt(X,Z),ang=angB(f[0],f[1]);if(to+144>ST.byteLength)growT();
-const cvR=c.roof&&c.roof[(lz<<4)+lx]?127:0,W=(px,pz,fm)=>{
- const i=px-ox+.5,j=pz-oz+.5,d=1-approach(w,i,j)/3;
- const k=BR*d/3,gx=k*(approach(w,i+1,j)-approach(w,i-1,j)),gz=k*(approach(w,i,j+1)-approach(w,i,j-1)),n=127/Math.hypot(gx,1,gz);
- vtx(STf,STi,STu,to,px,w-BR*d*d,pz,Math.round(-gx*n),Math.round(n),Math.round(-gz*n),ang,tr,100+Math.round(fm*40),dv,255,2,cvR);to+=24;};
+const cvR=c.roof&&c.roof[(lz<<4)+lx]?127:0,W=(px,pz,fm)=>{vtx(STf,STi,STu,to,px,w,pz,0,127,0,ang,tr,100+Math.round(fm*40),dv,255,2,cvR);to+=24;};
 W(X-0.5,Z-0.5,fo[0]);W(X-0.5,Z+0.5,fo[2]);W(X+0.5,Z+0.5,fo[3]);W(X-0.5,Z-0.5,fo[0]);W(X+0.5,Z+0.5,fo[3]);W(X+0.5,Z-0.5,fo[1]);}
 else brink(lx,lz,w,c00,c10,c01,c11,ins,dv,tr,fo);}
 if(cl>=0){const w=cl,c00=mC(w,lx,lz),c10=mC(w,lx+1,lz),c01=mC(w,lx,lz+1),c11=mC(w,lx+1,lz+1);if(Math.max(c00,c10,c01,c11)>T_){if(ins&&w+1>hiW)hiW=w+1;brink(lx,lz,w,c00,c10,c01,c11,ins,255,tr,null);}}}
@@ -5703,7 +5711,7 @@ for(let b=0;b<SUB;b++)for(let a=0;a<SUB;a++){const q00=(lz*SUB+b)*NV+lx*SUB+a,C=
   // the lip: each piece of contour between two crossings where the ground has dropped away
   for(let m=0;m<P.length;m++){const A=P[m],B_=P[(m+1)%P.length];if(A[12]===0&&B_[12]===0){const g=Math.min(A[3],B_[3]);if(g<A[2]-.06){const an=angB(B_[1]-A[1],A[0]-B_[0]),S_=(p,y)=>{vtx(STf,STi,STu,to,p[0],y,p[1],0,127,0,an,tr,60,8,255,2);to+=24;};if(to+144>ST.byteLength)growT();S_(A,A[2]);S_(A,A[3]-.15);S_(B_,B_[3]-.15);S_(A,A[2]);S_(B_,B_[3]-.15);S_(B_,B_[2]);if(g-.15<ylo)ylo=g-.15;}continue;}
    if(A[12]!==1||B_[12]!==1)continue;const dx=B_[0]-A[0],dz=B_[1]-A[1],l=Math.hypot(dx,dz);if(l<1e-4)continue;
-   let nx=dz/l,nz=-dx/l;if(nx*(cx-(A[0]+B_[0])/2)+nz*(cz-(A[1]+B_[1])/2)>0){nx=-nx;nz=-nz;}SGc.push(A[0],A[1],B_[0],B_[1],(A[2]+B_[2])/2+FALL_BR-0.02,nx,nz,1,0);}}}}
+   let nx=dz/l,nz=-dx/l;if(nx*(cx-(A[0]+B_[0])/2)+nz*(cz-(A[1]+B_[1])/2)>0){nx=-nx;nz=-nz;}SGc.push(A[0],A[1],B_[0],B_[1],(A[2]+B_[2])/2,nx,nz,1,0);}}}}
 // each piece of the lip finds what it falls to: the lowest surface just beyond it, at least 0.6 m down (none: no fall).
 // The lowest, not the first: water landing on a ledge part way down spills off it and carries on, so the curtain runs on
 // past the ledge (where the rock stands out in front of it, it hides that stretch) instead of stopping short there
@@ -5747,8 +5755,8 @@ if(tp.F.length){
   }
   to=drawFallsC(to,tp.F,lips);for(let k=0;k<tp.F.length;k+=9){const low=Math.floor(tp.F[k+8]-1),hi=Math.ceil(tp.F[k+4]+1);if(low<lo)lo=low;if(hi>hiW)hiW=hi;}}}}
 // Share boundary segments so the approach can start in the next chunk.
-const border=lips.filter(e=>Math.min(e[0],e[2])<ox+2||Math.max(e[0],e[2])>ox+13||
-  Math.min(e[1],e[3])<oz+2||Math.max(e[1],e[3])>oz+13);
+const border=lips.filter(e=>Math.min(e[0],e[2])<ox+3||Math.max(e[0],e[2])>ox+12||
+  Math.min(e[1],e[3])<oz+3||Math.max(e[1],e[3])>oz+12);
 const prev=c.lipEdges||[],changed=prev.length!==border.length||
   border.some((e,i)=>e.some((v,j)=>v!==prev[i][j]));
 c.lipEdges=border;
@@ -8405,7 +8413,7 @@ uniform vec4 uPWake;uniform vec4 uPWakeDir;
 centroid out vec3 vW;centroid out float vD;centroid out float vM;centroid out float vT;centroid out float vK;centroid out vec2 vFd;centroid out float vFo;centroid out float vH;centroid out vec3 vN0;centroid out vec3 vNw;centroid out vec4 vL;centroid out float vCov;centroid out float vOcean;centroid out float vSt;
 void main(){vec3 p=aP;float ty=aC.b,an=aC.r*6.2832;vK=ty<0.2?2.0:ty<0.6?1.0:0.0;vOcean=step(0.78,ty);vSt=ty>0.202&&ty<0.39?(ty*255.0-52.0)/47.0:0.0;vFd=vec2(cos(an),sin(an));vH=vK>1.5?(ty*255.0-1.0)*0.5:0.0;vFo=vK>1.5?aC.a:clamp((ty-0.392)/0.157,0.0,1.0);
 float lipAngle=aLip.w*6.2832;vLip=vK>1.5?vec3(0.,0.,-aLip.z):vec3(aLip.z*vec2(cos(lipAngle),sin(lipAngle)),aLip.z);
-if(vK>1.5){float su=dot(p.xz,vec2(-vFd.y,vFd.x));p.xz+=vFd*sin(uTime*3.1+p.y*1.9+su*2.3)*0.035*aC.a;}   // (a falling sheet sways a little)
+if(vK>1.5){float su=dot(p.xz,vec2(-vFd.y,vFd.x));p.xz+=vFd*sin(uTime*3.1+p.y*1.9+su*2.3)*0.035*max(0.0,aC.a-aLip.z);}   // (a falling sheet sways a little)
 float k=(1.0-smoothstep(40.0,160.0,length(p.xz-uCam.xz)))*(vK<0.5&&vOcean>0.5?1.0:0.0);
 float ph1=p.x*0.55+uTime*1.3,ph2=p.z*0.7-uTime*1.1,ph3=(p.x+p.z)*1.3+uTime*2.1;
 p.y+=-0.12+(sin(ph1)*0.05+sin(ph2)*0.04+sin(ph3)*0.02)*k;
@@ -8486,11 +8494,11 @@ if(feed){
   float ripple=vnz(vec2(uu*1.9+a2*.32,ph*1.25-t*2.1));
   float band=4.0*approach*(1.0-approach);
   st=mix(st,ripple,band*.48);
-  stK=mix(smoothstep(0.0,1.0,approach+(ripple-.5)*band*.32),1.0,smoothstep(.81,1.0,approach));
+  stK=smoothstep(0.0,.42,approach+(ripple-.5)*band*.12);
 }
 float lip=1.0-smoothstep(0.3,1.0,s),aer=smoothstep(0.04,0.55,fo_)*smoothstep(0.3,0.8,s),foot=smoothstep(0.72,1.0,fo_);
 // a soft edge, like a distance field: the curtain's free ends fray into strands and its foot breaks up into spray
-float fray=vT*(0.3+0.7*aer)+smoothstep(0.88,1.0,vFo)*0.5;if(!feed&&!inc&&st<fray*0.95-0.08)discard;
+float fray=(vT*(0.3+0.7*aer)+smoothstep(0.88,1.0,vFo)*0.5)*smoothstep(.0,.35,s);if(!feed&&!inc&&s>.05&&st<fray*0.95-0.08)discard;
 float wh=clamp(smoothstep(0.4-0.24*aer,0.68-0.2*aer,st)*(0.35+0.65*aer)+foot*0.6,0.0,1.0)*(1.0-0.7*lip);
 // the surface: a tongue curving over the lip, rippled sideways by the strands
 vec3 nn=normalize((inc?normalize(vNw)*1.2:vec3(fd.x,0.0,fd.y))+vec3(sv.x,0.0,sv.y)*(a2-0.5)*0.9+vec3(0.0,(a1-0.5)*0.45+lip*0.9,0.0));
