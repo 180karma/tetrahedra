@@ -1540,7 +1540,7 @@ body #distressToast{transform:translate(-50%,10px)}body #distressToast.show{tran
         <button class="devCard" id="bLeviMeet" type="button"><b>Meet a Leviathan</b><span>Takes you to the nearest deep ocean, with one ahead of you</span></button>
         <button class="devCard" id="bGoPeaks" type="button"><b>Go to Floating Mountains</b><span>Takes you to the nearest ones, under them or up on the largest</span></button>
         <button class="devCard" id="bGoSunk" type="button"><b>Go to Sunken Temple</b><span>Takes you to the nearest one, at the bottom of the deep ocean</span></button>
-        <button class="devCard" id="bOpenFaceLab" type="button"><b>Face Generator</b><span>Procedural heads, species, hair, helmets and expressions</span></button>
+        <button class="devCard" id="bOpenFaceLab" type="button"><b>Face Generator</b><span>Sculpt faces, groom hair and mix expressions</span></button>
         <button class="devCard" id="bOpenRig" type="button"><b>Rig Animator</b><span>Keyframe the character rig: attacks, emotes and clips for scenes</span></button>
         <button class="devCard" id="bOpenCut" type="button"><b>Cutscene Maker</b><span>Actors, shots with f-stop, dialogue, faces, lighting and locations</span></button>
         <button class="devCard" id="bOpenForge" type="button"><b>SFX Forge</b><span>Open any game sound as layers, edit them and use the result in the game</span></button>
@@ -53884,12 +53884,12 @@ function fhProg(early){if(FH.prog)return FH.prog;let shared='';try{shared=FACELA
 precision highp float;
 layout(location=0) in vec3 aP;layout(location=1) in vec3 aN;layout(location=2) in vec2 aUV;layout(location=3) in vec4 aT;layout(location=4) in float aM;layout(location=5) in vec3 aD;
 uniform mat4 uVP,uM,uLVP;uniform vec3 uOrg;uniform float uBlink,uShellD;
-// expression shapes (cutscene actors only): 16 vertex offsets per head vertex, fetched from a float texture
-uniform highp sampler2D tMorph;uniform int uMorph,uRows,uNHead;uniform float uMW[16];
+// expression shapes (cutscene actors only): per-channel XYZ offsets, fetched from a float texture
+uniform highp sampler2D tMorph;uniform int uMorph,uRows,uNHead;uniform float uMW[${FACELAB.SHAPES.length}];
 out vec3 vW,vN,vP;out vec2 vUV;out vec4 vT,vL;out float vE,vS;flat out int vM;
 void main(){vM=int(aM+0.5);vE=clamp((aM-float(vM))/0.45,0.0,1.0);vec3 p=aP;vS=0.0;
  if(aD.y<-0.5){vS=aD.x;p-=aN*aD.x*uShellD;}else p+=aD*uBlink;
- if(uMorph==1&&gl_VertexID<uNHead){int vid=gl_VertexID;for(int k=0;k<16;k++){float w=uMW[k];if(w!=0.0)p+=texelFetch(tMorph,ivec2(vid%1024,k*uRows+vid/1024),0).xyz*w;}}
+ if(uMorph==1&&gl_VertexID<uNHead){int vid=gl_VertexID;for(int k=0;k<${FACELAB.SHAPES.length};k++){float w=uMW[k];if(w!=0.0)p+=texelFetch(tMorph,ivec2(vid%1024,k*uRows+vid/1024),0).xyz*w;}}
  vec4 w=uM*vec4(p,1.0);vec3 n=normalize(mat3(uM)*aN);vW=w.xyz+uOrg;vN=n;vP=p;vUV=aUV;vT=vec4(normalize(mat3(uM)*aT.xyz+1e-6),aT.w);
  vL=uLVP*vec4(vW+n*0.03,1.0);gl_Position=uVP*w;}`;
  const FS=`#version 300 es
@@ -53993,9 +53993,13 @@ function fhTex(src,mip){const t=gl.createTexture();gl.bindTexture(gl.TEXTURE_2D,
 function fhUpload(m){const at=gl.getParameter(gl.ACTIVE_TEXTURE);gl.activeTexture(gl.TEXTURE20);
  if(m.raw.detail)m.tSkin=fhTex(m.raw.detail);m.tF=fhTex(m.raw.face);m.tH=m.raw.hairTex?fhTex(m.raw.hairTex):null;
  if(m.raw.furOn&&!FH.strand){const sm=FACELAB.strandMaps();FH.strand=[fhTex({w:sm.w,h:sm.h,data:sm.a}),fhTex({w:sm.w,h:sm.h,data:sm.b})];}
- if(m.raw.morph){const nH=m.raw.nHead,rows=Math.ceil(nH/1024),buf=new Float32Array(1024*rows*16*4),src=m.raw.morph;
-  for(let k=0;k<16;k++)for(let v=0;v<nH;v++){const j=((k*rows+(v>>10))*1024+(v&1023))*4,i=(k*nH+v)*3;buf[j]=src[i];buf[j+1]=src[i+1];buf[j+2]=src[i+2];}
-  m.tM=gl.createTexture();gl.bindTexture(gl.TEXTURE_2D,m.tM);gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA32F,1024,rows*16,0,gl.RGBA,gl.FLOAT,buf);
+ if(m.raw.morph){const nH=m.raw.nHead,rows=Math.ceil(nH/1024),buf=new Float32Array(1024*rows*4),src=m.raw.morph,count=FACELAB.SHAPES.length;
+  // One reusable upload slab, half precision on the GPU. No morph texture for gameplay NPCs.
+  m.tM=gl.createTexture();gl.bindTexture(gl.TEXTURE_2D,m.tM);gl.texStorage2D(gl.TEXTURE_2D,1,gl.RGBA16F,1024,rows*count);
+  for(let k=0;k<count;k++){
+   for(let v=0;v<nH;v++){const j=v*4,i=(k*nH+v)*3;buf[j]=src[i]/32767;buf[j+1]=src[i+1]/32767;buf[j+2]=src[i+2]/32767;}
+   gl.texSubImage2D(gl.TEXTURE_2D,0,0,k*rows,1024,rows,gl.RGBA,gl.FLOAT,buf);
+  }
   gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.NEAREST);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.NEAREST);m.rows=rows;m.nHead=nH;}
  gl.activeTexture(at);
  m.vao=gl.createVertexArray();gl.bindVertexArray(m.vao);m.vbo=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,m.vbo);gl.bufferData(gl.ARRAY_BUFFER,m.raw.d,gl.STATIC_DRAW);
@@ -60541,12 +60545,22 @@ const S={seed:1,seedStr:'1',fem:1,realism:0.7,eyeType:0,eyeOpen:0.5,eyeLid:0.5,e
  species:0,variant:0,variant2:0,chim:0,furType:0,furZones:0,furDen:0.5,furLen:0.5,featherType:0,featZones:0,whiskPad:0,noseCol:'#1c1519',mark:0,sideLock:0,lockLen:0.5,lockCnt:0.5,sideburn:0.7,tint:'#5fd08c',tintAmt:0,pat:0,patCol:'#1f6b4a',patAmt:0.6,patScale:0.5,counter:0,gloss:0,glow:0,glowCol:'#7dffe0',accCol:'#d8c9a0',sclera:'#fbf8f6',
  eyeKind:0,pupil:0,xEyes:0,eyeBig:0,brows:1,dome:0,alBrow:0,snout:0,beak:0,noseless:0,earType:0,horn:0,hornLen:0.5,antType:0,antLen:0.5,crest:0,mand:0,fangs:0,gills:0,tent:0,whisk:0,crestSz:0.5,
  skin:'#f1cfb7',shade:'#e2b1b2',iris:'#3e7fd8',iris2:'#a6dcff',hair1:'#2b2340',hair2:'#6a58a0',catchStyle:0,
- outline:true,outlineW:1.4,rim:0.4,thresh:0.5,soft:0.035,smoothShade:0.45,skinDetail:0.55,spherize:0.55,
+ outline:false,outlineW:1.4,rim:0.26,thresh:0.5,soft:0.11,smoothShade:0.9,skinDetail:0.52,spherize:0.29,
  faceW:0.5,foreSlope:0.5,temple:0.5,zygo:0.5,jawW:0.5,jawAng:0.5,chinProj:0.5,chinWide:0.5,browRidge:0.5,skullD:0.5,crownH:0.5,neckW:0.5,mouthH:0.5,eyeH:0.5,gazeX:0,gazeY:0,follow:0,species2:0,mix:0.5,
  helmet:0,helmSeed:101,helmCov:0.5,helmVisor:0.5,helmGreeb:0.5,helmCol:'#5d6b4c',helmAcc:'#d1a73a',helmHide:true,
  body:false,gear:4127,frame:'head',anatomy:true,armorPom:0.7,
  wire:false,showHair:true,nrmLines:false,sphere:true,maps:false,expr:'neutral'};
 // Start from the factory defaults so edits in Face Lab cannot leak into a cast member.
+// New traits use their own seed stream. Old portraits load at the midpoint.
+const sculptGroups=[
+ ['Soft tissue','geo','shape',{malar:'Cheek pad',buccal:'Cheek hollow',masseter:'Jaw muscle',chinFold:'Chin fold',laterality:'Left / right fullness'}],
+ ['Feature contours','geo','feat',{lidRoll:'Lid volume',lidFold:'Upper lid crease',alarDepth:'Nostril recess',philtrum:'Philtrum ridges',lipRoll:'Lip cushion',earTilt:'Ear tilt',earFlare:'Ear projection',lobule:'Ear lobe'}],
+ ['Gaze and brows','tex','feat',{browArch:'Brow arch',browWeight:'Brow density',dilation:'Pupil dilation',limbal:'Iris rim'}],
+ ['Complexion','tex','color',{poreDepth:'Pore relief',sebum:'T-zone sheen',flush:'Blood flow',socketAO:'Socket shading'}],
+ ['Card grooming','geo','hair',{rootLift:'Root lift',lockWidth:'Lock width',separation:'Layer spacing'}]
+];
+const sculptDefaults={scatterSkin:0.52,...Object.fromEntries(sculptGroups.flatMap(g=>Object.keys(g[3]).map(k=>[k,0.5])))};
+Object.assign(S,sculptDefaults);
 const portraitDefaults={...S};
 function storyPortrait(id){
  const {actor,face}=STORY_CAST[id],{tone,...traits}=face,old={...S},backup=HB;
@@ -60812,7 +60826,16 @@ function buildHead(Q,L,w){
  const ws=w.smile||0,wo=w.open||0,ww=w.wink||0,r=Q.r,fr=w.frown||0,bl=w.blink||0,wR=w.winkR||0,sq=w.squint||0,bU=w.browUp||0,bI=w.browIn||0,bD=w.browDown||0,wd=w.wide||0,pu=w.pucker||0,pr=w.press||0,sn=w.sneer||0,smL=w.smirkL||0,smR=w.smirkR||0,EX={wide:wd,pu,pr,sn,smL,smR};
  const pool=[],tris=[],addP=p=>(pool.push(p),pool.length-1);
  const {rows,cols}=L,NR=rows.length,NC=cols.length,G=[];SEAM=cols[5];
- for(let rr=0;rr<NR;rr++){const row=[];for(let c=0;c<NC;c++){let p=ray(cols[c],L.A?L.A[rr][c]:rows[rr],Q);
+ for(let rr=0;rr<NR;rr++){const row=[];for(let c=0;c<NC;c++){const rest=L.rest??=[];let p=(rest[rr*NC+c]??=ray(cols[c],L.A?L.A[rr][c]:rows[rr],Q)).slice();
+  // Soft tissue follows the zygoma and mandibular angle. Keep the midline and neck fixed.
+  if(p[2]<0.04){
+   const side=Math.sign(p[0]),x=Math.abs(p[0]),y=p[1],weight=(0.48+0.52*r)*(1-smooth(-0.17,0.04,p[2]));
+   const pad=(cx,cy,rx,ry)=>Math.exp(-(((x-cx)/rx)**2+((y-cy)/ry)**2))*weight;
+   const cheek=pad(Q.eyeX+0.057,Q.eyeY-0.093,0.097,0.068),jaw=pad(0.255,Q.mouthY,0.095,0.12);
+   const flesh=0.04*(S.malar-0.34)*cheek-0.036*(S.buccal-0.36)*pad(0.18,Q.mouthY+0.022,0.078,0.065)+0.015*side*(S.laterality-0.5)*(jaw+cheek);
+   p[0]+=side*(flesh*0.38+0.055*jaw*(S.masseter-0.5));
+   p[2]+=0.016*S.chinFold*pad(0,Q.mouthY-0.066,0.085,0.027)-flesh;
+  }
   // expression on the grid: smiling lifts and pushes the cheeks; opening drops the jaw
   const ax=Math.abs(p[0]),front=clamp((-p[2]-0.12)/0.2,0,1);
   if(ws){const k=smooth(Q.eyeX-0.05,Q.eyeX+0.02,ax)*(1-smooth(Q.eyeX+0.1,Q.eyeX+0.2,ax))*smooth(Q.mouthY-0.03,Q.mouthY+0.05,p[1])*(1-smooth(Q.eyeY-0.06,Q.eyeY,p[1]))*front;p=[p[0],p[1]+0.013*ws*k,p[2]-0.009*ws*k];}
@@ -60846,9 +60869,16 @@ function buildHead(Q,L,w){
   const bx1=Math.abs(pool[G[4][ci]][0]),bx2=Math.abs(pool[G[5][ci]][0]),fl=Q.nFlare;
   const TL=P(Math.min(0.017*nW/0.05*Q.nTip,bx1*0.4),yT+0.004,0.86*(0.9+0.1*Q.nTip)),SW=P(Math.min(0.026,nW*0.55,bx2*0.5),yD,0.42),AC=P(Math.min(nW*0.62*fl,bx2*0.72),yT+0.02,0.2),AL=P(Math.min(nW*fl,bx1*0.86),yT-0.01,0.3),NB=P(Math.min(nW*0.48*fl,bx1*0.62),yS+dyT*0.2,0.16),NS=P(Math.min(0.014*Q.nTip,bx1*0.3),yS+dyT*0.25,0.48);
   const B0=G[4][0],B1=G[4][ci],B2=G[5][ci],B3=G[6][ci],B4=G[6][0],NO={m:0,nm:'nose',uv:'auto'};
-  quad(B4,B3,SW,D,NO);quad(D,SW,TL,T,NO);quad(SW,B3,B2,AC,NO);quad(TL,SW,AC,AL,NO);quad(AL,AC,B2,B1,NO);quad(B0,B1,AL,NB,NO);quad(T,TL,NS,Ti,NO);quad(Ti,NS,NB,B0,NO);quad(NS,TL,AL,NB,NO);
+  quad(B4,B3,SW,D,NO);quad(D,SW,TL,T,NO);quad(SW,B3,B2,AC,NO);quad(TL,SW,AC,AL,NO);quad(AL,AC,B2,B1,NO);quad(B0,B1,AL,NB,NO);quad(T,TL,NS,Ti,NO);quad(Ti,NS,NB,B0,NO);// Alar rim and recessed vestibule, sharing the four boundary vertices.
+  let ring=[NS,TL,AL,NB];const mid=V3.lerp(V3.lerp(pool[NS],pool[AL],0.5),V3.lerp(pool[TL],pool[NB],0.5),0.5);
+  for(const inner of [false,true]){
+   const next=ring.map(a=>{const p=V3.lerp(pool[a],mid,inner?0.31:0.42);
+    const depth=inner?nH*(0.05+S.alarDepth*0.16):-nH*0.029;p[1]+=depth*0.55;p[2]+=depth;return addP(p);});
+   for(let i=0;i<4;i++){const j=(i+1)%4;quad(ring[i],ring[j],next[j],next[i],NO);}ring=next;
+  }
+  quad(...ring,NO);
   nose.sides.push({sg,TL,SW,AC,AL,NB,NS});}
- // ---- eye sockets: three concentric loops (grid hole boundary, socket rim, lid line) around a flat, slightly curved
+ // ---- eye sockets: concentric loops (socket, crease, tarsal roll and lid line) around a flat, slightly curved
  // inset plane that carries the parallax-mapped eye
  const eyes=[];
  for(const sg of [1,-1]){
@@ -60867,7 +60897,14 @@ function buildHead(Q,L,w){
   const B=A.map((ai,i)=>{let p=V3.lerp(pool[ai],pool[C[i]],0.4);const dd=V3.dot(V3.sub(p,O),n);p=V3.sub(p,V3.sc(n,dd*0.5));return addP(p);});
   const midB=(ptAt(0.5,true)[1]+ptAt(0.5,false)[1])*0.5,ce3=addP(V3.add(to3(0,midB),V3.sc(n,curv*0.4)));
   const RIM={m:5,nm:'sph',uv:'auto'};
-  for(let i=0;i<8;i++){const j=(i+1)%8;quad(A[i],A[j],B[j],B[i],RIM);quad(B[i],B[j],C[j],C[i],RIM);}
+  const lidBand=(t,roll)=>B.map((b,i)=>{
+   const upper=i>3,k=Math.sin(Math.PI*sl[i][0])*(upper?1:0.62)*(0.55+0.45*r);
+   const offset=roll?(0.002+0.007*S.lidRoll):-(0.001+0.006*S.lidFold)*(1-0.72*close);
+   return addP(V3.add(V3.lerp(pool[b],pool[C[i]],t),V3.sc(n,offset*k)));
+  });
+  const fold=lidBand(0.43,false),roll=lidBand(0.79,true),lid={...RIM,nm:'avg'};
+  for(let i=0;i<8;i++){const j=(i+1)%8;quad(A[i],A[j],B[j],B[i],RIM);quad(B[i],B[j],fold[j],fold[i],RIM);
+   quad(fold[i],fold[j],roll[j],roll[i],lid);quad(roll[i],roll[j],C[j],C[i],lid);}
   const k=0.86/(2*hw);
   for(let i=0;i<8;i++){const j=(i+1)%8;tris.push({v:[C[i],C[j],ce3],m:1,nm:'plane',n,uv:'eye',eye:sg});}
   eyes.push({sg,O,ex,ev,n,k,hw,hu,hl:Q.eyeHl,C,Cab,A,B,ce3,vOff:(hu-Q.eyeHl)*0.5*k});
@@ -60885,7 +60922,7 @@ function buildHead(Q,L,w){
   // eyeliner as geometry hugging the lid (a tapered strip from the lash line out along the rim, ending in a wing), so it closes with the lid
   if(S.eyeliner>0.01){const k=S.eyeliner,LU=[0.97,0.985],lu=[LU[0],LU[1]];
    const chain=[7,6,5,4,3],R1=[],O1=[];
-   chain.forEach((ci,j)=>{const s2=j/4,wl=(0.0022+0.0035*k)*(0.6+0.8*s2)*Q.L(1,0.8),pc=pool[C[ci]],pb=pool[B[ci]],dv=V3.sub(pb,pc),dl=Math.hypot(dv[0],dv[1],dv[2])||1;
+   chain.forEach((ci,j)=>{const s2=j/4,wl=(0.0022+0.0035*k)*(0.6+0.8*s2)*Q.L(1,0.8),pc=pool[C[ci]],pb=pool[roll[ci]],dv=V3.sub(pb,pc),dl=Math.hypot(dv[0],dv[1],dv[2])||1;
     R1.push(addP(V3.add(pc,V3.sc(n,0.0006))));O1.push(addP(V3.add(V3.add(pc,V3.sc(dv,Math.min(1,wl/dl))),V3.sc(n,0.0006))));});
    const U0=[1000/1024,910/1024],mkq=(a,b,c,d)=>{const o={m:5,nm:'plane',n,uv:'given'};tris.push(Object.assign({v:[a,b,c],uvs:[U0,U0,U0]},o));tris.push(Object.assign({v:[a,c,d],uvs:[U0,U0,U0]},o));};
    for(let j=0;j<4;j++)mkq(R1[j],R1[j+1],O1[j+1],O1[j]);
@@ -60899,7 +60936,13 @@ function buildHead(Q,L,w){
  const mB=MP.B.map(([x,y,k],i)=>{const u=MP.xs[i];return addP([x,y,fz(x,y)-Q.lipV*Math.pow(Math.max(0,1-u*u),0.6)*(k===0?1.1:1)-pu*0.02*(1-u*u)]);});
  const mCtr=addP([0,Q.mouthY-op*0.45,fz(0,Q.mouthY)+0.03+op*0.25]);
  const LIP={m:5,nm:'avg',uv:'auto'},LSK={m:5,nm:'sph',uv:'auto'};
- for(let i=0;i<12;i++){const j=(i+1)%12;quad(mA[i],mA[j],mB[j],mB[i],LSK);quad(mB[i],mB[j],mC[j],mC[i],LIP);}
+ const support=mA.map((a,i)=>{const p=V3.lerp(pool[a],pool[mB[i]],0.61);
+  p[2]+=S.philtrum*(i===6?0.004:i===5||i===7?-0.007:0);return addP(p);});
+ const cushion=mB.map((b,i)=>{const p=V3.lerp(pool[b],pool[mC[i]],0.48);
+  p[2]-=Q.lipV*(0.12+0.55*S.lipRoll)*(1-MP.xs[i]**2)*(i>3&&i<9?0.74:1)*(1-0.48*pr);return addP(p);});
+ for(let i=0;i<12;i++){const j=(i+1)%12;
+  quad(mA[i],mA[j],support[j],support[i],LSK);quad(support[i],support[j],mB[j],mB[i],LSK);
+  quad(mB[i],mB[j],cushion[j],cushion[i],LIP);quad(cushion[i],cushion[j],mC[j],mC[i],LIP);}
  const OP=mouthPts(Q,0,Q.L(0.056,0.042)).C,hwM=Q.mouthHW,yMc=Q.mouthY-0.026;
  const muv=([x,y])=>[(768+(0.5-x/(2*hwM*1.15))*256)/1024,(512+(0.5-(y-yMc)/0.068)*64)/1024];
  for(let i=0;i<12;i++){const j=(i+1)%12;tris.push({v:[mC[i],mC[j],mCtr],m:2,nm:'mz',uv:'given',uvs:[muv(OP[i]),muv(OP[j]),muv([0,yMc])]});}
@@ -60912,19 +60955,21 @@ function buildHead(Q,L,w){
   if((S.earType|0)>=7){ears.push({sg,K:A[0],H:A,I:A,E});continue;}   // ears on top of the head or just a hole: the side of the head stays plain skin
   const ne=sdfGrad(E,Q);let up=V3.nrm(V3.sub([0,1,0],V3.sc(ne,ne[1])));let bk=V3.nrm(V3.cr(up,ne));if(bk[2]<0)bk=V3.sc(bk,-1);
   const ET=clamp(S.earType|0,0,9),EC=EAR_SC[ET],HB=EAR_HB[ET],uk=Math.max(1,HB.reduce((m,q)=>Math.max(m,Math.abs(q[0]),Math.abs(q[1])),0)/0.55,1/EARK[ET]);
-  const H=Q.L(0.16,0.235)*Q.ear*EC[1],Wd=Q.L(0.085,0.125)*Q.ear*EC[0],tl=0.26,ct=Math.cos(tl),st=Math.sin(tl),out=Q.L(0.75,1.0)*Q.ear*EC[2];
+  const H=Q.L(0.16,0.235)*Q.ear*EC[1],Wd=Q.L(0.085,0.125)*Q.ear*EC[0],tl=0.04+0.44*S.earTilt,ct=Math.cos(tl),st=Math.sin(tl),out=Q.L(0.75,1.0)*Q.ear*EC[2]*(0.68+0.64*S.earFlare);
   const ctr=V3.add(V3.add(E,V3.sc(bk,0.006)),V3.sc(up,-0.004));
   const to=(b,v,o)=>{const b2=b*ct+v*st,v2=v*ct-b*st;return V3.add(V3.add(V3.add(ctr,V3.sc(bk,b2*Wd)),V3.sc(up,v2*H)),V3.sc(ne,o*out));};
-  const Hr=HB.map(([b,v,o])=>addP(to(b,v,o))),K=addP(V3.add(to(-0.1,-0.06,0),V3.sc(ne,0.006)));
+  const Hr=HB.map(([b,v,o])=>addP(to(b,v*(v<0?0.82+0.36*S.lobule:1),o))),K=addP(V3.add(to(-0.1,-0.06,0),V3.sc(ne,0.006)));
   const Rr=A.map((ai,i)=>addP(V3.add(V3.lerp(pool[ai],pool[Hr[i]],0.3),V3.sc(ne,0.004))));
   const Ir=Hr.map(hi=>addP(V3.add(V3.lerp(pool[hi],pool[K],0.36),V3.sc(ne,-0.012*out))));
   const outB=V3.nrm(V3.add(ne,bk)),outF=V3.nrm(V3.sub(ne,V3.sc(bk,0.3)));
+  const bowl=Ir.map((a,i)=>addP(V3.add(V3.lerp(pool[a],pool[K],0.44),V3.sc(ne,(i===6?0.014:0.006)*out))));
   const eu=i=>{const d=V3.sub(pool[i],ctr);return [(EAR.x+(0.5+V3.dot(d,bk)/Wd/(1.7*uk))*EAR.w)/1024,(EAR.y+(0.5-V3.dot(d,up)/H/(1.7*uk))*EAR.h)/1024];};
   const qE=(a,b,c,d,ref,auto)=>{const q=++qid;if(auto){const o={m:0,nm:'avg',uv:'auto',ref};tris.push(Object.assign({v:[a,b,c],q},o));tris.push(Object.assign({v:[a,c,d],q},o));return;}
    const o={m:0,nm:'avg',uv:'given',ref};tris.push(Object.assign({v:[a,b,c],q,uvs:[eu(a),eu(b),eu(c)]},o));tris.push(Object.assign({v:[a,c,d],q,uvs:[eu(a),eu(c),eu(d)]},o));};
   for(let i=0;i<8;i++){const j=(i+1)%8;
    qE(A[i],A[j],Rr[j],Rr[i],ne,true);qE(Rr[i],Rr[j],Hr[j],Hr[i],outB);qE(Hr[i],Hr[j],Ir[j],Ir[i],outF);
-   tris.push({v:[Ir[i],Ir[j],K],m:0,nm:'avg',uv:'given',uvs:[eu(Ir[i]),eu(Ir[j]),eu(K)],ref:outF});}
+   qE(Ir[i],Ir[j],bowl[j],bowl[i],outF);
+   tris.push({v:[bowl[i],bowl[j],K],m:0,nm:'avg',uv:'given',uvs:[eu(bowl[i]),eu(bowl[j]),eu(K)],ref:outF});}
   ears.push({sg,K,H:Hr,I:Ir,E});}
  // ---- neck: the ring under the jaw (already on the neck in the field) straight down into the collar
  const N2=[],nk=Q.neck;
@@ -61328,7 +61373,7 @@ function buildHair(Q,L,base){
    const dd=V3.sub(p,prev),dl=V3.len(dd);if(dl>1e-6)d=V3.nrm(V3.lerp(d,V3.sc(dd,1/dl),0.6));pts.push(p);}
   return pts;};
  const regionCards=(key,sp,sides)=>{const rg=HREG[key],layers=sp.l,c=Math.max(2,Math.round(sp.c*1.25*(0.55+dens*0.9)*LODA));
-  for(const side of sides)for(let l=0;l<layers;l++){const kAO=layers>1?(layers-1-l)/(layers-1)*0.9:0.3,margin=0.004+l*0.0055+vol*0.007;
+  for(const side of sides)for(let l=0;l<layers;l++){const kAO=layers>1?(layers-1-l)/(layers-1)*0.9:0.3,margin=0.004+l*(0.0025+0.006*S.separation)+vol*0.007;
    for(let i=0;i<c;i++){const u=(i+0.25+R()*0.5)/c;let ph,al;
     if(key==='T'){ph=-Math.PI+TAU*u;al=1.12+R()*0.42-(l?0:0.08);}
     else{let [p0,p1]=rg.p;if(sp.front&&key==='S')p1=1.35;ph=(p0+(p1-p0)*u)*side;const a0=aHL(ph);al=a0+rg.a[0]+(rg.a[1]-rg.a[0])*(l/(Math.max(1,layers-1))*0.6+R()*0.4);}
@@ -61342,14 +61387,14 @@ function buildHair(Q,L,base){
      case 'up':d0=sp.strip?V3.add(V3.sc(ns,1),[0,0.5,0.15]):V3.add(V3.add(V3.sc(ns,0.75),V3.sc(rh,0.3)),[0,0.3,0.55]);break;
      case 'out':d0=V3.add(V3.add(V3.sc(ns,0.8),V3.sc(rh,0.5)),[0,-0.25,0]);break;
      default:d0=key==='T'&&root[2]<0.12?[sd*0.75,-0.35,0.55]:V3.add(V3.sc(rh,0.25),[0,-1,0]);}
-    d0=V3.add(V3.nrm(d0),V3.sc(ns,lift));
+    d0=V3.add(V3.nrm(d0),V3.sc(ns,lift+0.5*(S.rootLift-0.5)));
     const regK=key==='F'?(0.55+S.bangLen*0.9):key==='S'?(0.55+S.sideLen*0.9):key==='B'?(0.55+S.backLen*0.9):1;
     let len=sp.len*lenK*regK*(sp.blunt?1:0.82+0.36*R())*(key==='F'?1-0.25*Math.abs(Math.sin(ph))*(sp.blunt?0:1):1);
     const opt={noFace:key!=='F',minY:key==='F'?Q.eyeY+Q.eyeHu+0.012:null,mess:sp.mess,curlIn:sp.curlIn,ph:R()*TAU,spike:sp.spike,pull:sp.spike?0.25:sp.dir==='up'?0.5:0.95*(1-(sp.mess||0)*0.4)};
     if(sp.dir==='tail'){const ties=TIES;const tie=ties.length>1?ties[root[0]>=0?0:1]:ties[0];opt.tie=tie;const r0=st.bun?0.02:0.06*(0.6+vol*0.6);
      opt.spr=[(R()-0.5)*r0,(R()-0.5)*r0,(R()-0.5)*r0];opt.hang=st.bun?[0,1,0]:tie[0]?[Math.sign(tie[0])*0.35,-0.5,0.15]:[0,-0.35,0.7];opt.tailLen=st.bun?0.02:st.tailLen*lenK*(0.85+0.3*R());len=Math.max(len,V3.len(V3.sub(tie,root))*1.15);}
     const pts=grow(root,d0,len,sp.g,margin,opt);if(pts.length<3)continue;
-    const w=sp.w*1.5*(0.85+0.3*R())*(0.8+vol*0.4)*Math.pow(LODA,-0.7);
+    const w=sp.w*(1.12+0.76*S.lockWidth)*(0.85+0.3*R())*(0.8+vol*0.4)*Math.pow(LODA,-0.7);
     // layers: the inner layer uses the dense strip (it blocks the light), the mid layers the clumped strips with gaps
     const cc=card(pts,w,3,kAO,{ph:opt.ph,spike:sp.spike,v1:sp.blunt?0.38:0.5,twist:sp.spike?0.25:0.7,var:layers>1&&l===0?0:(R()<0.2?0:R()<0.5?1:2)});
     if(key==='F')fringe.push({pts,w});
@@ -61882,8 +61927,8 @@ function expand(pool,pt){
 // Shared by Face Lab, exports and Studio. Split each source triangle into four.
 // Smooth interior skin edges follow the tangent planes at both ends. UV seams
 // retain separate UVs but share a single geometric midpoint, even during speech.
-function headLOD0(pool,pt){
- const f=expand(pool,pt),out=new Float32Array(f.length*4),edge=new Map(),N=pool.length;
+function headLOD0(pool,pt,reuse){
+ const f=expand(pool,pt),out=reuse?.length===f.length*4?reuse:new Float32Array(f.length*4),edge=new Map(),N=pool.length;
  const order=[0,3,5,3,1,4,5,4,2,3,4,5],mid=new Float32Array(39);
  const key=(a,b)=>Math.min(a,b)*N+Math.max(a,b);
  for(let i=0;i<pt.length;i++){
@@ -61982,7 +62027,7 @@ function skinBump(Q){
  const nP=fp(0,Q.tipY),mP=fp(0,Q.mouthY),eL=fp(-Q.eyeX,Q.eyeY),eR=fp(Q.eyeX,Q.eyeY),fo=fp(0,Q.L(0.7,0.68)),c1=fp(Q.eyeX+0.02,Q.eyeY-0.12),c2=fp(-Q.eyeX-0.02,Q.eyeY-0.12),ch=fp(0,0.06);
  const dens=(px,py)=>clamp(0.16+0.62*ga(px,py,nP,42)+0.36*(ga(px,py,c1,70)+ga(px,py,c2,70))+0.22*ga(px,py,fo,110)+0.18*ga(px,py,ch,50)-0.55*(ga(px,py,eL,38)+ga(px,py,eR,38))-0.7*ga(px,py,mP,34),0,0.92);
  const pc=new Float32Array(gw*gh*4);
- for(let j=0;j<gh;j++)for(let i=0;i<gw;i++){const q=(j*gw+i)*4;if(R()<dens((i+0.5)*cell,(j+0.5)*cell)){const rr=0.9+R()*1.1;pc[q]=i*cell+rr+R()*(cell-2*rr);pc[q+1]=j*cell+rr+R()*(cell-2*rr);pc[q+2]=rr;pc[q+3]=10+R()*14;}}
+ for(let j=0;j<gh;j++)for(let i=0;i<gw;i++){const q=(j*gw+i)*4;if(R()<dens((i+0.5)*cell,(j+0.5)*cell)){const rr=0.9+R()*1.1;pc[q]=i*cell+rr+R()*(cell-2*rr);pc[q+1]=j*cell+rr+R()*(cell-2*rr);pc[q+2]=rr;pc[q+3]=(10+R()*14)*2*S.poreDepth;}}
  const og=(s)=>{const w=Math.ceil(W/s)+2,h=Math.ceil(H/s)+2,a=new Float32Array(w*h);for(let i=0;i<a.length;i++)a[i]=R()*2-1;return {w,s,a};},O1=og(3),O2=og(10);
  const smp=(o,px,py)=>{const fx=px/o.s,fy=py/o.s,i=fx|0,j=fy|0,u=fx-i,v=fy-j,a=o.a,w=o.w;return (a[j*w+i]*(1-u)+a[j*w+i+1]*u)*(1-v)+(a[(j+1)*w+i]*(1-u)+a[(j+1)*w+i+1]*u)*v;};
  const side=new Float32Array(W);for(let px=0;px<W;px++)side[px]=1-smooth(0.2,0.29,Math.abs((0.5-px/768)*FW));
@@ -62000,12 +62045,32 @@ function skinTone(xA,Q,skin,shade){const r=Q.r,R=mulberry32(((S.seed*331)^0x9e37
  for(let i=0;i<70;i++){const [cx,cy]=fp((R()-0.5)*0.8,R()*1.2-0.2),rad=20+R()*60,warm=R()<0.5,c=warm?mixc(skin,[220,120,110],0.5):mixc(skin,[150,130,120],0.5),g=xA.createRadialGradient(cx,cy,0,cx,cy,rad);
   g.addColorStop(0,css(c,0.035+0.05*r));g.addColorStop(1,css(c,0));xA.fillStyle=g;xA.fillRect(cx-rad,cy-rad,2*rad,2*rad);}
  const spot=(x,y,rad,c,a)=>{const [cx,cy]=fp(x,y),g=xA.createRadialGradient(cx,cy,0,cx,cy,rad);g.addColorStop(0,css(c,a));g.addColorStop(1,css(c,0));xA.fillStyle=g;xA.fillRect(cx-rad,cy-rad,2*rad,2*rad);};
- spot(0,Q.tipY,26,[220,110,110],0.06+0.08*r);spot(0,0.07,30,[210,120,115],0.03+0.04*r);
- for(const sg of [1,-1]){spot(sg*(Q.eyeX+0.03),Q.eyeY-0.1,48,[220,110,115],0.03+0.05*r);spot(sg*Q.eyeX,Q.eyeY-Q.eyeHl-0.018,26,[120,100,135],0.16*r);}
- // T-zone sheen in the spec mask
- const xP=CV.P.getContext('2d');xP.save();xP.filter='blur(14px)';
- for(const [x,y,rx,ry,v] of [[0,Q.L(0.72,0.7),0.17,0.07,55],[0,Q.tipY+0.04,0.035,0.09,70],[0,0.07,0.06,0.04,45],[Q.eyeX+0.03,Q.eyeY-0.1,0.05,0.04,32],[-Q.eyeX-0.03,Q.eyeY-0.1,0.05,0.04,32]]){const [cx,cy]=fp(x,y);xP.fillStyle=gry(v);xP.beginPath();xP.ellipse(cx,cy,rx*AT*0.69,ry*AT*0.68,0,0,TAU);xP.fill();}
- xP.restore();}
+ // Vascular tint relative to the base complexion, with a cooler jaw and a warmer forehead.
+ const warm=mixc(skin,[200,58,54],0.52),blood=S.flush*(0.4+0.6*r);
+ spot(0,Q.tipY,36,warm,0.46*blood);spot(0,0.07,55,warm,0.24*blood);
+ spot(0,Q.eyeY+0.19,139,[225,163,73],0.062*r);
+ const xP=CV.P.getContext('2d'),xM=CV.M.getContext('2d'),xH=CV.H.getContext('2d');
+ // Bake a soft footprint per landmark. P stores perceptual smoothness, M cavity shading.
+ const zone=(ctx,x,y,rx,ry,value,alpha)=>{
+  const [cx,cy]=fp(x,y);ctx.save();ctx.translate(cx,cy);ctx.scale(rx*AT*0.69,ry*AT*0.68);
+  const g=ctx.createRadialGradient(0,0,0,0,0,1);g.addColorStop(0,gry(value,alpha));g.addColorStop(1,gry(value,0));
+  ctx.fillStyle=g;ctx.fillRect(-1,-1,2,2);ctx.restore();
+ };
+ for(const sg of [1,-1]){
+  spot(sg*(Q.eyeX+0.047),Q.eyeY-0.106,84,warm,0.43*blood);
+  spot(sg*Q.eyeX,Q.eyeY-Q.eyeHl-0.018,39,[103,78,100],0.17*r);
+  spot(sg*0.16,Q.mouthY,94,[74,91,114],0.065*r);
+  if(CV.M.width>4){
+   zone(xM,sg*Q.eyeX,Q.eyeY+0.008,Q.eyeW*0.91,0.088,37,S.socketAO*0.91);
+   zone(xM,sg*Q.noseW*0.86,Q.tipY-0.019,0.035,0.027,32,0.45);
+   zone(xH,sg*0.016,(Q.mouthY+Q.subY)*0.5,0.014,0.039,159,S.philtrum);
+  }
+ }
+ if(CV.P.width<=4)return;
+ zone(xM,0,Q.mouthY-Q.lipL-0.019,Q.mouthHW,0.027,62,0.52*S.chinFold);
+ zone(xH,0,Q.mouthY-Q.lipL-0.022,Q.mouthHW,0.024,93,S.chinFold);
+ for(const [x,y,rx,ry,v] of [[0,Q.L(0.72,0.7),0.17,0.07,55],[0,Q.tipY+0.04,0.035,0.09,70],[0,0.07,0.06,0.04,45],[Q.eyeX+0.03,Q.eyeY-0.1,0.05,0.04,32],[-Q.eyeX-0.03,Q.eyeY-0.1,0.05,0.04,32]])zone(xP,x,y,rx*1.65,ry*1.95,Math.round(v*1.9),S.sebum);
+}
 // procedural face details: cheekbones and dimples carved into the height map (the skin parallax and its self-shadow
 // turn them into real relief), wrinkles that deepen with age (forehead, frown, crow's feet, eye bags, nasolabial and
 // marionette folds, neck lines, lip lines), eyeliner, freckles and age spots
@@ -62246,7 +62311,7 @@ function paintAll(Q,base,hair,w){
  const xA=CV.A.getContext('2d'),xH=CV.H.getContext('2d'),xB=CV.B.getContext('2d'),xM=CV.M.getContext('2d'),xP=CV.P.getContext('2d');
  for(const x of [xA,xH,xB,xM,xP]){x.setTransform(1,0,0,1,0,0);x.globalCompositeOperation='source-over';x.globalAlpha=1;x.filter='none';x.lineCap='round';x.lineJoin='round';}
  xA.fillStyle=css(skin);xA.fillRect(0,0,AT,AT);xH.fillStyle=gry(128);xH.fillRect(0,0,AT,AT);xA.fillStyle=css(mixc(lash,[0,0,0],0.4));xA.fillRect(992,902,16,16);
- skinBump(Q);xB.fillStyle=gry(128);xB.fillRect(768,0,256,AT);
+ if(CV.B.width>=768)skinBump(Q);xB.fillStyle=gry(128);xB.fillRect(768,0,256,AT);
  xM.fillStyle=gry(128);xM.fillRect(0,0,AT,AT);xP.fillStyle=gry(0);xP.fillRect(0,0,AT,AT);
  {const xg=CV.G.getContext('2d');xg.setTransform(1,0,0,1,0,0);xg.globalAlpha=1;xg.filter='none';xg.globalCompositeOperation='source-over';xg.fillStyle=gry(0);xg.fillRect(0,0,AT,AT);}
  const pool=base.pool,P=i=>pool[i];
@@ -62318,8 +62383,8 @@ function paintAll(Q,base,hair,w){
   const [ex,ey]=fp(e.sg*Q.eyeX,Q.eyeY+Q.eyeHu*1.25);xM.save();xM.filter='blur(8px)';xM.fillStyle=gry(104);xM.beginPath();xM.ellipse(ex,ey,Q.eyeW*AT*0.42,14,0,0,TAU);xM.fill();xM.restore();
   // eyebrow: a tapered arc, thick at the inner end
   const bx0=e.sg*(Q.eyeX-Q.eyeW*Q.L(0.42,0.62)),bx1=e.sg*(Q.eyeX+Q.eyeW*Q.L(0.56,0.66)),by=Q.L(Q.eyeY+Q.eyeHu*1.62,Q.eyeY+Q.eyeHu+0.052)+Math.tan(Q.tilt)*0.01;
-  const bp=resample([fp(bx0,by-0.004),fp(e.sg*(Q.eyeX+Q.eyeW*0.1),by+Q.L(0.022,0.014)),fp(bx1,by-Q.L(0.012,0.01)+Math.tan(Q.tilt)*0.03)],14);
-  const bw=(S.fem?[7,1.6]:[10.5,3.2]).map(v=>v*(1-r*0.25));if(S.brows>0.02)taper(xA,bp,bw[0],bw[1],css(brow,(0.95-0.25*r)*S.brows));
+  const bp=resample([fp(bx0,by-0.004),fp(e.sg*(Q.eyeX+Q.eyeW*0.1),by+Q.L(0.022,0.014)+0.05*(S.browArch-0.5)),fp(bx1,by-Q.L(0.012,0.01)+Math.tan(Q.tilt)*0.03)],14);
+  const bw=(S.fem?[7,1.6]:[10.5,3.2]).map(v=>v*(1-r*0.25)*(0.48+1.04*S.browWeight));if(S.brows>0.02)taper(xA,bp,bw[0],bw[1],css(brow,(0.95-0.25*r)*S.brows));
   if(r>0.3&&S.brows>0.3){const Rb=mulberry32(((S.seed*313+e.sg*7)>>>0)||3);xA.strokeStyle=css(mixc(brow,[0,0,0],0.2),0.5*r);xA.lineWidth=0.9;
    for(let i=0;i<34;i++){const t=Rb(),q=bp[Math.min(13,Math.round(t*13))],w2=(bw[0]+(bw[1]-bw[0])*t)*0.55,ox=(Rb()-0.5)*4,oy=(Rb()-0.5)*w2*1.6;xA.beginPath();xA.moveTo(q[0]+ox,q[1]+oy+2);xA.lineTo(q[0]+ox+e.sg*-(2+3*t)*-1*(t<0.25?-0.4:1),q[1]+oy-2.5);xA.stroke();}}
   for(let i=0;i<10;i++){const t=i/9,q=bp[Math.round(t*13)];xB.strokeStyle=gry(i%2?90:170);xB.lineWidth=1;xB.beginPath();xB.moveTo(q[0],q[1]+3);xB.lineTo(q[0]+e.sg*-3,q[1]-3);xB.stroke();}
@@ -62364,9 +62429,19 @@ function paintEyes(Q,base,w){
   xs.A.save();clipAlm(xs.A);xs.A.fillStyle=css(scl);xs.A.fillRect(0,0,256,256);
   if(K===0){const g=xs.A.createLinearGradient(0,top,0,top+hgt*0.55);g.addColorStop(0,css(mixc(shade,[90,90,140],0.4),0.75));g.addColorStop(1,css(shade,0));xs.A.fillStyle=g;xs.A.fillRect(0,top,256,hgt);}
   const ry=hgt*(0.5+S.irisSize*0.28)*Q.L(1,1.05),rx=ry*Q.L(0.84,0.97),axs=alm.map(q=>q[0]),exL=Math.min(...axs),exR=Math.max(...axs),mxs=Math.max(0,(exR-exL)*0.5-rx*0.62);
+  if(K===0){
+   // Soft scleral falloff into the corners and vascular colour at the tear duct.
+   const tint=xs.A.createLinearGradient(exL,0,exR,0);
+   for(const t of [0,1]){
+    const inner=t===(e.sg>0?1:0);
+    tint.addColorStop(t,css(inner?[168,76,73]:[100,85,102],inner?0.66:0.37));
+    tint.addColorStop(t?0.68:0.32,css([148,122,128],0.05));
+   }
+   xs.A.fillStyle=tint;xs.A.fillRect(0,0,256,256);
+  }
   const cx=(U[8][0]+Lw[8][0])*0.5+clamp(S.gazeX||0,-1,1)*mxs,cy=top+ry*Q.L(0.96,0.9)-clamp(S.gazeY||0,-1,1)*hgt*0.11;
   const R=mulberry32(((S.seed*131+e.sg*17)>>>0)||5);
-  const pupilPath=(x,sx,sy)=>{const px=cx,py=cy+ry*0.04;x.beginPath();
+  const pupilPath=(x,sx,sy)=>{const px=cx,py=cy+ry*0.04;const pupilScale=0.56+0.88*S.dilation;sx*=pupilScale;sy*=pupilScale;x.beginPath();
    switch(S.pupil|0){case 1:x.ellipse(px,py,rx*0.1*sx,ry*0.92*sy,0,0,TAU);break;case 2:{const w=rx*0.9*sx,h=ry*0.2*sy;x.rect(px-w,py-h,2*w,2*h);}break;
     case 3:x.moveTo(px,py-ry*0.66*sy);x.lineTo(px+rx*0.32*sx,py);x.lineTo(px,py+ry*0.66*sy);x.lineTo(px-rx*0.32*sx,py);x.closePath();break;
     case 4:for(let i=0;i<8;i++){const a=i*Math.PI/4-Math.PI/2,rr=i%2?0.14:0.52;x.lineTo(px+Math.cos(a)*rx*rr*sx*1.1,py+Math.sin(a)*ry*rr*sy*1.1);}x.closePath();break;
@@ -62377,11 +62452,11 @@ function paintEyes(Q,base,w){
    if(K===4){g.addColorStop(0,css(mixc(ir,[0,0,0],0.3)));g.addColorStop(0.5,css(mixc(ir2,[255,255,255],0.35)));g.addColorStop(1,css(ir2));}
    else{g.addColorStop(0,css(mixc(ir,[0,0,10],0.62)));g.addColorStop(0.45,css(ir));g.addColorStop(1,css(mixc(ir2,[255,255,255],0.15)));}
    xs.A.fillStyle=g;xs.A.beginPath();xs.A.ellipse(cx,cy,rx,ry,0,0,TAU);xs.A.fill();
-   if(K===0)for(let i=0;i<90;i++){const a=i/90*TAU+R()*0.05,r0=0.42+R()*0.1,r1=0.78+R()*0.18;xs.A.strokeStyle=i%3?css(mixc(ir,[0,0,0],0.5),0.22):css(mixc(ir2,[255,255,255],0.3),0.22);xs.A.lineWidth=0.9;
+   if(K===0)for(let i=0;i<90;i++){const a=i/90*TAU+R()*0.05,r0=0.23+0.32*S.dilation+R()*0.12,r1=0.78+R()*0.18;xs.A.strokeStyle=i%3?css(mixc(ir,[0,0,0],0.5),0.22):css(mixc(ir2,[255,255,255],0.3),0.22);xs.A.lineWidth=0.9;
     xs.A.beginPath();xs.A.moveTo(cx+Math.cos(a)*rx*r0,cy+Math.sin(a)*ry*r0);xs.A.lineTo(cx+Math.cos(a)*rx*r1,cy+Math.sin(a)*ry*r1);xs.A.stroke();
     xs.B.strokeStyle=gry(i%2?90:175);xs.B.lineWidth=1;xs.B.beginPath();xs.B.moveTo(cx+Math.cos(a)*rx*r0,cy+Math.sin(a)*ry*r0);xs.B.lineTo(cx+Math.cos(a)*rx*r1,cy+Math.sin(a)*ry*r1);xs.B.stroke();}
    {const g2_=xs.A.createRadialGradient(cx,cy+ry*0.55,0,cx,cy+ry*0.55,rx*0.9);g2_.addColorStop(0,css(ir2,0.7));g2_.addColorStop(1,css(ir2,0));xs.A.fillStyle=g2_;xs.A.beginPath();xs.A.ellipse(cx,cy,rx,ry,0,0,TAU);xs.A.fill();}
-   xs.A.strokeStyle=css(mixc(ir,[0,0,12],0.72));xs.A.lineWidth=3.2;xs.A.beginPath();xs.A.ellipse(cx,cy,rx,ry,0,0,TAU);xs.A.stroke();
+   xs.A.strokeStyle=css(mixc(ir,[0,0,12],0.72));xs.A.lineWidth=0.4+5.6*S.limbal;xs.A.beginPath();xs.A.ellipse(cx,cy,rx,ry,0,0,TAU);xs.A.stroke();
    if(K===0){xs.A.fillStyle=css(mixc(ir,[4,2,10],0.86));pupilPath(xs.A,1,1);xs.A.fill();
     if(!(S.pupil|0)){xs.A.strokeStyle=css(mixc(ir,[0,0,0],0.3),0.6);xs.A.lineWidth=1.5;xs.A.beginPath();xs.A.ellipse(cx,cy+ry*0.04,rx*0.52,ry*0.58,0,0,TAU);xs.A.stroke();}}
   }else if(K===3){ // compound eye: a faceted dome in the iris colours
@@ -62488,7 +62563,7 @@ const FLFS=`#version 300 es
 precision highp float;
 in vec3 vW,vN,vP;in vec2 vUV;in vec4 vT;in vec4 vC;in float vE;flat in int vM;
 uniform sampler2D tA,tN,tH,tB,tM,tP,tHA,tHN,tHH,tCA,tCN,tCO,tG,tD1,tD2;uniform vec3 uGlowC;uniform float uGlow;
-uniform int uSuitType;uniform vec3 uFur[8];uniform vec3 uCam,uL,uShade,uRimC,uHair1,uHair2,uSuitC,uHelmA,uHelmB;uniform float uTh,uSoft,uRim,uPom,uBump,uSph,uOutPass,uWink,uWinkR,uSmooth,uSpec,uShell,uSkinPom,uUnder,uArmPom;
+uniform int uSuitType;uniform vec3 uFur[8];uniform vec3 uCam,uL,uShade,uRimC,uHair1,uHair2,uSuitC,uHelmA,uHelmB;uniform float uTh,uSoft,uRim,uPom,uBump,uSph,uOutPass,uWink,uWinkR,uSmooth,uSpec,uScatter,uShell,uSkinPom,uUnder,uArmPom;
 out vec4 o;
 vec2 pom(vec2 uv,vec3 Vt){vec2 c0=floor(uv*4.0)/4.0+0.004,c1=c0+0.242;float vz=max(Vt.z,0.22),n=mix(30.0,12.0,vz),dl=1.0/n;
  vec2 st=-Vt.xy/vz*uPom*dl,cu=uv;float d=0.0,h=1.0-textureLod(tH,cu,0.0).r;
@@ -62649,8 +62724,11 @@ void main(){vec3 V=normalize(uCam-vW);
  vec3 col;
  if(vM==1&&!shut){float lam=dot(Nm,uL)*0.5+0.5;col=A.rgb*mix(0.8,1.04,smoothstep(0.2,0.8,lam));col=mix(col,vec3(1.0),spc);}
  else if(vM==2){col=A.rgb*mix(0.55,0.9,lt);}
- else{col=mix(A.rgb*uShade,A.rgb,lt)*Lc;col+=uRimC*pow(1.0-max(dot(Nm,V),0.0),3.2)*uRim*(0.25+0.75*lt);
-  col+=A.rgb*vec3(0.16,0.035,0.0)*lt*(1.0-lt)*4.0*uSmooth;
+ else{vec3 fill=uShade*mix(vec3(1.0),vec3(0.63,0.76,0.86),uSmooth);
+  col=mix(A.rgb*fill,A.rgb,lt)*Lc;col+=uRimC*pow(1.0-max(dot(Nm,V),0.0),3.2)*uRim*(0.25+0.75*lt);
+  // Thin skin scatters warm light across the terminator, attenuated inside folds.
+  float wrap=1.0-smoothstep(0.0,0.58,abs(dot(Nm,uL)+0.06));
+  col+=A.rgb*vec3(0.175,0.057,0.026)*wrap*uScatter*(1.0-pshadow)*clamp(msk*2.0,0.0,1.0);
   vec3 H=normalize(uL+V);col+=vec3(1.0,0.97,0.94)*pow(max(dot(Nm,H),0.0),mix(22.0,70.0,spc))*spc*uSpec*(0.25+0.75*lt)*(1.0-ua);
   if(ua>0.0){float hl=lightK(dot(un,uL),msk)*(1.0-0.6*pshadow);vec3 hc=mix(uc*mix(uShade,vec3(0.62,0.66,0.84),0.6)*0.8,uc,hl)*Lc;col=mix(col,hc,ua);}}
  if(skin&&uGlow>0.0){float gm=texture(tG,uv).r;col+=mix(A.rgb,uGlowC,0.65)*gm*uGlow*1.1;}
@@ -62736,12 +62814,27 @@ function lodHead(L){const d=expand(B0.pool,PT),nt=d.length/39;if(!L)return {d,n:
 // ---------- generated state ----------
 let HELMC=null;
 const hairOn=()=>S.showHair&&!(S.helmet>0&&S.helmHide);
-const SHK=()=>[S.faceW,S.foreSlope,S.temple,S.zygo,S.jawW,S.jawAng,S.chinProj,S.chinWide,S.browRidge,S.skullD,S.crownH,S.neckW];
+const SHK=()=>[S.rootLift,S.lockWidth,S.separation,S.faceW,S.foreSlope,S.temple,S.zygo,S.jawW,S.jawAng,S.chinProj,S.chinWide,S.browRidge,S.skullD,S.crownH,S.neckW];
 const PROF={};let HAIRN0=null,LODH=null,Qd=null,Ld=null,B0=null,DL={},PT=null,HPT=null,HAIR=null,hairKey='',EDG=[],HEDG=[],headData=null,hairData=null,bodyInfo=null,SUIT=null,mapsStale=true;
-const SHAPES=['smile','frown','open','wink','winkR','blink','squint','browUp','browIn','browDown','wide','pucker','press','sneer','smirkL','smirkR'],DEFW={tT:0.5,tB:0.35,tg:0.3,tf:0,tt:0},WK=SHAPES.concat(Object.keys(DEFW));
+// Compact, side-specific action units. Evaluate falloff once on the neutral cage.
+const units={au2:'Outer brow lift',au6:'Cheek raise',au10:'Upper lip lift',au15:'Lip corner down'};
+const unitKeys=Object.keys(units).flatMap(k=>[k+'L',k+'R']);
+function muscleDelta(k,Q,p){
+ const [x,y,z]=p,side=k.endsWith('L')?-1:1,ax=x*side;
+ if(ax<=0||z>=-0.1)return [0,0,0];
+ const w=smooth(0,0.04,ax)*smooth(0.1,0.23,-z);
+ const fall=(cx,cy,rx,ry)=>w*Math.exp(-(((ax-cx)/rx)**2+((y-cy)/ry)**2));
+ switch(k.slice(0,-1)){
+ case 'au2':{const t=fall(Q.eyeX+Q.eyeW*0.36,Q.eyeY+Q.eyeHu+0.061,0.085,0.064)*smooth(Q.eyeY+Q.eyeHu*0.7,Q.eyeY+Q.eyeHu+0.024,y);return [side*0.005*t,0.033*t,-0.002*t];}
+ case 'au6':{const t=fall(Q.eyeX+0.043,Q.eyeY-0.076,0.099,0.064);return [side*0.004*t,0.019*t,-0.012*t];}
+ case 'au10':{const t=fall(Q.mouthHW*0.47,Q.mouthY+Q.lipU*0.74,Q.mouthHW*0.56,0.034)*smooth(Q.mouthY-0.009,Q.mouthY+0.008,y);return [-side*0.003*t,0.015*t,-0.005*t];}
+ default:{const t=fall(Q.mouthHW,Q.mouthY,0.049,0.05);return [side*0.004*t,-0.018*t,0.002*t];}
+ }
+}
+const SHAPES=['smile','frown','open','wink','winkR','blink','squint','browUp','browIn','browDown','wide','pucker','press','sneer','smirkL','smirkR',...unitKeys],DEFW={tT:0.5,tB:0.35,tg:0.3,tf:0,tt:0},WK=SHAPES.concat(Object.keys(DEFW));
 const W={},WT={};for(const k of WK){W[k]=DEFW[k]||0;WT[k]=W[k];}let tw=null,lastTexT=0,sp=null,spLast=0,eyeKey='';
-const getDL=k=>{if(!DL[k]){const b=buildHead(Qd,Ld,{[k]:1});DL[k]=b.pool.map((p,i)=>V3.sub(p,B0.pool[i]));}return DL[k];};
-const EXPR={neutral:{},smile:{smile:1,squint:0.25,tT:0.6},happy:{smile:1,blink:0.9,browUp:0.3,open:0.12,tT:0.7},grin:{smile:1,open:0.35,squint:0.35,tT:0.95,tB:0.7,tg:0.2},laugh:{smile:1,open:0.9,squint:0.7,browUp:0.25,tT:0.9,tB:0.55,tg:0.5},
+const getDL=k=>{if(!DL[k]){if(unitKeys.includes(k))return DL[k]=B0.pool.map(p=>muscleDelta(k,Qd,p));const b=buildHead(Qd,Ld,{[k]:1});DL[k]=b.pool.map((p,i)=>V3.sub(p,B0.pool[i]));}return DL[k];};
+const EXPR={neutral:{},skeptical:{au2L:0.88,au6R:0.45,smirkR:0.4,press:0.2},concern:{browIn:0.63,au15L:0.55,au15R:0.72,open:0.08},disgust:{au10R:0.87,au10L:0.37,au6R:0.62,browDown:0.48,open:0.12},smile:{smile:1,squint:0.25,tT:0.6},happy:{smile:1,blink:0.9,browUp:0.3,open:0.12,tT:0.7},grin:{smile:1,open:0.35,squint:0.35,tT:0.95,tB:0.7,tg:0.2},laugh:{smile:1,open:0.9,squint:0.7,browUp:0.25,tT:0.9,tB:0.55,tg:0.5},
  sad:{frown:0.9,browIn:1,browUp:0.1,squint:0.15,open:0.05},cry:{frown:1,browIn:1,squint:0.6,open:0.4,blink:0.35,tT:0.4,tB:0.4},angry:{frown:0.6,browDown:1,browIn:-1,squint:0.45,press:0.5,sneer:0.25},
  snarl:{browDown:1,browIn:-0.6,squint:0.5,sneer:1,open:0.35,tT:1,tB:0.7},surprised:{browUp:1,open:0.6,pucker:0.25,tT:0.6,tB:0.2},scared:{browUp:1,browIn:0.8,open:0.5,wide:0.3,frown:0.2,tT:0.7,tB:0.5},
  disgust:{sneer:1,browDown:0.6,squint:0.5,frown:0.5,open:0.2,tT:0.6},smirk:{smirkR:1,browUp:0.15,squint:0.15},sleepy:{blink:0.7,open:0.12,frown:0.1},wink:{wink:1,smile:0.45},kiss:{pucker:1,browUp:0.1,blink:0.2},
@@ -62763,6 +62856,7 @@ function rebuildGeom(){
  PT=prepTris(B0.pool,B0.tris,B0.eyes);EDG=quadEdges(PT);LODH=(S.lod|0)>0?lodHead(S.lod|0):null;
  // the hair only meets the cranium, so face-only sliders (eyes, nose, mouth, ears) reuse it
  const hk=JSON.stringify([SHK(),S.dome,S.snout,S.beak,S.lod|0,S.realism,S.jaw,S.chin,S.cheek,S.fem,S.seed,S.hairStyle,S.hairType,S.beard,S.hairLen,S.hairVol,S.hairDensity,S.bangLen,S.sideLen,S.backLen,S.part,S.age,S.fem?0:S.beard,S.sideLock,S.lockLen,S.lockCnt,S.earType,furSig()]);
+ if(HAIR&&hk===hairKey&&hairData===HAIR.data){PROF.hair='cached';applyExpr(true);return;}
  if(!HAIR||hk!==hairKey){const L=S.lod|0,k=Math.pow(0.75,L),cnt=h=>h.nTris+(h.shell?h.shell.n:0);
   try{if(!L){LODA=LODB=1;CURVE=true;HAIR=buildHair(Qd,Ld,B0);}else{CURVE=false;
    const bk=JSON.stringify([SHK(),S.dome,S.snout,S.beak,S.realism,S.jaw,S.chin,S.cheek,S.fem,S.seed,S.hairStyle,S.hairType,S.beard,S.hairLen,S.hairVol,S.hairDensity,S.bangLen,S.sideLen,S.backLen,S.part,S.age,S.sideLock,S.lockLen,S.lockCnt,S.earType,furSig()]);
@@ -62772,8 +62866,11 @@ function rebuildGeom(){
  hairData=HAIR.data;g2.bindBuffer(g2.ARRAY_BUFFER,VA.hair.vbo);g2.bufferData(g2.ARRAY_BUFFER,hairData,g2.STATIC_DRAW);VA.hair.n=hairData.length/13;
  const sd=HAIR.shell?HAIR.shell.data:new Float32Array(0);g2.bindBuffer(g2.ARRAY_BUFFER,VA.shell.vbo);g2.bufferData(g2.ARRAY_BUFFER,sd,g2.STATIC_DRAW);VA.shell.n=sd.length/13;
  applyExpr(true);}
-function blendedPool(){return B0.pool.map((p,i)=>{let q=p;for(const k of SHAPES)if(W[k]){const d=getDL(k)[i];q=V3.add(q,V3.sc(d,W[k]));}return q;});}
-function applyExpr(force){const pool=blendedPool();headData=LODH?LODH.d:headLOD0(pool,PT);g2.bindBuffer(g2.ARRAY_BUFFER,VA.head.vbo);g2.bufferData(g2.ARRAY_BUFFER,headData,g2.DYNAMIC_DRAW);VA.head.n=headData.length/13;buildLines(pool);}
+function blendedPool(){
+ const active=SHAPES.filter(k=>W[k]).map(k=>[getDL(k),W[k]]);
+ return B0.pool.map(([x,y,z],i)=>{for(let j=0;j<active.length;j++){const a=active[j],d=a[0][i],w=a[1];x+=d[0]*w;y+=d[1]*w;z+=d[2]*w;}return [x,y,z];});
+}
+function applyExpr(force){const pool=blendedPool();headData=LODH?LODH.d:headLOD0(pool,PT,headData);g2.bindBuffer(g2.ARRAY_BUFFER,VA.head.vbo);g2.bufferData(g2.ARRAY_BUFFER,headData,g2.DYNAMIC_DRAW);VA.head.n=headData.length/13;buildLines(pool);}
 function repaint(){paintAll(Qd,B0,HAIR,W);uploadAll();mapsStale=true;}
 function rebuildAll(){let t=performance.now();rebuildGeom();PROF.geom=performance.now()-t;t=performance.now();paintAll(Qd,B0,HAIR,W);PROF.paint=performance.now()-t;t=performance.now();uploadAll();mapsStale=true;PROF.upload=performance.now()-t;if(S.body)buildBody();dirty=true;updStat();}
 // ---------- the soldier body (the game's own emitter, helmet left off) ----------
@@ -62814,7 +62911,7 @@ function headMatrix(){const HS=Qd.hs,ANCH=Qd.anch;const m=new Float32Array(16);m
  for(let c=0;c<3;c++)for(let r=0;r<3;r++)m[c*4+r]=R[r*3+c]*HS;
  const a=[-ANCH[0]*HS,-ANCH[1]*HS,-ANCH[2]*HS];for(let r=0;r<3;r++)m[12+r]=p[r]+R[r*3]*a[0]+R[r*3+1]*a[1]+R[r*3+2]*a[2];return m;}
 // ---------- debug lines: quad wireframe, vertex normals, light gizmo ----------
-function buildLines(pool){const L=[];const push=(p,c)=>L.push(p[0],p[1],p[2],c[0],c[1],c[2]);
+function buildLines(pool){if(!S.wire&&!S.nrmLines){lineN=0;return;}const L=[];const push=(p,c)=>L.push(p[0],p[1],p[2],c[0],c[1],c[2]);
  if(S.wire){for(const [a,b] of EDG){push(pool[a],[0.15,0.95,0.85]);push(pool[b],[0.15,0.95,0.85]);}if(S.showHair)for(const [a,b] of HEDG){push(HAIR.pool[a],[0.95,0.75,0.2]);push(HAIR.pool[b],[0.95,0.75,0.2]);}}
  if(S.nrmLines&&headData){const seen=new Set();for(let i=0;i<headData.length;i+=13){const k=Math.round(headData[i]*500)+','+Math.round(headData[i+1]*500)+','+Math.round(headData[i+2]*500);if(seen.has(k))continue;seen.add(k);
   const p=[headData[i],headData[i+1],headData[i+2]],n=[headData[i+3],headData[i+4],headData[i+5]];push(p,[1,0.35,0.5]);push(V3.add(p,V3.sc(n,0.05)),[1,0.9,0.4]);}}
@@ -62832,15 +62929,15 @@ function soldierModel(seed,fem,opt){opt=opt||{};
   S.fem=fem?1:0;S.species=0;S.species2=0;S.chim=0;S.variant=0;S.variant2=0;S.mix=0.5;S.lod=0;S.showHair=1;
   // every soldier is a hybrid (two random parent species, each group of facial features from its own random species); 40% wear a helmet
   // a cutscene actor can carry a whole Face Lab state instead of a seed
-  if(opt.state){Object.assign(S,JSON.parse(JSON.stringify(opt.state)));S.lod=0;S.showHair=1;}
+  if(opt.state){Object.assign(S,sculptDefaults,JSON.parse(JSON.stringify(opt.state)));S.lod=0;S.showHair=1;}
   else{randomize(seed>>>0,{shape:1,feat:1,color:1,hair:1,body:0,species:opt.species||'hybrid',helmet:opt.helmet!=null?opt.helmet:0.4});
    S.fem=fem?1:0;if(opt.noHelmet)S.helmet=0;}
   const T0=performance.now(),TP=PROF.sm={};Qd=derive();Ld=layout(Qd);B0=buildHead(Qd,Ld,{});DL={};PT=prepTris(B0.pool,B0.tris,B0.eyes);LODH=null;TP.head=performance.now()-T0;
   const surface=opt.studio?headLOD0:expand;
   const head=surface(B0.pool,PT),shut=surface(B0.pool.map((p,i)=>V3.add(p,getDL('blink')[i])),PT);
-  // expression shapes (for cutscene actors): how every head vertex moves for each of the 16 face shapes, packed shape after shape
-  let morph=null;if(opt.expr){const nH=head.length/13;morph=new Float32Array(SHAPES.length*nH*3);
-   SHAPES.forEach((k,si)=>{const dl=getDL(k),e=surface(B0.pool.map((p,i)=>V3.add(p,dl[i])),PT),o=si*nH*3;for(let v=0;v<nH;v++){morph[o+v*3]=e[v*13]-head[v*13];morph[o+v*3+1]=e[v*13+1]-head[v*13+1];morph[o+v*3+2]=e[v*13+2]-head[v*13+2];}});}
+  // expression shapes (for cutscene actors): how every head vertex moves for each of the face shapes, packed shape after shape
+  let morph=null;if(opt.expr){const nH=head.length/13;morph=new Int16Array(SHAPES.length*nH*3);
+   SHAPES.forEach((k,si)=>{const dl=getDL(k),e=surface(B0.pool.map((p,i)=>V3.add(p,dl[i])),PT),o=si*nH*3;for(let v=0;v<nH;v++){for(let c=0;c<3;c++)morph[o+v*3+c]=Math.round(clamp(e[v*13+c]-head[v*13+c],-1,1)*32767);}});}
   TP.blink=performance.now()-T0;const hon=hairOn();let hair=null,shell=null,shellD=0;
   if(hon){const isL0=!!(opt.studio||opt.lod0);LODA=LODB=isL0?1:(opt.lod!=null?opt.lod:0.6);CURVE=isL0;try{HAIR=buildHair(Qd,Ld,B0);}finally{LODA=LODB=1;CURVE=false;}
    hair=HAIR.data;if(HAIR.shell){shell=HAIR.shell.data;shellD=HAIR.shell.depth||0;}}
@@ -62884,7 +62981,7 @@ function draw(){
  g2.enable(g2.DEPTH_TEST);g2.depthFunc(g2.LEQUAL);g2.disable(g2.BLEND);g2.disable(g2.CULL_FACE);
  const T=PR.toon,u=T.u;g2.useProgram(T.p);g2.uniformMatrix4fv(u.uVP,false,VPm);g2.uniform3fv(u.uCam,camP);g2.uniform3fv(u.uL,L);
  const sh=skinEff()[1],gc=hex(S.glowCol);g2.uniform3f(u.uShade,sh[0]/255,sh[1]/255,sh[2]/255);g2.uniform3f(u.uGlowC,gc[0]/255,gc[1]/255,gc[2]/255);g2.uniform1f(u.uGlow,S.glow);g2.uniform3f(u.uRimC,1.0,0.94,0.9);
- g2.uniform1f(u.uTh,S.thresh);g2.uniform1f(u.uSoft,S.soft);g2.uniform1f(u.uRim,S.rim);g2.uniform1f(u.uPom,0.06*S.irisDepth);g2.uniform1f(u.uBump,0.0015+S.skinDetail*0.0085);g2.uniform1f(u.uSmooth,S.smoothShade);g2.uniform1f(u.uSpec,0.12+S.smoothShade*0.5);g2.uniform1f(u.uSph,S.sphere?1:0);
+ g2.uniform1f(u.uTh,S.thresh);g2.uniform1f(u.uSoft,S.soft);g2.uniform1f(u.uRim,S.rim);g2.uniform1f(u.uPom,0.06*S.irisDepth);g2.uniform1f(u.uBump,0.0015+S.skinDetail*0.0085);g2.uniform1f(u.uSmooth,S.smoothShade);g2.uniform1f(u.uScatter,S.scatterSkin);g2.uniform1f(u.uSpec,0.12+S.smoothShade*0.5);g2.uniform1f(u.uSph,S.sphere?1:0);
  g2.uniform2f(u.uRes,w,h);g2.uniform1f(u.uOut,0);g2.uniform1f(u.uOutPass,0);g2.uniform1f(u.uWink,(W.wink||0)+(W.blink||0));g2.uniform1f(u.uWinkR,(W.winkR||0)+(W.blink||0));
  {const gr=smooth(0.42,0.95,S.age)*0.85,G0=[188,186,184],h1=mixc(hex(S.hair1),G0,gr),h2=mixc(hex(S.hair2),[212,210,207],gr);{const ha=hex(S.helmCol),hb=hex(S.helmAcc);g2.uniform3f(u.uHelmA,ha[0]/255,ha[1]/255,ha[2]/255);g2.uniform3f(u.uHelmB,hb[0]/255,hb[1]/255,hb[2]/255);}g2.uniform3f(u.uHair1,h1[0]/255,h1[1]/255,h1[2]/255);g2.uniform3f(u.uHair2,h2[0]/255,h2[1]/255,h2[2]/255);
   // the fur and feather palette: body colour, pattern colour, accent (horn / beak colour), pale belly, dark, white, a mid tone, a light tone
@@ -62917,7 +63014,7 @@ function loop(t){raf=0;if(!faceLabOpen)return;
  let anim=false,fin=false;
  if(tw){const k=clamp((t-tw.t0)/220,0,1),e=k*k*(3-2*k);for(const q of WK)W[q]=tw.from[q]+(tw.to[q]-tw.from[q])*e;anim=true;if(k>=1){tw=null;fin=true;}}
  if(sp){speechStep(t);anim=true;if(!sp)fin=true;}
- if(anim){applyExpr();const ek=[W.wink,W.winkR,W.blink,W.squint].map(v=>v.toFixed(2)).join()+'|'+S.gazeX+'|'+S.gazeY;
+ if(anim){if(fin)syncUnits();applyExpr();const ek=[W.wink,W.winkR,W.blink,W.squint].map(v=>v.toFixed(2)).join()+'|'+S.gazeX+'|'+S.gazeY;
   if(t-lastTexT>60||fin){if(ek!==eyeKey){paintEyes(Qd,B0,W);eyeKey=ek;}paintMouth(W);uploadSmall();lastTexT=t;}dirty=true;}
  if(S.hairSway>0.001&&hairOn())dirty=true;
  if(dirty){dirty=false;draw();if(S.maps&&mapsStale)refreshMaps();}
@@ -62993,6 +63090,8 @@ const SECK={shape:['jaw','chin','cheek','earSize','cheekbones','realism','faceW'
 function randomize(seed,sec){sec=sec||RZ;seed=seed>>>0;
  if(HB){Object.assign(S,HB);HB=null;}
  const snap={};for(const k of ['shape','feat','hair','color'])for(const n of SECK[k])snap[n]=S[n];
+ const traits=mulberry32(seed^0x5f379ab);
+ for(const [,,section,fields] of sculptGroups)for(const k in fields){const v=0.08+0.42*(traits()+traits());if(sec[section])S[k]=v;}
  randomCore(seed);if(seedFromStr(S.seedStr)!==S.seed)S.seedStr=String(S.seed);
  for(const k of ['shape','feat','hair','color'])if(!sec[k])for(const n of SECK[k])S[n]=snap[n];
  const rr=id=>{const R=mulberry32(((seed*2246822519)^(id*3266489917)^0x1b873593)>>>0||5);return [R,()=>(R()+R())*0.5];},f=S.fem;
@@ -63013,6 +63112,9 @@ function randomize(seed,sec){sec=sec||RZ;seed=seed>>>0;
 function updStat(){const st=$('flStat');if(!st)return;const ht=LODH?LODH.n:PT?PT.length*4:0,hr=HAIR?HAIR.nTris+(HAIR.shell?HAIR.shell.n:0):0;st.textContent=`${S.lod?'LOD '+S.lod+' · ':''}Head ${ht} tris · ${HAIR?HAIR.style:''} ${hr} tris${S.body&&VA.body.n?` · gear ${Math.round(VA.body.n/3)}${SUIT?` + body ${SUIT.n}`:''} tris`:''} · seed ${S.seed}`;}
 // ---------- panel ----------
 const GROUPS=[
+ ...sculptGroups.map(([title,kind,,fields])=>[title,kind,Object.entries(fields).map(([k,l])=>[k,l,0,1,0.01,
+  ['dilation','limbal'].includes(k)?'gaze':
+  ['malar','buccal','masseter','laterality','lidRoll','lidFold','alarDepth','lipRoll','earTilt','earFlare','lobule'].includes(k)?'cage':kind])]),
  ['Alien species','geo',[['species','Species',0,0,0,0,SPECIES.map(t=>t.n)],['variant','Kind (lion, tiger, wolf, owl ...)',0,0,0,0,['Default']],['species2','Hybrid with',0,0,0,0,['None'].concat(SPECIES.slice(1).map(t=>t.n))],['variant2','Hybrid kind',0,0,0,0,['Default']],['mix','Hybrid mix (0 = first, 1 = second)',0,1,0.01]]],
  ['Alien skin','tex',[['tintAmt','Skin tint strength',0,1,0.01],['pat','Pattern',0,0,0,0,PATS],['patAmt','Pattern strength',0,1,0.01],['patScale','Pattern scale',0,1,0.01],['counter','Countershading (pale underside)',0,1,0.01],['gloss','Gloss (wet to metallic)',0,1,0.01],['glow','Glow (bioluminescence)',0,1,0.01,'shd']]],
  ['Alien eyes','tex',[['eyeKind','Eye kind',0,0,0,0,EYEKINDS],['pupil','Pupil',0,0,0,0,PUPILS],['xEyes','Extra eyes',0,0,0,0,XEYES],['eyeBig','Eye size boost',0,1,0.01,'geo'],['brows','Eyebrows',0,1,0.01]]],
@@ -63029,14 +63131,29 @@ const GROUPS=[
  ['Hair','geo',[['hairStyle','Style',0,0,0,0,HSTYLES.map(h=>h.n)],['hairType','Hair type',0,0,0,0,HAIR_TYPES],['beard','Beard (masculine)',0,0,0,0,BEARDS],
   ['hairLen','Length',0,1,0.01],['hairVol','Volume',0,1,0.01],['hairBend','Gravity bend (GPU SDF)',0,1,0.01],['hairSway','Wind sway (GPU)',0,1,0.01],['hairDensity','Card density',0,1,0.01],['bangLen','Fringe length',0,1,0.01],['sideLen','Side length',0,1,0.01],['backLen','Back length',0,1,0.01],['part','Parting',0,1,0.01]]],
  ['Side locks and sideburns','geo',[['sideLock','Side locks (strands in front of the ears)',0,0,0,0,SIDELOCKS],['lockLen','Side lock length',0,1,0.01],['lockCnt','Side lock count',0,1,0.01],['sideburn','Sideburns (stop just below the eyes)',0,1,0.01,'tex']]],
- ['Face details','tex',[['age','Age (18 to 80)',0,1,0.01,'geo'],['wrinkles','Wrinkles',0,1,0.01],['eyeliner','Eyeliner',0,1,0.01],['lashes','Eyelashes (cards)',0,1,0.01,'geo'],['dimples','Dimples',0,1,0.01],['cheekbones','Cheekbones',0,1,0.01],['freckles','Freckles',0,1,0.01],['skinPom','Skin parallax and self-shadow',0,1,0.01,'shd']]],
- ['Skin and shading','tex',[['blush','Blush',0,1,0.01],['skinDetail','Skin detail (bump)',0,1,0.01,'shd'],['smoothShade','Soft shading (cel to smooth)',0,1,0.01,'shd'],['spherize','Spherized normals',0,1,0.01,'nrm'],['thresh','Shadow threshold',0.3,0.7,0.005,'shd'],['soft','Shadow edge softness',0.005,0.15,0.005,'shd'],['rim','Rim light',0,1,0.01,'shd'],['outlineW','Outline width',0.5,4,0.1,'shd']]]];
+ ['Face details','tex',[['age','Age (18 to 80)',0,1,0.01,'geo'],['wrinkles','Wrinkles',0,1,0.01],['eyeliner','Eyeliner',0,1,0.01,'geo'],['lashes','Eyelashes (cards)',0,1,0.01,'geo'],['dimples','Dimples',0,1,0.01],['cheekbones','Cheekbones',0,1,0.01],['freckles','Freckles',0,1,0.01],['skinPom','Skin parallax and self-shadow',0,1,0.01,'shd']]],
+ ['Skin and shading','tex',[['scatterSkin','Skin scatter',0,1,0.01,'shd'],['blush','Blush',0,1,0.01],['skinDetail','Skin detail (bump)',0,1,0.01,'shd'],['smoothShade','Soft shading (cel to smooth)',0,1,0.01,'shd'],['spherize','Spherized normals',0,1,0.01,'nrm'],['thresh','Shadow threshold',0.3,0.7,0.005,'shd'],['soft','Shadow edge softness',0.005,0.15,0.005,'shd'],['rim','Rim light',0,1,0.01,'shd'],['outlineW','Outline width',0.5,4,0.1,'shd']]]];
 const COLORS=[['helmCol','Helmet'],['helmAcc','Helmet trim'],['skin','Skin'],['shade','Shadow tint'],['iris','Iris'],['iris2','Iris glow'],['hair1','Hair root'],['hair2','Hair tip'],['tint','Alien tint'],['patCol','Pattern'],['accCol','Horn / beak'],['noseCol','Nose leather'],['glowCol','Glow'],['sclera','Eye base']];
 const CATCH=['Twin dots','Star','Crescent','Window','Ring'];
 let uiBuilt=false,pendGeo=0,pendTex=0;
-function schedule(kind){if(kind==='geo'){if(!pendGeo)pendGeo=setTimeout(()=>{pendGeo=0;pendTex&&clearTimeout(pendTex);pendTex=0;rebuildAll();kick();},90);}
+function schedule(kind){
+ // Shape-only edits keep the atlas, hair buffers and soldier body. Coalesce pointer events.
+ if(kind==='cage'){if(!pendGeo)requestCage();return;}
+ if(kind==='geo'){if(!pendGeo)pendGeo=setTimeout(()=>{pendGeo=0;pendTex&&clearTimeout(pendTex);pendTex=0;rebuildAll();kick();},90);}
  else if(kind==='tex'){if(!pendTex&&!pendGeo)pendTex=setTimeout(()=>{pendTex=0;repaint();kick();},70);}else kick();}
-function syncUI(){if(!uiBuilt)return;
+let cageFrame=0;
+function requestCage(){
+ if(!cageFrame)cageFrame=requestAnimationFrame(()=>{
+  cageFrame=0;if(!faceLabOpen||pendGeo)return;
+  rebuildGeom();updStat();kick();
+ });
+}
+function syncUnits(){
+ document.querySelectorAll('#flUnits [data-au]').forEach(el=>{
+  const value=W[el.dataset.au]||0;el.value=value;el.nextElementSibling.textContent=Math.round(value*100)+'%';
+ });
+}
+function syncUI(){if(!uiBuilt)return;syncUnits();
  for(const [k,sp] of [['variant','species'],['variant2','species2']]){const el=document.querySelector('#faceLab select[data-k="'+k+'"]');if(!el)continue;const vs=variantsOf(S[sp]|0),key=vs.map(v=>v.n).join('|');if(el.dataset.vk!==key){el.innerHTML=vs.map((v,i)=>`<option value="${i}">${v.n}</option>`).join('');el.dataset.vk=key;}}
  document.querySelectorAll('#faceLab [data-k]').forEach(el=>{const k=el.dataset.k;if(el.type==='checkbox')el.checked=!!S[k];else if(el.tagName==='SELECT')el.value=String(S[k]);else el.value=S[k];
   const o=el.parentElement&&el.parentElement.querySelector('output');if(o)o.textContent=(+S[k]).toFixed(2);});
@@ -63059,12 +63176,18 @@ function buildUI(){if(uiBuilt)return;uiBuilt=true;
 #faceLab .flHud{position:absolute;left:0;right:0;top:0;display:flex;justify-content:space-between;align-items:flex-start;gap:8px;padding:max(10px,env(safe-area-inset-top)) 10px 0 max(10px,env(safe-area-inset-left));pointer-events:none}
 #faceLab .flHud>*{pointer-events:auto}
 #faceLab .flTitle b{display:block;font-size:16px}#faceLab .flTitle span{font-size:11.5px;color:var(--mute)}
-#faceLab .flExpr{position:absolute;left:50%;bottom:max(10px,env(safe-area-inset-bottom));transform:translateX(-50%);display:flex;flex-direction:column;align-items:center;max-width:min(96%,720px);gap:5px;background:rgba(10,14,16,.75);padding:5px;border-radius:12px;border:1px solid var(--line)}
+#faceLab .flExpr{position:absolute;left:50%;bottom:max(10px,env(safe-area-inset-bottom));transform:translateX(-50%);display:flex;flex-direction:column;align-items:center;width:min(96%,780px);max-height:32%;overflow:auto;gap:5px;background:rgba(10,14,16,.75);padding:5px;border-radius:12px;border:1px solid var(--line)}
 #faceLab .flEm{display:flex;flex-wrap:wrap;gap:4px;justify-content:center}#faceLab .flEm input{min-height:30px;min-width:190px;padding:0 10px;border-radius:9px;border:1px solid var(--line);background:rgba(255,255,255,.06);color:var(--ink);font:500 12.5px system-ui}#faceLab .flExpr button,#faceLab .flSeg button{min-height:30px;padding:0 9px;border-radius:9px;border:1px solid var(--line);background:rgba(255,255,255,.05);color:var(--ink);font:600 12.5px system-ui}
 #faceLab .flExpr button.on,#faceLab .flSeg button.on,#faceLab .flTog.on{background:rgba(180,227,106,.18);border-color:rgba(180,227,106,.7);color:#eaf8d6}
 #faceLab .flStat{display:block;margin-top:3px;font-size:11px;color:var(--mute);text-shadow:0 1px 2px #000}
 #faceLab .flHint{position:absolute;right:10px;bottom:max(58px,calc(env(safe-area-inset-bottom) + 50px));font-size:11px;color:var(--mute);pointer-events:none;text-align:right;text-shadow:0 1px 2px #000}
 #faceLab .flPanel{width:340px;flex:none;overflow:auto;border-left:1px solid var(--line);background:#10161a;padding:10px 12px max(14px,env(safe-area-inset-bottom));-webkit-overflow-scrolling:touch}
+#faceLab .flPanel details{border-bottom:1px solid #ffffff14;padding:3px 0 6px}
+#faceLab .flPanel summary{cursor:pointer;font-weight:650;font-size:13px;padding:8px 1px;color:#d2e3e1}
+#faceLab .flPanel summary::marker{color:#709892}
+#faceLab .flPanel details[open]>summary,#faceLab .flPanel summary:hover{color:var(--acc)}
+#faceLab .flPair{display:grid;grid-template-columns:1fr 1fr;gap:0 10px}
+#faceLab .flPair strong{grid-column:1/-1;font-size:12px;color:#91c8bd}
 #faceLab .flPanel h3{margin:14px 0 6px;font-size:11.5px;letter-spacing:.07em;text-transform:uppercase;color:var(--mute)}
 #faceLab .flPanel label.sl{display:grid;grid-template-columns:1fr 44px;grid-template-rows:auto auto;align-items:center;gap:0 8px;margin:6px 0}
 #faceLab .flPanel label.sl span{grid-column:1/3;font-size:12px;color:#d8e2dc}
@@ -63086,7 +63209,7 @@ function buildUI(){if(uiBuilt)return;uiBuilt=true;
  document.head.appendChild(st);
  const d=document.createElement('div');d.id='faceLab';d.setAttribute('role','dialog');d.setAttribute('aria-modal','true');d.setAttribute('aria-label','Face Generator');
  let h=`<div class="flMain"><div class="flView" id="flView"><canvas id="flCv"></canvas><div class="flMaps" id="flMaps"></div>
- <div class="flHud"><div class="flTitle"><b>Face Generator</b><span>Unmasked soldier faces · test lab</span><span class="flStat" id="flStat"></span></div><button class="ghost sm" id="flClose" type="button">Close</button></div>
+ <div class="flHud"><div class="flTitle"><b>Face Generator</b><span>Sculpt &amp; expression studio</span><span class="flStat" id="flStat"></span></div><button class="ghost sm" id="flClose" type="button">Close</button></div>
  <div class="flExpr"><div class="flEm">${Object.keys(EXPR).map(e=>`<button type="button" data-e="${e}"${e==='neutral'?' class="on"':''}>${e==='open'?'Open mouth':e[0].toUpperCase()+e.slice(1)}</button>`).join('')}</div>
   <div class="flEm flVis">${[['AA','A'],['EH','E'],['IY','I'],['OW','O'],['UW','U'],['MBP','M B P'],['FV','F V'],['TH','TH'],['L','L'],['T','T D N'],['S','S Z'],['R','R'],['SH','SH CH'],['K','K G']].map(([v,l])=>`<button type="button" data-v="${v}">${l}</button>`).join('')}</div>
   <div class="flEm"><input id="flSayT" type="text" value="Hello, I am ready for the mission." aria-label="Text to speak"><button type="button" id="flSayB">Speak</button><button type="button" id="flSayS">Stop</button></div></div>
@@ -63095,13 +63218,15 @@ function buildUI(){if(uiBuilt)return;uiBuilt=true;
  <h3>Seed</h3><div class="flRow"><input type="text" id="flSeed" placeholder="numbers or letters" spellcheck="false" autocomplete="off"><button class="ghost" id="flPrev" type="button">◀</button><button class="ghost" id="flNext" type="button">▶</button><button class="primary sm" id="flRand" type="button">Randomize</button></div>
  <p class="flMsg" style="margin:4px 0 2px">A new seed re-rolls only the ticked parts:</p><div class="flRz">${[['shape','Face shape'],['feat','Eyes, nose, lips'],['color','Skin and eye colours'],['hair','Hair and beard'],['body','Body and gear'],['species','Alien species / hybrid'],['helmet','Helmet']].map(([k,l])=>`<label class="flChk"><input type="checkbox" data-rz="${k}"${RZ[k]?' checked':''}> ${l}</label>`).join('')}</div>
  <div class="flRow flSeg flSty"><button type="button" data-f="1">Feminine</button><button type="button" data-f="0">Masculine</button></div>
- <h3>Expression</h3><p class="flMsg">Blendshapes on the mesh, with the eye and mouth textures redrawn to match. Buttons are under the view.</p>`;
- for(const [name,kind,list] of GROUPS){h+=`<h3>${name}</h3>`;for(const [k,lab,mn,mx,stp,kk,opts] of list)h+=opts?`<div class="flRow"><span style="min-width:96px">${lab}</span><select data-k="${k}" data-kind="${kk||kind}">${opts.map((c,i)=>`<option value="${i}">${c}</option>`).join('')}</select></div>`:`<label class="sl"><span>${lab}</span><input type="range" data-k="${k}" data-kind="${kk||kind}" min="${mn}" max="${mx}" step="${stp}"><output></output></label>`;
+ <h3>Face sculpt</h3><details id="flUnits"><summary>Expression mixer</summary>
+ <p class="flMsg">Pick a preset below the portrait, then adjust either side. Choose Neutral to reset.</p>
+ ${Object.entries(units).map(([key,name])=>`<div class="flPair"><strong>${key.toUpperCase()} &middot; ${name}</strong>${['L','R'].map(side=>`<label class="sl"><span>${side==='L'?'Left':'Right'}</span><input type="range" min="0" max="1" step="0.01" value="0" data-au="${key+side}" aria-label="${name} ${side}"><output>0%</output></label>`).join('')}</div>`).join('')}</details>`;
+ for(const [name,kind,list] of GROUPS){h+=`<details${name==='Soft tissue'?' open':''}><summary>${name}</summary>`;for(const [k,lab,mn,mx,stp,kk,opts] of list)h+=opts?`<div class="flRow"><span style="min-width:96px">${lab}</span><select data-k="${k}" data-kind="${kk||kind}">${opts.map((c,i)=>`<option value="${i}">${c}</option>`).join('')}</select></div>`:`<label class="sl"><span>${lab}</span><input type="range" data-k="${k}" data-kind="${kk||kind}" min="${mn}" max="${mx}" step="${stp}"><output></output></label>`;
   if(name==='Alien species')h+=`<div class="flRow"><button class="ghost" id="flAlien" type="button">Random alien</button><button class="ghost" id="flTint" type="button">Random tint</button><button class="ghost" id="flHyb" type="button">Random hybrid</button></div><label class="flChk"><input type="checkbox" data-k="chim" data-kind="geo"> Chimera: every facial feature from a random species</label><div class="flRow"><button class="ghost" id="flChim" type="button">Re-roll the chimera</button></div>`;
   if(name==='Fur, feathers and markings')h+=`<p class="flMsg" style="margin:4px 0 2px">Fur cards go where ticked (no ticks = the type's natural placement):</p><div class="flRz">${ZONES.map((z,i)=>`<label class="flChk"><input type="checkbox" data-fz="${i}"> ${z}</label>`).join('')}</div><p class="flMsg" style="margin:4px 0 2px">Feather cards go where ticked:</p><div class="flRz">${ZONES.map((z,i)=>`<label class="flChk"><input type="checkbox" data-ez="${i}"> ${z}</label>`).join('')}</div><div class="flRow"><button class="ghost" id="flFurR" type="button">Random fur and feathers</button></div>`;
   if(name==='Helmet')h+=`<div class="flRow"><span style="min-width:96px">Helmet seed</span><input type="number" id="flHSeed" min="0" step="1"><button class="ghost" id="flHRand" type="button">Random helmet</button></div><label class="flChk"><input type="checkbox" data-k="helmHide" data-kind="shd"> Hide the hair under the helmet</label>`;
   if(name==='Eyes')h+=`<div class="flRow"><span>Catchlight</span><select data-k="catchStyle" data-kind="tex">${CATCH.map((c,i)=>`<option value="${i}">${c}</option>`).join('')}</select></div>`;
-  if(name==='Skin and shading')h+=`<label class="flChk"><input type="checkbox" data-k="outline" data-kind="shd"> Outline (inverted hull)</label>`;}
+  if(name==='Skin and shading')h+=`<label class="flChk"><input type="checkbox" data-k="outline" data-kind="shd"> Outline (inverted hull)</label>`;h+='</details>';}
  h+=`<h3>Colours</h3><div class="flCols">${COLORS.map(([k,l])=>`<label>${l}<input type="color" data-k="${k}" data-kind="tex"></label>`).join('')}</div>
  <h3>Soldier body</h3><label class="flChk"><input type="checkbox" data-k="body" data-kind="body"> Show on a Federation soldier body</label>
  <label class="flChk"><input type="checkbox" data-k="anatomy" data-kind="body"> Anatomical body (joints unified in one distance field)</label>
@@ -63118,7 +63243,7 @@ function buildUI(){if(uiBuilt)return;uiBuilt=true;
  <label class="flChk"><input type="checkbox" data-k="maps" data-kind="maps"> Texture maps (split view)</label>
  <label class="flChk"><input type="checkbox" id="flLightMode"> Light mode (any drag moves the light)</label>
  <h3>Export</h3><div class="flRow"><button class="ghost" id="flGltf" type="button">glTF (.gltf)</button><button class="ghost" id="flZip" type="button">OBJ + textures (.zip)</button></div>
- <p class="flMsg" id="flExpMsg">Head (with smile, open, wink, blink and frown morph targets) and hair, plus albedo, height, normal, bump, shadow-mask and spec maps.</p></div></div>`;
+ <p class="flMsg" id="flExpMsg">Head with ${SHAPES.length} glTF morph targets and hair, plus albedo, height, normal, bump, occlusion, roughness and specular maps.</p></div></div>`;
  d.innerHTML=h;document.body.appendChild(d);
  d.addEventListener('keydown',e=>e.stopPropagation());
  d.querySelectorAll('[data-fz],[data-ez]').forEach(el=>{el.addEventListener('change',()=>{const f=el.dataset.fz!==undefined,b=1<<+(f?el.dataset.fz:el.dataset.ez),k=f?'furZones':'featZones';S[k]=el.checked?(S[k]|b):(S[k]&~b);schedule('geo');});});
@@ -63132,6 +63257,10 @@ function buildUI(){if(uiBuilt)return;uiBuilt=true;
   else if(kind==='gaze'){paintEyes(Qd,B0,W);uploadSmall();dirty=true;}
   else if(kind==='maps'){$('flView').classList.toggle('split',!!S.maps);if(S.maps)refreshMaps(true);}
   schedule(kind);});});
+ d.querySelectorAll('[data-au]').forEach(el=>el.addEventListener('input',()=>{
+  tw=sp=null;W[el.dataset.au]=+el.value;el.nextElementSibling.textContent=Math.round(+el.value*100)+'%';
+  applyExpr();kick();
+ }));
  d.querySelectorAll('.flEm button[data-e]').forEach(b=>b.addEventListener('click',()=>setExpr(b.dataset.e)));d.querySelectorAll('.flEm button[data-v]').forEach(b=>b.addEventListener('click',()=>setViseme(b.dataset.v)));
  d.querySelector('#flSayB').addEventListener('click',()=>speak(d.querySelector('#flSayT').value));d.querySelector('#flSayS').addEventListener('click',stopSpeak);d.querySelector('#flSayT').addEventListener('keydown',e=>{e.stopPropagation();if(e.key==='Enter')speak(e.target.value);});
  d.querySelectorAll('.flSty button').forEach(b=>b.addEventListener('click',()=>{S.fem=+b.dataset.f;randomize(S.seed,Object.assign({},RZ,{shape:1,feat:1,hair:1}));syncUI();rebuildAll();if(S.body)frameCam(S.frame);kick();}));
@@ -63164,8 +63293,8 @@ function refreshMaps(force){const box=$('flMaps');if(!box||!S.maps)return;const 
  for(const [cv,l] of [[CV.A,'Albedo'],[CV.H,'Height'],[nc,'Normal'],[CV.B,'Bump']]){const f=document.createElement('figure');const cap=document.createElement('figcaption');cap.textContent=l;f.appendChild(cv);f.appendChild(cap);box.appendChild(f);}
  mapsStale=false;}
 // ---------- export: glTF 2.0 (embedded) and an OBJ/MTL + PNG zip ----------
-const EXPMORPH=['smile','open','wink','blink','frown'];
-function headExport(){const n0=headLOD0(B0.pool,PT),morph={};for(const k of EXPMORPH){const pool=B0.pool.map((p,i)=>V3.add(p,getDL(k)[i]));const e=headLOD0(pool,PT),dp=new Float32Array(n0.length/13*3),dn=new Float32Array(n0.length/13*3);
+const EXPMORPH=SHAPES;
+function headExport(animated){const n0=headLOD0(B0.pool,PT),morph={};for(const k of animated?EXPMORPH:[]){const pool=B0.pool.map((p,i)=>V3.add(p,getDL(k)[i]));const e=headLOD0(pool,PT),dp=new Float32Array(n0.length/13*3),dn=new Float32Array(n0.length/13*3);
  for(let i=0,j=0;i<n0.length;i+=13,j+=3){for(let q=0;q<3;q++){dp[j+q]=e[i+q]-n0[i+q];dn[j+q]=e[i+3+q]-n0[i+3+q];}}morph[k]={dp,dn};}return {d:n0,morph};}
 function split13(d){const n=d.length/13,P=new Float32Array(n*3),N=new Float32Array(n*3),U=new Float32Array(n*2),T=new Float32Array(n*4);
  for(let i=0;i<n;i++){const o=i*13;P.set(d.subarray(o,o+3),i*3);N.set(d.subarray(o+3,o+6),i*3);U.set(d.subarray(o+6,o+8),i*2);T.set(d.subarray(o+8,o+12),i*4);}return {P,N,U,T,n};}
@@ -63174,11 +63303,14 @@ function b64(u8){let s='';for(let i=0;i<u8.length;i+=0x8000)s+=String.fromCharCo
 function triKeep(d,fn){const k=[],nt=d.length/39;for(let t=0;t<nt;t++)if(fn(Math.round(d[t*39+12])))k.push(t);return k;}
 function pickT(d,tris,w){const o=new Float32Array(tris.length*w);tris.forEach((t,i)=>o.set(d.subarray(t*w,t*w+w),i*w));return o;}
 function catF(list){let n=0;for(const a of list)n+=a.length;const o=new Float32Array(n);let i=0;for(const a of list){o.set(a,i);i+=a.length;}return o;}
-function exportParts(){const H=headExport(),kh=triKeep(H.d,m=>m!==8&&m!==15),kl=triKeep(H.d,m=>m===8),morph={};
- for(const k in H.morph)morph[k]={dp:pickT(H.morph[k].dp,kh,9),dn:pickT(H.morph[k].dn,kh,9)};
+function exportParts(animated=false){const H=headExport(animated),kh=triKeep(H.d,m=>m!==8&&m!==15),kl=triKeep(H.d,m=>m===8),morph={};
+ for(const k in H.morph){
+  const m=H.morph[k];morph[k]={dp:pickT(m.dp,kh,9),dn:pickT(m.dn,kh,9)};
+  H.morph[k]=null;
+ }
  const helm=[];{const nt=H.d.length/39;for(let p=0;p<5;p++){const k=[];for(let t=0;t<nt;t++)if(Math.round(H.d[t*39+12])===15&&Math.round(H.d[t*39+6])===p)k.push(t);if(k.length)helm.push({p,d:pickT(H.d,k,39)});}}
  return {helm,head:{d:pickT(H.d,kh,39),morph},hair:catF([hairData?pickT(hairData,triKeep(hairData,m=>m!==16),39):new Float32Array(0),pickT(H.d,kl,39),HAIR&&HAIR.shell?HAIR.shell.data:new Float32Array(0)])};}
-function gltfJSON(imgUris){const X=exportParts(),H=X.head,hd=split13(H.d),hr=split13(X.hair);
+function gltfJSON(imgUris){const X=exportParts(true),H=X.head,hd=split13(H.d),hr=split13(X.hair);
  const chunks=[],views=[],acc=[];let off=0;
  const add=(arr,type,comp,count,minmax)=>{const u8=new Uint8Array(arr.buffer,arr.byteOffset,arr.byteLength);chunks.push(u8);const pad=(4-(u8.length%4))%4;if(pad)chunks.push(new Uint8Array(pad));
   views.push({buffer:0,byteOffset:off,byteLength:u8.length,target:34962});off+=u8.length+pad;const a={bufferView:views.length-1,componentType:5126,count,type};
@@ -63187,15 +63319,26 @@ function gltfJSON(imgUris){const X=exportParts(),H=X.head,hd=split13(H.d),hr=spl
  const hlm=(X.helm||[]).map(q=>({p:q.p,a:prim(split13(q.d))})),ha=prim(hd),targets=EXPMORPH.map(k=>({POSITION:add(H.morph[k].dp,'VEC3',0,hd.n,true),NORMAL:add(H.morph[k].dn,'VEC3',0,hd.n)})),hra=prim(hr);
  const bin=new Uint8Array(off);let o=0;for(const c of chunks){bin.set(c,o);o+=c.length;}
  const smp=[{magFilter:9729,minFilter:9987,wrapS:33071,wrapT:33071}];
- const names=['albedo','normal','height','bump','shadowmask','spec','hair_albedo','hair_normal'];
+ const names=['albedo','normal','height','bump','shadowmask','spec','hair_albedo','hair_normal','face_orm'];
  return JSON.stringify({asset:{version:'2.0',generator:'Tetrahedria Face Generator'},scene:0,scenes:[{nodes:[0]}],
   nodes:[{name:'FaceHead',children:[1,2].concat(hlm.length?[3]:[])},{name:'Head',mesh:0},{name:'Hair',mesh:1}].concat(hlm.length?[{name:'Helmet',mesh:2}]:[]),
   meshes:[{name:'Head',primitives:[{attributes:ha,material:0,targets}],weights:EXPMORPH.map(()=>0),extras:{targetNames:EXPMORPH}},{name:'Hair',primitives:[{attributes:hra,material:1}]}].concat(hlm.length?[{name:'Helmet',primitives:hlm.map((q,i)=>({attributes:q.a,material:2+i}))}]:[]),
-  materials:[{name:'FaceAtlas',pbrMetallicRoughness:{baseColorTexture:{index:0},metallicFactor:0,roughnessFactor:0.8},normalTexture:{index:1},extras:{heightTexture:2,bumpTexture:3,shadowMaskTexture:4,specTexture:5,note:'TANGENT.w handedness; eyes use parallax from the height map'}},
+  materials:[{name:'FaceAtlas',pbrMetallicRoughness:{baseColorTexture:{index:0},metallicFactor:0,roughnessFactor:1,metallicRoughnessTexture:{index:8}},occlusionTexture:{index:8},normalTexture:{index:1},extras:{heightTexture:2,bumpTexture:3,shadowMaskTexture:4,specTexture:5,note:'TANGENT.w handedness; eyes use parallax from the height map'}},
    {name:'Hair',pbrMetallicRoughness:{baseColorTexture:{index:6},metallicFactor:0,roughnessFactor:0.6},normalTexture:{index:7},alphaMode:'MASK',alphaCutoff:0.42,doubleSided:true}].concat(hlm.map(q=>{const hx=[hex(S.helmCol),hex(S.helmAcc),[38,40,46],[10,22,32],[255,236,160]][q.p].map(v=>Math.pow(v/255,2.2));return {name:['HelmetShell','HelmetTrim','HelmetMetal','HelmetGlass','HelmetLamp'][q.p],pbrMetallicRoughness:{baseColorFactor:[hx[0],hx[1],hx[2],1],metallicFactor:q.p===2?0.7:q.p===3?0.9:0.15,roughnessFactor:q.p===3?0.08:0.5},doubleSided:true};})),
   textures:names.map((n,i)=>({source:i,sampler:0,name:n})),images:imgUris.map((u,i)=>({uri:u,name:names[i]})),samplers:smp,
   buffers:[{byteLength:bin.length,uri:'data:application/octet-stream;base64,'+b64(bin)}],bufferViews:views,accessors:acc},null,1);}
-function mapCanvases(){composeSmall();return [CV.A,readNormalCanvas(),CV.H,CV.B,CV.M,CV.P,HAT.A,readNormalCanvas(hFB,HS)];}
+// Export-only ORM. Use small scanline batches to bound readback memory.
+function faceORM(){
+ const out=mkCv(AT,AT),ctx=out.getContext('2d'),mask=CV.M.getContext('2d'),spec=CV.P.getContext('2d');
+ for(let y=0;y<AT;y+=64){
+  const strip=mask.getImageData(0,y,AT,64),d=strip.data,p=spec.getImageData(0,y,AT,64).data;
+  for(let i=0;i<d.length;i+=4){d[i]=Math.min(255,d[i]*2);d[i+1]=Math.max(38,206-p[i]*0.73);d[i+2]=0;d[i+3]=255;}
+  ctx.putImageData(strip,0,y);
+ }
+ return out;
+}
+const faceFiles=['face_albedo.png','face_normal.png','face_height.png','face_bump.png','face_shadowmask.png','face_spec.png','hair_albedo.png','hair_normal.png','face_orm.png'];
+function mapCanvases(){composeSmall();return [CV.A,readNormalCanvas(),CV.H,CV.B,CV.M,CV.P,HAT.A,readNormalCanvas(hFB,HS),faceORM()];}
 // inside the Claude artifact viewer files go through its downloads capability (the viewer confirms each save; .gltf is
 // not a type it accepts, so the glTF goes in a zip there); anywhere else, a plain browser download
 let DLNS;
@@ -63226,8 +63369,8 @@ function zipStore(files){const enc=new TextEncoder(),parts=[],cen=[];let off=0;
  const cs=cen.reduce((a,b)=>a+b.length,0),e=new DataView(new ArrayBuffer(22));e.setUint32(0,0x06054b50,true);e.setUint16(8,files.length,true);e.setUint16(10,files.length,true);e.setUint32(12,cs,true);e.setUint32(16,off,true);
  return new Blob([...parts,...cen,new Uint8Array(e.buffer)],{type:'application/zip'});}
 const pngBytes=c=>new Promise(res=>c.toBlob(b=>b.arrayBuffer().then(a=>res(new Uint8Array(a))),'image/png'));
-async function exportZip(){try{expMsg('Packing…');const cvz=mapCanvases(),names=['face_albedo.png','face_normal.png','face_height.png','face_bump.png','face_shadowmask.png','face_spec.png','hair_albedo.png','hair_normal.png'],enc=new TextEncoder(),files=[];
- for(let i=0;i<8;i++)files.push({name:names[i],data:await pngBytes(cvz[i])});
+async function exportZip(){try{expMsg('Packing…');const cvz=mapCanvases(),names=faceFiles,enc=new TextEncoder(),files=[];
+ for(let i=0;i<names.length;i++)files.push({name:names[i],data:await pngBytes(cvz[i])});
  files.push({name:'face.obj',data:enc.encode(objText())},{name:'face.mtl',data:enc.encode(MTL)},{name:'face.gltf',data:enc.encode(gltfJSON(names))});
  const z=zipStore(files),name=`face_${S.seed}_pack.zip`,r=await download(name,z);expMsg(saveMsg(r,name,Math.round(z.size/1024)));return r==='saved'?z.size:0;}catch(e){expMsg('Export failed: '+e.message);return 0;}}
 // all six levels of the full model (head, hair, anatomical body, gear), each 75% of the one before, as OBJ files in one zip
@@ -63240,9 +63383,9 @@ function objMulti(parts,mtlPath){let s='# Tetrahedria Face Generator, full model
   if(m.U)for(let i=0;i<m.n;i++)s+=`vt ${m.U[i*2].toFixed(4)} ${(1-m.U[i*2+1]).toFixed(4)}\n`;for(let i=0;i<m.n;i++)s+=`vn ${m.N[i*3].toFixed(3)} ${m.N[i*3+1].toFixed(3)} ${m.N[i*3+2].toFixed(3)}\n`;
   s+=`usemtl ${mtl}\n`;for(let i=0;i<m.n;i+=3){const a=base+i,b=a+1,c=a+2;s+=m.U?`f ${a}/${a}/${a} ${b}/${b}/${b} ${c}/${c}/${c}\n`:`f ${a}//${a} ${b}//${b} ${c}//${c}\n`;}base+=m.n;}return s;}
 async function exportLODs(){const keepLod=S.lod|0,keepBody=S.body,stats=[];
- try{expMsg('Building 6 levels of detail…');const cvz=mapCanvases(),names=['face_albedo.png','face_normal.png','face_height.png','face_bump.png','face_shadowmask.png','face_spec.png','hair_albedo.png','hair_normal.png'],enc=new TextEncoder(),files=[];
+ try{expMsg('Building 6 levels of detail…');const names=faceFiles,enc=new TextEncoder(),files=[];
   S.body=true;S.anatomy=true;let imgs=null;
-  for(let L=0;L<6;L++){S.lod=L;rebuildAll();if(!imgs){const c2=mapCanvases();imgs=[];for(let i=0;i<8;i++)imgs.push({name:names[i],data:await pngBytes(c2[i])});}
+  for(let L=0;L<6;L++){S.lod=L;rebuildAll();if(!imgs){const c2=mapCanvases();imgs=[];for(let i=0;i<names.length;i++)imgs.push({name:names[i],data:await pngBytes(c2[i])});}
    const hd=LODH?LODH.d:headLOD0(B0.pool,PT),kh=triKeep(hd,m=>m!==8),kl=triKeep(hd,m=>m===8),headD=pickT(hd,kh,39),
     hairD=catF([hairData||new Float32Array(0),pickT(hd,kl,39),HAIR&&HAIR.shell?HAIR.shell.data:new Float32Array(0)]),suitD=SUIT?SUIT.data:new Float32Array(0),gear=GEARC?gearGeom(GEARC):{n:0};
    const row={lod:L,head:headD.length/39,hair:hairD.length/39,suit:suitD.length/39,gear:gear.n/3};row.total=row.head+row.hair+row.suit+row.gear;stats.push(row);
@@ -63258,7 +63401,7 @@ function openLab(actorFace){buildUI();if(faceLabOpen)return;$('faceLab').classLi
  if(!ensureGL()){expMsg('WebGL2 is not available here.');return;}
  if(!gizVAO)initGiz();
  dlReady();
- if(actorFace?.state){Object.assign(S,JSON.parse(JSON.stringify(actorFace.state)));S.lod=0;labStale=false;rebuildAll();}else if(!B0){randomize(S.seed);rebuildAll();}else if(labStale){labStale=false;rebuildAll();}
+ if(actorFace?.state){Object.assign(S,sculptDefaults,JSON.parse(JSON.stringify(actorFace.state)));S.lod=0;labStale=false;rebuildAll();}else if(!B0){randomize(S.seed);rebuildAll();}else if(labStale){labStale=false;rebuildAll();}
  syncUI();$('flView').classList.toggle('split',!!S.maps);frameCam(S.frame);kick();
  try{pushBackState('facelab');}catch(_){}
  try{updateMinimapVis();}catch(_){}}
@@ -63269,7 +63412,7 @@ return {anatomySkin,
  skinSrc:()=>['const TAU=Math.PI*2,clamp=(x,a,b)=>x<a?a:x>b?b:x;','const V3={'+Object.entries(V3).map(([k,f])=>k+':'+f.toString()).join(',')+'};',
   ...[smin,ell,meshField,decimate,anatomyPrims,anatomyMesh,fullSuitSurface,anatomySkin].map(f=>f.toString())].join('\n'),
  storyPortrait,soldierModel,strandMaps,glsl:pickGLSL,SHAPES,EXPR,VIS,textToVis,labState:()=>JSON.parse(JSON.stringify(S)),isOpen:()=>faceLabOpen,_prof:()=>PROF,open:openLab,close:closeLab,S,setSpecies:(k,seed,v)=>{S.species=k;S.variant=v|0;applySpecies(seed==null?S.seed:seed);syncUI();rebuildAll();kick();},randomize:(s,sec)=>{randomize(s,sec);syncUI();rebuildAll();kick();},seedFromStr,RZ,HELMETS,_camGaze:camGaze,_gaze:gazeTo,rebuild:()=>{rebuildAll();kick();},exportLODs,_lod:()=>({lod:S.lod,head:LODH?LODH.n:PT.length*4,hair:HAIR.nTris+(HAIR.shell?HAIR.shell.n:0),suit:SUIT?SUIT.data.length/39:0,gear:VA.body.n/3}),setExpr,setViseme,speak,stopSpeak,textToVis,_W:()=>W,frameCam,exportGLTF,exportZip,
- _dbg:()=>({prof:PROF,headTris:PT?PT.length*4:0,hairTris:HAIR?HAIR.nTris:0,hairCards:HAIR?HAIR.nCards:0,hairTubes:HAIR?HAIR.nTube:0,shellTris:HAIR&&HAIR.shell?HAIR.shell.n:0,style:HAIR?HAIR.style:'',body:VA.body.n/3,edges:EDG.length}),_hat:()=>HAT.A.toDataURL('image/png'),_hath:()=>HAT.H.toDataURL('image/png'),_gltf:()=>gltfJSON(['a.png','n.png','h.png','b.png','m.png','p.png','ha.png','hn.png']),_obj:()=>objText(),_draw:()=>{draw();},_cam:CAM,_lt:LT,_Q:()=>Qd};
+ _dbg:()=>({prof:PROF,headTris:PT?PT.length*4:0,hairTris:HAIR?HAIR.nTris:0,hairCards:HAIR?HAIR.nCards:0,hairTubes:HAIR?HAIR.nTube:0,shellTris:HAIR&&HAIR.shell?HAIR.shell.n:0,style:HAIR?HAIR.style:'',body:VA.body.n/3,edges:EDG.length}),_hat:()=>HAT.A.toDataURL('image/png'),_hath:()=>HAT.H.toDataURL('image/png'),_gltf:()=>gltfJSON(['a.png','n.png','h.png','b.png','m.png','p.png','ha.png','hn.png','orm.png']),_obj:()=>objText(),_draw:()=>{draw();},_cam:CAM,_lt:LT,_Q:()=>Qd};
 })();
 
 // ================= DEV STUDIO: rig clips (shared by the player, soldiers and the Cutscene Maker) =================
@@ -64957,7 +65100,7 @@ function cutMakeSoldier(a,x,z,yaw){
  const preset=STORY_CAST[a.story];if(preset)a={...a,...preset.actor};
  const e={id:'st_'+a.id,_studio:true,_aid:a.id,kind:'humanoid',gender:a.gender==='female'?'female':'male',faction:a.faction||null,outfit:a.outfit||'tactical',cape:a.cape||'auto',bodyType:a.bodyType||'athletic',gear:genEnemyGear(((a.gear>>>0)||7)),x,y:stGround(x,z),z,yaw,
  spdS:0,walkPhase:0,aimS:0,recoilS:0,flinchS:0,strafeS:0,mlPose:blankMeleePose(),ax:x,az:z,lookYaw:0,lookPitch:0,dead:false,deadT:0,fallRoll:0.32,hitT:0,neutralised:false,searched:true,fmcTaken:true,
- noGun:a.gun===false,_fhW:new Float32Array(16)};
+ noGun:a.gun===false,_fhW:new Float32Array(FACELAB.SHAPES.length)};
  if(preset)e.story=a.story;
  if(GEN_UNITS[a.genesis]){e.genesis=a.genesis;e.kind='genesis';e.bodyType=GEN_UNITS[a.genesis].body;e.gender='male';e.cape='none';e.noGun=true;}else cutFaceSpec(e,a);return e;}
 function cutFaceSpec(e,a){const opt={studio:true,expr:true,lod0:true};let key;
@@ -65029,9 +65172,9 @@ function cutVisemes(d){const key=d.text+'|'+d.len;if(CUT_VIS[key])return CUT_VIS
  CUT_VIS[key]={seq,T:tt};return CUT_VIS[key];}
 // face weights (16 shapes) from the key's expression, eased in from the last key's, plus the mouth when the actor is talking
 function cutFaceW(sc,a,st,t,out){let SH=[],EX={},VIS={};try{SH=FACELAB.SHAPES;EX=FACELAB.EXPR;VIS=FACELAB.VIS;}catch(_){return;}
- if(!out)return;if(st.state==='down'||st.state==='dead'){for(let i=0;i<16;i++)out[i]*=0.9;return;}
+ if(!out)return;if(st.state==='down'||st.state==='dead'){for(let i=0;i<out.length;i++)out[i]*=0.9;return;}
  const tg=n=>EX[n]||{},cur=tg(st.expr),prev=st.kp?tg(st.kp.expr):cur,s=CUT_EZ.smooth(clamp(st.tIn/0.35,0,1));
- for(let i=0;i<16;i++){const k=SH[i];out[i]=(prev[k]||0)+((cur[k]||0)-(prev[k]||0))*s;}
+ for(let i=0;i<out.length;i++){const k=SH[i];out[i]=(prev[k]||0)+((cur[k]||0)-(prev[k]||0))*s;}
  const bi=SH.indexOf('blink');if(bi>=0)out[bi]=0;   // blinking runs separately (and shuts the eyes when knocked out or dead)
  const d=cutLineAt(sc,t);if(d&&d.a===a.id){const V=cutVisemes(d),lt=t-d.t;let q=null,qn=null;for(let j=0;j<V.seq.length;j++){if(V.seq[j].t<=lt){q=V.seq[j];qn=V.seq[j+1];}else break;}
   if(q&&lt<V.T+0.1){const A=VIS[q.v]||VIS.rest||{},B=qn?VIS[qn.v]||{}:A,u=clamp((lt-q.t)/Math.max(0.01,q.d),0,1),m=u>0.6?(u-0.6)/0.4:0,amp=audVoiceAmp(sc,d,t);
