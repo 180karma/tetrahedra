@@ -1509,6 +1509,7 @@ body #distressToast{transform:translate(-50%,10px)}body #distressToast.show{tran
         <label class="full">Time of day <span><input type="range" id="sTime" min="0" max="1" step="0.001"><output id="oTime"></output></span></label>
         <label class="chk"><input type="checkbox" id="sShadow"> Sun shadows</label>
         <label class="chk"><input type="checkbox" id="sPost"> Bloom and light shafts</label>
+        <label class="chk"><input type="checkbox" id="sSAO"> Ambient occlusion (SAO)</label>
         <label class="chk"><input type="checkbox" id="sSSS"> Subsurface scattering</label>
         <label class="chk"><input type="checkbox" id="sPom"> Parallax maps</label>
         <label class="chk"><input type="checkbox" id="sFaces"> Generated soldier faces</label>
@@ -11522,8 +11523,83 @@ else{float t=vQ.y/vS.y,g=max(1.0-t*t*0.16,0.0),g2=g*g,s=max(1.0-abs(vQ.x)/vS.z,0
 o=vec4(vCol*v,0.0);}`;
 // taps of the softening over distant land: each reads colour and depth again, which is what costs on a chip without memory of its own
 const FARTAP=isTouch||GPU_LOW?4:6;
+// Scalable ambient obscurance. Reconstruct positions with positive view depth.
+// Store logarithmic depth with the visibility for edge-aware reconstruction.
+const SAOFS=`#version 300 es
+precision highp float;
+precision highp sampler2D;
+uniform sampler2D uDepth;
+uniform vec4 uProjection;
+uniform vec2 uRange;
+in vec2 vU;
+out vec4 o;
+const int taps=${isTouch?8:14};
+vec3 viewAt(ivec2 p,vec2 size){
+ float d=texelFetch(uDepth,p,0).r;
+ float z=uProjection.w/min(-1e-7,2.*d-1.+uProjection.z);
+ return vec3(((vec2(p)+.5)*2./size-1.)*uProjection.xy*z,z);
+}
+vec3 closer(vec3 a,vec3 b){return abs(a.z)<abs(b.z)?a:b;}
+void main(){
+ ivec2 dim=textureSize(uDepth,0),p=ivec2(vU*vec2(dim));
+ vec2 size=vec2(dim);
+ o=vec4(0.,1.,1.,1.);
+ if(any(lessThan(p,ivec2(1)))||any(greaterThanEqual(p,dim-1)))return;
+ vec3 c=viewAt(p,size);
+ float radius=uRange.x;
+ float screenR=.5*size.y*radius/(c.z*uProjection.y);
+ if(c.z<.10||c.z>radius*100.||screenR<1.5||texelFetch(uDepth,p,0).r>=1.)return;
+ ivec2 x=ivec2(1,0),y=x.yx;
+ vec3 dx=closer(viewAt(p+x,size)-c,c-viewAt(p-x,size));
+ vec3 dy=closer(viewAt(p+y,size)-c,c-viewAt(p-y,size));
+ vec3 n=cross(dy,dx);
+ n*=inversesqrt(max(dot(n,n),1e-20));
+ // A fixed per-pixel rotation breaks up spiral bands without temporal flicker.
+ float turn=6.2831853*fract(52.982*fract(dot(gl_FragCoord.xy,vec2(.06711,.00584))));
+ vec2 ray=vec2(cos(turn),sin(turn));
+ float sum=0.;
+ for(int i=0;i<taps;i++){
+  float t=(float(i)+.5)/float(taps);
+  float r=1.+min(96.,screenR)*t*(.35+.65*t);
+  ivec2 q=p+ivec2(round(ray*r));
+  ray=mat2(-.737369,.67549,-.67549,-.737369)*ray;
+  if(any(lessThan(q,ivec2(0)))||any(greaterThanEqual(q,dim)))continue;
+  vec3 v=viewAt(q,size)-c;
+  float d2=max(dot(v,v),1e-7);
+  float fall=max(0.,1.-d2/(radius*radius));
+  float cosine=(dot(n,v)-max(.002,c.z*.00025))*inversesqrt(d2);
+  sum+=max(0.,cosine-.055)*fall*fall;
+ }
+ float obscurance=min(.48,uRange.y*sum/float(taps))*smoothstep(1.5,6.,screenR)*(1.-smoothstep(65.,100.,c.z/radius));
+ float zcode=log2(1.+c.z)/16.;
+ vec2 packedZ=fract(zcode*vec2(1.,255.));
+ packedZ.x-=packedZ.y/255.;
+ o=vec4(obscurance,packedZ,1.);
+}`;
 const COFS=`#version 300 es
-precision highp float;in vec2 vU;uniform sampler2D uScene,uBloom,uShaft,uDep;uniform float uBloomK,uShaftOn,uUnder,uTime,uPitch,uGrappleBlur,uDmgFlash;uniform vec3 uRayCol;uniform vec2 uNF,uBlur,uBlurR;out vec4 o;
+precision highp float;in vec2 vU;uniform highp sampler2D uScene,uBloom,uShaft,uDep;uniform float uBloomK,uShaftOn,uUnder,uTime,uPitch,uGrappleBlur,uDmgFlash;uniform vec3 uRayCol;uniform vec2 uNF,uBlur,uBlurR;out vec4 o;
+uniform sampler2D uSAO;
+uniform bool uUseSAO;
+uniform vec2 uDepthProj;
+float ambientShadow(vec2 uv){
+ float depth=texture(uDep,uv).r;
+ if(depth>=1.)return 0.;
+ float z=uDepthProj.y/min(-1e-7,depth*2.-1.+uDepthProj.x);
+ if(z<.10)return 0.;
+ ivec2 size=textureSize(uSAO,0);
+ vec2 pos=uv*vec2(size)-.5,f=fract(pos);
+ float sum=0.,weights=.015;
+ for(int i=0;i<4;i++){
+  ivec2 off=ivec2(i&1,i>>1);
+  vec3 sampleAO=texelFetch(uSAO,clamp(ivec2(floor(pos))+off,ivec2(0),size-1),0).rgb;
+  float dz=exp2(dot(sampleAO.gb,vec2(16.,16./255.)))-1.-z;
+  vec2 w=mix(1.-f,f,vec2(off));
+  float weight=w.x*w.y*(1.-smoothstep(.025+z*.012,.09+z*.055,abs(dz)));
+  sum+=sampleAO.r*weight;
+  weights+=weight;
+ }
+ return sum/weights;
+}
 // studio camera: depth of field (x on, y focus distance m, z focal length mm, w lens constant in px) with the largest blur radius in uDofM,
 // and a grade (rgb tint, w exposure)
 uniform mat4 uArkShutter;uniform bool uArkPan;uniform float uArkFlash;uniform bool uArkInterior;uniform bool uFlightGrade;uniform vec4 uDof,uGrade,uTempleBlur;uniform float uDofM;
@@ -11615,6 +11691,11 @@ if(uGrappleBlur>0.004){
     }
     c=mix(c,mb/mw,min(1.0,rim*uGrappleBlur*0.86));
   }
+}
+if(uUseSAO){
+ // Protect emissive highlights and leave the bloom and shaft passes untouched.
+ float bright=max(c.r,max(c.g,c.b));
+ c*=1.-ambientShadow(uv)*(1.-smoothstep(.55,1.2,bright));
 }
 c+=texture(uBloom,uv).rgb*uBloomK;c*=uGrade.rgb*uGrade.w;if(uShaftOn>0.5){vec3 sh=texture(uShaft,uv).rgb;if(uUnder>0.5){vec2 tx=1.0/vec2(textureSize(uShaft,0));sh=(sh*2.0+texture(uShaft,uv+vec2(tx.x,0.0)).rgb+texture(uShaft,uv-vec2(tx.x,0.0)).rgb+texture(uShaft,uv+vec2(0.0,tx.y)).rgb+texture(uShaft,uv-vec2(0.0,tx.y)).rgb)/6.0;}c+=sh;}
 if(uFlightGrade){
@@ -12060,7 +12141,7 @@ const SKINSVS=`#version 300 es
 layout(location=0) in vec3 aP0;layout(location=1) in vec3 aP1;layout(location=4) in vec4 aS;uniform mat4 uLVP;uniform mat4 uBones[56];
 void main(){int b0=int(aS.x+0.5),b1=int(aS.y+0.5);b0=b0<0?0:b0>55?55:b0;b1=b1<0?0:b1>55?55:b1;vec3 p=(uBones[b0]*vec4(aP0,1.0)).xyz*aS.z+(uBones[b1]*vec4(aP1,1.0)).xyz*(1.0-aS.z);gl_Position=uLVP*vec4(p,1.0);}`;
 // Compile only the 7 shaders needed for the orbital start screen & post-FX at boot; defer the 31 world shaders until planet load.
-const PSPACE=prog(KVS,SPACEFS),PCHAR=prog(CHARVS,CHARFS),PFX=prog(FXVS,FXFS),PDN=prog(QVS,DNFS),PUP=prog(QVS,UPFS),PSH=prog(QVS,SHFS),PCO=prog(QVS,COFS);
+const PSPACE=prog(KVS,SPACEFS),PCHAR=prog(CHARVS,CHARFS),PFX=prog(FXVS,FXFS),PDN=prog(QVS,DNFS),PUP=prog(QVS,UPFS),PSH=prog(QVS,SHFS),PCO=prog(QVS,COFS),PSAO=prog(QVS,SAOFS);
 let PT=null,PTS=null,PIBT=null,terrainLinked=false;
 let PCOVER=null,PMI=null,PDR=null,PSP=null,PSPL=null,PFSPL=null,PPART=null,PSPARK=null,PWAT=null,PF=null,PTL=null,PTB=null,PS=null,PSF=null,PG=null,PCD=null,PVB=null,PVD=null,PI=null,PK=null,PL=null,PB=null,PIBF=null;
 let PBEAM=null,PGLOW=null,PRING=null,PSKIN=null,PSKINS=null,PST=null,PSTU=null,PUW=null,PMP=null;
@@ -12248,7 +12329,8 @@ _bindU(PCHAR,['uShadow',1,'uCharAlb',0,'uCharNorm',7,'uCharORM',15,'uNoiseT',28]
   for(let z=0,k=0;z<n;z++)for(let y=0;y<n;y++)for(let x=0;x<n;x++){const y1=(y+1)%n,x1=(x+1)%n;d[k++]=a[(z*n+y)*n+x];d[k++]=a[(z*n+y)*n+x1];d[k++]=a[(z*n+y1)*n+x];d[k++]=a[(z*n+y1)*n+x1];}
   gl.activeTexture(gl.TEXTURE28);gl.bindTexture(gl.TEXTURE_3D,gl.createTexture());for(const [k,v] of [[gl.TEXTURE_MIN_FILTER,gl.NEAREST],[gl.TEXTURE_MAG_FILTER,gl.NEAREST],[gl.TEXTURE_WRAP_S,gl.REPEAT],[gl.TEXTURE_WRAP_T,gl.REPEAT],[gl.TEXTURE_WRAP_R,gl.REPEAT]])gl.texParameteri(gl.TEXTURE_3D,k,v);
   gl.texStorage3D(gl.TEXTURE_3D,1,gl.RGBA8,n,n,n);gl.texSubImage3D(gl.TEXTURE_3D,0,0,0,0,n,n,n,gl.RGBA,gl.UNSIGNED_BYTE,d);gl.activeTexture(gl.TEXTURE0);}
-_bindU(PCO,['uScene',5,'uShaft',8,'uBloom',9,'uDep',6]);
+_bindU(PSAO,['uDepth',6]);
+_bindU(PCO,['uSAO',7,'uScene',5,'uShaft',8,'uBloom',9,'uDep',6]);
 
 // ================= matrices =================
 const M4={
@@ -12288,7 +12370,7 @@ function loadJSON(k){try{const s=localStorage.getItem(k);return s?JSON.parse(s):
 function saveJSON(k,v){try{localStorage.setItem(k,JSON.stringify(v));return true;}catch(e){return false;}}
 const DEFHOT=[M_GRASS,M_DIRT,M_STONE,M_SAND,M_CLAY,M_SNOW,M_MARBLE,IT_LAMP,IT_CRYSTAL];
 const NEW_GRAPHICS={rd:8,lodIdx:1,lodQ:0,fogI:2,wq:1,gam:2,fov:75,sens:1,aaI:0,
-  shadows:true,post:true,sss:true,pom:true,faceHeads:true,foot:true,pLod:true,grass:true,
+  shadows:true,post:true,sao:true,sss:true,pom:true,faceHeads:true,foot:true,pLod:true,grass:true,
   occ:false,resI:0,floraI:0};
 const SETL=(q=>{if(q&&q.dayLen===20&&!q.day30)delete q.dayLen;if(q)q.day30=1;return q;})(loadJSON(SET_KEY)),S=Object.assign({cycle:true,dayLen:30,autojump:isTouch,rockHit:true,
   rockBox:false,sound:true,autoRes:true,cam3p:true,hot:DEFHOT.slice()},NEW_GRAPHICS,SETL||{});
@@ -54237,7 +54319,7 @@ const RT={w:0,h:0,b:[]};MSAA=aaSamples();
 function mkTex(w,h,fmt,filter){const t=gl.createTexture();gl.bindTexture(gl.TEXTURE_2D,t);gl.texStorage2D(gl.TEXTURE_2D,1,fmt,w,h);
 gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,filter);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,filter);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);return t;}
 function mkFB(col,dep){const fb=gl.createFramebuffer();gl.bindFramebuffer(gl.FRAMEBUFFER,fb);if(col)gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,col,0);if(dep)gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.DEPTH_ATTACHMENT,gl.TEXTURE_2D,dep,0);return fb;}
-function freeTargets(){if(!RT.sFB)return;gl.deleteFramebuffer(RT.sFB);gl.deleteRenderbuffer(RT.sCol);gl.deleteRenderbuffer(RT.sDep);gl.deleteFramebuffer(RT.cFB);gl.deleteTexture(RT.cCol);gl.deleteTexture(RT.cDep);
+function freeTargets(){if(!RT.sFB)return;gl.deleteFramebuffer(RT.sFB);gl.deleteRenderbuffer(RT.sCol);gl.deleteRenderbuffer(RT.sDep);gl.deleteFramebuffer(RT.cFB);gl.deleteTexture(RT.cCol);gl.deleteTexture(RT.cDep);gl.deleteTexture(RT.sao);gl.deleteFramebuffer(RT.saoFB);
 for(const b of RT.b){gl.deleteFramebuffer(b.fb);gl.deleteTexture(b.t);}RT.b=[];gl.deleteFramebuffer(RT.shFB);gl.deleteTexture(RT.sh);}
 function ensureTargets(w,h){if(RT.w===w&&RT.h===h)return;freeTargets();RT.w=w;RT.h=h;gl.activeTexture(gl.TEXTURE7);
 for(;;){RT.sFB=gl.createFramebuffer();gl.bindFramebuffer(gl.FRAMEBUFFER,RT.sFB);
@@ -54246,6 +54328,7 @@ RT.sDep=gl.createRenderbuffer();gl.bindRenderbuffer(gl.RENDERBUFFER,RT.sDep);gl.
 if(gl.checkFramebufferStatus(gl.FRAMEBUFFER)===gl.FRAMEBUFFER_COMPLETE||MSAA===0)break;gl.deleteFramebuffer(RT.sFB);gl.deleteRenderbuffer(RT.sCol);gl.deleteRenderbuffer(RT.sDep);MSAA=0;}
 RT.cCol=mkTex(w,h,CFMT,gl.LINEAR);RT.cDep=mkTex(w,h,gl.DEPTH_COMPONENT24,gl.NEAREST);RT.cFB=mkFB(RT.cCol,RT.cDep);
 let bw=w,bh=h;for(let i=0;i<5;i++){bw=Math.max(1,bw>>1);bh=Math.max(1,bh>>1);const t=mkTex(bw,bh,CFMT,gl.LINEAR);RT.b.push({t,fb:mkFB(t,null),w:bw,h:bh});}
+RT.sao=mkTex(RT.b[0].w,RT.b[0].h,gl.RGBA8,gl.NEAREST);RT.saoFB=mkFB(RT.sao,null);
 RT.sh=mkTex(RT.b[1].w,RT.b[1].h,CFMT,gl.LINEAR);RT.shFB=mkFB(RT.sh,null);
 gl.activeTexture(gl.TEXTURE5);gl.bindTexture(gl.TEXTURE_2D,RT.cCol);gl.activeTexture(gl.TEXTURE6);gl.bindTexture(gl.TEXTURE_2D,RT.cDep);
 gl.activeTexture(gl.TEXTURE8);gl.bindTexture(gl.TEXTURE_2D,RT.sh);gl.activeTexture(gl.TEXTURE9);gl.bindTexture(gl.TEXTURE_2D,RT.b[0].t);gl.bindFramebuffer(gl.FRAMEBUFFER,null);}
@@ -57846,7 +57929,7 @@ function renderCineSpace(time,W,H){
   // 4. through the game's own bloom, rim blur, hit flash and tone map
   const prevGBlur=GRAPPLE.blurS,prevDmg=VITAL.dmgFlash,prevHW=headWater,prevBlurK=blurK;
   GRAPPLE.blurS=CINE.blur*(CINE.shutter?.58:1);VITAL.dmgFlash=CINE.dmgFlash;headWater=false;blurK=0;const soft=CINE.draws.some(d=>d.role==='dread')&&fleetSoft(FLEET_CINE);
-  blitScene(soft?gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT:gl.COLOR_BUFFER_BIT);
+  blitScene(S.sao||soft?gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT:gl.COLOR_BUFFER_BIT);
   postFX(time,W,H,f);
   GRAPPLE.blurS=prevGBlur;VITAL.dmgFlash=prevDmg;headWater=prevHW;blurK=prevBlurK;
   fogKv=prevFogKv;fogP.set(prevFogP);L.sun=prevSun;L.light=prevLight;L.sunCol=prevSunC;L.sky=prevSky;L.gnd=prevGnd;L.night=prevNight;L.sunset=prevSunset;
@@ -58302,7 +58385,7 @@ gl.disable(gl.DEPTH_TEST);gl.uniform4f(PL.u.uCol,lift(cr),lift(cg),lift(cb),0.55
 gl.depthMask(true);gl.disable(gl.BLEND);
 // ---- resolve and post-process
 const templeBlurOn=typeof TEMPLE_BIOME!=='undefined'&&TEMPLE_BIOME.drawn&&!cineWorld;
-gp('finish: anti-aliasing and copy');blitScene(headWater||blurK>0||STUDIO.dofOn||templeBlurOn?gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT:gl.COLOR_BUFFER_BIT);
+gp('finish: anti-aliasing and copy');blitScene(S.sao||headWater||blurK>0||STUDIO.dofOn||templeBlurOn?gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT:gl.COLOR_BUFFER_BIT);
 if(cineWorld){
   const pGB=GRAPPLE.blurS,pDF=VITAL.dmgFlash;
   GRAPPLE.blurS=CINE.blur;VITAL.dmgFlash=CINE.dmgFlash;
@@ -58330,8 +58413,22 @@ if(cw>0){const ux=(cx/cw)*0.5+0.5,uy=(cy/cw)*0.5+0.5;shaftK=smooth(0.05,0.5,faci
 if(shaftK>0.01){gl.useProgram(PSH.p);gl.bindFramebuffer(gl.FRAMEBUFFER,RT.shFB);gl.viewport(0,0,RT.b[1].w,RT.b[1].h);gl.bindTexture(gl.TEXTURE_2D,RT.cCol);gl.uniform1i(PSH.u.uSrc,7);
 gl.uniform2f(PSH.u.uSun,ux,uy);gl.uniform1f(PSH.u.uK,shaftK*0.55);gl.uniform1f(PSH.u.uAsp,W/H);gl.uniform3f(PSH.u.uCol,Math.min(1.4,L.sunCol[0]*1.25),Math.min(1.3,L.sunCol[1]*1.15),L.sunCol[2]*0.95);gl.drawArrays(gl.TRIANGLES,0,3);}}}}
 if(STUDIO.open&&STW.cap)studioCapHook(W,H);
+const useSAO=S.sao&&PM[11]===-1&&PM[14]<0;
+if(useSAO){
+ gp('finish: ambient occlusion');
+ const u=PSAO.u,cave=CAVES.k;
+ gl.bindFramebuffer(gl.FRAMEBUFFER,RT.saoFB);
+ gl.viewport(0,0,RT.b[0].w,RT.b[0].h);
+ gl.useProgram(PSAO.p);
+ gl.uniform4f(u.uProjection,1/PM[0],1/PM[5],PM[10],PM[14]);
+ gl.uniform2f(u.uRange,1.35+1.65*cave,1.65+.6*cave);
+ gl.drawArrays(gl.TRIANGLES,0,3);
+}
 gp('finish: colour, fog and blur');gl.bindFramebuffer(gl.FRAMEBUFFER,null);gl.viewport(0,0,W,H);gl.useProgram(PCO.p);
 studioPostU(PCO.u,W,H);
+gl.uniform1i(PCO.u.uUseSAO,useSAO?1:0);
+gl.uniform2f(PCO.u.uDepthProj,PM[10],PM[14]);
+gl.activeTexture(gl.TEXTURE7);gl.bindTexture(gl.TEXTURE_2D,RT.sao);
 const wave=!STUDIO.open&&!CINE.active&&SHOCKS.find(s=>s.dive&&s.r<8.3);
 if(wave){
   gl.uniform4f(PCO.u.uDiveWave,wave.x,wave.y,wave.z,wave.r);
@@ -60427,7 +60524,7 @@ const timeEl=bindRange('sTime','oTime',()=>dayT,v=>{dayT=v;saveDirty=true;},v=>c
 const PHASES=[[0.25,'Dawn'],[0.5,'Noon'],[0.75,'Dusk'],[1,'Midnight']];
 function skipTime(){const n=PHASES.find(p=>p[0]>dayT+0.005)||PHASES[0];dayT=n[0]%1;saveDirty=true;timeEl.value=dayT;$('oTime').textContent=clock(dayT);toast(n[1]+'  '+clock(dayT));}
 function clock(v){const m=Math.floor(v*1440)%1440;return String(Math.floor(m/60)).padStart(2,'0')+':'+String(m%60).padStart(2,'0');}
-for(const [id,key] of [['sShadow','shadows'],['sCycle','cycle'],['sAuto','autojump'],['sRockHit','rockHit'],['sRockBox','rockBox'],['sSound','sound'],['sGrass','grass'],['sOcc','occ'],['sPost','post'],['sSSS','sss'],['sPom','pom'],['sFaces','faceHeads'],['sFoot','foot'],['sAutoRes','autoRes']]){const el=$(id);el.checked=!!S[key];graphicsControls.push(()=>el.checked=!!S[key]);el.addEventListener('change',()=>{S[key]=el.checked;saveSettings();if(key==='grass')for(const c of chunks.values())c.folBuilt=false;});}
+for(const [id,key] of [['sShadow','shadows'],['sCycle','cycle'],['sAuto','autojump'],['sRockHit','rockHit'],['sRockBox','rockBox'],['sSound','sound'],['sGrass','grass'],['sOcc','occ'],['sPost','post'],['sSAO','sao'],['sSSS','sss'],['sPom','pom'],['sFaces','faceHeads'],['sFoot','foot'],['sAutoRes','autoRes']]){const el=$(id);el.checked=!!S[key];graphicsControls.push(()=>el.checked=!!S[key]);el.addEventListener('change',()=>{S[key]=el.checked;saveSettings();if(key==='grass')for(const c of chunks.values())c.folBuilt=false;});}
 {const el=$('sPLod');if(el){el.checked=!!S.pLod;graphicsControls.push(()=>el.checked=!!S.pLod);el.addEventListener('change',()=>{S.pLod=el.checked;charPoseK=null;charSkinStruct='';charBoneN=0;charSkinned=false;saveSettings();});}}
 if(!shadowOK){$('sShadow').disabled=true;}
 // ===================== The frame profiler =====================
@@ -72900,7 +72997,7 @@ function leviLabFrame(dt,now){
     if(near){hull.pose=q;drawCapital(hull,q.p,q.R,false,1100,2600,now);}
     else{cbo=0;CBORG[0]=CBORG[1]=CBORG[2]=0;wildMesh.mix=[];const n=emitLeviathan(a,t,f.time,0,0,Math.min(3,Math.floor(gap/110)));uploadWildBatch(n);wildMesh.org[0]=wildMesh.org[1]=wildMesh.org[2]=0;
       setCharU(VP,false,1100,2600,now,1,wildMesh.org);drawWildMesh();}
-    const soft=near&&fleetSoft(B.scale*1.6);blitScene(soft?gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT:gl.COLOR_BUFFER_BIT);postFX(now,canvas.width,canvas.height,dir);gl.bindVertexArray(null);
+    const soft=near&&fleetSoft(B.scale*1.6);blitScene(S.sao||soft?gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT:gl.COLOR_BUFFER_BIT);postFX(now,canvas.width,canvas.height,dir);gl.bindVertexArray(null);
   }finally{fogKv=held[0];fogP.set(held[1]);[L.sun,L.light,L.sunCol,L.sky,L.gnd,L.night,L.sunset,headWater,blurK,GRAPPLE.blurS,VITAL.dmgFlash,nLights]=held.slice(2,14);blurNF.splice(0,2,...held[14]);blurD.splice(0,2,...held[15]);[L.fog,L.zen,L.hor]=held.slice(16);}
   if((f.tick=(f.tick|0)+1)%8)return;
   const len=Math.round(2*half),m=near&&hull.fleet.root?LEVI.kits.map(x=>x.count|0):null,sizes=[32,16,8,4,2].map((s,i)=>m?(s*B.scale).toFixed(1).replace(/\.0$/,'')+' m: '+(m[i*2]+m[i*2+1]):'').join('  ·  ');
@@ -74519,7 +74616,7 @@ function renderFlightSpace(f,time,forward,eva,pos){
     else if(arkPursuit(time)||time>=98){blurD[0]=focus+7;blurD[1]=focus+112;blurK=1.85;}
     else{blurD[0]=440;blurD[1]=1450;blurK=1.08;}
   }
-  blitScene(soft?gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT:gl.COLOR_BUFFER_BIT);
+  blitScene(S.sao||soft?gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT:gl.COLOR_BUFFER_BIT);
   postFX(time,canvas.width,canvas.height,forward);gl.bindVertexArray(null);
   }finally{
     fogKv=held[0];fogP.set(held[1]);[L.sun,L.light,L.sunCol,L.sky,L.gnd,L.night,L.sunset,headWater,blurK,GRAPPLE.blurS,VITAL.dmgFlash,nLights]=held.slice(2,14);blurNF.splice(0,2,...held[14]);blurD.splice(0,2,...held[15]);
