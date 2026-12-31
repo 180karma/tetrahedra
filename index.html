@@ -75321,9 +75321,18 @@ precision highp float;in vec2 vU;out vec4 o;uniform mat4 uInv;uniform vec3 uCam,
 // uPass 0: the dark, with a faint band when there is no picture. 1: the picture, laid over the stars. 2: the sun and the Arks
 void main(){vec4 q=uInv*vec4(vU*2.-1.,1.,1.);vec3 d=normalize(q.xyz/q.w-uCam);float sd=dot(d,uSunDir);
  float c=cos(uTurn),s=sin(uTurn);vec3 e=vec3(c*d.x-s*d.y,s*d.x+c*d.y,d.z);
- if(uPass==1){   // uPlate: half its width and height in radians, the azimuth and height of its middle
-  vec2 a=vec2(atan(e.x,-e.z)-uPlate.z,asin(clamp(e.y,-1.,1.))-uPlate.w);a.x-=6.28318*floor(a.x/6.28318+.5);vec2 p=a/uPlate.xy;if(abs(p.x)>1.||abs(p.y)>1.){o=vec4(0.);return;}
-  vec4 t=textureGrad(uPic,p*vec2(.5,-.5)+.5,dFdx(d.xy)*.3,dFdy(d.xy)*.3);float wide=step(3.1,uPlate.x),k=mix(1.-smoothstep(.72,1.,abs(p.x)),1.,wide)*(1.-smoothstep(.70,1.,abs(p.y)));vec3 col=pow(t.rgb,vec3(2.2))*t.a*uDim*.78*k;
+ if(uPass==1){
+  // A finite tangent plane in star coordinates. Camera translation has no effect.
+  vec3 rightDir=vec3(cos(uPlate.z),0.,sin(uPlate.z));
+  vec3 center=vec3(rightDir.z*cos(uPlate.w),sin(uPlate.w),-rightDir.x*cos(uPlate.w));
+  float depth=dot(e,center);
+  vec2 p=vec2(dot(e,rightDir),dot(e,cross(rightDir,center)))/(max(depth,.01)*uPlate.xy);
+  vec2 uv=p*vec2(.5,-.5)+.5,dx=dFdx(uv),dy=dFdy(uv);
+  if(depth<=0.||max(abs(p.x),abs(p.y))>=1.){o=vec4(0.);return;}
+  vec4 t=textureGrad(uPic,uv,dx,dy);
+  vec2 feather=1.-smoothstep(vec2(.72),vec2(1.),abs(p));
+  vec3 rgb=clamp((t.rgb-.32)*1.32+.32,0.,1.);
+  vec3 col=pow(rgb,vec3(2.2))*t.a*uDim*feather.x*feather.y;
   float over=clamp(max(col.r,max(col.g,col.b))*2.4,0.,.94);o=vec4(pow(col,vec3(.4545)),over);return;}
  if(uPass==2){vec3 col=vec3(0.);for(int i=0;i<3;i++){vec3 k=normalize(uArks.xyz+vec3(.011*float(i-1),.003*float(i),0.));float r=acos(clamp(dot(d,k),-1.,1.))/uPx;col+=vec3(1.,.72,.42)*uArks.w*(1.4*exp(-r*r*.9)+.10*exp(-r*.5));}
   col+=vec3(1.,.95,.88)*(smoothstep(.99992,.99996,sd)*9.+.22*exp(-(1.-sd)*5200.)+.035*exp(-(1.-sd)*160.));o=vec4(pow(col,vec3(.4545)),0.);return;}
@@ -75354,10 +75363,12 @@ const SKY_PICTURE=['https://storage.googleapis.com/wellness_app_storage/Audio/Mu
 function loadSky(b,i=0){
   if(V!==b||i>=SKY_PICTURE.length)return;
   const img=new Image();img.crossOrigin='anonymous';img.onerror=()=>loadSky(b,i+1);
-  img.onload=()=>{if(V!==b)return;try{const most=Math.min(4096,gl.getParameter(gl.MAX_TEXTURE_SIZE)),k=Math.min(1,most/Math.max(img.naturalWidth,img.naturalHeight));let src=img;if(k<1){src=document.createElement('canvas');src.width=img.naturalWidth*k|0;src.height=img.naturalHeight*k|0;src.getContext('2d').drawImage(img,0,0,src.width,src.height);}
+  img.onload=()=>{if(V!==b)return;try{const most=gl.getParameter(gl.MAX_TEXTURE_SIZE),k=Math.min(1,most/Math.max(img.naturalWidth,img.naturalHeight));let src=img;if(k<1){src=document.createElement('canvas');src.width=img.naturalWidth*k|0;src.height=img.naturalHeight*k|0;src.getContext('2d').drawImage(img,0,0,src.width,src.height);}
     const t=gl.createTexture(),flip=gl.getParameter(gl.UNPACK_FLIP_Y_WEBGL);gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,t);gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL,false);gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL,false);gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA8,gl.RGBA,gl.UNSIGNED_BYTE,src);gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL,flip);
     gl.generateMipmap(gl.TEXTURE_2D);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR_MIPMAP_LINEAR);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);
-    const asp=img.naturalWidth/img.naturalHeight,whole=asp>1.95&&asp<2.05;b.pic=t;b.plate=whole?[Math.PI,Math.PI/2,.6,0]:[Math.min(2.9,1.48*asp),Math.min(1.56,2.9/asp),.65,.29];}catch(e){loadSky(b,i+1);}};
+    gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);
+    const scale=.16/Math.max(img.naturalWidth,img.naturalHeight);
+    b.pic=t;b.plate=[img.naturalWidth*scale,img.naturalHeight*scale,.32,.22];}catch(e){loadSky(b,i+1);}};
   img.src=SKY_PICTURE[i];
 }
 function drawSky(b,{sun,px,turn,dim,arks}){
@@ -76036,7 +76047,7 @@ function world(b,t,W,ks,sun,day,fl,kick,vf){
   const warm=.6+.4*Math.exp(-day*2),sc=[4.0,3.9*(.8+.2*warm),3.65*warm];
   const light=u=>{gl.uniform3fv(u.uSunDir,sun);gl.uniform3fv(u.uSunCol,sun[1]<-.02?[0,0,0]:sc.map(v=>v*smooth(-.02,.07,sun[1])));gl.uniform3f(u.uSky,.030,.040,.062);gl.uniform3fv(u.uFlP,flP);gl.uniform3fv(u.uFlD,D);gl.uniform3f(u.uFlC,11*flood,12.2*flood,13.4*flood);gl.uniform2f(u.uFlA,.80,.965);
     gl.uniform3fv(u.uGloC,amber);gl.uniform4fv(u.uGlo,new Float32Array(glow.flat()));gl.uniform3fv(u.uFlashP,muz);gl.uniform3f(u.uFlashC,30*fl,37*fl,50*fl);gl.uniformMatrix4fv(u.uLVP,false,LVP);gl.uniform1i(u.uShadow,1);gl.uniform1f(u.uTexel,1/SM);gl.uniform1i(u.uShadowOn,lit?1:0);};
-  drawSky(b,{sun,px:vf/canvas.height,turn:.02*Math.sin(t*.01)+day*1.5,dim:t<34||t>=158&&t<170?1.2:.9,arks:[.306,.218,-.927,.9]});
+  drawSky(b,{sun,px:vf/canvas.height,turn:0,dim:t<34||t>=158&&t<170?1.2:.9,arks:[.306,.218,-.927,.9]});
   // the rock
   {const u=use(b.prog.rock);light(u);const g=t>=170?0:ease(143,153.5,W);gl.uniform4f(u.uGold,.10,1.45,2.1,g);gl.uniform1f(u.uAo,0);gl.uniform3f(u.uO,0,0,0);gl.uniformMatrix3fv(u.uM,false,MDL_ID);rockIn();}
   // everyone who is built of metal
