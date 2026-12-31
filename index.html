@@ -5184,7 +5184,25 @@ const wCol=(x,z)=>getChunk(x>>4,z>>4),wK=(x,z)=>((z&15)<<4)+(x&15);
 // the height of the water in a wet cell
 function wTopOf(c,k,y){const T=natTop(c,k,y);if(T)return Math.min(T,y+1);const v=c.wv.get(y*256+k)|0;if(v&W_VOLUME)return y+c.waterVol.get(y*256+k);if(v&W_SRC)return y+1;const f=wFloor(c,k,y);if(f<0)return y+.92;
 let t=Math.min(f+.16+.07*(v&15),y+.95);const X=c.cx*16+(k&15),Z=c.cz*16+(k>>4);for(let q=0;q<4;q++){const x=X+W_DX[q],z=Z+W_DZ[q],n=wCol(x,z);if(!n)continue;const m=wK(x,z),s=natTop(n,m,y)&&wCell(n,m,y)||(n.wv&&n.wv.get(y*256+m)&W_SRC)?wTopOf(n,m,y):0;if(s-.25>t)t=s-.25;}return t;}
-function wQueue(x,y,z){if(y<1||y>=CH-1)return;const c=wCol(x,z);if(!c)return;(c.wQ||(c.wQ=new Set())).add(y*256+wK(x,z));W_Q.add(c);}
+// Run excavated volumes seven times faster without speeding up natural streams.
+// Keep the volume per step unchanged so pressure and equalization stay stable.
+const W_FILL_TICK=W_TICK/7,W_FILL_Q=new Set();
+let wFillAcc=0;
+function wExcavated(c,i){
+ return c.waterVol?.has(i)||mods.get(ck(c.cx,c.cz))?.has(i)&&!c.nO?.has(i);
+}
+function wAdvance(dt){
+ const elapsed=Math.min(dt,.1);
+ if(W_Q.size){wAcc+=elapsed;if(wAcc>=W_TICK){wAcc-=W_TICK;wStep();}}
+ if(W_FILL_Q.size){
+  wFillAcc+=elapsed;
+  while(W_FILL_Q.size&&wFillAcc>=W_FILL_TICK){wFillAcc-=W_FILL_TICK;wStep(true);}
+ }
+ if(!W_FILL_Q.size)wFillAcc=0;
+}
+function wQueue(x,y,z){if(y<1||y>=CH-1)return;const c=wCol(x,z);if(!c)return;const i=y*256+wK(x,z);
+ if(wExcavated(c,i)){(c.fillQ??=new Set()).add(i);W_FILL_Q.add(c);}
+ else{(c.wQ??=new Set()).add(i);W_Q.add(c);}}
 // ground was changed in a box: look at every open cell in and round it, and at running water a little further off
 function wEdit(x0,y0,z0,x1,y1,z1){y0=Math.max(1,y0-1);y1=Math.min(CH-2,y1+1);for(let z=z0-5;z<=z1+5;z++)for(let x=x0-5;x<=x1+5;x++){const c=wCol(x,z);if(!c)continue;const k=wK(x,z),near=x>=x0-1&&x<=x1+1&&z>=z0-1&&z<=z1+1;if(!near&&!c.wv)continue;
  for(let y=y0;y<=y1;y++){const i=y*256+k;if(c.wv&&c.wv.has(i)||near&&c.den[i]<=0)wQueue(x,y,z);}}}
@@ -5298,11 +5316,13 @@ function wVolumeStep(c,k,y,x,z){
  if(v!==before||(!v&&c.wv?.has(i)))wStore(c,k,y,x,z,v);
 
 }
-function wStep(){wDirs.clear();let n=0;const L=[...W_Q];W_Q.clear();
-for(const c of L){const Q=c.wQ;c.wQ=null;if(!Q||chunks.get(ck(c.cx,c.cz))!==c)continue;
- for(const i of Q){if(n++>2600){(c.wQ||(c.wQ=new Set())).add(i);W_Q.add(c);continue;}
+function wStep(fill=false){
+ const pending=fill?W_FILL_Q:W_Q,key=fill?'fillQ':'wQ';
+ wDirs.clear();let n=0;const L=[...pending];pending.clear();
+for(const c of L){const Q=c[key];c[key]=null;if(!Q||chunks.get(ck(c.cx,c.cz))!==c)continue;
+ for(const i of Q){if(n++>2600){(c[key]??=new Set()).add(i);pending.add(c);continue;}
   const k=i&255,y=i>>8,x=c.cx*16+(k&15),z=c.cz*16+(k>>4);
-  if(c.waterVol?.has(i)||mods.get(ck(c.cx,c.cz))?.has(i)&&!c.nO?.has(i)){wVolumeStep(c,k,y,x,z);continue;}
+  if(wExcavated(c,i)){if(!fill){wQueue(x,y,z);continue;}wVolumeStep(c,k,y,x,z);continue;}
   const v=wWant(c,k,y,x,z),o=c.wv?c.wv.get(i)|0:0;if(v===o)continue;
   if(v)(c.wv||(c.wv=new Map())).set(i,v);else{c.wv.delete(i);if(!c.wv.size)c.wv=null;}
   wQueue(x,y-1,z);for(let q=0;q<4;q++){wQueue(x+W_DX[q],y,z+W_DZ[q]);const e=wCol(x+W_DX[q],z+W_DZ[q]);if(e)e.wdirty=true;}c.wdirty=true;}}}
@@ -68543,8 +68563,8 @@ $('bClearStorageMenu').addEventListener('click',()=>{
 });
 if(/[?&]reset\b/.test(location.search))wipeAll();
 $('bReset').addEventListener('click',()=>{const now=performance.now();if(now-confirmReset>3000){confirmReset=now;$('bReset').textContent='Click again to undo every edit';setTimeout(()=>{$('bReset').textContent='Undo all my edits';},3000);return;}
-confirmReset=0;$('bReset').textContent='Undo all my edits';mods.clear();removed.clear();placed.clear();clearFelled();harvested.clear();LEDGER.clear();FELLED.clear();MARKS.length=0;tmpChunks.clear();ROCKCUT.clear();RDROP.clear();for(const O of RFALL.values())dynFree(O);RFALL.clear();RCHK.length=0;RSET.clear();LEGACYCUT.clear();GIANTC.clear();rockTileQ.clear();W_Q.clear();for(const t of tiles.values())t.stale=true;resetChunks();saveWorld();toast('World restored to how it was generated');});
-function resetChunks(){for(const c of chunks.values())freeChunk(c);chunks.clear();W_Q.clear();RAWC.clear();LOOSE.clear();cacheK=-1;target=null;parts.length=0;splashParts.length=0;splMesh.n=0;footSplashes.length=0;fsplMesh.n=0;}
+confirmReset=0;$('bReset').textContent='Undo all my edits';mods.clear();removed.clear();placed.clear();clearFelled();harvested.clear();LEDGER.clear();FELLED.clear();MARKS.length=0;tmpChunks.clear();ROCKCUT.clear();RDROP.clear();for(const O of RFALL.values())dynFree(O);RFALL.clear();RCHK.length=0;RSET.clear();LEGACYCUT.clear();GIANTC.clear();rockTileQ.clear();W_Q.clear();W_FILL_Q.clear();wAcc=wFillAcc=0;for(const t of tiles.values())t.stale=true;resetChunks();saveWorld();toast('World restored to how it was generated');});
+function resetChunks(){for(const c of chunks.values())freeChunk(c);chunks.clear();W_Q.clear();W_FILL_Q.clear();wAcc=wFillAcc=0;RAWC.clear();LOOSE.clear();cacheK=-1;target=null;parts.length=0;splashParts.length=0;splMesh.n=0;footSplashes.length=0;fsplMesh.n=0;}
 function newGameClock(){
   dayT=11/24;
   timeEl.value=dayT;$('oTime').textContent=clock(dayT);
@@ -68558,7 +68578,7 @@ function newGameGraphics(){
   charPoseK=null;charSkinStruct='';charBoneN=0;charSkinned=false;
   saveSettings();
 }
-function newWorld(seed){lampOverride=null;if(AR.phase)arEnd(false);deathMark=null;mapPins=[];mapPinSel=-1;newGameGraphics();wildReset();setSeed(seed);rebuildFlora();botany={};harvested.clear();LEDGER.clear();FELLED.clear();MARKS.length=0;worldT=0;showSurvey(false);mods.clear();removed.clear();placed.clear();clearFelled();tmpChunks.clear();ROCKCUT.clear();RDROP.clear();for(const O of RFALL.values())dynFree(O);RFALL.clear();RCHK.length=0;RSET.clear();LEGACYCUT.clear();GIANTC.clear();rockTileQ.clear();W_Q.clear();resetChunks();for(const t of tiles.values())freeTile(t);tiles.clear();lodPlan(true);const s=findSpawn();BEEN.clear();P.x=s[0];P.z=s[1];setHome(s);trailReset(P.x,P.z);noteBeen(P.x,P.z);P.y=60;P.vx=P.vy=P.vz=0;P.ready=false;P.needY=true;P.fly=false;soil=600;crystals=0;waypoint=null;importProg(null);JET.energy=jetMax();JET.cooldown=false;GRAPPLE.active=false;CLIMB.active=false;CLIMB.mantleT=0;CLIMB.mantleProg=0;CLIMB.topOutT=0;CLIMB.jumpArmed=false;CLIMB.wallPushT=0;CLIMB.slopePushT=0;CLIMB.cd=0;introSeen=false;AUTO_TARGET.manualHoldT=0;AUTO_TARGET.autoSelected=false;AUTO_TARGET.userOff=false;AUTO_TARGET.manualEnemy=null;AUTO_TARGET.enemy=null;AUTO_TARGET.locked=false;AUTO_TARGET.viewLock=false;setGunMode('laser',true);if(typeof priWheel==='object'&&priWheel.selectById){priWheel.selectById('laser',false);secWheel.selectById('warp',false);}resetFallState();stopRagdoll(false);GUN.useT=0;GUN.lastAction='';CHAR.gunDrawS=0;CHAR.alpha=1;CHAR.climbRecover=0;SCAN.active=false;SCAN.pings.length=0;for(let i=0;i<N_WAKE;i++){WAKE_BUF[i*4+2]=-99;WAKE_BUF[i*4+3]=0;}WATER_FX.activeS=0;WATER_FX.wasTouch=false;WATER_FX.wasGround=false;WATER_FX.lastWalkStep=-999;WATER_FX.lastKickIdx=-999;STRUCTS.length=0;structDirty=true;LASERS.length=0;MISSILES.length=0;EXPLOSIONS.length=0;GRENADES.length=0;EMP_MINES.length=0;BARRIERS.length=0;ROCKETS.length=0;ARC_LINKS.length=0;for(const e of ENEMIES)if(e.kind==='scout')freeScoutMesh(e);ENEMIES.length=0;ENEMY_SECTORS.clear();if(SCOUT_RIDE.ship)dismountScout(false);GRAPPLE.scout=null;GRAPPLE.enemy=null;P.slopeSlide=false;DEATH.active=false;DEATH.shown=false;CAM3.photo=null;document.body.classList.remove('death-active');if($('deathOverlay'))$('deathOverlay').classList.remove('show','reveal');importLore(null);VITAL.hp=VITAL.maxHp;VITAL.energy=VITAL.maxEnergy;VITAL.shield=shieldMax();VITAL.dmgFlash=0;VITAL.respawnPos=null;updateVitalsUI();updateJetUI();mapCacheReset();updateMapWpUI();updateSoil();$('sSeed').value=seedStr;saveWorld();updatePlayBtn();toast('New world: '+seedStr);}
+function newWorld(seed){lampOverride=null;if(AR.phase)arEnd(false);deathMark=null;mapPins=[];mapPinSel=-1;newGameGraphics();wildReset();setSeed(seed);rebuildFlora();botany={};harvested.clear();LEDGER.clear();FELLED.clear();MARKS.length=0;worldT=0;showSurvey(false);mods.clear();removed.clear();placed.clear();clearFelled();tmpChunks.clear();ROCKCUT.clear();RDROP.clear();for(const O of RFALL.values())dynFree(O);RFALL.clear();RCHK.length=0;RSET.clear();LEGACYCUT.clear();GIANTC.clear();rockTileQ.clear();W_Q.clear();W_FILL_Q.clear();wAcc=wFillAcc=0;resetChunks();for(const t of tiles.values())freeTile(t);tiles.clear();lodPlan(true);const s=findSpawn();BEEN.clear();P.x=s[0];P.z=s[1];setHome(s);trailReset(P.x,P.z);noteBeen(P.x,P.z);P.y=60;P.vx=P.vy=P.vz=0;P.ready=false;P.needY=true;P.fly=false;soil=600;crystals=0;waypoint=null;importProg(null);JET.energy=jetMax();JET.cooldown=false;GRAPPLE.active=false;CLIMB.active=false;CLIMB.mantleT=0;CLIMB.mantleProg=0;CLIMB.topOutT=0;CLIMB.jumpArmed=false;CLIMB.wallPushT=0;CLIMB.slopePushT=0;CLIMB.cd=0;introSeen=false;AUTO_TARGET.manualHoldT=0;AUTO_TARGET.autoSelected=false;AUTO_TARGET.userOff=false;AUTO_TARGET.manualEnemy=null;AUTO_TARGET.enemy=null;AUTO_TARGET.locked=false;AUTO_TARGET.viewLock=false;setGunMode('laser',true);if(typeof priWheel==='object'&&priWheel.selectById){priWheel.selectById('laser',false);secWheel.selectById('warp',false);}resetFallState();stopRagdoll(false);GUN.useT=0;GUN.lastAction='';CHAR.gunDrawS=0;CHAR.alpha=1;CHAR.climbRecover=0;SCAN.active=false;SCAN.pings.length=0;for(let i=0;i<N_WAKE;i++){WAKE_BUF[i*4+2]=-99;WAKE_BUF[i*4+3]=0;}WATER_FX.activeS=0;WATER_FX.wasTouch=false;WATER_FX.wasGround=false;WATER_FX.lastWalkStep=-999;WATER_FX.lastKickIdx=-999;STRUCTS.length=0;structDirty=true;LASERS.length=0;MISSILES.length=0;EXPLOSIONS.length=0;GRENADES.length=0;EMP_MINES.length=0;BARRIERS.length=0;ROCKETS.length=0;ARC_LINKS.length=0;for(const e of ENEMIES)if(e.kind==='scout')freeScoutMesh(e);ENEMIES.length=0;ENEMY_SECTORS.clear();if(SCOUT_RIDE.ship)dismountScout(false);GRAPPLE.scout=null;GRAPPLE.enemy=null;P.slopeSlide=false;DEATH.active=false;DEATH.shown=false;CAM3.photo=null;document.body.classList.remove('death-active');if($('deathOverlay'))$('deathOverlay').classList.remove('show','reveal');importLore(null);VITAL.hp=VITAL.maxHp;VITAL.energy=VITAL.maxEnergy;VITAL.shield=shieldMax();VITAL.dmgFlash=0;VITAL.respawnPos=null;updateVitalsUI();updateJetUI();mapCacheReset();updateMapWpUI();updateSoil();$('sSeed').value=seedStr;saveWorld();updatePlayBtn();toast('New world: '+seedStr);}
 // Fill the viewport in either orientation. Browsers require a user gesture for
 // immersive fullscreen, and some mobile browsers only support installed fullscreen.
 const GAME_FS={active:false,pending:false,requesting:false,userExited:false};
@@ -72848,7 +72868,7 @@ if(STUDIO.open&&P.ready&&terrainLinked){try{studioTick(dt,(now-time0)/1000);}cat
 if(P.ready&&terrainLinked){stepAbilities(dt);stepCharacterAnim(dt,(now-time0)/1000);updateCamera(dt);stepStageRig(dt);stepPortalGlow(dt);stepThreats(dt);stepLootFx(dt);if(playing){stepVaults(dt);stepFaunaSound(dt,(now-time0)/1000);}if(PCINE.on)portalCineCam();pm('anim+camera');}
 if(playing&&terrainLinked&&(keys.Comma||keys.Period)){dayT=(dayT+(keys.Period?1:-1)*dt*0.06+1)%1;saveDirty=true;timeEl.value=dayT;$('oTime').textContent=clock(dayT);}
 if(S.cycle&&everPlayed&&playing&&terrainLinked){const isDay=dayT>=0.25&&dayT<0.75;dayT=(dayT+dt*(isDay?0.75:1.5)/(60*(S.dayLen||30)))%1;}if(playing&&terrainLinked){worldT+=dt;regrowTick(dt);}
-if(W_Q.size){wAcc+=Math.min(dt,.1);if(wAcc>=W_TICK){wAcc=0;wStep();}}{const nowt=performance.now();for(const c of chunks.values())if(c.wdirty&&c.meshed&&nowt-(c.wT||0)>150)buildWater(c);}pm('water');
+wAdvance(dt);{const nowt=performance.now();for(const c of chunks.values())if(c.wdirty&&c.meshed&&nowt-(c.wT||0)>150)buildWater(c);}pm('water');
 if(headWater!==lastHW){lastHW=headWater;hudT=1;if(everPlayed)sfx('bubble',0);}if(headWater&&playing&&terrainLinked){bubT-=dt*(0.6+Math.hypot(P.vx,P.vy,P.vz)*0.4);if(bubT<0){bubT=0.9+Math.random()*1.6;const f=camFwd();bubbles(P.x+f[0]*0.35,camY-0.1,P.z+f[2]*0.35,2+(Math.random()*4|0));}
 if(VENTS.length&&(ventT-=dt)<0){ventT=0.1;const v=VENTS[(Math.random()*VENTS.length)|0];bubbles(v[1],v[2]-0.6,v[3],1+(Math.random()*3|0));}}
 if(playing&&terrainLinked)fallFx(dt);else if(fallGain&&AC)fallGain.gain.setTargetAtTime(0,AC.currentTime,0.2);
