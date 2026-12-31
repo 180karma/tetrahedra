@@ -1539,6 +1539,7 @@ body #distressToast{transform:translate(-50%,10px)}body #distressToast.show{tran
         <button class="devCard" id="bLeviLab" type="button"><b>Leviathan Lab</b><span>Look over all four kinds up close, with their modules shown and their jaws working.</span></button>
         <button class="devCard" id="bLeviMeet" type="button"><b>Meet a Leviathan</b><span>Takes you to the nearest deep ocean, with one ahead of you</span></button>
         <button class="devCard" id="bGoPeaks" type="button"><b>Go to Floating Mountains</b><span>Takes you to the nearest ones, under them or up on the largest</span></button>
+        <button class="devCard" id="bHangLod" type="button"><b>Vine Detail Levels</b><span>Colours each segment of root and vine by its level: 5 red, 4 orange, 3 green, 2 blue, 1 violet</span></button>
         <button class="devCard" id="bGoSunk" type="button"><b>Go to Sunken Temple</b><span>Takes you to the nearest one, at the bottom of the deep ocean</span></button>
         <button class="devCard" id="bOpenFaceLab" type="button"><b>Face Generator</b><span>Sculpt faces, groom hair and mix expressions</span></button>
         <button class="devCard" id="bOpenRig" type="button"><b>Rig Animator</b><span>Keyframe the character rig: attacks, emotes and clips for scenes</span></button>
@@ -11037,7 +11038,7 @@ uniform vec3 uCam,uSunDir,uSunCol,uSkyCol,uGndCol,uFogCol,uZen,uHor,uGlow;unifor
 uniform int uShadowOn,uNL;uniform sampler2DShadow uShadow;uniform float uTexel,uTime,uUnder,uNight,uSunset,uAlpha;
 uniform vec4 uLights[12];uniform vec3 uLCol[12];
 ${FLIGHT_PBR}
-uniform sampler2D uCharAlb,uNoise;uniform sampler3D uVox;uniform vec3 uVox0,uVoxS;uniform vec4 uCap;uniform vec3 uGlowC;uniform float uGrid,uNearCut;
+uniform sampler2D uCharAlb,uNoise;uniform sampler3D uVox;uniform vec3 uVox0,uVoxS;uniform vec4 uCap;uniform vec3 uGlowC;uniform float uGrid,uNearCut;uniform vec4 uHang;
 out vec4 o;
 ${SHADOWFN}
 ${LIGHTSFN}
@@ -11226,6 +11227,10 @@ void main(){
     float f=n2(uv*.7+uTime*.6)*.16;emi+=pow(vCol,vec3(1.6))*(vEmi*3.1+.12)*(.92+f);base*=.05;rough=.4;metal=0.;
   }
   cav*=1.-.15*step(8.5,float(m))*step(float(m),15.5);
+  if(uHang.x>0.){   // roots and vines lose their colour level by level
+    float hd=distance(uCam,vW),k=.34*smoothstep(uHang.x*.75,uHang.x*1.15,hd)+.32*smoothstep(uHang.y*.75,uHang.y*1.15,hd);float gy=dot(base,vec3(.30,.55,.15));base=mix(base,vec3(gy),k);emi=mix(emi,vec3(dot(emi,vec3(.30,.55,.15))),k);
+    if(uHang.z>.5){base=mix(base,uHang.z>4.5?vec3(1.,.12,.1):uHang.z>3.5?vec3(1.,.55,.05):uHang.z>2.5?vec3(.2,.9,.2):uHang.z>1.5?vec3(.1,.5,1.):vec3(.55,.2,.9),.75);}
+  }
   if(uGrid>0.){float sz=32.,dm=dist/S;for(int i=0;i<4;i++)if(sz*uGrid/dm>=80.)sz*=.5;vec3 q=vP/sz,f=abs(fract(q)-.5),id=floor(q);float e=max(f.x,max(f.y,f.z));base=mix(base,(.5+.5*cos(vec3(0.,2.1,4.2)+h1(dot(id,vec3(1.,57.,113.)))*6.28)),.55);emi*=.5;}
   // light
   bmp=clamp(bmp,-1.6,1.6);vec3 n=normalize(N+(T*bmp.x+B*bmp.y)*.62);
@@ -55255,7 +55260,7 @@ function drawCapital(m,p,R,shadowOn,fogNear,fogFar,time){
   gl.uniformMatrix3fv(u.uMdl,true,R);gl.uniform1i(u.uFleet,0);
   // During launch the film draws all six intact ships, including those still waiting.
   const released=m.cap===3&&fleetLab?.battle?.t>=ARK_LAUNCH?6:0;
-  gl.uniform1i(u.uReleased,released);leviU(u,m.pose);gl.uniform1f(u.uNearCut,m.hang?m.pose.J[0]:0);if(m.cap===6)gl.uniform3f(u.uGlowC,.16,.95,.72);gl.uniform1f(u.uGrid,m.pose&&LEVI.show?canvas.height*Math.abs(PM[5])*.5:0);
+  gl.uniform1i(u.uReleased,released);leviU(u,m.pose);gl.uniform1f(u.uNearCut,m.hang?m.pose.J[0]:0);gl.uniform4f(u.uHang,m.hang?HANG_AT[3]:0,HANG_AT[2],0,0);if(m.cap===6)gl.uniform3f(u.uGlowC,.16,.95,.72);gl.uniform1f(u.uGrid,m.pose&&LEVI.show?canvas.height*Math.abs(PM[5])*.5:0);
   gl.uniform4f(u.uCap,m.cap||0,m.vox?1:0,isTouch?8:12,1.45);   // (w: how fine the plating is, for hulls that stand larger than they are modelled)
   gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,tex);
   if(m.vox){gl.activeTexture(gl.TEXTURE7);gl.bindTexture(gl.TEXTURE_3D,m.vox.t);gl.uniform3fv(u.uVox0,m.vox.o);gl.uniform3fv(u.uVoxS,m.vox.s);}
@@ -55275,6 +55280,7 @@ function drawFleet(m,p,R,shadow=false,cu=PCHAR.u,released=0){
   gl.bindVertexArray(m.vao);
   if(!plan){gl.drawArrays(gl.TRIANGLES,0,m.n);return;}
   const view=fleetView(p,R,gl.drawingBufferHeight),body=m.pose,packs=m.kits||fleetKits;view.pad=body?body.pad:0;
+  if(m.hang){hangDraw(m,view,cu);leviU(cu,null);return;}
   const far=!body&&Math.hypot(view.x,view.y,view.z)>198+view.focal*FLEET_CELL/FLEET_PX;
   if(!shadow&&plan.job){
     if(fleetFrame!==frameNo){fleetFrame=frameNo;fleetSpent=0;}
@@ -55298,7 +55304,7 @@ function drawFleet(m,p,R,shadow=false,cu=PCHAR.u,released=0){
   }
   capRuns(m,view);if(!CAPR.n){if(body)leviU(u,null);return;}   // (wholly out of sight)
   // A ship at hand covers itself several times over, so its depth is laid down first and only the face in front is given its material.
-  const lay=!far&&!m.hang&&gl.getParameter(gl.DEPTH_WRITEMASK);
+  const lay=!far&&gl.getParameter(gl.DEPTH_WRITEMASK);
   if(lay){
     const z=CAPS.depth;gl.useProgram(z.p);gl.uniform1i(z.u.uReleased,released);leviU(z.u,body);gl.colorMask(false,false,false,false);
     gl.uniformMatrix4fv(z.u.uVP,false,relVP(p));gl.uniform3fv(z.u.uOrg,p);gl.uniformMatrix3fv(z.u.uMdl,true,R);
@@ -55864,9 +55870,13 @@ function penSwim(a,t,dt,speed,target){
 function findSunk(){for(const r of [600,1500,3500,8000,16000]){let best=null,bd=1e9;for(const q of sunkCells(P.x+OFX,P.z+OFZ,r)){const d=Math.hypot(q.cx-OFX-P.x,q.cz-OFZ-P.z);if(d<bd){bd=d;best=q;}}if(best)return best;}return null;}
 
 // ---- what hangs from the floating rocks: vines over the rims, roots that grip the flanks, and roots and creepers under the keel
-// One mesh for each rock (and each island and islet over the deep), grown over many frames from the same columns the terrain is made
-// of, drawn by the hull shader with its living materials, and thinned with distance by the ships' own size tiers.
-const HANGM={meshes:new Map(),near:[],job:null,tick:0,gen:-1},HANG_FAR=isTouch?190:430;
+// Grown over many frames, one rock (or island, or islet) at a time, from the same columns the terrain is made of, and drawn by the
+// hull shader with its living materials. Every strand is cut into segments of about four metres, and each segment has its own level
+// of detail by how near the player is: 3 is the plain cut; 2 and 1, further off, are thinner and paler; 4 and 5 are grown when the
+// player comes close and given back when he leaves. Levels 1 to 3 are baked for the whole rock, 4 and 5 live in two pools (HANGP).
+const HANG_AT=isTouch?[0,1e9,75,32,11,4.5]:[0,1e9,130,55,18,7];   // (metres within which each level is used)
+const HANGP=[4,5].map(l=>({l,size:l===5?7200:1400,slots:isTouch?(l===5?24:110):(l===5?64:320),mesh:null,used:[],free:[]})),HANGQ={v:[],u:[],n:0,runs:[0,1,2,3,4,5].map(()=>[]),f:new Int32Array(256),c:new Int32Array(256)};
+const HANGM={show:false,frame:0,queue:[],meshes:new Map(),near:[],job:null,tick:0,gen:-1},HANG_FAR=isTouch?190:430;
 function hangSources(x,z,range){
   const X=x+OFX,Z=z+OFZ,out=[],add=(id,nx,nz,r)=>{const d=Math.hypot(nx-X,nz-Z)-r;if(d<range)out.push({id,x:nx-OFX,z:nz-OFZ,r,d});};
   for(let j=Math.floor((Z-range)/HANGC);j<=Math.floor((Z+range)/HANGC);j++)for(let i=Math.floor((X-range)/HANGC);i<=Math.floor((X+range)/HANGC);i++){const L=hangCell(i,j);if(L)L.forEach((q,k)=>add('h'+i+','+j+','+k,q.x,q.z,q.r));}
@@ -55914,44 +55924,173 @@ function* hangGrow(S){
   yield;
   // the colours of the climate: grey lichen in the cold, dry straw in the desert, deep green where it rains, and some in flower
   const cold=temp<TQ[1],dry=!cold&&wet<HQ[1],G=cold?[[104,124,100],[124,138,116]]:dry?[[128,126,66],[112,120,58]]:temp>TQ[2]?[[66,142,48],[104,172,52]]:[[88,146,56],[126,166,66]],bark=cold?[96,88,80]:dry?[128,100,70]:[98,76,54],bloom=cold?null:[[236,150,190],[250,214,120],[196,160,250],[255,250,236]][rnd()*4|0];
-  const F={p:[-S.x,-SEA-60,-S.z],R:m3Y(0)},parts=[],flush=fn=>{const org=[...CBORG];CBORG.fill(0);cbo=0;CBTILE=0;cbRep=0;CAPS.sp.length=LEVI.rng.length=LEVI.tag.length=0;const sky=[];
-    fn((v,f)=>{const o=cbo;f();sky.push([o,cbo,v]);});const g=LEVI.rng.slice(),t=LEVI.tag.slice();capFinish(0);
-    for(let o=26;o<cbo;o+=28)CBu[o]=0;for(const [a,b] of g)for(let o=a+15;o<b;o+=28)CBi[o]=16+(CBi[o]&15);for(const [a,b,v] of sky)for(let o=a+24;o<b;o+=28)CBu[o]=v;for(const [a,b,v] of t)for(let o=a+26;o<b;o+=28)CBu[o]=v;
-    parts.push(CBu.slice(0,cbo));cbo=0;for(let i=0;i<3;i++)CBORG[i]=org[i];};
-  // sway: a tube's or a leaf's corners by how far down the strand they are
-  const tagAt=(o,rows,n,k)=>{for(let q=0;q<rows;q++)for(let i=0;i<n*6;i++){const u=(q+(0b110100>>i%6&1))/rows,a=o+(q*n*6+i)*28;LEVI.tag.push([a,a+28,3+Math.round(u*u*k)]);}};
-  for(let i=0;i<ROOT.length;i+=36){flush(sky=>{for(const V of ROOT.slice(i,i+36))sky(V.shade,()=>{const n=V.w>.28?6:4,m=V.q.length-1,c=lvMix(bark,[62,54,44],rnd()*.6),o=cbo;
-      lvOrg(()=>lvTube(F,V.q.map((p,k)=>[...p,V.w*Math.pow(1-k/m,.75)*(1+.12*Math.sin(k*2.3))+.02]),n,LVM.BONE,u=>lvMix(c,[150,132,102],u*.45)));if(V.L&&V.w<.35)tagAt(o,m,n,Math.min(40,V.L*4));});});yield;}
-  for(let i=0;i<VINE.length;i+=26){flush(sky=>{for(const V of VINE.slice(i,i+26))sky(V.shade,()=>{
-      const m=V.q.length-1,g=lvMix(G[0],G[1],rnd()).map(v=>v*(.82+.36*rnd())),k=Math.min(80,V.L*6),o=cbo,fl=bloom&&rnd()<.22,big=.8+.5*rnd();
-      lvOrg(()=>lvTube(F,V.q.map((p,j)=>[...p,.075-.045*j/m]),3,LVM.WEED,u=>lvMix(lvDye(bark,.8),g,.3+.6*u)));tagAt(o,m,3,k);
-      lvOrg(()=>{const N=Math.min(46,Math.round(V.L*2.4));for(let j=0;j<N;j++){
-        const u=(j+rnd()*.8)/N*.985+.012,s=u*m,e=Math.min(m-1,s|0),f=s-e,p=[0,1,2].map(q=>V.q[e][q]+(V.q[e+1][q]-V.q[e][q])*f),a=j*2.4+rnd(),ca=Math.cos(a),sa=Math.sin(a),l=(.52+.46*rnd())*big*(1-.45*u),w=l*.44,dy=-l*(.35+.5*rnd()),o2=cbo;
-        const T=[p[0]+ca*l,p[1]+dy,p[2]+sa*l],M_=[p[0]+ca*l*.5,p[1]+dy*.30,p[2]+sa*l*.5],A=[M_[0]-sa*w,M_[1]-.05,M_[2]+ca*w],B=[M_[0]+sa*w,M_[1]-.05,M_[2]-ca*w],tip=fl&&j%3===0?bloom:lvDye(g,1.22),nn=shNorm([ca*.35,1,sa*.35]);
-        for(const [P_,C_] of [[p,lvDye(g,.72)],[A,g],[T,tip],[p,lvDye(g,.72)],[T,tip],[B,g]])emitV(F,P_[0],P_[1],P_[2],nn[0],nn[1],nn[2],LVM.WEED,.5,.5,C_,240,255);
-        LEVI.tag.push([o2,cbo,3+Math.round(u*u*k)]);}});});});yield;}
-  let n=0;for(const p of parts)n+=p.length;if(!n)return null;while(n+4096>CB.byteLength)cbGrow();
-  cbo=0;for(const p of parts){CBu.set(p,cbo);cbo+=p.length;}const mesh=makeCharMesh();capSort(mesh);
-  gl.bindBuffer(gl.ARRAY_BUFFER,mesh.vbo);gl.bufferData(gl.ARRAY_BUFFER,CBu.subarray(0,cbo),gl.STATIC_DRAW);gl.bindBuffer(gl.ARRAY_BUFFER,null);mesh.n=cbo/28;mesh.cap=7;mesh.fleet={root:null};mesh.hang=true;cbo=0;
-  mesh.at=[S.x,SEA+60,S.z];return mesh;
+  // Each strand is settled once, leaves and all, so that every level of a segment is the same plant
+  const O=[S.x,SEA+60,S.z],segs=[],cells=new Map();let done=0;
+  for(const [vine,L] of [[false,ROOT],[true,VINE]])for(const V of L){
+    const q=V.q.map(p=>[p[0]-O[0],p[1]-O[1],p[2]-O[2]]),m=q.length-1,s={vine,q,m,L:V.L||m*1.5,shade:V.shade,w:V.w||.075,seed:rnd()*1e9|0,bark,X:[],leaf:[]};
+    s.k=vine?Math.min(80,s.L*6):V.L&&V.w<.35?Math.min(40,V.L*4):0;s.c=vine?lvMix(G[0],G[1],rnd()).map(v=>v*(.82+.36*rnd())):lvMix(bark,[62,54,44],rnd()*.6);
+    if(vine){const N=Math.min(46,Math.round(s.L*2.4)),big=.8+.5*rnd(),fl=bloom&&rnd()<.22;for(let j=0;j<N;j++){const u=(j+rnd()*.8)/N*.985+.012,l=(.52+.46*rnd())*big*(1-.45*u);s.leaf.push({x:u*m,a:j*2.4+rnd(),l,dy:-l*(.35+.5*rnd()),j,fl:fl&&j%3===0?bloom:null});}}
+    // a ring's own x axis at every node, carried along without twist
+    let X=null;for(let i=0;i<=m;i++){const d=hangDir(s,i);if(!X)X=shNorm(shCross(Math.abs(d[1])<.9?[0,1,0]:[1,0,0],d));const w=X[0]*d[0]+X[1]*d[1]+X[2]*d[2];X=shNorm([X[0]-w*d[0],X[1]-w*d[1],X[2]-w*d[2]]);s.X.push(X);}
+    for(let i=0;i<m;){const e=m-i<=4?m:i+3,a=q[i],b=q[e],c=[0,1,2].map(k=>(a[k]+b[k])/2),g={s,i,e,c,r:Math.hypot(a[0]-b[0],a[1]-b[1],a[2]-b[2])/2+(vine?.8:s.w+.3),f:[0,0,0,0],n:[0,0,0,0],slot:[-1,-1],len:[0,0]};
+      const id=Math.floor(c[0]/9)+','+Math.floor(c[1]/9)+','+Math.floor(c[2]/9);let C=cells.get(id);if(!C)cells.set(id,C={segs:[],f:[0,0,0,0],n:[0,0,0,0]});C.segs.push(g);segs.push(g);i=e;}
+    if(++done%90===0)yield;
+  }
+  if(!segs.length)return null;yield;
+  const order=[...cells.values()],list=order.flatMap(C=>C.segs),parts=[];let total=0;
+  for(const C of order){const lo=[1e9,1e9,1e9],hi=[-1e9,-1e9,-1e9];for(const g of C.segs)for(let k=0;k<3;k++){lo[k]=Math.min(lo[k],g.c[k]-g.r);hi[k]=Math.max(hi[k],g.c[k]+g.r);}C.c=lo.map((v,k)=>(v+hi[k])/2);C.h=lo.map((v,k)=>(hi[k]-v)/2);}
+  for(let l=3;l>0;l--)for(let i=0;i<list.length;i+=l===3?30:90){const n=hangBatch(list.slice(i,i+(l===3?30:90)),l,(g,at,len)=>{g.f[l]=total+at;g.n[l]=len;});parts.push(CBu.slice(0,n*28));total+=n;yield;}
+  for(const C of order)for(let l=1;l<4;l++){C.f[l]=C.segs[0].f[l];C.n[l]=C.segs.reduce((n,g)=>n+g.n[l],0);}
+  const mesh=makeCharMesh();gl.bindBuffer(gl.ARRAY_BUFFER,mesh.vbo);gl.bufferData(gl.ARRAY_BUFFER,total*28,gl.STATIC_DRAW);let to=0;
+  for(const p of parts){gl.bindBuffer(gl.ARRAY_BUFFER,mesh.vbo);gl.bufferSubData(gl.ARRAY_BUFFER,to,p);to+=p.length;}
+  gl.bindBuffer(gl.ARRAY_BUFFER,null);
+  mesh.n=total;mesh.cap=7;mesh.fleet={root:null};mesh.hang=true;mesh.cells=order;mesh.signs=[0,0];mesh.at=O;return mesh;
+}
+// ---- one segment, at any of its five levels
+const hangDir=(s,i)=>shNorm(shSub(s.q[Math.min(s.m,i+1)],s.q[Math.max(0,i-1)]));
+function hangPos(s,x,smoothly){const i=Math.min(s.m-1,Math.max(0,Math.floor(x))),t=x-i,b=s.q[i],c=s.q[i+1];if(!smoothly||t<=0)return t<=0?b:shLerp(b,c,t);
+  const a=s.q[i-1]||b,d=s.q[i+2]||c;return [0,1,2].map(k=>.5*(2*b[k]+(c[k]-a[k])*t+(2*a[k]-5*b[k]+4*c[k]-d[k])*t*t+(3*b[k]-a[k]-3*c[k]+d[k])*t*t*t));}
+const hangRad=(s,x)=>s.vine?.075-.045*x/s.m:s.w*Math.pow(Math.max(0,1-x/s.m),.75)*(1+.12*Math.sin(x*2.3))+.02;
+const hangTag=(s,x)=>s.k?3+Math.round((x/s.m)**2*s.k):0;
+// one vertex: place, normal, stuff, colour, shade in its folds, how far down the strand it is, and where it lies on the bark
+function hangV(p,n,mat,c,ao,tag,u=null,v=0){emitV(HANG_F,p[0],p[1],p[2],n[0],n[1],n[2],mat,.5,.5,c,ao,255);HANGQ.v.push(tag,u===null?NaN:u,v);}
+const HANG_F={p:[0,0,0],R:m3Y(0)};
+// a skin over rings of points; P_(i,j) gives a point, the normals come from its neighbours
+function hangSkin(ni,nj,P_,C_,mat,tag,uv,out,open=0){
+  const p=[],n=[];for(let i=0;i<=ni;i++){p.push([]);for(let j=0;j<nj;j++)p[i].push(P_(i,j));}
+  for(let i=0;i<=ni;i++){n.push([]);for(let j=0;j<nj;j++){const a=p[Math.max(0,i-1)][j],b=p[Math.min(ni,i+1)][j],N=shCross(shSub(p[i][(j+1)%nj],p[i][(j+nj-1)%nj]),shSub(b,a)),o=out(i,p[i][j]);const l=shLen(N);n[i].push(l<1e-7?o:N[0]*o[0]+N[1]*o[1]+N[2]*o[2]<0?N.map(v=>-v/l):N.map(v=>v/l));}}
+  const V=(i,j)=>{const k=j%nj,c=C_(i,k);hangV(p[i][k],n[i][k],mat,c,c[3]??238,tag(i),...uv(i,j));};
+  for(let i=open;i<ni-open;i++)for(let j=0;j<nj;j++){V(i,j);V(i,j+1);V(i+1,j+1);V(i,j);V(i+1,j+1);V(i+1,j);}
+}
+function hangTube(s,xs,n,l,C_,R_=null){
+  const st=xs[1]-xs[0],sm=l>2;if(sm)xs=[Math.max(0,xs[0]-st),...xs,Math.min(s.m,xs[xs.length-1]+st)];   // (a ring past each end, so that the light runs on over the joints)
+  const ring=xs.map(x=>{const p=hangPos(s,x,l>3),i=Math.min(s.m,Math.floor(x)),e=Math.min(s.m,i+1),d=l>3?shNorm(shSub(hangPos(s,Math.min(s.m,x+.06),1),hangPos(s,Math.max(0,x-.06),1))):hangDir(s,Math.round(x));
+    let X=shLerp(s.X[i],s.X[e],x-i);const w=X[0]*d[0]+X[1]*d[1]+X[2]*d[2];X=shNorm([X[0]-w*d[0],X[1]-w*d[1],X[2]-w*d[2]]);return {p,A:X,B:shCross(d,X),r:hangRad(s,x),x};});
+  hangSkin(xs.length-1,n,(i,j)=>{const g=ring[i],a=j/n*6.283185,r=g.r*(R_?R_(g.x,a):1),c=Math.cos(a)*r,q=Math.sin(a)*r;return [0,1,2].map(k=>g.p[k]+g.A[k]*c+g.B[k]*q);},(i,j)=>C_(ring[i].x,j/n*6.283185),s.vine?LVM.WEED:LVM.BONE,i=>hangTag(s,ring[i].x),(i,j)=>[j/n*6.283*ring[0].r,ring[i].x*1.4],(i,p)=>shSub(p,ring[i].p),sm?1:0);
+}
+// a loose thread: a rootlet or a tendril, through its own points
+function hangThread(pts,r,n,mat,c,tag){
+  const X=shNorm(shCross([.3,.2,.93],shSub(pts[1],pts[0])));hangSkin(pts.length-1,n,(i,j)=>{const d=shNorm(shSub(pts[Math.min(pts.length-1,i+1)],pts[Math.max(0,i-1)])),w=X[0]*d[0]+X[1]*d[1]+X[2]*d[2],A=shNorm([X[0]-w*d[0],X[1]-w*d[1],X[2]-w*d[2]]),B=shCross(d,A),a=j/n*6.283,q=r*(1-.8*i/(pts.length-1));return [0,1,2].map(k=>pts[i][k]+(A[k]*Math.cos(a)+B[k]*Math.sin(a))*q);},()=>c,mat,()=>tag,(i,j)=>[j*.02,i*.1],(i,p)=>shSub(p,pts[i]));
+}
+function hangLeaf(s,f,l,p,tag){
+  const ca=Math.cos(f.a),sa=Math.sin(f.a),g=s.c,dark=lvDye(g,.72),lit=lvDye(g,1.22),k=l===1?2.3:l===2?1.45:1,L=f.l*k,w=L*.44,dy=f.dy*k,tri=(a,b,c,n,ca_,cb,cc,mat=LVM.WEED)=>{hangV(a,n,mat,ca_,240,tag);hangV(b,n,mat,cb,240,tag);hangV(c,n,mat,cc,240,tag);};
+  const at=(u,v,h=0)=>[p[0]+ca*L*u-sa*w*v,p[1]+dy*(u*.6+u*u*.4)+h,p[2]+sa*L*u+ca*w*v],nn=shNorm([ca*.35,1,sa*.35]);
+  if(l<4){const T=at(1,0),A=at(.5,1,-.05*k),B=at(.5,-1,-.05*k),tip=f.fl||lit;tri(p,A,T,nn,dark,g,tip);tri(p,T,B,nn,dark,tip,g);return;}
+  // a stalk, and a blade in two halves folded along its midrib; at level 5 its edge is toothed and its veins stand proud
+  const n=l===5?7:3,W=u=>Math.sin(Math.PI*Math.pow(u,.72))**.8*(1-.18*u),fold=.20*L*.5,b0=.14,mid=u=>at(b0+(1-b0)*u,0,.035*L*Math.sin(u*3.1)),edge=(u,e,out=1)=>{const t=l===5?1+.055*((Math.round(u*n*2)&1)?-1:1):1,q=at(b0+(1-b0)*u-(l===5?0:0),e*W(u)*t*out,fold*W(u)*out-.10*L*u*out*out);return q;};
+  for(const e of [-1,1]){const N=shNorm([ca*.35+sa*e*.42,1,sa*.35-ca*e*.42]),N2=shNorm([ca*.3+sa*e*.75,.9,sa*.3-ca*e*.75]);
+    const st=l===5?n*2:n;for(let i=0;i<st;i++){const u=i/st,v=(i+1)/st,a=mid(u),b=mid(v),cu=lvMix(dark,lit,u),cv=lvMix(dark,lit,v),rib=lvDye(g,1.2);
+      if(l===5){const h1=edge(u,e,.55),h2=edge(v,e,.55),e1=edge(u,e),e2=edge(v,e),vein=i&1?lvDye(g,.95):lvDye(g,1.05);if(i)tri(a,h1,h2,N,rib,vein,vein);tri(a,h2,b,N,rib,vein,rib);if(i){tri(h1,e1,e2,N2,vein,cu,cv);}if(i<st-1)tri(h1,e2,h2,N2,vein,cv,vein);}
+      else{const e1=edge(u,e),e2=edge(v,e);if(i)tri(a,e1,e2,N,lvDye(cu,.9),cu,cv);if(i<st-1)tri(a,e2,b,N,lvDye(cu,.9),cv,lvDye(cv,.9));else tri(a,e2,b,N,cu,cv,cv);}}}
+  hangThread([p,shLerp(p,at(b0,0),.5),at(b0+.02,0)],l===5?.018:.014,3,LVM.WEED,lvDye(g,.8),tag);
+  if(f.fl){   // a flower at the stalk's end instead of a coloured tip
+    const O_=at(.30,0,.10+.12*L),m=l===5?6:5,R_=.17+.10*L;hangThread([p,shLerp(p,O_,.6),O_],.012,3,LVM.WEED,lvDye(g,.9),tag);
+    for(let i=0;i<m;i++){const a=i*6.283/m+f.a,c=Math.cos(a),q=Math.sin(a),pt=(u,v,h)=>[O_[0]+c*R_*u-q*R_*v,O_[1]+h*R_,O_[2]+q*R_*u+c*R_*v],N=shNorm([-c*.4,1,-q*.4]),D=lvDye(f.fl,.72);
+      const A=pt(.10,0,0),B=pt(.55,.30,.30),C=pt(.55,-.30,.30),T=pt(1,0,.22);if(l===5){const M_=pt(.58,0,.20),B2=pt(.88,.17,.32),C2=pt(.88,-.17,.32);tri(A,B,M_,N,D,f.fl,f.fl,LVM.WEB);tri(A,M_,C,N,D,f.fl,f.fl,LVM.WEB);tri(B,B2,M_,N,f.fl,f.fl,f.fl,LVM.WEB);tri(M_,C2,C,N,f.fl,f.fl,f.fl,LVM.WEB);tri(B2,T,M_,N,f.fl,f.fl,f.fl,LVM.WEB);tri(M_,T,C2,N,f.fl,f.fl,f.fl,LVM.WEB);
+        hangThread([O_,pt(.12,.02,.35),pt(.26,.04,.62)],.010,3,LVM.WEED,[250,222,120],tag);}else{tri(A,B,T,N,D,f.fl,f.fl,LVM.WEB);tri(A,T,C,N,D,f.fl,f.fl,LVM.WEB);}}
+  }
+}
+function hangSeg(g,l){
+  const {s,i,e}=g,n=e-i,R=mulberry32(s.seed^(i*7919)),xs=l===1?[i,e]:l===2?[i,i+(n>>1),e]:Array.from({length:n*(l===5?s.vine?5:6:l===4?3:1)+1},(_,k)=>i+k/(l===5?s.vine?5:6:l===4?3:1));
+  if(s.vine){
+    if(l>1)hangTube(s,xs,l===5?7:l===4?5:3,l,x=>lvMix(lvDye(s.bark,.8),s.c,.3+.6*x/s.m),l>3?(x,a)=>1+.16*Math.sin(a*2+x*5):null);
+    for(const f of s.leaf){if(f.x<i||f.x>=e&&!(e===s.m&&f.x<=e))continue;if(l===2&&f.j&1||l===1&&f.j&3)continue;hangLeaf(s,f,l,hangPos(s,f.x,l>3),hangTag(s,f.x));}
+    if(l===5){   // a younger shoot wound about it, and tendrils
+      const ring=x=>{const a=x*4.6+s.seed%6,d=hangPos(s,x,1),r=hangRad(s,x)*1.35,A=s.X[Math.min(s.m,Math.round(x))],B=shCross(hangDir(s,Math.min(s.m,Math.round(x))),A);return [0,1,2].map(k=>d[k]+(A[k]*Math.cos(a)+B[k]*Math.sin(a))*r);};
+      const N=n*6;for(let k=0;k<N;k+=6)hangThread(Array.from({length:7},(_,q)=>ring(i+(k+q)/6)),.026,3,LVM.WEED,lvMix(s.c,[168,150,96],.4),hangTag(s,i+k/6+.5));
+      for(let k=0;k<2;k++){const x=i+R()*n,p=hangPos(s,x,1),a=R()*6.28,c=Math.cos(a),q=Math.sin(a),h=.16+.14*R();hangThread(Array.from({length:14},(_,j)=>{const u=j/13,w=.075*u*(1.25-u);return [p[0]+c*h*u*1.6+Math.cos(j*1.15)*w,p[1]-h*u*1.7+Math.sin(j*1.15)*w,p[2]+q*h*u*1.6+Math.cos(j*1.15)*w*.6];}),.012,3,LVM.WEED,lvDye(s.c,1.25),hangTag(s,x));}
+    }
+    return;
+  }
+  if(l===1&&s.w<.14)return;
+  const w=s.w,big=w>.28,old=[150,132,102],ph=s.seed%7,cc=x=>lvMix(s.c,old,x/s.m*.45);
+  // bark: ridges that run with the root and wander round it, split into plates at level 5
+  const ridge=(x,a)=>{const t=a*(big?4:3)+Math.sin(x*.9+ph)*1.4,v=Math.abs(Math.sin(t));return l===5?1+.15*v-.10+.05*Math.sin(x*17+a*3+ph)*v+.10*Math.max(0,Math.sin(x*2.3+ph))**6:1+.11*v-.06;};
+  hangTube(s,xs,l===5?big?16:10:l===4?big?9:6:l===3?big?6:4:l===2?big?4:3:3,l,l>3?(x,a)=>{const v=Math.abs(Math.sin(a*(big?4:3)+Math.sin(x*.9+ph)*1.4)),c=lvDye(cc(x),.62+.55*v);c.push(150+100*v);return c;}:cc,l>3?ridge:null);
+  if(l<4)return;
+  // rootlets, fine as hair; and at level 5 pads of moss along the upper side, and a few pale fungi
+  for(let k=0,N=l===5?6+Math.min(6,w*14|0):3;k<N;k++){const x=i+R()*n,p=hangPos(s,x,1),a=R()*6.28,r=hangRad(s,x),h=(.18+.55*R())*(big?1.5:1),c=Math.cos(a),q=Math.sin(a),f=R()*6;
+    hangThread(Array.from({length:l===5?7:4},(_,j)=>{const u=j/(l===5?6:3);return [p[0]+c*(r*.8+h*.5*u)+.05*Math.sin(u*7+f)*h,p[1]-h*u*u-.04*u,p[2]+q*(r*.8+h*.5*u)+.05*Math.cos(u*6+f)*h];}),.010+.02*w,3,LVM.BONE,lvMix(cc(x),[176,150,112],.5),hangTag(s,x));}
+  if(l<5||w<.12)return;
+  for(let k=0;k<(big?5:3);k++){const x=i+(k+R()*.8)/(big?5:3)*n,p=hangPos(s,x,1),r=hangRad(s,x),a=R()*6.28,d=shNorm([Math.cos(a),.35,Math.sin(a)]),t=hangTag(s,x),o=shAdd(p,d,r*.86),z=.05+r*.42,U=shNorm(shCross(d,[.1,1,.2])),W_=shCross(d,U),c=[70+20*R(),112+34*R(),48];
+    if(k%4===3){for(let y=0;y<3;y++){const b=shAdd(shAdd(o,U,(y-1)*z*.9),W_,(R()-.5)*z),h=.05+.05*R(),T=shAdd(b,d,h);hangThread([b,shAdd(b,d,h*.6),T],.012,3,LVM.SHELL,[226,214,190],t);hangSkin(1,7,(ii,j)=>{const f=j/7*6.283,rr_=ii?.004:h*.62;return [0,1,2].map(q=>T[q]+d[q]*(ii?.032:0)+(U[q]*Math.cos(f)+W_[q]*Math.sin(f))*rr_);},()=>[232,206,164],LVM.SHELL,()=>t,()=>[0,0],(ii,pt)=>shAdd(shSub(pt,T),d,.02));}continue;}
+    for(let y=0;y<26;y++){const f=R()*6.283,e_=Math.sqrt(R())*z,b=shAdd(shAdd(o,U,Math.cos(f)*e_*1.5),W_,Math.sin(f)*e_),h=.035+.05*R(),g_=R()*6.283,sd=shAdd([0,0,0],shAdd([U[0]*Math.cos(g_),U[1]*Math.cos(g_),U[2]*Math.cos(g_)],W_,Math.sin(g_)),.016),T=shAdd(shAdd(b,d,h),[0,-1,0],h*.35),C=lvDye(c,.8+.5*R());
+      hangV(shAdd(b,sd,1),d,LVM.WEED,lvDye(C,.6),190,t);hangV(shSub(b,sd),d,LVM.WEED,lvDye(C,.6),190,t);hangV(T,d,LVM.WEED,lvDye(C,1.4),255,t);}}
+}
+// Some segments at one level, written into the shared buffer as finished vertices. each(segment, first vertex, count)
+function hangBatch(segs,l,each,most=1e9){
+  const org=[...CBORG],Q=HANGQ.v;CBORG.fill(0);cbo=0;CBTILE=0;cbRep=0;CAPS.sp.length=0;Q.length=0;const cut=[];
+  for(const g of segs){const at=cbo/28;hangSeg(g,l);let n=cbo/28-at;if(n>most){n=most-most%3;cbo=(at+n)*28;Q.length=(at+n)*3;}cut.push([g,at,n]);}
+  capFinish(0);const n=cbo/28,U=x=>clamp(Math.round((x/512+.5)*65535),0,65535);
+  for(const [g,at,len] of cut){const sky=g.s.shade;for(let v=at;v<at+len;v++){const o=v*28,q=v*3;CBi[o+15]=16+(CBi[o+15]&15);CBu[o+24]=sky;CBu[o+26]=Q[q];if(Q[q+1]===Q[q+1]){CBu16[o/2+8]=U(Q[q+1]);CBu16[o/2+9]=U(Q[q+2]);}}each(g,at,len);}
+  for(let i=0;i<3;i++)CBORG[i]=org[i];cbo=0;Q.length=0;return n;
+}
+// the point the levels are measured from, in a mesh's own space: the player, or the camera when it is off on its own
+function hangEye(m){const c=Math.hypot(camPos[0]-P.x,camPos[1]-P.y,camPos[2]-P.z)>25;return c?[camPos[0]-m.at[0],camPos[1]-m.at[1],camPos[2]-m.at[2]]:[P.x-m.at[0],P.y+1.2-m.at[1],P.z-m.at[2]];}
+const hangGap=(g,E)=>Math.max(0,Math.hypot(g.c[0]-E[0],g.c[1]-E[1],g.c[2]-E[2])-g.r);
+const hangLevel=d=>{let l=1;while(l<5&&d<HANG_AT[l+1])l++;return l;};
+function hangFree(p,k){const g=p.used[k];if(!g)return;g.slot[p.l-4]=-1;g.len[p.l-4]=0;p.used[k]=null;p.free.push(k);}
+function hangDrop(m){if(!m)return;for(const p of HANGP)for(let k=0;k<p.slots;k++)if(p.used[k]?.m===m)hangFree(p,k);HANGM.queue.length=0;delMesh(m);}
+// Levels 4 and 5 about the player: which segments want one, nearest first; then a few are grown each frame
+function hangClose(){
+  const H=HANGM;H.frame++;
+  if(H.frame%6===0){
+    H.queue.length=0;const want=[];
+    for(const m of H.meshes.values()){if(!m)continue;const E=hangEye(m);if(Math.hypot(E[0],E[2])>m.r*1.5+HANG_AT[4]*1.2)continue;
+      for(const C of m.cells){if(Math.hypot(Math.max(0,Math.abs(C.c[0]-E[0])-C.h[0]),Math.max(0,Math.abs(C.c[1]-E[1])-C.h[1]),Math.max(0,Math.abs(C.c[2]-E[2])-C.h[2]))>HANG_AT[4]*1.18)continue;
+        for(const g of C.segs){g.m=m;g.d=hangGap(g,E);if(g.d<HANG_AT[4]*1.18)want.push(g);}}}
+    want.sort((a,b)=>a.d-b.d);
+    for(const p of HANGP){const near=want.filter(g=>g.d<HANG_AT[p.l]*(g.slot[p.l-4]>=0?1.18:1)).slice(0,p.slots),keep=new Set(near);for(let k=0;k<p.slots;k++)if(p.used[k]&&!keep.has(p.used[k]))hangFree(p,k);
+      for(const g of near)if(g.slot[p.l-4]<0)H.queue.push([g,p]);}
+    H.queue.sort((a,b)=>a[0].d+(a[1].l===5?3:0)-b[0].d-(b[1].l===5?3:0));
+  }
+  if(!H.queue.length)return;
+  const keep=[cbo,cbRep,CBTILE,cbLocal],t0=performance.now();cbLocal=0;
+  try{do{const [g,p]=H.queue.shift();if(g.slot[p.l-4]>=0||!H.meshes.size)continue;
+    if(!p.mesh){p.mesh=makeCharMesh();gl.bindBuffer(gl.ARRAY_BUFFER,p.mesh.vbo);gl.bufferData(gl.ARRAY_BUFFER,p.slots*p.size*28,gl.DYNAMIC_DRAW);for(let k=p.slots-1;k>=0;k--){p.used[k]=null;p.free.push(k);}}
+    const k=p.free.pop();if(k===undefined)continue;const n=hangBatch([g],p.l,()=>{},p.size);
+    gl.bindBuffer(gl.ARRAY_BUFFER,p.mesh.vbo);gl.bufferSubData(gl.ARRAY_BUFFER,k*p.size*28,CBu,0,n*28);p.used[k]=g;g.slot[p.l-4]=k;g.len[p.l-4]=n;H.peak=Math.max(H.peak||0,n/p.size);
+  }while(H.queue.length&&performance.now()-t0<(isTouch?1.2:2));}
+  finally{gl.bindBuffer(gl.ARRAY_BUFFER,null);[cbo,cbRep,CBTILE,cbLocal]=keep;}
+}
+// The segments of one rock that are in view, each at its own level
+function hangDraw(m,eye,u){
+  const Q=HANGQ.runs,E=hangEye(m),P_=eye.planes,q=m.pose,cam=[eye.x,eye.y,eye.z];for(const r of Q)r.length=0;
+  const run=(l,f,n)=>{if(!n)return;const r=Q[l],k=r.length;if(l<4&&k&&r[k-2]+r[k-1]===f)r[k-1]+=n;else r.push(f,n);};
+  next:for(const C of m.cells){
+    const c=C.c,h=C.h;for(let i=0;i<P_.length;i+=4)if(P_[i]*c[0]+P_[i+1]*c[1]+P_[i+2]*c[2]+P_[i+3]< -(Math.abs(P_[i])*h[0]+Math.abs(P_[i+1])*h[1]+Math.abs(P_[i+2])*h[2]+2))continue next;
+    const ax=Math.abs(c[0]-cam[0]),az=Math.abs(c[2]-cam[2]);
+    if(q.far?Math.hypot(ax+h[0],az+h[2])<q.cut-20:Math.hypot(Math.max(0,ax-h[0]),Math.max(0,az-h[2]))>q.cut)continue;
+    const x=Math.abs(c[0]-E[0]),y=Math.abs(c[1]-E[1]),z=Math.abs(c[2]-E[2]),lo=hangLevel(Math.hypot(x+h[0],y+h[1],z+h[2])),hi=hangLevel(Math.hypot(Math.max(0,x-h[0]),Math.max(0,y-h[1]),Math.max(0,z-h[2])));
+    if(lo===hi&&lo<4){run(lo,C.f[lo],C.n[lo]);continue;}
+    for(const g of C.segs){let l=hangLevel(hangGap(g,E));while(l>3&&g.slot[l-4]<0)l--;if(l>3)run(l,g.slot[l-4]*HANGP[l-4].size,g.len[l-4]);else run(l,g.f[l],g.n[l]);}
+  }
+  for(let l=5;l>0;l--){
+    const r=Q[l],n=r.length/2;if(!n)continue;if(HANGQ.f.length<n){HANGQ.f=new Int32Array(n*2);HANGQ.c=new Int32Array(n*2);}
+    for(let i=0;i<n;i++){HANGQ.f[i]=r[i*2];HANGQ.c[i]=r[i*2+1];}
+    gl.bindVertexArray(l>3?HANGP[l-4].mesh.vao:m.vao);if(HANGM.show)gl.uniform4f(u.uHang,HANG_AT[3],HANG_AT[2],l,0);
+    if(MD)MD.multiDrawArraysWEBGL(gl.TRIANGLES,HANGQ.f,0,HANGQ.c,0,n);else for(let i=0;i<n;i++)gl.drawArrays(gl.TRIANGLES,HANGQ.f[i],HANGQ.c[i]);
+  }
+  gl.bindVertexArray(m.vao);
 }
 function stepHang(){
   if(!P.ready)return;const H=HANGM;
-  if(H.gen!==CLGEN){H.gen=CLGEN;for(const m of H.meshes.values())if(m)delMesh(m);H.meshes.clear();H.job=null;H.tick=0;}
+  if(H.gen!==CLGEN){H.gen=CLGEN;for(const m of H.meshes.values())hangDrop(m);H.meshes.clear();H.job=null;H.tick=0;}
   const now=performance.now();
   if(now>=H.tick){H.tick=now+600;H.near=hangSources(P.x,P.z,HANG_FAR).slice(0,isTouch?6:20);CLLX=NaN;
-    const all=new Set(H.near.map(q=>q.id));for(const [id,m] of H.meshes)if(!all.has(id)&&(!m||Math.hypot(m.at[0]-P.x,m.at[2]-P.z)>HANG_FAR+m.r+90)){if(m)delMesh(m);H.meshes.delete(id);}}
+    const all=new Set(H.near.map(q=>q.id));for(const [id,m] of H.meshes)if(!all.has(id)&&(!m||Math.hypot(m.at[0]-P.x,m.at[2]-P.z)>HANG_FAR+m.r+90)){hangDrop(m);H.meshes.delete(id);}}
   if(!H.job){const S=H.near.find(q=>!H.meshes.has(q.id));if(S)H.job={S,g:hangGrow(S)};}
   if(H.job){const keep=[cbo,cbRep,CBTILE,cbLocal];cbLocal=0;const t0=performance.now();
     try{do{const s=H.job.g.next();if(s.done){if(s.value)s.value.r=H.job.S.r;H.meshes.set(H.job.S.id,s.value);H.job=null;break;}}while(performance.now()-t0<(isTouch?1.5:2.5));}
     finally{[cbo,cbRep,CBTILE,cbLocal]=keep;CLLX=NaN;}}
+  hangClose();
 }
 // far: in the far land's own depth range, all of it; near: only what stands inside the detailed terrain
 function drawHang(far,cut,shadowOn,fogNear,fogFar,time){
   const L=[];for(const m of HANGM.meshes.values()){if(!m)continue;const d=Math.hypot(m.at[0]-camPos[0],m.at[2]-camPos[2]);if(d-m.r*1.5>fogFar||far&&d+m.r*1.5<cut-20||!far&&d-m.r*1.5>cut)continue;L.push([d,m]);}
   if(!L.length)return;L.sort((a,b)=>a[0]-b[0]);
   const cf=gl.isEnabled(gl.CULL_FACE),keep=far?PM.slice():null;gl.disable(gl.CULL_FACE);if(far)PM.set(PML);
-  const pose={A:[1,0,time,0],F:[0,0,0,-1],J:[far?0:cut,0,1,0],pad:3,B:{t:{accent:[120,200,120]}}};
+  const pose={A:[1,0,time,0],F:[0,0,0,-1],J:[far?0:cut,0,1,0],pad:3,far,cut,B:{t:{accent:[120,200,120]}}};
   try{for(const [,m] of L){m.pose=pose;drawCapital(m,m.at,MDL_ID,shadowOn&&!far,fogNear,fogFar,time);}}
   finally{if(far)PM.set(keep);if(cf)gl.enable(gl.CULL_FACE);}
 }
@@ -60517,6 +60656,7 @@ $('devPzGo').addEventListener('click',()=>{if(!everPlayed||!P.ready)return devSa
 function findHangs(){let best=null,bd=1e9;const a=Math.floor((P.x+OFX)/HANGC),b=Math.floor((P.z+OFZ)/HANGC);
   for(let R=0;R<12&&(!best||bd>(R-1)*HANGC);R++)for(let j=-R;j<=R;j++)for(let i=-R;i<=R;i++){if(Math.max(Math.abs(i),Math.abs(j))!==R)continue;const L=hangCell(a+i,b+j);if(!L)continue;const d=Math.hypot(L[0].x-OFX-P.x,L[0].z-OFZ-P.z);if(d<bd){bd=d;best=L;}}
   return best;}
+$('bHangLod').addEventListener('click',()=>{HANGM.show=!HANGM.show;devSay(HANGM.show?'Vine detail levels are coloured. Press again for their own colours.':'Vines are back in their own colours.');});
 $('bGoPeaks').addEventListener('click',()=>{
   if(!everPlayed||!P.ready)return devSay('Start the game first, then come back here.');if(wildRide)return devSay('Get off your mount first.');
   const L=findHangs();if(!L)return devSay('No floating mountains within 12 km of here.');const q=L[0],x=q.x-OFX,z=q.z-OFZ,at=Math.hypot(x-P.x,z-P.z)<230;
