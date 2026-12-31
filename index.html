@@ -1536,6 +1536,8 @@ body #distressToast{transform:translate(-50%,10px)}body #distressToast.show{tran
       <summary>Dev tools</summary>
       <div class="devGrid">
         <button class="devCard" id="bFleetLab" type="button"><b>Fleet Flight Lab</b><span>Build a scout, pilot it around the Arks and Tribunal, or step outside in your suit.</span></button>
+        <button class="devCard" id="bLeviLab" type="button"><b>Leviathan Lab</b><span>Look over all four kinds up close, with their modules shown and their jaws working.</span></button>
+        <button class="devCard" id="bLeviMeet" type="button"><b>Meet a Leviathan</b><span>Takes you to the nearest deep ocean, with one ahead of you</span></button>
         <button class="devCard" id="bOpenFaceLab" type="button"><b>Face Generator</b><span>Procedural heads, species, hair, helmets and expressions</span></button>
         <button class="devCard" id="bOpenRig" type="button"><b>Rig Animator</b><span>Keyframe the character rig: attacks, emotes and clips for scenes</span></button>
         <button class="devCard" id="bOpenCut" type="button"><b>Cutscene Maker</b><span>Actors, shots with f-stop, dialogue, faces, lighting and locations</span></button>
@@ -1987,7 +1989,7 @@ textarea{width:100%;min-height:90px;padding:8px;font:11px ui-monospace,monospace
 {
 'use strict';
 const $=id=>document.getElementById(id);
-let fleetLab=null;
+let fleetLab=null,leviLab=null;
 for(const type of ['keydown','keyup'])window.addEventListener(type,e=>{
   if(!fleetLab||e.code==='F8'||e.code==='F9')return;
   e.stopImmediatePropagation();
@@ -10900,6 +10902,15 @@ precision highp float;precision highp int;uniform int uReleased;
 ${FLEET_VS}
 layout(location=0) in vec3 aP;layout(location=1) in vec4 aN;layout(location=2) in vec2 aUV;layout(location=3) in vec4 aC;layout(location=4) in vec4 aE;
 uniform mat4 uVP,uLVP;uniform vec3 uOrg;uniform mat3 uMdl;
+uniform vec4 uSwA,uSwB,uJaw;   // a living hull: see leviBend
+void leviBend(inout vec3 p,inout vec3 n,int tag,vec3 at){
+  if(tag==200){float a=uJaw.z,b=uJaw.w;vec2 d=p.yz-uJaw.xy;p.yz=uJaw.xy+vec2(d.x*a+d.y*b,d.y*a-d.x*b);n.yz=vec2(n.y*a+n.z*b,n.z*a-n.y*b);}
+  float ax=max(0.,abs(at.x)-uSwB.y),beat=uSwB.x*sin(uSwA.z-at.z*uSwA.y*1.3-1.);p.y+=ax*beat+(uFleet!=0?0.:0.);if(ax>0.)n.x-=sign(p.x)*beat*n.y;
+  if(tag>2&&tag<200){float w=float(tag-2)*.01,q=uSwA.z*1.7-p.z*.055+p.y*.03;p.x+=sin(q)*w*uSwA.x*1.5;p.y+=cos(q*.83)*w*uSwA.x*.9;}
+  float e=clamp((p.z-uSwA.w)/uSwB.w,0.,1.),env=.10+.90*e*e,a=uSwA.y*p.z-uSwA.z,s=uSwA.x*env*sin(a)+uSwB.z*e*e;
+  float d=uSwA.x*(env*uSwA.y*cos(a)+1.8*e/uSwB.w*sin(a))+2.*uSwB.z*e/uSwB.w,c=1./sqrt(1.+d*d);
+  p=vec3(s+p.x*c,p.y,p.z-p.x*d*c);n=vec3((n.x+n.z*d)*c,n.y,(n.z-n.x*d)*c);
+}
 invariant gl_Position;
 out vec3 vW,vN,vCol,vP,vL_;out vec2 vUV;out float vAO,vSky,vEmi;out vec4 vL;flat out int vMat;
 void main(){vec3 ap=aP,an=aN.xyz;vMat=int(aN.w*127.+.5);vUV=vMat==13?aUV:(aUV-.5)*512.;vCol=aC.rgb;
@@ -10907,7 +10918,9 @@ void main(){vec3 ap=aP,an=aN.xyz;vMat=int(aN.w*127.+.5);vUV=vMat==13?aUV:(aUV-.5
   if(uReleased>0&&uFleet==0&&abs(aE.w*255.-247.)<.25&&int(aE.z*255.+.5)<=uReleased){
     gl_Position=vec4(2.,2.,2.,1.);return;
   }
-  vP=ap;vL_=an;vec3 lp=uMdl*ap,wn=uMdl*an,wp=lp+uOrg;vW=wp;vN=wn;vAO=aC.a;vSky=aE.x;vEmi=aE.y;
+  vP=ap;vL_=an;
+  if(uSwB.w>0.){int tag=int(aE.z*255.+.5);if(uFleet!=0)tag=aFleetPos.z<uJaw.y&&aFleetPos.y<uJaw.x-.01*uSwB.w?200:0;leviBend(ap,an,tag,ap);}
+  vec3 lp=uMdl*ap,wn=uMdl*an,wp=lp+uOrg;vW=wp;vN=wn;vAO=aC.a;vSky=aE.x;vEmi=aE.y;
   vL=uLVP*vec4(wp+normalize(wn)*.04,1.);gl_Position=uVP*vec4(lp,1.);}`;
 const HULLZFS=`#version 300 es
 precision mediump float;void main(){}`;
@@ -10918,7 +10931,7 @@ uniform vec3 uCam,uSunDir,uSunCol,uSkyCol,uGndCol,uFogCol,uZen,uHor,uGlow;unifor
 uniform int uShadowOn,uNL;uniform sampler2DShadow uShadow;uniform float uTexel,uTime,uUnder,uNight,uSunset,uAlpha;
 uniform vec4 uLights[12];uniform vec3 uLCol[12];
 ${FLIGHT_PBR}
-uniform sampler2D uCharAlb,uNoise;uniform sampler3D uVox;uniform vec3 uVox0,uVoxS;uniform vec4 uCap;
+uniform sampler2D uCharAlb,uNoise;uniform sampler3D uVox;uniform vec3 uVox0,uVoxS;uniform vec4 uCap;uniform vec3 uGlowC;uniform float uGrid;
 out vec4 o;
 ${SHADOWFN}
 ${LIGHTSFN}
@@ -10970,7 +10983,34 @@ void main(){
     float a=texture(uCharAlb,uv).r;a*=smoothstep(.2,.42,wear+.12);if(a<.5)discard;
     rough=.5;metal=0.;m=99;
   }
-  if(m==0||m==1||m==5||m==8||m==4){
+  if(m>=16){   // living matter: hide, plate, bone, web, flesh, eye, shell, weed
+    int g=m-16;vec2 w=vUV;float pw=px/uCap.w,pulse=.5+.5*sin(uTime*1.15-vP.z*.045),n0=fbm(w*.09+4.),n1=fbm(w*.55+9.),n2_=n2(w*3.1),fn=1.-smoothstep(.04,.30,pw);metal=0.;
+    if(g==0||g==1){
+      // scales in staggered rows, each lifted at its free edge; on armour they are finer and half worn away
+      float c=g==0?1.7:.95;vec2 q=w/vec2(c,c*1.15);float hit=0.,id=0.;vec2 o=vec2(0.);
+      for(int i=1;i>=0;i--){float rw=floor(q.y)+float(i)-1.;vec2 e=vec2(fract(q.x+.5*mod(rw,2.))-.5,q.y-rw-.62);float d=length(e*vec2(1.,.86));if(d<.63&&hit<.5){hit=1.;o=e;id=h2(vec2(floor(q.x+.5*mod(rw,2.)),rw)+7.);}}
+      float k=(1.-smoothstep(c*.12,c*.62,pw))*(g==0?1.:.55),d=length(o*vec2(1.,.86)),rim=smoothstep(.44,.62,d);
+      bmp+=(o*vec2(1.1,1.5)*smoothstep(.1,.6,d)-vec2(0.,.25))*k*1.1;cav=max(cav,rim*.75*k);base*=mix(1.,.74+.46*id-.25*o.y,k);
+      base*=.66+.75*n0;base=mix(base,base*vec3(.72,.95,.80),smoothstep(.5,.75,n1));rough=.34+.22*n1;
+      if(g==1){float ring=abs(fract(w.y*.62+n1*.7)-.5);bmp.y+=(ring-.25)*.7*fn;base*=.86+.28*ring;base=mix(base,vec3(.52,.50,.42),smoothstep(.60,.78,n1*.6+n2_*.4)*.35);rough=.30+.25*n1;}
+      // moss, thickest where silt settles
+      float moss=smoothstep(.50,.72,n0*.75+n1*.25+.16*N.y);base=mix(base,vec3(.05,.095,.03)*(.6+1.1*n2_),moss*.62);rough=mix(rough,.88,moss*.8);bmp+=(vec2(n2(w*5.+3.),n2(w*5.+31.))-.5)*moss*1.3*fn;
+      // light running under the skin, along the body
+      float vn=abs(n2(w*vec2(.16,.10)+n1*.6+17.)-.5),ln=line(vn,.012,pw*.10)*smoothstep(.42,.60,n2(w*.045+40.));if(g==0){emi+=uGlowC*ln*(.25+1.5*pow(pulse,3.))*1.15;base*=1.-.4*ln;}
+      vec2 pit=fract(w*.8)-.5;float sp=h2(floor(w*.8)+3.);if(sp>.93&&g==0)emi+=uGlowC*(1.-smoothstep(.06,.16+pw*.5,length(pit)))*(.4+1.2*pulse)*min(1.,.4/max(pw,.01));
+    }else if(g==2){
+      float st=fbm(w*vec2(2.2,.16)),cr=abs(n2(w*vec2(.9,.22)+5.)-.5);base*=.62+.72*st;base=mix(base,base*vec3(.70,.58,.42),smoothstep(.48,.75,n1)*.7);
+      bmp+=vec2(st-.5,n2_-.5)*.9*fn;cav=max(cav,line(cr,.018,pw*.3)*.8);rough=.38+.25*st;base=mix(base,vec3(.05,.08,.035),smoothstep(.62,.82,n0)*.45);
+    }else if(g==3){
+      // web: veins that branch, and daylight through it
+      float v1=abs(n2(w*vec2(.30,.12)+n1*.5)-.5),v2=abs(n2(w*vec2(.9,.55)+3.)-.5),ve=max(line(v1,.022,pw*.25),line(v2,.02,pw*.7)*.55*fn);
+      base*=.66+.6*n1;base=mix(base,base*vec3(1.5,.55,.5),ve*.55);bmp+=(vec2(n1,n2_)-.5)*.6*fn;cav=max(cav,ve*.35);rough=.32+.2*n1;
+      float back=max(dot(-N,normalize(uSunDir)),0.);emi+=base*uSunCol*(back*.34+.02)*(1.-ve*.6)*smoothstep(.08,.55,vSky);emi+=uGlowC*ve*(.05+.35*pow(pulse,4.));
+    }else if(g==4){base*=.62+.7*n1;bmp+=(vec2(n2(w*2.4),n2(w*2.4+19.))-.5)*1.5*fn;rough=.14+.2*n2_;cav=max(cav,smoothstep(.62,.4,n1)*.5);}
+    else if(g==5){rough=.05;base*=.8;float nve=abs(dot(N,V));emi+=base*(vEmi*2.6)*(.62+.38*pulse)*(.55+.6*n1)*(.12+.88*nve*nve);}
+    else if(g==6){float p1=n2(w*4.7),p2=n2(w*11.+7.);base*=.55+.75*p1;bmp+=(vec2(p1,n2(w*4.7+33.))-.5)*2.1*fn;cav=max(cav,smoothstep(.42,.22,p2)*.7*fn);rough=.86;base=mix(base,vec3(.06,.10,.04),smoothstep(.55,.8,n0)*.4);}
+    else{base*=.6+.8*n1;rough=.62;bmp.x+=(n2(w*vec2(5.,.6))-.5)*1.2*fn;emi+=base*uSunCol*.10*vSky;}
+  }else if(m==0||m==1||m==5||m==8||m==4){
     vec2 big=m==4?vec2(9.,7.):m==5?vec2(7.,11.):fed?vec2(17.,23.):vec2(21.,16.);
     Plate A=plate(uv,big,3.+float(m),2),Q=plate(uv+A.id*37.,m==4?vec2(1.7,1.7):m==5?vec2(2.4,3.6):vec2(5.2,6.8),9.,3);
     float d1_=min(A.d,Q.d),tone=.80+.24*Q.id+.16*A.id;
@@ -11069,7 +11109,8 @@ void main(){
   }else if(m==15){
     float f=n2(uv*.7+uTime*.6)*.16;emi+=pow(vCol,vec3(1.6))*(vEmi*3.1+.12)*(.92+f);base*=.05;rough=.4;metal=0.;
   }
-  cav*=1.-.15*step(8.5,float(m));
+  cav*=1.-.15*step(8.5,float(m))*step(float(m),15.5);
+  if(uGrid>0.){float sz=32.,dm=dist/S;for(int i=0;i<4;i++)if(sz*uGrid/dm>=80.)sz*=.5;vec3 q=vP/sz,f=abs(fract(q)-.5),id=floor(q);float e=max(f.x,max(f.y,f.z));base=mix(base,(.5+.5*cos(vec3(0.,2.1,4.2)+h1(dot(id,vec3(1.,57.,113.)))*6.28)),.55);emi*=.5;}
   // light
   bmp=clamp(bmp,-1.6,1.6);vec3 n=normalize(N+(T*bmp.x+B*bmp.y)*.62);
   vec3 nx=dFdx(n),ny=dFdy(n);rough=clamp(sqrt(rough*rough+min(.20,.35*(dot(nx,nx)+dot(ny,ny)))),.07,1.);
@@ -11098,6 +11139,7 @@ void main(){
   }
   vec3 plc=pointLights(vW,n,0.)*ao;col+=((1.-metal)*base+F0*.5)*plc;col=liftDark(col,sk,plc);
   {float pk=max(col.r,max(col.g,col.b));if(pk>.98){float x=pk-.98;col*=(.98+(uFleetPBR?1.9*(1.-exp(-x/1.9)):.22*(1.-exp(-x/.4))))/pk;}}
+  if(uCap.x>4.5&&uUnder>.5)col*=uwAtt(vW.y,.85);
   col+=emi*mix(1.,.72,uUnder);
   if(any(isnan(col))||any(isinf(col)))col=base*.2;
   o=vec4(fogApply(col,vW),uAlpha);
@@ -44172,7 +44214,7 @@ function marineType(id){
   const name=giant?pick(['Rift','Trench','Hadal','Eclipse'])+' '+label+' Leviathan':['Small ','Medium ','Large '][size]+label;
   const elements=[E_H2O,E_CA,E_O2,E_N,E_P],first=pick(elements),second=pick(elements.filter(e=>e!==first));
   const t={...wildType(48),id,name,form,needs:[[first,2],[second,1]],gather:[first,second],waste:pick(elements),medium:'ocean',size,temper,leviathan:giant,marine:[...parts],
-    s:giant?5.6+r()*2:[.43,.82,1.43][size],speed:giant?5.4:2+r()*2,hp:giant?840:35+size*31,
+    s:giant?4*(5.6+r()*2):[.43,.82,1.43][size],speed:giant?8.5:2+r()*2,hp:giant?840:35+size*31,
     col:pick([[28,86,122],[151,56,75],[32,139,129],[88,63,157],[181,92,48],[54,91,106]]).map(x=>Math.round(x*(giant?.58:.81+.38*r()))),
     accent:pick([[77,255,228],[246,171,60],[249,121,157],[128,197,255],[221,243,121]]),
     long:length*(.89+r()*.24),wide:width*(.88+r()*.24),ride:size===2,mane:false,horns:'None',
@@ -44640,8 +44682,8 @@ function stepBlow(a,t){
   if(def.slam&&wildDistance(a,P)<40&&t.medium!=='ocean')burst(hx,gy+.12,hz,groundDustCol(softMatAt(hx,gy,hz).mat),Math.round(8+10*def.slam*s),false);
   if(def.gust)burst(hx,a.y+.2,hz,[210,216,220],8,false);
   if(e.dead||e.mode==='Dead'||e.stored||e.hp<=0&&e!==P)return;
-  const gap=wildDistance(a,e),reach=Math.max(h.reach,1.15+s*(.6+t.body.len*.75)+.75+(t.leviathan?s*t.body.len:0));
-  const facing=gap<.7?1:((e.x-a.x)*fx+(e.z-a.z)*fz)/gap;
+  const jaws=t.leviathan?s*(t.body.len+.35+.7*t.body.head):0,gap=jaws?Math.hypot(a.x+fx*jaws-e.x,a.z+fz*jaws-e.z):wildDistance(a,e),reach=jaws?s*t.body.head*1.5+3:Math.max(h.reach,1.15+s*(.6+t.body.len*.75)+.75+(t.leviathan?s*t.body.len:0));
+  const facing=gap<.7||jaws?1:((e.x-a.x)*fx+(e.z-a.z)*fz)/gap;
   const dy=Math.abs((t.medium==='ocean'&&(e===P||e.type!=null)?swimCenter(a)-swimCenter(e):a.y-e.y));
   if(gap>reach||facing<.12||dy>(h.mount?reach:2.7+s*.5)){return;}
   if(h.element){
@@ -44818,7 +44860,7 @@ function swimCenter(q){
   const t=wildType(q.type);return q.y+t.body.height*t.s;
 }
 function wildHunt(a,t,d){
-  const radius=t.leviathan?34:15;
+  const radius=t.leviathan?125:15;
   const sea=t.medium==='ocean';
   if(sea)d=P.water?Math.hypot(d,swimCenter(a)-swimCenter(P)):Infinity;
   let target=d<radius&&!outOfSight(a)?P:null,best=target?d:radius+1;
@@ -45340,7 +45382,7 @@ function shoulderVertex(p,v){
 }
 // One block is one metre. Keep dormant giants in the save and reserve both
 // patrol radii so two approaching animals still have 200 km between them.
-const patrol=70;
+const patrol=220;
 function giantRoom(x,z){
   return !wild.animals.some(a=>giantId(a.type)&&Math.hypot(x-a.hx,z-a.hz)<200000+2*patrol);
 }
@@ -45348,7 +45390,8 @@ function spawnMarine(used){
   const bio=biomeAt(P.x,P.z,terrainAt(P.x,P.z));
   if(!isOceanB(bio)||P.y>SEA+12)return;
   const deep=bio===BIO_DEEP_OCEAN;
-  let giant=deep&&giantRoom(P.x,P.z)&&!wild.cool.leviathan;
+  if(deep&&giantRoom(P.x,P.z)&&!wild.cool.leviathan)spawnLeviathan(used);
+  let giant=false;
   let left=(deep?12:5)-wild.animals.filter(a=>a.mode==='Wild'&&isMarine(a.type)&&wildDistance(a,P)<84).length;
   const gx=Math.floor(P.x/18),gz=Math.floor(P.z/18);
   for(let k=0;k<32&&(left>0||giant);k++){
@@ -45372,6 +45415,16 @@ function spawnMarine(used){
     wildIndividual(a);wild.animals.push(a);used.add(id);
     if(big){giant=false;saveDirty=true;}else left--;
   }
+}
+// It needs deep, open water about it, and comes from the edge of what can be seen
+function spawnLeviathan(used){
+  const n=Math.floor(wild.time/7),w=hash3(n,317,Math.floor(P.x/64))*6.283,d=105+45*hash3(n,319,Math.floor(P.z/64)),x=P.x+Math.cos(w)*d,z=P.z+Math.sin(w)*d;
+  const id='abyss/'+Math.floor(x/18)+'/'+Math.floor(z/18);if(used.has(id)||wild.cool[id])return;
+  const t=wildType(giantBase+Math.floor(hash3(Math.floor(x),320,Math.floor(z))*4096)),clear=(t.body.height+t.body.depth+.19)*t.s;let bed=0;
+  for(let k=0;k<7;k++){const a=k*1.047,r=k?42:0,X=x+Math.cos(a)*r,Z=z+Math.sin(a)*r;if(biomeAt(X,Z,terrainAt(X,Z))!==BIO_DEEP_OCEAN&&!CL.isl)return;bed=Math.max(bed,bedAt(X,Z));}
+  if(!(bed>0)||SEA-bed<clear+3)return;
+  const y=clamp(P.y-clear*.5,bed+2,SEA-clear),a={id,type:t.id,x,y,z,hx:x,hz:z,hp:t.hp,yaw:w+1.6,mode:'Wild',cd:0,food:0,output:0,swimming:true,born:Math.floor(wild.time)};
+  wildIndividual(a);wild.animals.push(a);used.add(id);saveDirty=true;
 }
 function wildSpawn(){
   const gx=Math.floor(P.x/64),gz=Math.floor(P.z/64);
@@ -46097,6 +46150,7 @@ function walkingHeight(x,z,t){
   return sum/weight;
 }
 function wildMove(a,t,dt,speed,low,target=null){
+  if(t.leviathan){leviSwim(a,t,dt,speed*animalSpeedScale,target);return;}
   const m=t.anatomy,sea=t.medium==='ocean',air=t.medium==='air';
   const ground=a.y-(a.hop||0);
   let pace=1;
@@ -46216,6 +46270,7 @@ function wildSteer(a,t,goal,dt,speed=a===wildRide?Math.hypot(P.vx,P.vz):0){
     const rng=mulberry32(xmur3('turn|'+a.id+'|'+a.type)());
     a.turnRadius=clamp((.85+t.body.len*t.s)*(t.medium==='air'?1.65:1)*(.83+.34*rng()),.85,5.8);
     a.turnSpeed=clamp((t.anatomy.pillar?2.5:t.medium==='air'?3.1:4.2)*(.85+.3*rng())/Math.sqrt(Math.max(.65,t.s)),1.85,4.8);
+    if(t.leviathan)a.turnSpeed=.42;   // (a body as long as a ship)
   }
   const cap=(a===wildRide?1+1.15*Math.abs(a.hardBank||0):1)*Math.min(a.turnSpeed,Math.max(1.65,speed/a.turnRadius));
   // Gaze leads the shoulder and hip rotations.
@@ -46799,7 +46854,7 @@ function wildStep(dt){
     if(attack&&target===P)a.onP=wild.time;
     const ranged=attack&&breathReady(a)&&gap<=12&&Math.abs(a.y-target.y)<2.4&&
       enemyLineOfSight(a.x,a.y+t.body.height*t.s,a.z,target.x,target.y+.7,target.z);
-    const meleeRange=t.leviathan?t.s*(t.body.len+.36):1.15+t.s*.6;
+    const meleeRange=t.leviathan?t.s*(t.body.len+.35+1.2*t.body.head):1.15+t.s*.6;
     a.moving=!!target&&(away||(!ranged&&gap>(attack?meleeRange:pet?6.3:.32)));
     const aim=target&&gap>.13&&(attack||a.moving)?Math.atan2(a.x-target.x,a.z-target.z)+(away?Math.PI:0):a.yaw;
     speed*=wildSteer(a,t,aim,dt,speed*animalSpeedScale*dinosaurPace(t));
@@ -46824,7 +46879,7 @@ function wildStep(dt){
       if(!rockSolid(a.x,y,a.z,null,true)&&!structSolidAt(a.x,y,a.z)&&!templeBodyBlocked(a.x,y,a.z))a.y=y;
       a.landed=false;a.ridePitch=clamp(Math.atan2(goal-a.y,Math.max(2,gap)),-.83,.83);
     }else if(t.medium==='air')a.ridePitch*=Math.exp(-dt*9);
-    if(attack&&!a.moving&&a.cd<=0&&Math.abs(t.medium==='ocean'?swimCenter(a)-swimCenter(target):a.y-target.y)<2.4&&Math.cos(aim-a.yaw)>.55){
+    if(attack&&!a.moving&&a.cd<=0&&Math.abs(t.medium==='ocean'?swimCenter(a)-swimCenter(target):a.y-target.y)<(t.leviathan?t.s*.45:2.4)&&Math.cos(aim-a.yaw)>(t.leviathan?.9:.55)){
       if(pet&&!enemyLineOfSight(a.x,a.y+t.body.height*t.s,a.z,target.x,target.y+.7,target.z))continue;
       startAttack(a,t,target,beastPower(a));a.cd=Math.max(1.7-.08*a.skill,attackSpan(a,t)+.25);
     }
@@ -48501,13 +48556,19 @@ function wildEmitShown(a,fn){
 }
 // An animal as it was written last time, moved to where it is now
 let wildTurn=0;
+function leviShow(a,time,count){
+  const t=wildType(a.type),B=leviBody(t),gap=leviGap(a,B,camPos[0],camPos[1],camPos[2]);if(a.stored||gap>wildFar()*2+LV_REACH||OUTSEE.hid&&a.y>ghAt(Math.floor(a.x),Math.floor(a.z))-3)return count;
+  const m=leviHull(t,gap<LV_REACH+60),hull=m&&gap<LV_REACH;
+  count=wildEmitShown(a,()=>emitLeviathan(a,t,time,gap,count,Math.min(3,Math.floor(gap/90)),!hull));
+  if(hull)LEVI.see.push(a);return count;
+}
 function wildRepeat(a,p,count){
   while(cbo+p.n>CB.byteLength)cbGrow();const from=cbo,base=from/28,dx=a.x-CBORG[0]-p.x,dy=a.y-CBORG[1]-p.y,dz=a.z-CBORG[2]-p.z;CBu.set(p.v.subarray(0,p.n),from);cbo+=p.n;
   for(let j=from>>2,e=cbo>>2;j<e;j+=7){CBf[j]+=dx;CBf[j+1]+=dy;CBf[j+2]+=dz;}
   wildReserve(count+p.m);for(let k=0;k<p.m;k++)wildIndices[count++]=base+p.i[k];return count;
 }
 function wildBuild(time,vp){
-  sleepHeads.length=0;wildMesh.shadowCount=0;wildMesh.mix=[];FOOTB.n=0;
+  LEVI.see=[];leviStep(isTouch?2:3);sleepHeads.length=0;wildMesh.shadowCount=0;wildMesh.mix=[];FOOTB.n=0;
   wildMesh.n=0;if(STUDIO.open&&STUDIO.tool==="rig"&&RIGED.subject==="creature"){rigCreaturePreview();return;}if(!playing||!P.ready||STUDIO.open)return;
   cbo=0;CBORG[0]=P.x;CBORG[1]=P.y;CBORG[2]=P.z;
   const dark=[35,31,44],ivory=[245,231,188],mint=[82,244,196];
@@ -48530,7 +48591,9 @@ function wildBuild(time,vp){
   // once; those get a draw each, with the share of the 8x8 stipple pattern they may fill.
   const range=wildFar(),mixed=[];frustum(vp);wildTurn++;
   for(const a of wild.animals){
-    const dist=wildDistance(P,a),R=giantId(a.type)?range*1.35:range;
+    const dist=wildDistance(P,a);
+    if(giantId(a.type)){count=leviShow(a,time,count);continue;}
+    const R=range;
     if(a.stored||dist>R||OUTSEE.hid&&a.y>ghAt(Math.floor(a.x),Math.floor(a.z))-3)continue;
     const t=wildType(a.type);let q=wildLods.get(a);
     {const b=t.body,m=1+t.s*2.2*(b.len+b.width+b.height+(b.tail||0));if(a!==wildRide&&a!==wildGlider&&!a.perched&&dist>12+m&&!boxVis(a.x-m,a.y-m,a.z-m,a.x+m,a.y+m,a.z+m)){if(q)q.pose=null;continue;}}   // out of sight, and too far for its shadow to show
@@ -52944,7 +53007,7 @@ gl.bindBuffer(gl.ARRAY_BUFFER,rboxVBO);gl.bufferData(gl.ARRAY_BUFFER,buf,gl.DYNA
 const DRS={s:1,acc:0,n:0,cpu:0,floor:0.55,ceil:1,hold:0,last:null,up:null,wait:25,calm:0,key:'tetra.scale'};
 try{const v=JSON.parse(localStorage.getItem(DRS.key)||'null');if(v&&v[0]===GPU_NAME&&v[1]>=.55&&v[1]<=1)DRS.s=v[1];}catch(e){}
 const drsKeep=()=>{if(DRS.saved===DRS.s)return;DRS.saved=DRS.s;try{localStorage.setItem(DRS.key,JSON.stringify([GPU_NAME,DRS.s]));}catch(e){}};
-function drsTick(rdt,cpu){if(!S.autoRes||!playing&&!fleetLab){if(!S.autoRes)DRS.s=1;DRS.acc=DRS.n=DRS.cpu=0;DRS.last=DRS.up=null;return;}
+function drsTick(rdt,cpu){if(!S.autoRes||!playing&&!fleetLab&&!leviLab){if(!S.autoRes)DRS.s=1;DRS.acc=DRS.n=DRS.cpu=0;DRS.last=DRS.up=null;return;}
 DRS.acc+=rdt;DRS.n++;DRS.cpu+=cpu;if(DRS.acc<1.5)return;
 const fps=DRS.n/DRS.acc,cpuF=DRS.cpu/1000/DRS.acc;DRS.acc=DRS.n=DRS.cpu=0;
 if(DRS.hold>0)DRS.hold-=1.5;else{DRS.floor=0.55;DRS.ceil=1;}
@@ -52962,7 +53025,7 @@ let viewWH=null;const viewStale=()=>{viewWH=null;};
 addEventListener('resize',viewStale);document.addEventListener('fullscreenchange',viewStale);const viewObs=typeof ResizeObserver==='function'?new ResizeObserver(viewStale):null;viewObs?.observe(canvas);
 function viewDims(){if(viewWH&&viewObs)return viewWH;return viewWH=[Math.max(1,canvas.clientWidth||innerWidth),Math.max(1,canvas.clientHeight||innerHeight)];}
 function nativeBuf(){const c=dprCap(),[vw,vh]=viewDims();return [Math.max(1,Math.floor(vw*c)),Math.max(1,Math.floor(vh*c))];}
-function resize(introSpace=false){let w,h;const menuSpace=typeof spaceMenuDraw!=='undefined'&&spaceMenuDraw&&!CINE.active&&!fleetLab;const i=menuSpace?0:S.resI|0,pick=i>0?SCR[i]:null,[vw,vh]=viewDims();if(pick){const n=nativeBuf(),fit=Math.min(1,n[0]/pick[0],n[1]/pick[1]);w=Math.max(1,Math.round(pick[0]*fit*DRS.s));h=Math.max(1,Math.round(pick[1]*fit*DRS.s));}
+function resize(introSpace=false){let w,h;const menuSpace=typeof spaceMenuDraw!=='undefined'&&spaceMenuDraw&&!CINE.active&&!fleetLab&&!leviLab;const i=menuSpace?0:S.resI|0,pick=i>0?SCR[i]:null,[vw,vh]=viewDims();if(pick){const n=nativeBuf(),fit=Math.min(1,n[0]/pick[0],n[1]/pick[1]);w=Math.max(1,Math.round(pick[0]*fit*DRS.s));h=Math.max(1,Math.round(pick[1]*fit*DRS.s));}
 else{const dpr=menuSpace?Math.min(window.devicePixelRatio||1,2):dprCap()*DRS.s;w=Math.max(1,Math.floor(vw*dpr));h=Math.max(1,Math.floor(vh*dpr));}
 if(introSpace&&S.autoRes){
   // Bound pixel cost on software rasterizers. The HUD remains native CSS.
@@ -54837,6 +54900,10 @@ function fleetInit(){
   for(let i=0;i<FLEET_KITS;i++){
     cbo=0;CBTILE=0;cbRep=0;
     CAPS.sp.length=0;emitFleetKit(i>>1,i&1);capFinish(0,16);
+    fleetKits.push(fleetKitMesh());
+  }
+}
+function fleetKitMesh(){
     const m=makeCharMesh();
     gl.bindVertexArray(m.vao);gl.bindBuffer(gl.ARRAY_BUFFER,m.vbo);
     gl.bufferData(gl.ARRAY_BUFFER,CBu.subarray(0,cbo),gl.STATIC_DRAW);
@@ -54847,8 +54914,7 @@ function fleetInit(){
       gl.vertexAttribPointer(5+k,k?3:4,gl.FLOAT,false,40,k===0?0:k===1?16:28);
       gl.vertexAttribDivisor(5+k,1);
     }
-    gl.bindVertexArray(null);fleetKits.push(m);
-  }
+    gl.bindVertexArray(null);return m;
 }
 function fleetAttach(m){
   const plan=m.fleet={source:CBu.slice(0,cbo),root:null};
@@ -54873,7 +54939,7 @@ function fleetView(p,R,height){
     x:(x*R[0]+y*R[3]+z*R[6])/s2,y:(x*R[1]+y*R[4]+z*R[7])/s2,z:(x*R[2]+y*R[5]+z*R[8])/s2};
 }
 function fleetSelect(plan,eye,batches,limit){
-  const planes=eye.planes;
+  const planes=eye.planes,pad=eye.pad||0;
   for(const m of batches)m.count=0;
   const candidates=plan.candidates||(plan.candidates=[]);
   candidates.length=0;
@@ -54893,8 +54959,8 @@ function fleetSelect(plan,eye,batches,limit){
       inside=true;
       for(let i=0;i<planes.length;i+=4){
         const d=planes[i]*x+planes[i+1]*y+planes[i+2]*z+planes[i+3];
-        if(d< -n.r)return;
-        if(d<n.r)inside=false;
+        if(d< -n.r-pad)return;
+        if(d<n.r+pad)inside=false;
       }
     }
     const dx=eye.x-x,dy=eye.y-y,dz=eye.z-z;
@@ -55015,10 +55081,10 @@ function capSort(m){
 // The runs of the hull in sight, nearest first
 const CAPR={f:new Int32Array(512),c:new Int32Array(512),n:0,see:[]};
 function capRuns(m,eye){
-  const see=CAPR.see,P_=eye.planes,least=typeof STUDIO!=='undefined'&&STUDIO.open?.4:CAP_SEEN;see.length=0;CAPR.n=0;   // (the studio films everything)
+  const see=CAPR.see,P_=eye.planes,pad=eye.pad||0,least=typeof STUDIO!=='undefined'&&STUDIO.open?.4:CAP_SEEN;see.length=0;CAPR.n=0;   // (the studio films everything)
   next:for(const c of m.cells){
     const [a,b,e]=c.h;
-    for(let i=0;i<P_.length;i+=4)if(P_[i]*c.x+P_[i+1]*c.y+P_[i+2]*c.z+P_[i+3]< -(Math.abs(P_[i])*a+Math.abs(P_[i+1])*b+Math.abs(P_[i+2])*e))continue next;
+    for(let i=0;i<P_.length;i+=4)if(P_[i]*c.x+P_[i+1]*c.y+P_[i+2]*c.z+P_[i+3]< -(Math.abs(P_[i])*a+Math.abs(P_[i+1])*b+Math.abs(P_[i+2])*e+pad))continue next;
     c.d=Math.max(.1,Math.hypot(Math.max(0,Math.abs(eye.x-c.x)-a),Math.max(0,Math.abs(eye.y-c.y)-b),Math.max(0,Math.abs(eye.z-c.z)-e)));see.push(c);
   }
   see.sort((a,b)=>a.d-b.d);
@@ -55053,7 +55119,7 @@ function drawCapital(m,p,R,shadowOn,fogNear,fogFar,time){
   gl.uniformMatrix3fv(u.uMdl,true,R);gl.uniform1i(u.uFleet,0);
   // During launch the film draws all six intact ships, including those still waiting.
   const released=m.cap===3&&fleetLab?.battle?.t>=ARK_LAUNCH?6:0;
-  gl.uniform1i(u.uReleased,released);
+  gl.uniform1i(u.uReleased,released);leviU(u,m.pose);gl.uniform1f(u.uGrid,m.pose&&LEVI.show?canvas.height*Math.abs(PM[5])*.5:0);
   gl.uniform4f(u.uCap,m.cap||0,m.vox?1:0,isTouch?8:12,1.45);   // (w: how fine the plating is, for hulls that stand larger than they are modelled)
   gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,tex);
   if(m.vox){gl.activeTexture(gl.TEXTURE7);gl.bindTexture(gl.TEXTURE_3D,m.vox.t);gl.uniform3fv(u.uVox0,m.vox.o);gl.uniform3fv(u.uVoxS,m.vox.s);}
@@ -55072,8 +55138,8 @@ function drawFleet(m,p,R,shadow=false,cu=PCHAR.u,released=0){
   const plan=m.fleet;
   gl.bindVertexArray(m.vao);
   if(!plan){gl.drawArrays(gl.TRIANGLES,0,m.n);return;}
-  const view=fleetView(p,R,gl.drawingBufferHeight);
-  const far=Math.hypot(view.x,view.y,view.z)>198+view.focal*FLEET_CELL/FLEET_PX;
+  const view=fleetView(p,R,gl.drawingBufferHeight),body=m.pose,packs=m.kits||fleetKits;view.pad=body?body.pad:0;
+  const far=!body&&Math.hypot(view.x,view.y,view.z)>198+view.focal*FLEET_CELL/FLEET_PX;
   if(!shadow&&plan.job){
     if(fleetFrame!==frameNo){fleetFrame=frameNo;fleetSpent=0;}
     const start=performance.now(),budget=(isTouch?2:4)*(far?.25:1)-fleetSpent;   // (the ship at hand first)
@@ -55083,8 +55149,8 @@ function drawFleet(m,p,R,shadow=false,cu=PCHAR.u,released=0){
     fleetSpent+=performance.now()-start;
   }
   const u=shadow?PS.u:cu,fit=plan.root&&!far&&!m.fragment;
-  if(fit)fleetSelect(plan,view,fleetKits,isTouch?560:GPU_LOW?800:1500);
-  const kits=send=>{if(fit)for(const kit of fleetKits)if(kit.count){
+  if(fit)fleetSelect(plan,view,packs,isTouch?560:GPU_LOW?800:1500);
+  const kits=send=>{if(fit)for(const kit of packs)if(kit.count){
     gl.bindVertexArray(kit.vao);
     if(send){gl.bindBuffer(gl.ARRAY_BUFFER,kit.instances);gl.bufferData(gl.ARRAY_BUFFER,kit.data,gl.STREAM_DRAW,0,kit.count*10);}
     gl.drawArraysInstanced(gl.TRIANGLES,0,kit.n,kit.count);
@@ -55094,22 +55160,436 @@ function drawFleet(m,p,R,shadow=false,cu=PCHAR.u,released=0){
     if(fit){gl.uniform1i(u.uFleet,1);kits(true);gl.uniform1i(u.uFleet,0);gl.bindVertexArray(m.vao);}
     return;
   }
-  capRuns(m,view);if(!CAPR.n)return;   // (wholly out of sight)
+  capRuns(m,view);if(!CAPR.n){if(body)leviU(u,null);return;}   // (wholly out of sight)
   // A ship at hand covers itself several times over, so its depth is laid down first and only the face in front is given its material.
   const lay=!far&&gl.getParameter(gl.DEPTH_WRITEMASK);
   if(lay){
-    const z=CAPS.depth;gl.useProgram(z.p);gl.uniform1i(z.u.uReleased,released);gl.colorMask(false,false,false,false);
+    const z=CAPS.depth;gl.useProgram(z.p);gl.uniform1i(z.u.uReleased,released);leviU(z.u,body);gl.colorMask(false,false,false,false);
     gl.uniformMatrix4fv(z.u.uVP,false,relVP(p));gl.uniform3fv(z.u.uOrg,p);gl.uniformMatrix3fv(z.u.uMdl,true,R);
     gl.enable(gl.POLYGON_OFFSET_FILL);gl.polygonOffset(.5,1);
     gl.uniform1i(z.u.uFleet,0);capHull();gl.uniform1i(z.u.uFleet,1);kits(true);
     gl.disable(gl.POLYGON_OFFSET_FILL);gl.colorMask(true,true,true,true);gl.depthMask(false);
-    gl.useProgram(CAPS.prog.p);gl.bindVertexArray(m.vao);
+    if(body)leviU(z.u,null);gl.useProgram(CAPS.prog.p);gl.bindVertexArray(m.vao);
   }
   capHull();if(m.signs[1])gl.drawArrays(gl.TRIANGLES,m.signs[0],m.signs[1]);
   gl.uniform1i(u.uFleet,1);kits(!lay);
   if(lay)gl.depthMask(true);
+  if(body)leviU(u,null);
   gl.uniform1i(u.uFleet,0);
   gl.bindVertexArray(m.vao);
+}
+
+// ---- the leviathan: a living hull, on the ships' module system
+// Far off it is the old animal, four times its old size. Close by it is a hull of its own: skin, armour, fins, jaws and the
+// machine-warm core, cut into the same voxel modules as the Arks. Every module carries a fitting in a plain and a fine cut, and
+// splits into eight smaller ones as the camera nears: 32, 16, 8, 4 and 2 hull units (one is about half a metre). The swimming
+// wave, the beat of the fins and the jaw are the same sums in the shader and here, so what is climbed is what is seen.
+const LEVI={hulls:new Map(),kits:[],rng:[],tag:[],job:null,show:null,tris:0};
+const LVM={HIDE:0,PLATE:1,BONE:2,WEB:3,FLESH:4,EYE:5,SHELL:6,WEED:7};   // (16 on in the hull shader)
+const LV_REACH=isTouch?150:230,LV_PAD=26;   // (metres from its skin at which the modules take over)
+const lvOrg=fn=>{const o=cbo;fn();LEVI.rng.push([o,cbo]);},lvTag=(v,fn)=>{const o=cbo;fn();LEVI.tag.push([o,cbo,v]);};
+const lvMix=(a,b,k)=>a.map((v,i)=>v+(b[i]-v)*k),lvDye=(c,k)=>c.map(v=>Math.min(255,v*k));
+// how freely the rows of a hanging thing sway: 0 at its root to 1 at its end. late: which of a face's six corners are on the next row
+function lvSway(o,rows,per,late){for(let q=0;q<rows;q++)for(let i=0;i<per;i++){const u=(q+(late>>i%6&1))/rows,a=o+(q*per+i)*28;LEVI.tag.push([a,a+28,3+Math.round(u*u*88)]);}}
+// Its measures, in hull units about the middle of its length
+function leviBody(t){
+  if(t.levi)return t.levi;
+  const b=t.body,hd=b.head*1.24,z0=-(b.len+.353+1.62*hd),z1=b.len+b.tail+.9,K=Math.min(t.s*2,484/(z1-z0)),zc=-(z0+z1)/2*K;
+  const L=b.len*K,W=b.width*K*.88,D=b.depth*K*.94,H=b.height*K,R=hd*K,T=b.tail*K,N=b.rise*K,Y=H+N,Z=-L-.353*K;
+  const st=[[Z-1.55*R,Y-.10*R,.17*R,.10*R],[Z-1.34*R,Y-.07*R,.37*R,.24*R],[Z-.85*R,Y-.02*R,.56*R,.42*R],[Z-.34*R,Y,.84*R,.70*R],[Z+.12*R,Y+.02*R,.98*R,.86*R],[Z+.5*R,Y,.94*R,.88*R],
+    [-L-.02*K,H+.4*N,Math.max(.80*R,.84*W),Math.max(.78*R,.90*D)],[-.62*L,H,1.02*W,1.04*D],[-.1*L,H,1.05*W,1.06*D],[.45*L,H,.93*W,.95*D],[.95*L,H,.70*W,.74*D],
+    [L+.3*T,H,.46*W,.52*D],[L+.62*T,H,.25*W,.31*D],[L+T,H+.02*K,.10*W,.17*D]].sort((p,q)=>p[0]-q[0]);
+  for(let i=1;i<st.length;i++)if(st[i][0]<st[i-1][0]+.02*K)st[i][0]=st[i-1][0]+.02*K;
+  const slope=(i,c)=>{if(!i||i===st.length-1)return 0;const a=(st[i][c]-st[i-1][c])/(st[i][0]-st[i-1][0]),d=(st[i+1][c]-st[i][c])/(st[i+1][0]-st[i][0]);return a*d<=0?0:2*a*d/(a+d);};
+  const m=st.map((_,i)=>[0,slope(i,1),slope(i,2),slope(i,3)]);
+  const prof=z=>{let i=0;while(i<st.length-2&&z>st[i+1][0])i++;const a=st[i],q=st[i+1],h=q[0]-a[0],u=clamp((z-a[0])/h,0,1),v=1-u;
+    return [1,2,3].map(c=>a[c]*(1+2*u)*v*v+q[c]*(3-2*u)*u*u+h*u*v*(m[i][c]*v-m[i+1][c]*u));};
+  const Ym=Y-.17*R,zh=Z+.22*R,k=t.caste;
+  const skin=(z,th)=>{const [cy,rx,ry]=prof(z),c=Math.cos(th),s=Math.sin(th);
+    let x=rx*Math.sign(c)*Math.abs(c)**.92,y=cy+ry*(s<0?.95:1)*Math.sign(s)*Math.abs(s)**.96+ry*[.17,.10,.05,.12][k]*Math.max(0,s)**9;
+    if(z<zh+.6*R)y=Math.max(y,Ym-1.3*R*smooth(zh,zh+.6*R,z));
+    return [x,y,z];};
+  const norm=(z,th)=>{const a=skin(z,th+.02),b=skin(z,th-.02),p=skin(z+.4,th),q=skin(z-.4,th);return shNorm(shCross(shSub(a,b),shSub(p,q)));};
+  return t.levi={t,K,k,L,W,D,H,R,T,N,Y,Z,Ym,zh,zc,z0:z0*K,z1:z1*K,prof,skin,norm,half:(z1-z0)/2*K,scale:t.s/K,core:(b.height+b.depth+.2)*K,F0:{p:[0,0,zc],R:m3Y(0)}};
+}
+// ---- what it is drawn with
+function lvGrid(F,ni,nj,P_,C_,mat,o={}){
+  const pts=[],nor=[];for(let i=0;i<=ni;i++){pts.push([]);for(let j=0;j<=nj;j++)pts[i].push(P_(i/ni,j/nj));}
+  for(let i=0;i<=ni;i++){nor.push([]);for(let j=0;j<=nj;j++){
+    if(o.n){nor[i].push(o.n(i/ni,j/nj));continue;}
+    const J=o.wrap?[(j+nj-1)%nj,(j+1)%nj]:[Math.max(0,j-1),Math.min(nj,j+1)],a=pts[Math.max(0,i-1)][j],b=pts[Math.min(ni,i+1)][j];
+    const n=shCross(shSub(b,a),shSub(pts[i][J[1]],pts[i][J[0]]));nor[i].push(shLen(n)>1e-6?shNorm(n):[0,1,0]);}}
+  const v=(i,j)=>{const p=pts[i][j],n=nor[i][j],c=C_(i/ni,j/nj);emitV(F,p[0],p[1],p[2],n[0],n[1],n[2],mat,.5,.5,c,c[3]??235,255,o.e||0);};
+  capGap(o.cyl?F:null,o.cyl?1:0,o.cyl||0,()=>{for(let i=0;i<ni;i++)for(let j=0;j<nj;j++){if(o.skip&&o.skip(i/ni,j/nj))continue;
+    v(i,j);v(i+1,j);v(i+1,j+1);v(i,j);v(i+1,j+1);v(i,j+1);}});
+}
+// a tapering tube through points [x,y,z,r]; o.flat: how much thinner it is across than deep
+function lvTube(F,pts,n,mat,col,o={}){
+  const fr=[];let X=null;
+  for(let i=0;i<pts.length;i++){const d=shNorm(shSub(pts[Math.min(pts.length-1,i+1)],pts[Math.max(0,i-1)]));
+    if(!X)X=shNorm(shCross(Math.abs(d[1])<.9?[0,1,0]:[1,0,0],d));const w=X[0]*d[0]+X[1]*d[1]+X[2]*d[2];X=shNorm([X[0]-w*d[0],X[1]-w*d[1],X[2]-w*d[2]]);fr.push([X,shCross(d,X)]);}
+  const f=o.flat??1,at=(i,j)=>{const a=j/n*6.283185,c=Math.cos(a),s=Math.sin(a),[A,B]=fr[i],p=pts[i],r=p[3];return [0,1,2].map(q=>p[q]+A[q]*c*r*f+B[q]*s*r);};
+  const nr=(i,j)=>{const a=j/n*6.283185,c=Math.cos(a)/f,s=Math.sin(a),[A,B]=fr[i];return shNorm([0,1,2].map(q=>A[q]*c+B[q]*s));};
+  const v=(i,j)=>{const p=at(i,j),q=nr(i,j),c=typeof col==='function'?col(i/(pts.length-1),j/n):col;emitV(F,...p,...q,mat,.5,.5,c,c[3]??238,255,o.e||0);};
+  capGap(null,0,0,()=>{for(let i=0;i<pts.length-1;i++)for(let j=0;j<n;j++){v(i,j);v(i,j+1);v(i+1,j+1);if(pts[i+1][3]>.01){v(i,j);v(i+1,j+1);v(i+1,j);}}});
+}
+// a horn or a tooth: from p along d, bending toward b
+function lvHorn(F,p,d,len,r,b,n,seg,mat,col,o={}){const q=[];for(let i=0;i<=seg;i++){const u=i/seg;q.push([0,1,2].map(k=>p[k]+d[k]*len*u+b[k]*len*u*u).concat(r*(1-u)**(o.pow||.8)*(o.ring&&i%2?.9:1)));}q[seg][3]=0;lvTube(F,q,n,mat,col,o);}
+// the frame of a thing standing on the skin: +Y out of it, +Z aft
+function lvOn(B,p,N,yaw=0){const z=shNorm(shSub([0,0,1],N.map(v=>v*N[2]))),x=shCross(N,z),G={p:xformPt(B.F0,...p),R:[x[0],N[0],z[0],x[1],N[1],z[1],x[2],N[2],z[2]]};return yaw?childFrame(G,0,0,0,0,yaw):G;}
+// A fin: rays with a web between them. rays: arrays of points [x,y,z,r]
+function lvFin(B,rays,col,edge,o={}){
+  const F=B.F0,at=(j,u)=>{const q=rays[j],x=u*(q.length-1),i=Math.min(q.length-2,x|0),k=x-i;return [0,1,2].map(c=>q[i][c]+(q[i+1][c]-q[i][c])*k);};
+  lvOrg(()=>{
+    for(let j=0;j<rays.length-1;j++)lvGrid(F,o.nu||9,3,(u,v)=>{const w=u*(1-(o.cut??.13)*Math.sin(Math.PI*v)*u),a=at(j,w),b=at(j+1,w),s=Math.sin(Math.PI*v)*Math.sin(Math.PI*Math.min(1,u*1.1))*(o.sag??.05),l=shLen(shSub(b,a));
+      return [a[0]+(b[0]-a[0])*v,a[1]+(b[1]-a[1])*v-s*l*(o.up??1),a[2]+(b[2]-a[2])*v];},(u,v)=>lvMix(lvDye(col,.78),edge,smooth(.55,1.05,u)*.6),LVM.WEB);
+    for(const q of rays){lvTube(F,q,6,LVM.BONE,u=>lvMix(lvDye(col,1.7),[196,186,158],.35+.4*u),{flat:.8});
+      for(let i=1;i<q.length-1;i+=2){const p=q[i];if(p[3]>.45)lvTube(F,[[p[0],p[1],p[2]],[q[i+1][0],q[i+1][1],q[i+1][2]]].map((v,n)=>n?v.map((x,c)=>p[c]+(x-p[c])*.22).concat(p[3]*1.02):v.concat(p[3]*1.34)),7,LVM.BONE,[178,166,138]);}}
+  });
+}
+const lvPath=(n,fn)=>Array.from({length:n+1},(_,i)=>fn(i/n));
+// ---- the animal, in the steps it is built in
+const LEVI_STEPS=[
+  // skin
+  B=>{const {W,D,L,T,R,Z,zh,k}=B,c=B.c;
+    const nz=Math.round((L+T-(Z-1.55*R))/4.2),na=44,a=Z-1.55*R,len=L+T-a,rnd=(z,th)=>noise2(z*.05+B.s,th*2.1)*.5+noise2(z*.017-B.s,th*.9)*.5;
+    const tint=(u,v)=>{const z=a+u*len,th=v*6.283185,s=Math.sin(th),n=rnd(z,th);let q=lvMix(c.belly,c.skin,smooth(-.55,.05,s+.2*n));q=lvMix(q,c.back,smooth(.35,.95,s+.3*n));
+      if(n>.22&&s>-.3)q=lvMix(q,c.mark,smooth(.22,.4,n)*.6);if(z<zh&&s<-.05)q=[104,38,46];return q;};
+    lvOrg(()=>lvTag(2,()=>lvGrid(B.F0,nz,na,(u,v)=>B.skin(a+u*len,v*6.283185),tint,LVM.HIDE,{wrap:1,cyl:Math.max(W,D),n:(u,v)=>B.norm(a+u*len,v*6.283185),skip:(u,v)=>v>.56&&v<.94&&a+u*len>zh+.7*R})));
+    // the belly is not covered by armour, so fittings may stand on it
+    lvOrg(()=>lvGrid(B.F0,nz,17,(u,v)=>B.skin(a+u*len,(.56+v*.385)*6.283185),(u,v)=>tint(u,.56+v*.385),LVM.HIDE,{cyl:Math.max(W,D),n:(u,v)=>B.norm(a+u*len,(.56+v*.385)*6.283185),skip:u=>a+u*len<=zh+.55*R}));
+    // the snout is closed with a blunt cap
+    const p=B.prof(a);lvOrg(()=>emitEllipsoid(B.F0,0,p[0],a,p[1],p[2],p[1]*.8,14,8,LVM.HIDE,c.back));
+    // throat pleats: long folds from the chin to the ribs
+    lvOrg(()=>{for(let i=-7;i<=7;i++){const th=-1.571+i*.115,z0=Z+.95*R,z1=-.18*L-Math.abs(i)*.035*L;
+      lvTube(B.F0,lvPath(12,u=>{const z=z0+(z1-z0)*u,q=B.skin(z,th),n=B.norm(z,th),w=Math.sin(Math.PI*Math.min(1,u*1.05+.02));return [q[0]+n[0]*.3,q[1]+n[1]*.3,z,.15+B.W*.034*w];}),6,LVM.HIDE,i&1?c.belly:lvDye(c.belly,.8),{flat:1});}});
+  },
+  // armour: overlapping scutes over the back and flanks, each a keeled plate lifted at its trailing edge
+  B=>{const {L,T,R,Z,K,k}=B,c=B.c,Q=B.rnd,row=[.105,.12,.085,.098][k]*K;
+    let z=Z+.55*R,i=0;
+    lvOrg(()=>{while(z<L+.93*T){
+      const [,rx,ry]=B.prof(z),len=row*clamp((rx+ry)/(B.W+B.D),.34,1.1),n=Math.max(4,Math.round((rx+ry)*.5*3.3/(len*1.02)));
+      for(let j=0;j<=n;j++){
+        const th=-.16+(j+(i&1?.5:0))/n*3.46;if(th>3.32)continue;if(Q()<.035)continue;
+        const s=Math.sin(th),dth=3.46/n*.60,h=len*(.20+.20*Math.max(0,s)**2)*(.75+.6*Q()),mid=B.skin(z,th);
+        if(Math.hypot(mid[2]-0,mid[0])<.62*K*.62&&s>.5)continue;   // (the core's own ground)
+        if(B.keep.some(e=>Math.hypot(mid[0]-e[0],mid[1]-e[1],mid[2]-e[2])<e[3]))continue;
+        const sharp=[.95,1.25,.72,.85][k],P=[[-.86,-.62,0],[.86,-.62,0],[1,.05,.55],[.62,.62,.9],[0,sharp,1],[-.62,.62,.9],[-1,.05,.55]].map(([u,v,q])=>[u,v,q]);
+        const pt=(u,v,q)=>{const zz=z+v*len*1.18,a=th+u*dth,p=B.skin(zz,a),N=B.norm(zz,a);return shAdd(p,N,.06*len+q*h);};
+        const top=P.map(p=>pt(...p)),keel=[pt(0,-.6,.4),pt(0,.2,1.62),pt(0,sharp*.94,1.38)],foot=P.map(p=>pt(p[0],p[1],-.5));
+        const col=lvMix(lvMix(c.plate,c.back,.25+.6*Q()),c.mark,Q()<.10?.5:0),lit=lvDye(col,1.3),dark=lvDye(col,.5);
+        const N=B.norm(z,th),V=(p,C,k=.5)=>{const q=shNorm(shAdd(N,shNorm(shSub(p,mid)),k));emitV(B.F0,...p,...q,LVM.PLATE,.5,.5,C,240,255);},tri=(a,b,c)=>{for(const i of [a,b,c])i>6?V(keel[i-7],i===7?dark:lit,.25):V(top[i],i<2?dark:col,.75);};
+        capGap(null,0,0,()=>{for(const q of [[0,1,7],[1,2,7],[2,8,7],[2,3,8],[3,9,8],[3,4,9],[4,5,9],[5,8,9],[5,6,8],[6,7,8],[6,0,7]])tri(...q);
+          for(let e=1;e<6;e++){const m=shNorm(shSub(shLerp(top[e],top[e+1],.5),mid));cQuad(B.F0,top[e],top[e+1],foot[e+1],foot[e],m,LVM.PLATE,dark,170);}
+        });
+      }
+      z+=len*1.02;i++;}});
+  },
+  // crest, by its kind: spires, blades, a low storm ridge or a crown's train
+  B=>{const {L,T,R,Z,K,k,D}=B,c=B.c,Q=B.rnd,cr=B.t.crest,up=(z,th=1.571)=>{const p=B.skin(z,th);p[1]-=.4;return p;};
+    const N=[15,20,22,17][k];
+    lvOrg(()=>{for(let i=0;i<N;i++){
+      const u=(i+.5)/N,z=-L*.92+(1.92*L+.80*T)*u;if(Math.abs(z)<.50*K)continue;
+      const env=Math.sin(Math.PI*Math.min(1,u*.88+.10))**.7,h=cr*K*env*[.56,.40,.20,.40][k]*(i%3===1||k===1?1:.68),p=up(z);
+      if(k===0){   // a spire between two flying buttresses
+        lvHorn(B.F0,p,[0,.94,.34],h,.062*K*env+.4,[0,0,.16],8,9,LVM.BONE,u=>lvMix(c.plate,[214,202,170],smooth(.1,.75,u)),{flat:.62,ring:1});
+        for(const s of [-1,1]){const a=B.skin(z-.02*K,1.571-s*.62);
+          lvTube(B.F0,lvPath(8,v=>[a[0]*(1-v)**1.5+s*.012*K*Math.sin(Math.PI*v),a[1]+(p[1]+h*.62-a[1])*v**.75,z+h*.2*v,(.026*K*(1-.55*v))*env+.15]),6,LVM.BONE,u=>lvMix(c.plate,[190,178,146],u));
+          lvHorn(B.F0,B.skin(z+.03*K,1.571-s*.36),[s*.42,.8,.42],h*.36,.026*K*env+.2,[s*.1,.1,.1],6,5,LVM.BONE,[186,174,142]);}
+      }else if(k===1){   // blades, laid back like a scythe
+        const w=.10*K*env;lvTube(B.F0,lvPath(10,v=>[0,p[1]+h*Math.sin(v*1.35),z+h*1.15*v*v+w*v,(w*(1-v)**.62)*(1)+.02]),8,LVM.BONE,u=>lvMix(c.back,[206,210,198],smooth(.15,.8,u)),{flat:.20});
+      }else if(k===2){for(const s of [-1,0,1])lvHorn(B.F0,B.skin(z,1.571+s*.34),[s*-.3,.62,.72],h*(s?.7:1),.03*K*env+.15,[0,-.1,.3],6,5,LVM.BONE,[150,176,184]);
+      }else for(const s of i%2?[-1,1]:[0])lvHorn(B.F0,B.skin(z,1.571-s*.3),[s*.34,.9,.3],h*(s?.8:1),.045*K*env+.2,[s*.25,.05,.3],7,8,LVM.BONE,u=>lvMix(c.plate,[226,196,128],smooth(.1,.8,u)),{ring:1});
+    }});
+    // a web along the back joins the taller kinds
+    if(k!==2){const rays=[];for(let i=0;i<=13;i++){const u=i/13,z=.62*K+(L*.95+T*.55-.62*K)*u,p=up(z),h=cr*K*[.30,.52,0,.34][k]*Math.sin(Math.PI*(u*.86+.10))**.8;rays.push(lvPath(5,v=>[0,p[1]+h*v,z+h*(.55*v+.25*v*v),.014*K*(1-.8*v)+.08]));}
+      lvFin(B,rays,c.skin,c.glow,{nu:6,cut:.22,sag:0});}
+  },
+  // the great fins, and a small pair behind
+  B=>{const {L,T,K,W,k}=B,c=B.c,cr=B.t.crest,span=[1.05,1.10,2.0,1.25][k]*cr*K,n=[9,7,13,9][k];
+    for(const s of [-1,1]){
+      const rays=[];
+      for(let j=0;j<n;j++){const u=j/(n-1),z0=-.80*L+u*L*[.52,.34,1.42,.50][k],a=B.skin(z0,-.10),r=span*[(1-u)**.55*.85+.15,(1-u)**1.6*.95+.12,Math.sin(Math.PI*(u*.72+.23))**1.1,(1-u)**.75*.8+.2][k];
+        rays.push(lvPath(9,v=>[s*(a[0]*.93+r*(k===1?Math.sin(v*1.35):v)*.96),a[1]-r*[.30,.34,.10,.26][k]*v*v+r*(k===2?.13*Math.sin(Math.PI*v):.05*Math.sin(3.1*v)),z0+r*(.18+.55*u)*v+(k===1?r*.62*v*v*v:0),(.052*K*(1-.55*u))*(1-v)**.8*(k===2?.72:1)+.10]));}
+      lvFin(B,rays,c.skin,c.glow,{nu:12,cut:k===3?.30:.14,sag:.06});
+      lvOrg(()=>{for(let j=0;j<n;j+=2){const q=rays[j][9];emitEllipsoid(B.F0,q[0],q[1],q[2],.8,.8,1.1,7,5,LVM.EYE,c.glow,220,252,255,190);}
+        // the shoulder it is hung from
+        const a=B.skin(-.80*L+.16*L,-.10);emitEllipsoid(B.F0,s*a[0]*.90,a[1],a[2]+.03*L,.17*K,.13*K,.24*K,16,10,LVM.HIDE,c.back);});
+      const r2=[];for(let j=0;j<6;j++){const u=j/5,z0=.62*L+u*.26*L,a=B.skin(z0,-.35),r=span*(k===2?.24:.40)*(1-.65*u);r2.push(lvPath(6,v=>[s*(a[0]*.92+r*v*.8),a[1]-r*(.55*v+.1*v*v),z0+r*.8*v*v+r*.2*v,.024*K*(1-v)**.8+.08]));}
+      lvFin(B,r2,c.skin,c.mark,{nu:7});
+    }
+    // flukes: upright, for a tail that beats from side to side
+    for(const s of [-1,1]){const rays=[],r0=[.80,1.0,.62,.86][k]*K;for(let j=0;j<8;j++){const u=j/7,z0=L+T*(.78+.24*u),y=B.prof(z0)[0]+s*B.prof(z0)[2]*.6,r=r0*(s<0?.8:1)*(1-.78*u**.8);
+      rays.push(lvPath(8,v=>[0,y+s*r*(Math.sin(v*1.25)*.95),z0+r*(.35*v+.45*v*v),.040*K*(1-.6*u)*(1-v)**.75+.08]));}
+      lvFin(B,rays,c.skin,c.glow,{nu:9,sag:0,cut:.18});}
+  },
+  // the head: brow, eyes, horns and the upper row of teeth
+  B=>{const {R,Z,Y,Ym,zh,K,k}=B,c=B.c,Q=B.rnd,cr=B.t.crest,ivory=[232,222,190],gum=[112,34,44];
+    for(const e of B.eyes){const G=lvOn(B,e.p,e.n);
+      lvOrg(()=>{cTurn(G,0,-.12*e.r,0,[[0,1.62*e.r],[.40*e.r,1.42*e.r],[.52*e.r,1.16*e.r],[.36*e.r,1.0*e.r],[.05*e.r,.98*e.r]],22,'y',LVM.PLATE,c.plate,{c0:false,c1:false});
+        for(let i=0;i<9;i++){const a=i*.698+.2;lvHorn(G,[Math.cos(a)*1.34*e.r,.2*e.r,Math.sin(a)*1.34*e.r],[Math.cos(a)*.55,.8,Math.sin(a)*.55],e.r*(.35+.25*Q()),.15*e.r,[0,0,.25],5,3,LVM.BONE,[186,176,148]);}
+        emitEllipsoid(G,0,0,0,e.r,.72*e.r,e.r,24,14,LVM.EYE,[18,24,28],225,252,255);
+        emitEllipsoid(G,0,.12*e.r,0,.66*e.r,.63*e.r,.66*e.r,22,10,LVM.EYE,c.glow,235,252,255,170);
+        emitEllipsoid(G,0,.17*e.r,0,.13*e.r,.62*e.r,.46*e.r,14,10,LVM.EYE,[2,3,4],255,255,255);});}
+    lvOrg(()=>{
+      for(const s of [-1,1]){
+        // brow and cheek: long bony ridges
+        const br=[[-1.02,.52],[-.62,.66],[-.2,.80],[.3,.92]].map(([z,th],i)=>{const zz=Z+z*R,p=B.skin(zz,s>0?th:3.1416-th),n=B.norm(zz,s>0?th:3.1416-th);return [...shAdd(p,n,.02*R),R*[.02,.07,.12,.03][i]];});
+        lvTube(B.F0,lvPath(12,u=>{const x=u*3,i=Math.min(2,x|0),f=x-i,g=f*f*(3-2*f);return br[i].map((v,q)=>v+(br[i+1][q]-v)*g);}),8,LVM.BONE,u=>lvMix(c.plate,ivory,.25+.3*Math.sin(u*3.1)));
+        lvTube(B.F0,lvPath(14,u=>{const zz=Z+(-1.40+1.75*u)*R,p=B.prof(zz);return [s*p[1]*.99,Ym+.05*R+.10*R*Math.sin(u*3.1),zz,R*(.035+.05*Math.sin(Math.PI*u))];}),8,LVM.BONE,u=>lvMix(c.plate,ivory,.2));
+        // horns
+        const hn=[[.28,1.05,.95,.10,.55],[.50,.78,.62,.08,.4],[-.1,.95,.40,.05,.3],[.62,.45,.5,.07,.35]].slice(0,[3,2,2,4][k]);
+        for(const [z,th,l,r,b] of hn){const zz=Z+z*R,a=s>0?th:3.1416-th,p=B.skin(zz,a),n=B.norm(zz,a),ln=cr*K*l*[.78,.55,.42,1.0][k];
+          lvHorn(B.F0,shAdd(p,n,-.05*R),shNorm([n[0]*.7,n[1]*.75+.15,.62]),ln,r*K*.9,[s*(k===3?-.22:.12),k===0?.5:.1,b],9,14,LVM.BONE,u=>lvMix(lvMix(c.plate,ivory,smooth(.05,.6,u)),c.glow,smooth(.88,1,u)*.6),{ring:1,pow:.7});}
+        // nostrils
+        const q=B.skin(Z-1.12*R,s>0?1.05:2.09);emitEllipsoid(B.F0,q[0],q[1],q[2],.05*R,.035*R,.09*R,10,6,LVM.FLESH,[14,8,10]);
+        // teeth: two rows, the outer long at the front and in the middle of the jaw
+        for(let row=0;row<2;row++){const n=row?20:17;for(let i=0;i<n;i++){const u=i/(n-1),zz=Z+(-1.50+1.56*u)*R,p=B.prof(zz),l=R*(row?.13:.20+.24*Math.abs(Math.sin(u*7.2+.6))*(1-.6*u))*(.85+.3*Q());
+          lvHorn(B.F0,[s*p[1]*(row?.72:.93),Ym+.05*R,zz],[s*.08,-1,-.12],l,l*.17,[-s*.06,0,.16],7,4,LVM.BONE,u=>lvMix(gum,ivory,smooth(0,.22,u)),{pow:.75});}}
+        lvTube(B.F0,lvPath(18,u=>{const zz=Z+(-1.52+1.64*u)*R;return [s*B.prof(zz)[1]*.92,Ym+.005*R,zz,.045*R];}),7,LVM.FLESH,gum);
+      }
+      // the palate's ridges, and the dark of the throat
+      for(let i=0;i<11;i++){const zz=Z+(-1.15+.115*i)*R,w=B.prof(zz)[1]*.74;lvTube(B.F0,lvPath(8,u=>[(u*2-1)*w,Ym-.03*R*Math.sin(Math.PI*u),zz+.10*R*Math.sin(Math.PI*u),.022*R]),5,LVM.FLESH,[140,58,66]);}
+      emitEllipsoid(B.F0,0,Ym-.12*R,zh+.10*R,.80*R,.30*R,.16*R,18,10,LVM.FLESH,[20,6,10],120,170);
+    });
+    // chin barbels and the long streamers of the crowned kind
+    lvOrg(()=>{for(const s of [-1,1])for(let j=0;j<[2,1,3,5][k];j++){const l=K*(k===3?1.5+.25*j:.62+.18*j),a=B.skin(Z+(.75+.16*j)*R,-.45-.13*j);
+      let o=cbo;const P=lvPath(18,u=>[s*(a[0]+l*(.12*u+.06*Math.sin(6*u+j))),a[1]-l*(.10*u+.05*Math.sin(5*u+j*2)),a[2]+l*(u*.95),.020*K*(1-u)**.7+.05]);
+      lvTube(B.F0,P,6,LVM.HIDE,u=>lvMix(c.skin,c.glow,smooth(.55,1,u)));lvSway(o,18,36,0b110100);o=cbo;
+      emitEllipsoid(B.F0,...P[18].slice(0,3),.9,.9,1.6,8,6,LVM.EYE,c.glow,230,252,255,200);LEVI.tag.push([o,cbo,91]);}});
+  },
+  // the lower jaw, which hangs on its own hinge
+  B=>{const {R,Z,Ym,zh,k}=B,c=B.c,Q=B.rnd,ivory=[232,222,190],gum=[112,34,44],z0=zh+.34*R,z1=Z-1.46*R;
+    const w=u=>{const z=z0+(z1-z0)*u;return B.prof(z)[1]*(.90-.04*u)+(u>.96?-.05*R:0);},dp=u=>R*(.62-.30*u)*Math.min(1,(1.06-u)*5)*[1,.8,.72,1][k];
+    lvTag(200,()=>lvOrg(()=>{
+      lvGrid(B.F0,16,14,(u,v)=>{const a=Math.PI*(1+v),q=w(u);return [Math.cos(a)*q,Ym-.03*R+Math.sin(a)*dp(u),z0+(z1-z0)*u];},(u,v)=>lvMix(lvMix(c.skin,c.belly,Math.sin(Math.PI*v)*.8),c.plate,u*.4),LVM.HIDE);
+      lvGrid(B.F0,14,8,(u,v)=>[(v*2-1)*w(u)*.97,Ym-.03*R-.09*R*Math.sin(Math.PI*v),z0+(z1-z0)*u],()=>[128,44,52],LVM.FLESH);
+      emitEllipsoid(B.F0,0,Ym-.10*R,(z0+z1)/2+.10*R,.42*R,.10*R,.62*R,16,10,LVM.FLESH,[158,66,74]);   // tongue
+      const e=w(1);emitEllipsoid(B.F0,0,Ym-.03*R-dp(1)*.5,z1,e,dp(1)*.62,.12*R,14,8,LVM.HIDE,c.back);
+      for(const s of [-1,1]){
+        lvTube(B.F0,lvPath(14,u=>[s*w(u)*.97,Ym-.01*R,z0+(z1-z0)*u,.045*R]),7,LVM.FLESH,gum);
+        for(let row=0;row<2;row++){const n=row?17:15;for(let i=0;i<n;i++){const u=.14+.86*i/(n-1),l=R*(row?.11:.17+.22*Math.abs(Math.sin(u*8+1.2))*(.35+.65*u))*(.85+.3*Q());
+          lvHorn(B.F0,[s*w(u)*(row?.74:.92),Ym-.02*R,z0+(z1-z0)*u],[s*.10,1,-.14],l,l*.17,[-s*.05,0,.14],7,4,LVM.BONE,u=>lvMix(gum,ivory,smooth(0,.22,u)),{pow:.75});}}
+        // jaw plates and chin spikes
+        for(let i=0;i<7;i++){const u=.1+i*.13,q=w(u);lvHorn(B.F0,[s*q*.86,Ym-dp(u)*.55,z0+(z1-z0)*u],[s*.72,-.35,.6],R*(.20+.05*i)*(k===1?1.4:1),R*.07,[0,-.1,.35],6,5,LVM.BONE,u=>lvMix(c.plate,ivory,u));}
+      }
+      for(let i=0;i<4;i++)lvHorn(B.F0,[0,Ym-dp(.95-i*.16)*.93,z0+(z1-z0)*(.95-i*.16)],[0,-.85,.5],R*(.30-.05*i)*[1.4,.7,.6,1.1][k],R*.08,[0,0,.3],7,5,LVM.BONE,u=>lvMix(c.plate,ivory,u));
+    }));
+  },
+  // gills, lateral lights, and what has settled on it over the years
+  B=>{const {L,T,R,Z,K,k,W}=B,c=B.c,Q=B.rnd;
+    lvOrg(()=>{for(const s of [-1,1])for(let i=0;i<6;i++){const z=-L*.99+i*.062*L,ang=u=>{const a=-.62+u*1.18;return s>0?a:Math.PI-a;};
+      lvTube(B.F0,lvPath(12,u=>{const p=B.skin(z+.02*L*Math.sin(Math.PI*u),ang(u)),n=B.norm(z,ang(u));return [...shAdd(p,n,-.004*K),.014*K*Math.sin(Math.PI*(u*.9+.05))];}),6,LVM.FLESH,[190,40,34],{e:60});
+      lvGrid(B.F0,12,3,(u,v)=>{const zz=z-.014*L+v*.056*L+.02*L*Math.sin(Math.PI*u),p=B.skin(zz,ang(u)),n=B.norm(zz,ang(u));return shAdd(p,n,K*(.012+.040*v)*Math.sin(Math.PI*u)**.5);},(u,v)=>lvMix(c.back,c.plate,v),LVM.PLATE);}});
+    for(const e of B.lamps){const G=lvOn(B,e.p,e.n);lvOrg(()=>{cTurn(G,0,-.1*e.r,0,[[0,1.5*e.r],[.36*e.r,1.34*e.r],[.46*e.r,1.08*e.r],[.2*e.r,.95*e.r]],12,'y',LVM.PLATE,c.plate,{c0:false,c1:false});
+      emitEllipsoid(G,0,.05*e.r,0,.95*e.r,.55*e.r,.95*e.r,12,7,LVM.EYE,c.glow,235,252,255,205);});}
+    // barnacles in colonies, coral and weed, thickest on the back and behind the fins
+    lvOrg(()=>{for(let i=0;i<54;i++){const z=-L+Q()*(2*L+.6*T),th=.1+Q()*2.9,n=3+(Q()*5|0);for(let j=0;j<n;j++){const zz=z+(Q()-.5)*.14*K,a=th+(Q()-.5)*.24,p=B.skin(zz,a),r=K*(.010+.016*Q());if(B.keep.some(e=>Math.hypot(p[0]-e[0],p[1]-e[1],p[2]-e[2])<e[3]))continue;
+        const G=lvOn(B,p,B.norm(zz,a));emitLathe(G,0,0,0,[[-.1*r,1.3*r,1.3*r,190],[1.1*r+.03*K,.72*r,.72*r,250],[1.05*r+.03*K,.42*r,.42*r,120],[.4*r+.03*K,.3*r,.3*r,60]],8,'y',LVM.SHELL,lvMix([196,188,166],[150,120,112],Q()),255,0,false,true);}}
+      for(let i=0;i<30;i++){const z=-L*.9+Q()*(1.8*L+.5*T),th=.35+Q()*2.4,p=B.skin(z,th),G=lvOn(B,p,B.norm(z,th),Q()*6),h=K*(.07+.09*Q()),C=[[206,96,88],[212,150,84],[150,112,190],[118,176,160]][Q()*4|0];
+        if(B.keep.some(e=>Math.hypot(p[0]-e[0],p[1]-e[1],p[2]-e[2])<e[3]+h*.4))continue;
+        for(let j=0;j<5;j++){const a=j*1.257+Q(),l=h*(.6+.5*Q());lvHorn(G,[0,0,0],[Math.cos(a)*.5,.86,Math.sin(a)*.5],l,l*.10,[Math.cos(a+1)*.2,.1,Math.sin(a+1)*.2],5,5,LVM.SHELL,u=>lvMix(lvDye(C,.6),C,u),{pow:.45});
+          lvHorn(G,[Math.cos(a)*.27*l,.46*l,Math.sin(a)*.27*l],[Math.cos(a+1.2)*.7,.7,Math.sin(a+1.2)*.7],l*.5,l*.06,[0,.2,0],5,3,LVM.SHELL,C,{pow:.45});}}});
+    lvOrg(()=>{for(let i=0;i<64;i++){const z=-L+Q()*(2*L+.75*T),th=Q()<.6?.2+Q()*2.7:-.5-Q()*2.1,p=B.skin(z,th),l=K*(.16+.30*Q()),n=B.norm(z,th),wd=K*(.010+.014*Q()),ph=Q()*6,g=[70+34*Q(),86+26*Q(),46];
+      let o=cbo;lvGrid(B.F0,9,1,(u,v)=>{const q=(v-.5)*wd*3*Math.sin(Math.PI*(u*.85+.12)),tw=Math.sin(u*5+ph)*.8,cx=-n[1]*Math.cos(tw)+n[0]*Math.sin(tw),cy=n[0]*Math.cos(tw)+n[1]*Math.sin(tw),up=l*(.10+.34*Math.sin(u*1.9+.2));return [p[0]+n[0]*up+cx*q+.05*l*Math.sin(u*7+ph),p[1]+n[1]*up+cy*q,p[2]+l*u];},(u)=>lvDye(g,.55+.6*u),LVM.WEED);
+      lvSway(o,9,6,0b010110);}});
+  },
+  // the core: a warm sun on the spine in a cradle of ribs, with the shipyard's collars, machinery and conduits about it
+  B=>{const {K,L,T,core,k}=B,c=B.c,Q=B.rnd,M=SMAT,r=.245*K,y0=B.skin(0,1.571)[1],G=childFrame(B.F0,0,y0,0,-Math.PI/2),dark=[52,58,66],steel=[118,122,120],brass=[186,142,82];
+    cHoop(G,-.015*K,.52*K,.045*K,.05*K,M.RIB,steel,36);cHoop(G,.02*K,.40*K,.03*K,.045*K,M.METAL,brass,32);cHoop(G,.05*K,.31*K,.022*K,.03*K,M.PIPES,dark,28);
+    for(let i=0;i<12;i++){const a=i*.5236,C=childFrame(B.F0,Math.sin(a)*.46*K,y0+.01*K,Math.cos(a)*.46*K,0,a);cGreeb(C,.085*K,.045*K,Q,{h:.045*K,min:1.2});cBox(C,0,.03*K,.055*K,.02*K,.012*K,.006*K,M.CORE,[255,120,48],210);}
+    cTurn(B.F0,0,y0-.02*K,0,[[0,.30*K],[.05*K,.26*K],[.10*K,.16*K]],24,'y',M.GREEBLE,dark);
+    emitEllipsoid(B.F0,0,core,0,r,r,r,30,18,M.CORE,[255,92,26],240,255,255,235);
+    lvOrg(()=>{for(let i=0;i<8;i++){const a=i*.7854+.39,cs=Math.cos(a),sn=Math.sin(a);
+      lvTube(B.F0,lvPath(12,u=>{const f=u*2.35-.95,q=r*(1.16+.10*Math.sin(u*9))+(1-u)**3*.24*K;return [cs*Math.cos(f)*q,u<.12?y0-.04*K+u*.3*K:core+Math.sin(f)*r*1.2,sn*Math.cos(f)*q,K*(.036-.027*u)];}),7,LVM.BONE,u=>lvMix(c.plate,[222,206,166],smooth(.1,.7,u)));}});
+    // conduits along the spine, with clamps, from the core to the head and to the tail
+    for(const s of [-1,1])for(const dir of [-1,1]){const far=dir<0?-L*.93:L+.55*T,p=[];for(let i=0;i<=26;i++){const z=dir*.5*K+(far-dir*.5*K)*i/26,a=1.571-s*(.10+.035*Math.sin(i*.9)),q=shAdd(B.skin(z,a),B.norm(z,a),.05*K);p.push([...q,.016*K*(1-.5*i/26)]);}
+      lvTube(B.F0,p,7,M.CONDUIT,[92,74,58]);for(let i=2;i<26;i+=3){const C=childFrame(B.F0,...p[i].slice(0,3));cHoop(C,0,p[i][3]*1.25,p[i][3]*.4,p[i][3]*.8,M.METAL,brass,10);if(i%2)cLamp(C,0,p[i][3]*1.7,0,p[i][3]*.35,[255,124,52],220);}}
+  }
+];
+function leviColours(t){const g=t.accent,k=t.caste,l=(t.col[0]+t.col[1]+t.col[2])/3,c=t.col.map(v=>v*.62+l*.38);
+  return {skin:lvDye(c,1.55).map(v=>v+18),back:lvDye(c,.95).map(v=>v+12),belly:lvMix(lvDye(c,1.5),[176,172,154],.60),mark:lvMix(c,g,.30),plate:lvMix(lvDye(c,1.4),[[150,138,112],[140,148,152],[92,120,130],[158,122,84]][k],.55),glow:g};}
+// Built over a few frames. One is kept for each animal in reach.
+function* leviBake(t){
+  const B=leviBody(t),parts=[];B.s=t.id%97;B.rnd=mulberry32(t.id*7919+13);B.c=leviColours(t);
+  // what the armour and the settlers leave free: eyes, lights and the core
+  B.eyes=[];B.lamps=[];B.keep=[[0,B.skin(0,1.571)[1],0,.60*B.K]];
+  for(const s of [-1,1]){const n=[1,3,1,2][B.k];for(let i=0;i<n;i++){const z=B.Z+(-.30+(i?.40*i-.05:0))*B.R,a=.34+(i===1?.22:i===2?-.02:0),th=s>0?a:Math.PI-a,p=B.skin(z,th),r=B.R*(i?.075:[.145,.105,.12,.13][B.k]);B.eyes.push({p,n:B.norm(z,th),r});B.keep.push([...p,r*1.8]);}
+    const m=[13,17,15,14][B.k];for(let i=0;i<m;i++){const z=-B.L*.55+(1.5*B.L+.66*B.T)*i/(m-1),th=s>0?.02:Math.PI-.02,p=B.skin(z,th),r=B.K*(.030-.016*i/m);B.lamps.push({p,n:B.norm(z,th),r});B.keep.push([...p,r*2]);}}
+  for(const s of [-1,1])for(let i=0;i<5;i++)B.keep.push([...B.skin(-B.L*(.98-.08*i),s>0?-.05:Math.PI+.05),.13*B.K]);
+  for(const step of LEVI_STEPS){
+    cbo=0;CBTILE=0;cbRep=0;CAPS.sp.length=LEVI.rng.length=LEVI.tag.length=0;
+    step(B);const ranges=LEVI.rng.slice(),tags=LEVI.tag.slice();capFinish(0);
+    for(let o=26;o<cbo;o+=28)CBu[o]=0;
+    for(const [a,b] of ranges)for(let o=a+15;o<b;o+=28)CBi[o]=16+(CBi[o]&15);
+    for(const [a,b,v] of tags)for(let o=a+26;o<b;o+=28)CBu[o]=v;
+    parts.push(CBu.slice(0,cbo));cbo=0;yield;
+  }
+  let n=0;for(const p of parts)n+=p.length;while(n+4096>CB.byteLength)cbGrow();
+  const m=makeCharMesh();m.source=parts;m.bodyRef=B;
+  yield;cbo=0;for(const p of parts){CBu.set(p,cbo);cbo+=p.length;}
+  capVoxels(m);capSort(m);gl.bindBuffer(gl.ARRAY_BUFFER,m.vbo);gl.bufferData(gl.ARRAY_BUFFER,CBu.subarray(0,cbo),gl.STATIC_DRAW);m.n=cbo/28;m.cap=5;cbo=0;
+  m.fleet={root:null};m.kits=LEVI.kits;yield;
+  if(!LEVI.kits.length)leviKits();yield;
+  m.fleet.job=leviPartition(m.fleet,parts,[...B.keep,[0,B.Ym,B.Z-1.3*B.R,.75*B.R]].map(e=>[e[0],e[1],e[2]+B.zc,e[3]]));m.source=null;
+  return m;
+}
+// Every module is given one place on the skin for its fitting: the spot nearest a point drawn at random in it.
+function* leviPartition(plan,parts,keep){
+  const root=fleetNode(0,0,0,512),rnd=mulberry32(4211);let count=0;
+  const put=(x,y,z,nx,ny,nz,c)=>{for(const e of keep)if((x-e[0])**2+(y-e[1])**2+(z-e[2])**2<e[3]*e[3])return;let n=root;while(n.size>2){n=fleetChild(n,(x>=n.x?1:0)|(y>=n.y?2:0)|(z>=n.z?4:0));if(n.size>32)continue;
+      if(!n.q){const a=n.size*.3;n.q=[n.x+(rnd()-.5)*a,n.y+(rnd()-.5)*a,n.z+(rnd()-.5)*a];n.on=rnd()<[.62,.55,.60,.62,.55][5-Math.log2(n.size)];n.b=1e9;}
+      if(!n.on)continue;const d=(x-n.q[0])**2+(y-n.q[1])**2+(z-n.q[2])**2;if(d<n.b){n.b=d;n.patch=[x,y,z,n.size*(.15+.12*rnd()),nx,ny,nz,...c];}}};
+  for(const bytes of parts){
+    const f=new Float32Array(bytes.buffer),I=new Int8Array(bytes.buffer);
+    for(let o=0;o<bytes.length;o+=84){
+      if(++count%700===0)yield;
+      const m=I[o+15];if(m!==16&&m!==17||bytes[o+26]>1)continue;
+      const j=o/4,ax=f[j],ay=f[j+1],az=f[j+2],ux=f[j+7]-ax,uy=f[j+8]-ay,uz=f[j+9]-az,vx=f[j+14]-ax,vy=f[j+15]-ay,vz=f[j+16]-az;
+      let nx=uy*vz-uz*vy,ny=uz*vx-ux*vz,nz=ux*vy-uy*vx;const l=Math.hypot(nx,ny,nz);if(l<.4)continue;const s=(nx*I[o+12]+ny*I[o+13]+nz*I[o+14]<0?-1:1)/l;nx*=s;ny*=s;nz*=s;
+      const c=[bytes[o+20]/180,bytes[o+21]/180,bytes[o+22]/180];
+      for(let k=l*.5*.45+rnd();k>=1;k--){let a=rnd(),b=rnd();if(a+b>1){a=1-a;b=1-b;}put(ax+ux*a+vx*b,ay+uy*a+vy*b,az+uz*a+vz*b,nx,ny,nz,c);}
+    }
+  }
+  yield;const none=new Map(),parents=[];
+  function* finish(n){
+    if(n.patch){if(fleetClear(n,n.patch,none,parents))parents.push(n.patch);else n.patch=null;}
+    if(n.children){const kids=[];for(const c of n.children)if(c&&(yield* finish(c)))kids.push(c);if(n.size===FLEET_LEAF){n.minis=kids;n.children=null;}else n.children=kids.length?kids:null;}
+    if(n.patch)parents.pop();n.q=null;if(n.size===16)yield;
+    return !!(n.patch||n.children||n.minis&&n.minis.length);
+  }
+  yield* finish(root);plan.root=root;
+}
+// What stands on the modules, large to small. The fine cut of each holds all of the plain one. +Y is out of the skin.
+function emitLeviKit(kind,high){
+  const F={p:[0,0,0],R:m3Y(0)},M=LVM,rnd=mulberry32(kind*31+7),bone=[206,196,166],shell=[190,180,160],pale=[176,176,168],glow=[150,255,232];
+  const lathe=(x,y,z,p,n,mat,c,e=0,rx=0,rz=0)=>emitLathe(rx||rz?childFrame(F,x,y,z,rx,0,rz):F,rx||rz?0:x,rx||rz?0:y,rx||rz?0:z,p.map(q=>[q[0],q[1],q[1],q[2]??240]),n,'y',mat,c,255,e,false,true);
+  const cup=(x,z,r,h,n=8,y=-.12)=>lathe(x,y,z,[[0,r*1.25,190],[h*.6,r*.95,235],[h,r*.68,250],[h*.94,r*.42,130],[h*.55,r*.32,60]],n,M.SHELL,lvMix(shell,[164,130,122],rnd()));
+  const thorn=(x,z,h,r,ax,az,n=6,c=bone,m=M.BONE)=>lvHorn(F,[x,-.1,z],shNorm([ax,1,az]),h,r,[ax*.4,0,az*.4+.18],n,high?6:3,m,c,{pow:.8});
+  lvOrg(()=>{
+    if(kind===0){   // a boss of bone with ribs run out from it, and a reef about its foot
+      lathe(0,-.16,0,[[0,.98,150],[.14,.90,215],[.26,.66,245],[.33,.36,252],[.30,.16,150]],high?18:9,M.PLATE,pale);
+      thorn(0,.05,.62,.17,0,.25,high?9:5);
+      if(high){
+        for(let i=0;i<9;i++){const a=i*.698;lvTube(F,lvPath(5,u=>[Math.cos(a)*(.24+.70*u),.23-.33*u*u,Math.sin(a)*(.24+.70*u),.055*(1-.6*u)]),6,M.BONE,bone);
+          lathe(Math.cos(a+.35)*.60,.02,Math.sin(a+.35)*.60,[[0,.07,120],[.07,.06,200],[.09,.03,240]],8,M.EYE,glow,150);}
+        for(let i=0;i<7;i++){const a=i*.9+.3,d=.72+.2*rnd();cup(Math.cos(a)*d,Math.sin(a)*d,.07+.05*rnd(),.17+.1*rnd());}
+        for(let i=0;i<4;i++){const a=i*1.57+.8;for(let j=0;j<3;j++)thorn(Math.cos(a)*.78,Math.sin(a)*.78,.26+.12*rnd(),.028,Math.cos(a+j*2)*.6,Math.sin(a+j*2)*.6,5,[204,104,96],M.SHELL);}
+      }
+    }else if(kind===1){   // a light organ: a lens in a collar of folded plates
+      lathe(0,-.15,0,[[0,.80,150],[.20,.70,230],[.27,.54,250],[.17,.46,120]],high?16:8,M.PLATE,pale);
+      lathe(0,0,0,[[0,.46,200],[.09,.40,240],[.15,.22,250],[.17,.02,250]],high?16:8,M.EYE,glow,175);
+      if(high){
+        for(let i=0;i<10;i++){const a=i*.628;lvTube(F,lvPath(4,u=>[Math.cos(a)*(.52+.42*u),.12+.12*Math.sin(u*3)-.18*u*u,Math.sin(a)*(.52+.42*u),.085*(1-.75*u)]),6,M.HIDE,pale,{flat:.5});}
+        for(let i=0;i<14;i++){const a=i*.4488+.1;lathe(Math.cos(a)*.84,-.06,Math.sin(a)*.84,[[0,.035],[.07,.03],[.08,.0]],6,M.EYE,glow,120);}
+for(let i=0;i<7;i++){const a=i*.898;lvHorn(F,[Math.cos(a)*.50,.10,Math.sin(a)*.50],[-Math.cos(a)*.5,.8,-Math.sin(a)*.5],.26,.04,[-Math.cos(a)*.3,-.2,-Math.sin(a)*.3],5,4,M.BONE,bone);}
+      }
+    }else if(kind===2){   // a colony of barnacles
+      for(const [x,z,r,h] of [[-.28,-.2,.26,.42],[.3,.12,.22,.34],[-.05,.42,.19,.30]])cup(x,z,r,h,high?12:6);
+      if(high){for(let i=0;i<11;i++){const a=i*2.4,d=.30+.055*i;cup(Math.cos(a)*d,Math.sin(a)*d,.05+.07*rnd(),.12+.14*rnd(),8);}
+        for(let i=0;i<8;i++){const a=i*.785;lathe(-.28,-.1,-.2,[[0,.3,150],[.02,.3,200]],6,M.SHELL,shell);thorn(-.28+Math.cos(a)*.22,-.2+Math.sin(a)*.22,.36,.035,-Math.cos(a)*.3,-Math.sin(a)*.3,4,shell,M.SHELL);}}
+    }else if(kind===3){   // small scales about a tuft of spines
+      thorn(0,0,.75,.11,.1,.45,high?7:4);thorn(-.22,.15,.5,.08,-.35,.4,high?6:4);
+      if(high){thorn(.24,.12,.55,.08,.4,.4);thorn(.05,-.28,.4,.07,.1,.1);for(let i=0;i<9;i++){const a=i*.698,x=Math.cos(a)*.56,z=Math.sin(a)*.56;emitEllipsoid(childFrame(F,x,-.03,z,.2,a),0,0,0,.21,.07,.26,8,4,M.PLATE,pale);}
+        lathe(0,-.1,0,[[0,.42,150],[.10,.34,230],[.13,.1,240]],10,M.BONE,bone);}
+    }else{   // limpets, polyps and sucker scars
+      lathe(-.12,-.06,.05,[[0,.46,160],[.12,.38,230],[.30,.10,250],[.31,.0,250]],high?14:6,M.SHELL,shell);
+      if(high){for(let i=0;i<14;i++){const a=i*.4488;lvTube(F,[[-.12+Math.cos(a)*.44,-.03,.05+Math.sin(a)*.44,.03],[-.12+Math.cos(a)*.26,.12,.05+Math.sin(a)*.26,.025],[-.12+Math.cos(a)*.08,.245,.05+Math.sin(a)*.08,.012]],5,M.SHELL,bone);}
+        for(const [x,z] of [[.48,-.3],[.5,.36],[-.4,-.58]]){lathe(x,-.05,z,[[0,.13,170],[.16,.09,230],[.17,.05,120]],8,M.FLESH,[196,120,110]);for(let i=0;i<7;i++){const a=i*.898;thorn(x+Math.cos(a)*.07,z+Math.sin(a)*.07,.30,.02,Math.cos(a)*.7,Math.sin(a)*.7,4,[232,170,150],M.FLESH);}}
+        lvTube(F,lvPath(14,u=>[.12+Math.cos(u*6.283)*.17,-.01,-.62+Math.sin(u*6.283)*.17,.035]),6,M.HIDE,pale);}
+    }
+  });
+}
+function leviKits(){
+  for(let i=0;i<FLEET_KITS;i++){
+    cbo=0;CBTILE=0;cbRep=0;CAPS.sp.length=LEVI.rng.length=LEVI.tag.length=0;emitLeviKit(i>>1,i&1);const g=LEVI.rng.slice();capFinish(0,16);
+    for(let o=26;o<cbo;o+=28)CBu[o]=0;for(const [a,b] of g)for(let o=a+15;o<b;o+=28)CBi[o]=16+(CBi[o]&15);
+    LEVI.kits.push(fleetKitMesh());
+  }
+  cbo=0;
+}
+// ---- how it moves. Lengths are hull units; e runs from 0 at the skull to 1 at the tip of the tail.
+function leviPose(a,t,time){
+  const B=leviBody(t),st=a.levi??(a.levi={ph:a.type%7,at:time,turn:0,go:1,pitch:0}),dt=clamp(time-st.at,0,.1);st.at=time;
+  const dead=a.mode==='Dead',down=dead||a.sleep,hit=down?null:attackPose(a,t,wild.time),bite=hit?hit.jaw:0,strike=hit?hit.strike:0,wind=hit?hit.wind:0;
+  st.go+=((down?.05:a.moving?1:.45)-st.go)*(1-Math.exp(-dt*1.4));st.ph+=dt*(1.0+1.15*st.go)*(down?.15:1);
+  const rate=clamp((a.turnRate||0)*.9,-1,1);st.turn+=(rate-st.turn)*(1-Math.exp(-dt*1.6));
+  st.pitch+=((down?0:clamp(a.ridePitch||0,-.6,.6))-st.pitch)*(1-Math.exp(-dt*2));
+  const fall=dead?smooth(0,7,wild.time-(a.fallTime??wild.time)):0,roll=fall*2.7*(a.fallSide||1)+(1-fall)*st.turn*.22,yaw=a.yaw,pitch=st.pitch+.09*wind-.07*strike;
+  const R=m3Mul(m3Mul(m3Y(yaw),m3X(pitch)),m3Z(roll)).map(v=>v*B.scale),gape=(down?.42:.13+.05*Math.sin(st.ph*.5))+.72*clamp(bite,0,1);
+  // it turns about the middle of its body, at the height the old one swam
+  const lunge=strike*B.L*.28*B.scale,o=[a.x-Math.sin(yaw)*lunge,a.y+B.H*B.scale+.8*Math.sin(st.ph*.5)*(down?0:1),a.z-Math.cos(yaw)*lunge],p=o.map((v,i)=>v-R[i*3+1]*B.H-R[i*3+2]*B.zc);
+  const amp=B.K*(.10+.16*st.go)*(down?.3:1),len=2*B.half;
+  return {B,p,R,A:[amp,5.4/len,st.ph,-B.half],F:[(.10+.12*st.go)*(down?.2:1),B.W*.92,-st.turn*B.K*.62,len],J:[B.Ym-.05*B.R,B.zh+.30*B.R+B.zc,Math.cos(gape),Math.sin(gape)],pad:LV_PAD+amp};
+}
+// The same sums as in the hull's vertex shader
+function leviBend(q,x,y,z,jaw=false){
+  const [amp,k,ph,z0]=q.A,[flap,w,turn,len]=q.F;
+  if(jaw){const dy=y-q.J[0],dz=z-q.J[1];y=q.J[0]+dy*q.J[2]+dz*q.J[3];z=q.J[1]+dz*q.J[2]-dy*q.J[3];}
+  const ax=Math.max(0,Math.abs(x)-w);y+=flap*ax*Math.sin(ph-z*k*1.3-1.);
+  const e=clamp((z-z0)/len,0,1),env=.10+.90*e*e,a=k*z-ph,s=amp*env*Math.sin(a)+turn*e*e,d=amp*(env*k*Math.cos(a)+1.8*e/len*Math.sin(a))+2*turn*e/len,c=1/Math.sqrt(1+d*d);
+  return [s+x*c,y,z-x*d*c];
+}
+const leviWorld=(q,v)=>[0,1,2].map(i=>q.p[i]+q.R[i*3]*v[0]+q.R[i*3+1]*v[1]+q.R[i*3+2]*v[2]);
+function leviU(u,q){
+  if(u.uSwA===undefined)return;
+  if(!q){gl.uniform4f(u.uSwB,0,0,0,0);return;}
+  gl.uniform4fv(u.uSwA,q.A);gl.uniform4fv(u.uSwB,q.F);gl.uniform4fv(u.uJaw,q.J);if(u.uGlowC)gl.uniform3fv(u.uGlowC,q.B.t.accent.map(v=>(v/255)**1.6));
+}
+// The old animal, for what is out of the modules' reach: the same pose, vertex by vertex
+function emitLeviathan(a,t,time,dist,count,level,shown=true){
+  const q=leviPose(a,t,time),B=q.B,mesh=wildModel(t,Math.min(3,level)),base=cbo/28,R=q.R,k=1/B.scale;a.leviPose=q;
+  leviSurface(a,q);
+  if(!shown)return count;
+  while(cbo+28*(mesh.vertices.length+1)>CB.byteLength)cbGrow();
+  wildReserve(count+mesh.indices.length);for(let i=0;i<mesh.indices.length;i++)wildIndices[count++]=base+mesh.indices[i];
+  const paint=animalPaint(t,animalCoatRoll(a)),rep=cbRep,wide=63/(1.2*t.body.height),flash=32*(smooth(0,.09,(a.hitUntil||0)-wild.time)>.1?6:0);
+  for(const v of mesh.vertices){
+    cbRep=-64+Math.round(clamp(v.x*wide,-63,63));const w=leviBend(q,v.x*B.K,v.y*B.K,v.z*B.K+B.zc),p=leviWorld(q,w),c=paint[v.pigment]??v.color,n=[0,1,2].map(i=>(R[i*3]*v.nx+R[i*3+1]*v.ny+R[i*3+2]*v.nz)*k);
+    cbVtx(...p,...n,v.cu??clamp(.5+v.z/(4*t.body.len),0,1),v.cv??clamp(v.y/(2*t.body.height),0,1),...c,241,249,v.glow||0,flash,64+(v.core?34:5+t.id%6));
+  }
+  cbRep=rep;return count;
+}
+// What is climbed and hooked: rings of its own skin, a little out from it for the armour, and where the core has got to
+const LV_ROWS=34;
+function leviSurface(a,q){
+  let s=seaSurfaces.get(a);const B=q.B,n=(LV_ROWS+1)*12;
+  if(!B.rings){B.rings=[];for(let i=0;i<=LV_ROWS;i++){const z=B.Z-1.1*B.R+(B.L+.9*B.T-B.Z+1.1*B.R)*i/LV_ROWS;for(let j=0;j<12;j++){const th=j/12*6.283185;B.rings.push(shAdd(B.skin(z,th),B.norm(z,th),.030*B.K));}}}
+  if(!s||s.points.length!==n)seaSurfaces.set(a,s={points:Array.from({length:n},()=>[0,0,0]),rows:LV_ROWS});
+  s.yaw=a.yaw;for(let i=0;i<n;i++){const v=B.rings[i],p=leviWorld(q,leviBend(q,v[0],v[1],v[2]+B.zc)),o=s.points[i];o[0]=p[0]-a.x;o[1]=p[1]-a.y;o[2]=p[2]-a.z;}
+  const c=leviWorld(q,leviBend(q,0,B.core,B.zc));coreCenters.set(a,{x:c[0],y:c[1],z:c[2]});
+}
+// How far a point is from its skin, in metres, and whether the hull stands ready
+const leviGap=(a,B,x,y,z)=>{const c=Math.cos(a.yaw),s=Math.sin(a.yaw),dx=x-a.x,dz=z-a.z,f=clamp(dx*s+dz*c,-B.half*B.scale,B.half*B.scale);return Math.max(0,Math.hypot(dx-f*s,y-a.y-B.H*B.scale,dz-f*c)-B.W*B.scale);};
+function leviHull(t,want=true){
+  const h=LEVI.hulls.get(t.id);if(h||!want)return h||null;
+  if(!LEVI.job||LEVI.job.id!==t.id)LEVI.job={id:t.id,g:leviBake(t)};
+  return null;
+}
+function leviStep(ms=3){
+  const j=LEVI.job;if(!j||typeof shipTex==='undefined')return;const t0=performance.now(),keep=cbo,org=[...CBORG],rep=cbRep,tile=CBTILE;CBORG.fill(0);
+  try{
+  do{const s=j.g.next();if(s.done){while(LEVI.hulls.size>1){const [k,m]=LEVI.hulls.entries().next().value;leviDrop(m);LEVI.hulls.delete(k);}LEVI.hulls.set(j.id,s.value);LEVI.job=null;break;}}while(performance.now()-t0<ms);}
+  finally{cbo=keep;cbRep=rep;CBTILE=tile;for(let i=0;i<3;i++)CBORG[i]=org[i];}
+}
+function leviDrop(m){if(m.vox)gl.deleteTexture(m.vox.t);delMesh(m);}
+// Those near enough are left out of the animals' own batch and drawn here, module by module
+function drawLeviathans(shadowOn,fogNear,fogFar,time){
+  for(const a of LEVI.see||[]){const m=LEVI.hulls.get(a.type);if(!m||!a.leviPose)continue;m.pose=a.leviPose;drawCapital(m,m.pose.p,m.pose.R,shadowOn,fogNear,fogFar,time);}
+}
+// It swims by the shape of the sea bed itself, not by the terrain loaded about the player, which is shorter than it is
+function leviSwim(a,t,dt,speed,target){
+  const B=leviBody(t),hunt=target===P||target?.mode!=null,s=B.scale,reach=B.half*s;
+  if(!hunt)a.moving=true;
+  const v=(a.moving?speed*(hunt?1:.62):speed*.12)*(a.exhausted?.4:1),room=(x,z)=>{const h=bedAt(x,z);return h>0&&SEA-h>(t.body.height+t.body.depth)*t.s+6?h:0;};
+  const home=Math.hypot(a.x-a.hx,a.z-a.hz),out=home>patrol,ahead=[.7,1.15].every(k=>room(a.x-Math.sin(a.yaw)*reach*k,a.z-Math.cos(a.yaw)*reach*k));
+  if(out||!ahead){const goal=Math.atan2(a.x-a.hx,a.z-a.hz),e=wrapAng(goal-a.yaw);a.yaw+=clamp(e,-1,1)*Math.min(1,dt*.6)*(Math.abs(e)<.15&&!ahead?-3:1);}
+  else if(!hunt)a.yaw+=dt*.07*Math.sin(wild.time*.11+t.id);
+  const x=a.x-Math.sin(a.yaw)*v*dt,z=a.z-Math.cos(a.yaw)*v*dt,bed=room(x,z);
+  if(bed){a.x=x;a.z=z;}
+  const floor=(bed||bedAt(a.x,a.z))+4+B.D*.3*s,top=SEA-(t.body.height+t.body.depth+.5)*t.s,want=clamp(hunt?target.y+.8-t.body.height*t.s:(floor+top)/2+(top-floor)*.35*Math.sin(wild.time*.05+t.id),Math.min(floor,top),top);
+  const dy=clamp(want-a.y,-dt*(hunt?6:2.4),dt*(hunt?6:2.4));a.y+=dy;a.swimming=true;a.hop=0;
+  a.ridePitch=(a.ridePitch||0)+(clamp(dy/Math.max(.001,dt)*.05,-.35,.35)-(a.ridePitch||0))*(1-Math.exp(-dt*1.5));
 }
 
 function cineRockLod(rad,dist,H,fovRad){
@@ -57069,11 +57549,12 @@ gp('flocks');drawFlocks(time);
 if(caveScene.hall)drawCaveLife(VP,shadowOn,fogNear,fogFar,time);
 // Player-built ARK/Rust structures, crashed spacecrafts, ancient ruins & humanoid/drone/scout enemies (PBR shaded with sun shadows)
 const hasScoutOrMsl=ENEMIES.some(e=>e.kind==='scout'&&e.mesh&&e.mesh.n)||MISSILES.length>0;
-if(structMesh.n||STRUCT_PARTS.some(p=>p.m&&p.m.n)||wildMesh.n||enemyMesh.n||wreckMesh.n||ruinMesh.n||distressShipMesh.n||distressCharMesh.n||hasScoutOrMsl||(cineWorld&&(cineMesh.n||CINE.draws.length))||STUDIO.open){
+if(structMesh.n||STRUCT_PARTS.some(p=>p.m&&p.m.n)||wildMesh.n||LEVI.see?.length||enemyMesh.n||wreckMesh.n||ruinMesh.n||distressShipMesh.n||distressCharMesh.n||hasScoutOrMsl||(cineWorld&&(cineMesh.n||CINE.draws.length))||STUDIO.open){
   gp('player-built structures');gl.disable(gl.CULL_FACE);
   if(STRUCT_PARTS.some(p=>p.m&&p.m.n))drawStructParts(VP,shadowOn,fogNear,fogFar,time);
   else if(structMesh.n){setCharU(VP,shadowOn,fogNear,fogFar,time,1.0);gl.bindVertexArray(structMesh.vao);gl.drawArrays(gl.TRIANGLES,0,structMesh.n);}
   gp('animals');if(wildMesh.n){setCharU(VP,shadowOn,fogNear,fogFar,time,1.0,wildMesh.org);drawWildMesh();}
+  if(LEVI.see?.length){gp('leviathan');drawLeviathans(shadowOn,fogNear,fogFar,time);}
   gp('enemies');if(enemyMesh.n){setCharU(VP,shadowOn,fogNear,fogFar,time,1.0,enemyMesh.org);gl.bindVertexArray(enemyMesh.vao);gl.drawArrays(gl.TRIANGLES,0,enemyMesh.n);}
   if(STUDIO.actors.some(e=>e._genMesh)){setCharU(VP,shadowOn,fogNear,fogFar,time,1,enemyMesh.org);drawGenesis(PCHAR);}
   if(SKIN_DRAWS.length)drawAnatSkins(VP,shadowOn,fogNear,fogFar,time);
@@ -71193,6 +71674,103 @@ function closeFleetLab(){
   gl.bindVertexArray(null);gl.enable(gl.CULL_FACE);
 }
 $('bFleetLab').onclick=openFleetLab;
+// ---- Leviathan Lab (Dev tools): one animal in open water, a camera to go round it, and the state of its modules
+function openLeviLab(){
+  if(leviLab||fleetLab)return;
+  const ui=document.createElement('div');ui.id='leviLab';
+  ui.innerHTML=`<style>
+  #leviLab{position:fixed;inset:0;z-index:2147483646;color:#e6fffa;font:14px system-ui;touch-action:none}
+  #leviLab .flPanel{background:#08171eee;border:1px solid #478580;border-radius:14px;padding:14px;display:grid;gap:10px;box-shadow:0 10px 40px #0005}
+  #leviLab button,#leviLab select{background:#173238;color:white;border:1px solid #386064;padding:8px;border-radius:7px;cursor:pointer;font:inherit}
+  #leviLab button:hover,#leviLab button.primary{background:#99f6d9;color:#082729}
+  #leviLab label,#leviLab .row{display:flex;align-items:center;justify-content:space-between;gap:8px}
+  #leviLab .row button{flex:1}#leviLab small{color:#a1c1c7;line-height:1.6}
+  @media(max-width:800px){#leviLab .flPanel{zoom:.72}}
+  </style>
+  <div id="lvLook" style="position:absolute;inset:0;cursor:grab"></div>
+  <div class="flPanel" style="position:absolute;left:16px;top:16px;width:250px;max-height:calc(100% - 64px);overflow:auto">
+    <div class="row"><b>LEVIATHAN LAB</b><button id="lvClose" style="flex:none">Exit</button></div>
+    <label>Kind<select id="lvKind"><option>Cathedral</option><option>Scythe</option><option>Stormveil</option><option>Crown</option></select></label>
+    <button id="lvNext">Another of this kind</button>
+    <label>Detail<select id="lvLod"><option value="auto">By distance</option><option value="low">Lowest: the old animal</option></select></label>
+    <label>Show modules<input type="checkbox" id="lvGrid"></label>
+    <div class="row"><button id="lvBite">Bite</button><button id="lvStill">Hold still</button></div>
+    <div class="row"><button data-at="-1">Head</button><button data-at="0">Core</button><button data-at="1">Tail</button><button data-at="all">Whole</button></div>
+    <button class="primary" id="lvMeet">Meet it in the sea</button>
+    <small>Drag to go round it · Wheel or pinch to near<br>W / S along its body · Esc to leave</small>
+  </div>
+  <div class="flPanel" id="lvInfo" role="status" style="position:absolute;bottom:20px;left:50%;transform:translateX(-50%);pointer-events:none;white-space:nowrap">Growing…</div>`;
+  document.body.append(ui);
+  const st=leviLab={ui,keys:new Set(),oldStyle:canvas.style.cssText,cam:camPos.slice(),pm:PM.slice(),vm:VM.slice(),vp:VP.slice(),ivp:IVP.slice(),yaw:2.25,pitch:.18,dist:150,at:0,still:false,time:0,n:0};
+  canvas.style.cssText+=';z-index:2147483645;display:block;visibility:visible;opacity:1;filter:none';
+  st.pick=()=>{const k=$('lvKind').selectedIndex;st.type=giantBase+((st.n*37+11)%1000)*4+k;
+    st.a={type:st.type,id:'levi-lab/'+st.type,x:0,y:0,z:0,hx:0,hz:0,yaw:0,mode:'Wild',moving:true,hp:1,maxHp:1,level:1};LEVI.job=null;};
+  const near=v=>{const B=leviBody(wildType(st.type));st.at=v==='all'?0:v*B.half*B.scale*(v<0?.72:.80);st.dist=v==='all'?B.half*B.scale*2.1:v===0?30:44;};
+  $('lvKind').onchange=()=>{st.pick();near('all');$('lvKind').blur();};$('lvNext').onclick=()=>{st.n++;st.pick();};
+  $('lvBite').onclick=()=>{st.a.attackMove='Bite';st.a.attackAt=wild.time=wild.time||0;st.bite=st.time;};
+  $('lvStill').onclick=()=>{st.still=!st.still;$('lvStill').textContent=st.still?'Swim':'Hold still';};
+  for(const b of ui.querySelectorAll('[data-at]'))b.onclick=()=>near(b.dataset.at==='all'?'all':+b.dataset.at);
+  $('lvClose').onclick=closeLeviLab;$('lvMeet').onclick=()=>{const id=st.type;closeLeviLab();meetLeviathan(id);};
+  $('lvGrid').onchange=e=>{LEVI.show=e.target.checked;e.target.blur();};
+  const look=$('lvLook'),pts=new Map();
+  look.onpointerdown=e=>{look.setPointerCapture(e.pointerId);pts.set(e.pointerId,[e.clientX,e.clientY]);document.activeElement.blur();};
+  look.onpointerup=look.onpointercancel=e=>pts.delete(e.pointerId);
+  look.onpointermove=e=>{const o=pts.get(e.pointerId);if(!o)return;const gap=()=>{const [p,q]=[...pts.values()];return Math.hypot(p[0]-q[0],p[1]-q[1]);};
+    if(pts.size===2){const g=gap();pts.set(e.pointerId,[e.clientX,e.clientY]);st.dist=clamp(st.dist*g/Math.max(1,gap()),3,900);return;}
+    st.yaw-=(e.clientX-o[0])*.005;st.pitch=clamp(st.pitch+(e.clientY-o[1])*.005,-1.5,1.5);pts.set(e.pointerId,[e.clientX,e.clientY]);};
+  look.onwheel=e=>{e.preventDefault();st.dist=clamp(st.dist*Math.exp(e.deltaY*.001),3,900);};
+  st.key=e=>{if(e.code==='F8'||e.code==='F9')return;e.stopImmediatePropagation();if(e.code==='Escape'){if(e.type==='keydown')closeLeviLab();return;}
+    if(/^(KeyW|KeyS|ArrowUp|ArrowDown)$/.test(e.code)&&e.target.tagName!=='SELECT'){e.preventDefault();st.keys[e.type==='keydown'?'add':'delete'](e.code);}};
+  addEventListener('keydown',st.key,true);addEventListener('keyup',st.key,true);
+  st.pick();near('all');
+}
+function closeLeviLab(){
+  const f=leviLab;if(!f)return;leviLab=null;LEVI.show=false;f.ui.remove();canvas.style.cssText=f.oldStyle;
+  removeEventListener('keydown',f.key,true);removeEventListener('keyup',f.key,true);
+  PM.set(f.pm);VM.set(f.vm);VP.set(f.vp);IVP.set(f.ivp);for(let i=0;i<3;i++)camPos[i]=f.cam[i];
+  wildMesh.n=0;gl.bindVertexArray(null);gl.enable(gl.CULL_FACE);
+}
+function leviLabFrame(dt,now){
+  const f=leviLab;if(!stepShipTextures(8).done||!stepCharTextures(8).done)return;
+  frameNo++;if(!f.still)f.time+=dt;const t=wildType(f.type),B=leviBody(t),a=f.a,k=c=>+f.keys.has(c),low=$('lvLod').value==='low';
+  leviHull(t);leviStep(6);const hull=LEVI.hulls.get(t.id),half=B.half*B.scale;
+  f.at=clamp(f.at+dt*half*.5*(k('KeyS')+k('ArrowDown')-k('KeyW')-k('ArrowUp')),-half,half);
+  // (the bite runs on the lab's clock)
+  const wt=wild.time;if(f.bite!=null){wild.time=(a.attackAt=0)+(f.time-f.bite)+(f.still?now-(f.stillAt??=now):0);if(wild.time>3){f.bite=null;a.attackAt=null;f.stillAt=undefined;}}
+  let q;try{q=leviPose(a,t,f.time);}finally{wild.time=wt;}a.leviPose=q;
+  const c=leviWorld(q,leviBend(q,0,B.H,clamp(f.at/B.scale,-B.half,B.half))),cp=Math.cos(f.pitch);
+  const dir=[-Math.sin(f.yaw)*cp,-Math.sin(f.pitch),-Math.cos(f.yaw)*cp];for(let i=0;i<3;i++)camPos[i]=c[i]-dir[i]*f.dist;
+  const gap=leviGap(a,B,...camPos),near=hull&&!low&&gap<LV_REACH*1.6;
+  resize();ensureTargets(canvas.width,canvas.height);M4.persp(PM,1,canvas.width/canvas.height,.25,3000);M4.look(VM,...camPos,...c,0,1,0);M4.mul(VP,PM,VM);
+  const held=[fogKv,fogP.slice(),L.sun,L.light,L.sunCol,L.sky,L.gnd,L.night,L.sunset,headWater,blurK,GRAPPLE.blurS,VITAL.dmgFlash,nLights,blurNF.slice(),blurD.slice(),L.fog,L.zen,L.hor],sun=shNorm([.32,.86,.38]);
+  fogKv=0;fogP[0]=fogP[1]=fogP[2]=0;L.sun=L.light=sun;L.sunCol=[1.75,2.05,1.95];L.sky=[.22,.42,.48];L.gnd=[.05,.11,.13];L.zen=[.10,.34,.42];L.hor=[.05,.19,.25];L.fog=[.03,.12,.16];L.night=0;L.sunset=0;headWater=false;GRAPPLE.blurS=VITAL.dmgFlash=0;nLights=0;
+  try{
+    gl.bindFramebuffer(gl.FRAMEBUFFER,RT.sFB);gl.viewport(0,0,canvas.width,canvas.height);gl.disable(gl.BLEND);gl.disable(gl.SCISSOR_TEST);gl.enable(gl.DEPTH_TEST);gl.depthFunc(gl.LEQUAL);gl.depthMask(true);gl.disable(gl.CULL_FACE);
+    gl.clearColor(.018,.075,.105,0);gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
+    if(near){hull.pose=q;drawCapital(hull,q.p,q.R,false,1100,2600,now);}
+    else{cbo=0;CBORG[0]=CBORG[1]=CBORG[2]=0;wildMesh.mix=[];const n=emitLeviathan(a,t,f.time,0,0,Math.min(3,Math.floor(gap/110)));uploadWildBatch(n);wildMesh.org[0]=wildMesh.org[1]=wildMesh.org[2]=0;
+      setCharU(VP,false,1100,2600,now,1,wildMesh.org);drawWildMesh();}
+    const soft=near&&fleetSoft(B.scale*1.6);blitScene(soft?gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT:gl.COLOR_BUFFER_BIT);postFX(now,canvas.width,canvas.height,dir);gl.bindVertexArray(null);
+  }finally{fogKv=held[0];fogP.set(held[1]);[L.sun,L.light,L.sunCol,L.sky,L.gnd,L.night,L.sunset,headWater,blurK,GRAPPLE.blurS,VITAL.dmgFlash,nLights]=held.slice(2,14);blurNF.splice(0,2,...held[14]);blurD.splice(0,2,...held[15]);[L.fog,L.zen,L.hor]=held.slice(16);}
+  if((f.tick=(f.tick|0)+1)%8)return;
+  const len=Math.round(2*half),m=near&&hull.fleet.root?LEVI.kits.map(x=>x.count|0):null,sizes=[32,16,8,4,2].map((s,i)=>m?(s*B.scale).toFixed(1).replace(/\.0$/,'')+' m: '+(m[i*2]+m[i*2+1]):'').join('  ·  ');
+  $('lvInfo').textContent=len+' m long  ·  '+Math.round(gap)+' m away  ·  '+(!near?(hull||low?'lowest detail':'growing its hull…'):hull.fleet.job?'cutting modules…':'modules in sight   '+sizes);
+}
+// Take the player to the nearest deep water with room for it, and put it there
+function meetLeviathan(type){
+  const say=s=>{const n=$('devNote');if(n)n.textContent=s;toast(s);};
+  if(!everPlayed||!P.ready){say('Start or load a world first, then use this again');return;}
+  const t=wildType(type??giantBase+(Math.random()*4000|0)),B=leviBody(t),need=(t.body.height+t.body.depth+.19)*t.s+14,ok=(x,z)=>{climCompute(x,z);const h=CL.isl?CL.fl:CL.h;return CL.dp>.75&&!CL.isl&&SEA-h>need;};
+  let at=null;for(let r=0;r<16000&&!at;r+=150)for(let i=0,n=Math.max(1,r/60|0);i<n&&!at;i++){const w=i/n*6.283,x=P.x+Math.cos(w)*r,z=P.z+Math.sin(w)*r;
+    if(ok(x,z)&&Array.from({length:22},(_,k)=>k).every(k=>ok(x+Math.cos(k*.86)*(18+4.6*k),z+Math.sin(k*.86)*(18+4.6*k))))at=[x,z];}
+  CLLX=NaN;if(!at){say('No water deep enough within 16 km');return;}
+  for(const a of wild.animals.slice())if(giantId(a.type)&&a.mode==='Wild')wild.animals.splice(wild.animals.indexOf(a),1);
+  const s_=B.scale,[x,z]=at,h=terrainAt(x,z),y=clamp(SEA-(SEA-h)*.45-need*.5,h+4,SEA-need),far=B.W*s_+52;
+  if(Math.hypot(x-P.x,z-P.z)>40){teleportToXZ(x,z,true);P.y=Math.min(SEA-6,y+B.H*B.scale+10);P.vx=P.vy=P.vz=0;P.needY=false;}
+  const a={id:'lab/'+Math.round(wild.time),type,x:x-Math.sin(P.yaw)*far,y,z:z-Math.cos(P.yaw)*far,hx:x,hz:z,hp:t.hp,yaw:P.yaw+1.45,mode:'Wild',cd:4,food:0,output:0,swimming:true,born:Math.floor(wild.time)};
+  a.type=t.id;wildIndividual(a);wild.animals.push(a);leviHull(t);saveDirty=true;say(t.name+' is ahead of you');play();
+}
+$('bLeviLab').onclick=openLeviLab;$('bLeviMeet').onclick=()=>meetLeviathan();
 window.addEventListener('blur',()=>fleetLab?.keys.clear());
 // Locate the tips once while the local hull vertices are still on the CPU.
 function flightBeacons(capital){
@@ -72799,6 +73377,12 @@ function renderFlightSpace(f,time,forward,eva,pos){
 }
 
 function frame(now){requestAnimationFrame(frame);
+if(leviLab){
+  PROF.tick++;const t0=performance.now();
+  try{profBegin();profGpu(true);try{leviLabFrame(clamp((now-last)/1000,0,.05),now/1000);}finally{profGpu(false);}pm('Leviathan');drsTick(Math.min(.35,Math.max(0,(now-last)/1000)),performance.now()-t0);profEnd();}
+  catch(e){closeLeviLab();console.error(e);toast('Leviathan Lab failed to load');}
+  last=now;return;
+}
 if(fleetLab){
   PROF.tick++;const t0=performance.now();
   try{
