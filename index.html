@@ -10635,6 +10635,12 @@ void main(){
       vec2 q=vUV*vec2(9.,7.),f=abs(fract(vec2(q.x+q.y,q.x-q.y)*.5)-.5);float seam=smoothstep(.0,.09,min(f.x,f.y)),b=min(min(vUV.x,1.-vUV.x),min(vUV.y,1.-vUV.y));
       baseCol*=(.70+.36*seam)*(.86+.2*rN2(vUV*vec2(160.,150.)));baseCol=mix(baseCol*1.5+.05,baseCol,smoothstep(.05,.06,b));metal=0.;rough=.86;
     }
+    // The cornea and keratin skip projected hide markings. Existing
+    // normal-variance filtering softens their small highlights at distance.
+    else if(beast&&(coat==40.||coat==41.)){
+      rough=coat==40.?.23:.39;
+      ao=1.;
+    }
     else if(coat==32.||coat==33.||coat==35.){
       bool feather=coat!=32.,singlePlume=coat==35.;
       float vane=0.;
@@ -10818,7 +10824,12 @@ void main(){
         }
         baseCol*=1.+vis*clamp(h,-.62,.36)*(hideFam==1.?1.:.75);
         n=normalize(n-clamp(g*2.1,-1.4,1.4)*vis);
-        rough=mix(rough,hideFam==1.?.30:hideFam==4.?.38:.46,vis);
+        // Reuse the filtered height and gradient for cavity shadow and
+        // polish. Recessed scales trap light and scatter it more than tips.
+        float pit=vis*(1.-smoothstep(-.46,.02,h));
+        ao*=1.-.27*pit;
+        rough=mix(rough,hideFam==1.?.34:hideFam==4.?.41:.49,vis);
+        rough=clamp(rough+.18*pit-.065*vis*smoothstep(.02,.34,h),.25,.95);
         hideK=vis*clamp(.5+h,0.,1.);
       }
       // pores and fine lines: a small random normal map, closest to the eye only
@@ -10831,6 +10842,7 @@ void main(){
         float h0=PORE(q);vec2 d=vec2(PORE(q+vec2(e,0.)),PORE(q+vec2(0.,e)))-h0;
         vec3 ga=(r1*dot(px,A)+r2*dot(py,A))*sd,gb=(r1*dot(px,B)+r2*dot(py,B))*sd;
         n=normalize(n-pore*(hideFam==0.?1.15:.85)*(d.x*ga*inversesqrt(dot(ga,ga)+1e-24)+d.y*gb*inversesqrt(dot(gb,gb)+1e-24)));
+        rough+=pore*.085*(.5-h0);
         baseCol*=1.+pore*.20*(h0-.5);
       }
     }
@@ -15932,7 +15944,7 @@ function removeProp(c,p,collect){c.props=c.props.filter(q=>q!==p);if(p.placed){c
 c.dirty=true;saveDirty=true;
 if(p.type==='tree'){noteFelled(p.id,p.x,p.y,p.z);const lc=TS(p.T).lc,gc=TS(p.T).bc;burst(p.x,p.y+p.T.th,p.z,lc,14,false);burst(p.x,p.y+1,p.z,gc,8,false);sfx('break',-1);}
 else if(p.type==='rock'){burst(p.x,p.y+p.R*0.5,p.z,[132,132,136],16,false);sfx('break',-1);for(const q of [[0,0],[1,0],[-1,0],[0,1],[0,-1]]){const n=getChunk(c.cx+q[0],c.cz+q[1]);if(n)n.dirty=true;}}
-else if(p.type==='crystal'){burst(p.x,p.y+1,p.z,[104,230,222],16,true);sfx('break',IT_CRYSTAL);if(collect){crystals++;const gain=Math.round(VITAL.maxEnergy*0.28);VITAL.energy=clamp(VITAL.energy+gain,0,VITAL.maxEnergy);updateVitalsUI();toast(`Crystal mined · +${gain} EN · ${crystals} stored`);addXP(25);}}
+else if(p.type==='crystal'){burst(p.x,p.y+1,p.z,[104,230,222],16,true);sfx('break',IT_CRYSTAL);if(collect){addElem(E_SHARD,3);const gain=Math.round(VITAL.maxEnergy*0.28);VITAL.energy=clamp(VITAL.energy+gain,0,VITAL.maxEnergy);updateVitalsUI();toast(`Crystal mined · +${gain} EN · +3 Crystal Shards`);addXP(25);}}
 else if(p.type==='coral'){burst(p.x,p.y+p.S.h*p.s*0.5,p.z,p.S.pc,16,false);sfx('break',-1);if(collect)collectSpecies(p.S,p.x,p.z);}
 else{burst(p.x,p.y+1.2,p.z,[255,210,134],10,true);sfx('break',IT_LAMP);}}
 let target=null,toolTick=0,soilWarn=0;
@@ -16001,10 +16013,10 @@ if(soil<=0.5){if(performance.now()-soilWarn>1500){soilWarn=performance.now();toa
 const cx=h.x+h.nx*R*0.45,cy=h.y+h.ny*R*0.45,cz=h.z+h.nz*R*0.45;if(sphereHitsPlayer(cx,cy,cz,R*0.9)){if(first)toast('Too close: step back to fill');return;}
 const v=applyBrush(cx,cy,cz,R,1,id);soil=clamp(soil+Math.min(0,v),0,SOILMAX);if((toolTick++&1)===0){burst(cx,cy,cz,[116,178,255],3,true);sfx('place',id);}}
 updateTarget();}
-function placeItem(id,h){if(id===IT_CRYSTAL&&crystals<1){toast('Mine a crystal first: left-click one');return;}
+function placeItem(id,h){if(id===IT_CRYSTAL&&crystals<1&&LORE.elem[E_SHARD]<3){toast('Mine a crystal for 3 Crystal Shards');return;}
 const c=getChunk(Math.floor(h.x)>>4,Math.floor(h.z)>>4);if(!c)return;if(sphereHitsPlayer(h.x,h.y+0.7,h.z,0.5)){toast('Too close to place');return;}
 const p={id:'p'+Date.now().toString(36)+Math.floor(Math.random()*1e6).toString(36),type:id===IT_LAMP?'lamp':'crystal',x:+h.x.toFixed(2),y:+(h.y-0.05).toFixed(2),z:+h.z.toFixed(2),seed:Math.random(),placed:1};
-if(id===IT_CRYSTAL)crystals--;const k=ck(c.cx,c.cz);if(!placed.has(k))placed.set(k,[]);placed.get(k).push(p);c.props.push(p);c.dirty=true;saveDirty=true;sfx('place',id);}
+if(id===IT_CRYSTAL){if(crystals>0)crystals--;else LORE.elem[E_SHARD]-=3;}const k=ck(c.cx,c.cz);if(!placed.has(k))placed.set(k,[]);placed.get(k).push(p);c.props.push(p);c.dirty=true;saveDirty=true;sfx('place',id);}
 function pickBlock(){const h=target;if(!h||h.obj||!h.mat||!PLACE.includes(h.mat))return;const i=S.hot.indexOf(h.mat);if(i>=0)selectSlot(i);else{S.hot[sel]=h.mat;renderHotbar();selectSlot(sel);saveSettings();}}
 // ================= felled trees =================
 // A chopped tree pivots on its base and falls away from you (gravity on a rod, then a bounce), and stays where it lands.
@@ -20153,7 +20165,7 @@ function fxCone(tip,dir,len,rad,col,alpha){
   }
 }
 // ================= Lore, Log Books, Procedural Crashed Spacecrafts, Blueprints & Elemental Alchemy =================
-const E_TI=11,E_BIO=12,E_NUT=13,E_PLS=14,E_SEED=15,E_WOOD=16;
+const E_TI=11,E_BIO=12,E_NUT=13,E_PLS=14,E_SEED=15,E_WOOD=16,E_SHARD=17;
 const regionalElements=[E_TI,E_PLS,E_BIO,E_P,E_CU,E_NUT,E_TI,E_PLS,E_BIO,E_S,E_K];
 const ALL_EL=[
   ...EL,
@@ -20162,7 +20174,8 @@ const ALL_EL=[
   ['Nutr','Terra-Nutrients','#c8e86b'],
   ['Plsm','Plasma Core','#ff7a52'],
   ['Seed','Genesis Seed','#d49eff'],
-  ['Wood','Wood','#c98f55']
+  ['Wood','Wood','#c98f55'],
+  ['Shard','Crystal Shard','#68e6ed']
 ];
 // Element icons. Text carries an element as one private-use character: ei(7) is iron. eiHTML() escapes a string and swaps those
 // characters for little pictures of the inventory models, so any message, hint or recipe can hold one. 20-23 are Soil, energy, meat and plant.
@@ -20188,7 +20201,7 @@ function plantIcon(id){const p=SPECIES[id];if(!p)return '';
   return '<span class="ei" role="img" data-pl="'+id+'" data-s="" title="'+escHTML(p.name)+'" aria-label="'+escHTML(p.name)+'"></span>';}
 function eiHTML(text){return escHTML(String(text)).replace(/[\uE010-\uE02F]/g,c=>elIcon(c.charCodeAt(0)-0xE010)).replace(/[\uE100-\uF0FF]/g,c=>plantIcon(c.charCodeAt(0)-0xE100));}
 const elList=(list,sep=' + ',sign='')=>list.map(([e,n])=>sign+n+' '+ei(e)).join(sep);
-const defaultElem=()=>[6,4,4,4,3,3,4,5,4,3,6, 0,0,0,0,0, 24];
+const defaultElem=()=>[6,4,4,4,3,3,4,5,4,3,6, 0,0,0,0,0, 24,0];
 
 const BLUEPRINTS=[
   // Structure blueprints (all buildable structures unlocked from crashed ships)
@@ -20277,8 +20290,8 @@ const CONSUMABLES=[
    in:[[E_FE,2],[E_CU,1],[E_C,1]],craftQty:1,
    icon:'<rect x="4" y="6" width="16" height="14" rx="2"/><path d="M9 6V4h6v2M12 10v6M9 13h6"/>'},
   {id:'batteryPack',name:'Fusion Battery Pack',rarity:'uncommon',hex:'#ffd452',
-   desc:'High-density reserve cell. Instantly restores +300 Suit Energy, clears energy lockout & fills Jetpack.',
-   in:[[E_CU,2],[E_S,2],[E_P,1]],craftQty:1,
+   desc:'High-density reserve cell. Instantly restores +300 Suit Energy, clears energy lockout & fills Jetpack. Mine a crystal for three shards or loot underground wildlife.',
+   in:[[E_CU,2],[E_S,2],[E_P,1],[E_SHARD,1]],craftQty:1,
    icon:'<rect x="5" y="6" width="14" height="14" rx="2"/><path d="M9 6V3h6v3M13 10l-3 4h4l-3 4"/>'}
 ];
 
@@ -23781,6 +23794,8 @@ function grantDigElements(mat,vol,x,z){
   if(!(vol>0.25))return;
   const n=Math.max(1,Math.floor(vol*0.45));
   const give=(i,a)=>{addElem(i,a);if(typeof noteMineLoot==='function')noteMineLoot(i,a);};
+  // Also grant shards on crystal terrain, before rare-bed and bonus rolls.
+  if(mat===M_CRYSTAL)give(E_SHARD,3);
   if(Number.isFinite(x)&&Number.isFinite(z)){
     const bed=biomeAt(x,z,terrainAt(x,z))-BIO_TI;
     // the formations under the Plasma Ice Blades: what the upgrades are made from
@@ -44661,15 +44676,20 @@ function geneMedium(bio,slot,region,R){
   return R()<(/Peaks|Spires|Aether/.test(region)?.8:.38)?'air':'land';
 }
 function genomeType(id){
-  const k=genoKey(id),{bio,slot}=k,region=BIO_NAMES[bio]||'Wild',R=genoStream(id,'genome');
+  const k=genoKey(id),{bio,slot}=k,cave=slot===6||slot===7,
+    habitat=cave?DEEP_BIOMES[bio]:null,region=habitat?.name||BIO_NAMES[bio]||'Wild',R=genoStream(id,'genome');
   const pick=a=>a[Math.floor(R()*a.length)],span=(a,b)=>a+(b-a)*R(),bell=(a,b)=>a+(b-a)*(R()+R())*.5;
   const clime=isOceanB(bio)?'sea':/Cold|Frozen|Tundra|Glacial|Ice|Taiga|Peaks|Alpine/.test(region)?'ice':
     /Desert|Savanna|Volcanic|Sulfur|Dunes|Badlands|Salt|Basalt|Caldera|Vents|Hoodoo/.test(region)?'hot':/Forest|Jungle|Grove|Bamboo|Swamp|Marsh|Fen|Temple|Garden/.test(region)?'forest':'plain';
-  const medium=geneMedium(bio,slot,region,R);
+  const medium=cave?'land':geneMedium(bio,slot,region,R);
   let pool=medium==='ocean'?genePools.sea:medium==='air'?genePools.air:bio===1?genePools.shore:R()<.2?genePools[pick(['forest','hot','ice','plain'])]:genePools[clime==='sea'?'shore':clime];
   if(medium==='land')pool=pool.filter(f=>wildLimbs[f][0]!=='Natatorial'||f==='Tide skater');
+  // Six surface genomes, two cave genomes and eight marine genomes
+  // fit the same saved regional ID. Cave palettes follow local minerals.
+  if(cave)pool=slot===7?['Armadillo','Hornback','Dune crab']:
+    habitat?.pool==='lava'?['Dune crab','Mantid','Hornback']:['Prowler','Mantid','Strider','Prowler'];
   const form=pick(pool),dino=dinosaurForms.get(form),limbs=wildLimbs[form].slice();
-  const size=form==='Mammoth'?3:dino?Math.max(1,Math.min(3,dino.size+pick([-1,0,0,1]))):pick([0,1,1,2,2,2,3]);
+  const size=cave?pick([0,1,1,1]):form==='Mammoth'?3:dino?Math.max(1,Math.min(3,dino.size+pick([-1,0,0,1]))):pick([0,1,1,2,2,2,3]);
   const s=[.42,.62,1.18,1.65][size]*span(.88,1.2)*(medium==='air'&&size===2?1.2:1);
   // Proportions: base skeleton, blended with a relative, then every bone scaled on its own.
   const base=wildFrames[form],kin=Object.keys(wildFrames).filter(f=>f!==form&&wildFrames[f][6]===base[6]&&(wildFrames[f][8]>0)===(base[8]>0)&&!/snake|worm|eel|crab|ape/.test(f+form));
@@ -44695,7 +44715,7 @@ function genomeType(id){
   // Hide, face and accessories.
   const hide=/snake|worm/.test(form)?pick(['scale','skin','plate']):medium==='ocean'?pick(['skin','scale','scale','plate']):form==='Kite'?'feather':form==='Moth'?pick(['fur','feather']):
     form==='Drake'?pick(['scale','feather','scale','skin']):/crab|Mantid/.test(form)?'plate':dino?pick(['scale','scale','feather','skin','plate']):pick(['fur','fur','fur','scale','skin','feather','plate']);
-  const mood=pick(['Neutral','Neutral','Neutral','Aggressive','Aggressive','Afraid','Afraid']),temper=mood==='Aggressive'&&homeCalm(id)?'Neutral':mood;
+  const mood=pick(['Neutral','Neutral','Neutral','Aggressive','Aggressive','Afraid','Afraid']),temper=cave?(slot===6?'Aggressive':'Neutral'):mood==='Aggressive'&&homeCalm(id)?'Neutral':mood;
   const allow=slim?kitSlim:medium==='ocean'?kitWater:medium==='air'?kitAir:null,ape=/ ape$/.test(form);
   const from=list=>{const l=list.filter(p=>!allow||allow.has(p));return l.length?pick(l):null;};
   const kit=[];
@@ -44722,7 +44742,20 @@ function genomeType(id){
     mane:hide!=='scale'&&hide!=='skin'&&R()<.4,snout:form==='Mammoth'?'Trunk':medium==='air'?'Beak':temper==='Aggressive'?'Fangs':pick(['Tusks','Muzzle','Muzzle','Trunk']),
     tail:pick(['Club','Plume','Barbs','Taper','Grasping tail']),long:1,wide:1};
   if(dino){t.parts=parts.slice();t.tail='Taper';t.mane=false;if(t.horns!=='None'&&R()<.6)t.horns='None';}
+  if(cave){
+    t.cave=true;t.diet=slot===6?'Meat':'Elements';t.needs=[[E_CU,1],[E_P,1]];
+    t.gather=[E_CU,E_S];t.snout=genes.beak?'Beak':slot===6?'Fangs':'Muzzle';
+    genes.eye=Math.min(1.48,genes.eye*1.26);
+    genes.anatomy={mass:1.04,limb:1.12,withers:1.25,orbit:slot===6?-.09:.08};
+    frame[4]=Math.min(.45,frame[4]);
+    for(const palette of genes.paint){
+      palette[0]=palette[0].map(v=>Math.round(v*.67));
+      palette[1]=palette[1].map((v,i)=>Math.round(.35*v+.65*habitat.light[i]));
+    }
+    t.col=genes.paint[0][0];t.accent=genes.paint[0][1];
+  }
   t.body=wildBody(t,R);wildAdapt(t);
+  if(cave)t.anatomy.habitat='Subterranean';
   if(form==='Mammoth'){t.speed=6.9;t.body.stride=.36;t.hp=212;}
   if(form.endsWith(' mole')){t.burrow=true;t.speed=1.62;t.hp=144+size*42;t.gather=[E_FE,E_CU];}
   wildTypes.set(id,t);return t;
@@ -45156,6 +45189,15 @@ function swimCenter(q){
   const t=wildType(q.type);return q.y+t.body.height*t.s;
 }
 function wildHunt(a,t,d){
+  if(t.cave){
+    // A roof or a second tunnel above us is not an attack route.
+    if(d>18||Math.abs(P.y-a.y)>3.5)return null;
+    if(!(a.sightAt>wild.time)){
+      a.sightAt=wild.time+.22;
+      a.seesPlayer=enemyLineOfSight(a.x,a.y+t.body.height*t.s,a.z,P.x,P.y+.7,P.z);
+    }
+    return a.seesPlayer?P:null;
+  }
   const radius=t.leviathan?125:15;
   const sea=t.medium==='ocean';
   if(sea)d=P.water?Math.hypot(d,swimCenter(a)-swimCenter(P)):Infinity;
@@ -45722,6 +45764,62 @@ function spawnLeviathan(used){
   const y=clamp(P.y-clear*.5,bed+2,SEA-clear),a={id,type:t.id,x,y,z,hx:x,hz:z,hp:t.hp,yaw:w+1.6,mode:'Wild',cd:0,food:0,output:0,swimming:true,born:Math.floor(wild.time)};
   wildIndividual(a);wild.animals.push(a);used.add(id);saveDirty=true;
 }
+// Find the local solid/air crossing, never the surface above the tunnel.
+// Density is linear within each vertical voxel interval. Reject unloaded
+// columns (solid), cliffs, flooded ground and heads inside low ceilings.
+function denFloor(x,z,y,range=1){
+  let k=Math.ceil(y+.35),air=densAt(x,k,z);
+  // Start near foot height even for the longer spawn probe. A low ceiling
+  // can be inside the probe's range while there is ample room below it.
+  while(air>0&&k<y+range)air=densAt(x,++k,z);
+  if(air>0)return null;
+  for(;k>y-range&&k>1;k--){
+    const rock=densAt(x,k-1,z);
+    if(rock>0){
+      const floor=k-1+rock/(rock-air);
+      return Math.abs(floor-y)<=range?floor:null;
+    }
+    air=rock;
+  }
+  return null;
+}
+function caveFooting(x,z,y,t,range=1){
+  const h=denFloor(x,z,y,range);
+  if(h==null)return null;
+  const b=t.body,r=Math.max(.23,b.width*t.s),top=h+Math.max(.62,t.s*(b.height+Math.max(b.depth,b.rise+b.head)));
+  if(densAt(x,top,z)>0||densAt(x,h+.3,z)>0||waterAt(x,h+.22,z))return null;
+  const basin=caveBasin(x,h,z);
+  if(basin&&h<basin.level)return null;
+  const mid=(h+top)*.5;
+  if(densAt(x+r,mid,z)>0||densAt(x-r,mid,z)>0||densAt(x,mid,z+r)>0||densAt(x,mid,z-r)>0)return null;
+  return h;
+}
+const isDenResident=a=>typeof a.id==='string'&&a.id.startsWith('den/');
+function spawnCaveWildlife(used){
+  // Bounded search once per wildlife tick. One resident per 14 m cell
+  // and depth band. Keep the same cooldown even after the body is looted.
+  const band=Math.floor(P.y/20),gx=Math.floor(P.x/14),gz=Math.floor(P.z/14);
+  let left=5;
+  for(const a of wild.animals)if(a.mode==='Wild'&&isDenResident(a)&&Math.abs(a.y-P.y)<20&&wildDistance(a,P)<52)left--;
+  for(let ring=0;ring<=3&&left>0;ring++)for(let i=-ring;i<=ring&&left>0;i++)for(let j=-ring;j<=ring&&left>0;j++){
+    if(Math.max(Math.abs(i),Math.abs(j))!==ring)continue;
+    const u=gx+i,v=gz+j,id=['den',u,band,v].join('/');
+    if(used.has(id)||wild.cool[id])continue;
+    for(let n=0;n<3;n++){
+      const x=14*u+1+12*hash3(u,340+n+band*8,v),z=14*v+1+12*hash3(u,344+n+band*8,v);
+      const dist=Math.hypot(x-P.x,z-P.z);
+      if(dist<10||dist>40||ghAt(Math.floor(x),Math.floor(z))<P.y+8||densAt(x,P.y+1,z)>0)continue;
+      const slot=hash3(u,884+band,v)<.75?6:7,type=genoType(x,z,hallAt(x,z,P.y).k,slot),t=wildType(type);
+      const y=caveFooting(x,z,P.y,t,4);
+      if(y==null||rockSolid(x,y+.4,z,null,true)||structSolidAt(x,y+.4,z)||templeBodyBlocked(x,y,z))continue;
+      if(wild.animals.some(a=>!a.stored&&Math.abs(a.y-y)<3&&Math.hypot(x-a.x,z-a.z)<5))continue;
+      if(!enemyLineOfSight(x,y+.5,z,P.x,P.y+.7,P.z))continue;
+      const a={id,type,x,y,z,hx:x,hz:z,hp:t.hp,yaw:Math.atan2(x-P.x,z-P.z),mode:'Wild',
+        cd:0,food:0,output:0,born:Math.floor(wild.time)};
+      wildIndividual(a);wild.animals.push(a);used.add(id);left--;break;
+    }
+  }
+}
 function wildSpawn(){
   const gx=Math.floor(P.x/64),gz=Math.floor(P.z/64);
   const used=new Set(wild.animals.map(a=>a.id));
@@ -45729,6 +45827,7 @@ function wildSpawn(){
   const near=54,reach=wildFar()-6,span=Math.ceil(reach/64),tally=[0,0];
   for(const a of wild.animals)if(a.mode==='Wild'&&!isMarine(a.type))tally[+(wildDistance(a,P)>near)]++;
   for(const k of Object.keys(wild.cool))if(wild.cool[k]<=wild.time)delete wild.cool[k];
+  if(caveView()&&!P.water){spawnCaveWildlife(used);pruneGenomes();return;}
   spawnMarine(used);sunkLife(used);pruneGenomes();
   const cells=[];for(let i=-span;i<=span;i++)for(let j=-span;j<=span;j++)for(let zone=0;zone<2;zone++)cells.push([i,j,zone,Math.hypot((gx+i)*64+zone*32+16-P.x,(gz+j)*64+32-P.z)]);
   cells.sort((a,b)=>a[3]-b[3]);
@@ -45985,6 +46084,12 @@ function wildDamage(a,n,melee=false,hit=null,player=melee){
       toast('Your '+t.name+' has died');sfx('hurt',0);
       shoulderHunts.delete(a);
     }
+    // Store the roll on the carcass, so opening the prompt or loading a
+    // save cannot reroll it. Tames and released pets never yield minerals.
+    if(t.cave&&a.mode==='Wild'){
+      const roll=hash3(Math.floor(a.hx),a.born||0,Math.floor(a.hz));
+      a.mineral=roll<.32?E_CU:roll<.64?E_S:roll<.9?E_P:E_SHARD;
+    }
     wildFall(a,t);a.sleep=false;a.mode='Dead';a.until=wild.time+120;if(wildRide===a)wildRide=null;
     wild.cool[a.id]=wild.time+600;
     if(t.leviathan)wild.cool.leviathan=wild.time+600;
@@ -46203,7 +46308,10 @@ function animalCommands(a,t){
   }
   if(a.tunnel&&!a.sleep&&a.mode!=='Dead')return [['wait','Tunnelling','Emerges at the far end']];
   if(a===wildGlider)return [['perch',shoulderHunts.has(a)?'Recall & release':'Release from shoulder',shoulderTip(t)]];
-  if(a.mode==='Dead')return [['butcher','Take '+ei(EI_MEAT),'+'+(t.size+1)+' '+ei(EI_MEAT)]];
+  if(a.mode==='Dead'){
+    const extra=a.mineral!=null?' + '+ei(a.mineral):'';
+    return [['butcher','Take '+ei(EI_MEAT)+extra,'+'+(t.size+1)+' '+ei(EI_MEAT)+extra]];
+  }
   const food=wildFood(t,a),feed=['feed',a.mode==='Wild'?a.meals?'Continue feeding':'Start taming':'Feed',food];
   if(a.mode==='Wild'&&a.meals&&!a.hungry)return [['wait','Taming',food+' every '+mealDelay(a)+' s · Stay nearby']];
   if(a.mode==='Wild'){
@@ -46486,7 +46594,10 @@ function wildMove(a,t,dt,speed,low,target=null){
     }
   }
   const x=a.x-Math.sin(a.yaw)*travel,z=a.z-Math.cos(a.yaw)*travel;
-  const h=templeFloorY(x,z,Math.max(a.y,ground),air||sea?groundSmooth(x,z):walkingHeight(x,z,t)),w=waterTop(x,z,h,true);
+  const cave=t.cave&&(a.mode==='Wild'||ground<ghAt(Math.floor(x),Math.floor(z))-3);
+  const h=cave?caveFooting(x,z,ground,t):templeFloorY(x,z,Math.max(a.y,ground),air||sea?groundSmooth(x,z):walkingHeight(x,z,t));
+  if(h==null){a.moving=false;return;}
+  const w=cave?h:waterTop(x,z,h,true);
   a.y=ground+(a.hop||0);
   if(h<=0)return;
   const wet=w>h+.25*t.s,swimming=!air&&wet;
@@ -46528,7 +46639,7 @@ function wildMove(a,t,dt,speed,low,target=null){
     y=clamp(goal,h,top);
     a.ridePitch=((a.ridePitch||0)+(.52*Math.tanh((y-ground)*.55)-(a.ridePitch||0))*(1-Math.exp(-dt*3)));
   }
-  if(t.medium==='land'&&(t.body.pairs===2||m.biped)&&!m.jump&&!swimming){
+  if(!cave&&t.medium==='land'&&(t.body.pairs===2||m.biped)&&!m.jump&&!swimming){
     // Launch from the planted feet when stepping up a ledge or chasing at speed.
     const rise=h-ground;
     if(!a.exhausted&&t.form!=='Mammoth'&&!a.leap&&a.moving&&(rise>.38||speed>=3.6&&step>0&&wild.time>(a.nextLeap??Infinity))){
@@ -46932,7 +47043,7 @@ function groundLie(a,t,dist){
   const dt=clamp(now-q[2],0,.2);q[2]=now;let gp=0,gr=0;
   if(dist<60&&!a.leap&&!a.freeFall){
     const l=Math.max(.3,t.body.len*t.s),w=Math.max(.22,t.body.width*t.s*1.2),sn=Math.sin(a.yaw),cs=Math.cos(a.yaw),y=a.y-(a.hop||0);
-    const at=(x,z)=>{const h=groundSmooth(x,z);return h>0&&Math.abs(h-y)<1.1*l+.7?h:y;};
+    const at=(x,z)=>{const h=t.cave?denFloor(x,z,y):groundSmooth(x,z);return h>0&&Math.abs(h-y)<1.1*l+.7?h:y;};
     const contact=1-smooth(.18,.65,Math.abs(at(a.x,a.z)-y));
     if(contact>0){
       gp=contact*clamp((at(a.x-sn*l,a.z-cs*l)-at(a.x+sn*l,a.z+cs*l))/(2*l),-.75,.75);
@@ -47017,7 +47128,12 @@ function wildStep(dt){
   wild.time+=dt;stepWildDrops(dt);
   if((wildTick-=dt)<=0){
     wildTick=5;
-    wild.animals=wild.animals.filter(a=>a.mode==='Dead'?a.until>wild.time:a.stored||(a.mode==='Free'&&wildDistance(a,P)<wildFar()+10)||a.mode!=='Wild'||a.sleep||a.held>wild.time||giantId(a.type)||wildDistance(a,P)<wildFar()+10);
+    wild.animals=wild.animals.filter(a=>{
+      if(a.mode==='Dead')return a.until>wild.time;
+      if(a.stored||a.mode!=='Wild'||a.sleep||a.held>wild.time||giantId(a.type))return true;
+      if(isDenResident(a))return Math.abs(a.y-P.y)<22&&wildDistance(a,P)<55;
+      return wildDistance(a,P)<wildFar()+10;
+    });
     wildSpawn();
   }
   P.hidden=P.ready&&!AR.on&&P.y<ghAt(Math.floor(P.x),Math.floor(P.z))-3&&underground();
@@ -47067,7 +47183,7 @@ function wildStep(dt){
     if(a.reelUntil>wild.time||GRAPPLE.active&&(GRAPPLE.pull||GRAPPLE.kind==='rideTame')&&GRAPPLE.enemy===a)continue;
     if(a.recoil){
       const r=a.recoil,step=(smooth(0,.29,r.age+dt)-smooth(0,.29,r.age))*(r.distance||1.24/t.s);
-      const x=a.x+r.dx*step,z=a.z+r.dz*step,floor=groundSmooth(x,z),h=t.body.height*t.s;
+      const x=a.x+r.dx*step,z=a.z+r.dz*step,floor=t.cave?caveFooting(x,z,a.y,t):groundSmooth(x,z),h=t.body.height*t.s;
       const y=t.medium==='land'?floor+(a.hop||0):a.y;
       const blocked=floor<=0||floor>y+.1||Math.abs(y-a.y)>.55||
         rockSolid(x,y+h,z)||structSolidAt(x,y+h,z)||distressSolidAt(x,y+h,z);
@@ -47178,7 +47294,7 @@ function wildStep(dt){
       a.landed=false;a.ridePitch=clamp(Math.atan2(goal-a.y,Math.max(2,gap)),-.83,.83);
     }else if(t.medium==='air')a.ridePitch*=Math.exp(-dt*9);
     if(attack&&!a.moving&&a.cd<=0&&(!a.pen||a.penIn)&&Math.abs(t.medium==='ocean'?swimCenter(a)-swimCenter(target):a.y-target.y)<(t.leviathan?t.s*.45:2.4)&&Math.cos(aim-a.yaw)>(t.leviathan?.9:.55)){
-      if(pet&&!enemyLineOfSight(a.x,a.y+t.body.height*t.s,a.z,target.x,target.y+.7,target.z))continue;
+      if((pet||t.cave)&&!enemyLineOfSight(a.x,a.y+t.body.height*t.s,a.z,target.x,target.y+.7,target.z))continue;
       startAttack(a,t,target,beastPower(a));a.cd=Math.max(1.7-.08*a.skill,attackSpan(a,t)+.25);
     }
   }
@@ -47264,11 +47380,17 @@ for(const [patch,name,size,frame,parts] of [
 }
 function wildBody(t,R){
   const [l,w,d,h,n,r,pairs,tail,span]=t.frame||wildFrames[t.form];
-  const depth=d*(.9+.2*R()),baseHeight=h*(.88+R()*.24);
+  // Independent from the palette/kit stream. Override genes.anatomy before
+  // compiling a species. Ratios are bounded to keep the feet under the body.
+  const g=t.genes?.anatomy||{},plan=t.genes?.plan;
+  const mass=clamp(g.mass??(plan==='bulky'?1.12:plan==='spindly'?.89:1),.78,1.25);
+  const limb=clamp(g.limb??Math.sqrt(mass),.78,1.23);
+  const depth=d*(.9+.2*R())*Math.sqrt(mass),baseHeight=h*(.88+R()*.24);
   const height=t.form==='Coil snake'||t.form.endsWith('worm')?depth:Math.max(depth+.10,baseHeight);
-  return {len:l*t.long,width:w*t.wide,depth,height,rise:n*(.81+.41*R()),head:r*(.9+.2*R()),
-    pairs,tail:tail*(.84+.4*R()),span:span*(.88+.26*R()),haunch:.75+.45*R(),chest:.86+.24*R(),
-    flare:.77+.55*R(),pattern:Math.floor(4*R()),stride:.17+.12*R(),models:[]};
+  return {len:l*t.long,width:w*t.wide*mass,depth,height,rise:n*(.81+.41*R()),head:r*(.9+.2*R()),
+    pairs,tail:tail*(.84+.4*R())*clamp(g.tail??1,.65,1.5),span:span*(.88+.26*R()),haunch:.75+.45*R(),chest:.86+.24*R(),
+    flare:.77+.55*R(),pattern:Math.floor(4*R()),stride:.17+.12*R(),models:[],limb,
+    withers:clamp(g.withers??(plan==='giraffe'?1.3:1),.4,1.6),orbit:clamp(g.orbit??0,-.18,.18)};
 }
 // Compile once per species and detail level. Every ring owns its vertices once.
 // Opening two panels of a body strip gives a six-index socket for a limb.
@@ -47345,9 +47467,9 @@ function wildSimplify(mesh,t,level){
       }
       i+=3;continue;
     }
-    const key=Math.round(v.x/cell)+'|'+Math.round(v.y/cell)+'|'+Math.round(v.z/cell)+'|'+v.joint+'|'+v.legSlot+'|'+(v.glow?1:0)+(v.nx>0?1:0)+(v.ny>0?1:0)+(v.nz>0?1:0)+'|'+(v.wing?1+v.pair:0)+'|'+(v.plate||0);
+    const key=Math.round(v.x/cell)+'|'+Math.round(v.y/cell)+'|'+Math.round(v.z/cell)+'|'+v.joint+'|'+v.legSlot+'|'+(v.glow?1:0)+(v.nx>0?1:0)+(v.ny>0?1:0)+(v.nz>0?1:0)+'|'+(v.wing?1+v.pair:0)+'|'+(v.plate||0)+'|'+(v.mandible===1?1:0);
     let g=groups.get(key);
-    if(!g){g={n:0,at:out.length,ink:new Map()};groups.set(key,g);out.push({...v,x:0,y:0,z:0,nx:0,ny:0,nz:0,weight:0,ring:null,mandible:0,...(v.wing?{cu:0,cv:0}:null)});}
+    if(!g){g={n:0,at:out.length,ink:new Map()};groups.set(key,g);out.push({...v,x:0,y:0,z:0,nx:0,ny:0,nz:0,weight:0,ring:null,mandible:v.mandible??0,...(v.wing?{cu:0,cv:0}:null)});}
     const o=out[g.at];g.n++;for(const k of ['x','y','z','nx','ny','nz','weight'])o[k]+=v[k];if(v.wing){o.cu+=v.cu;o.cv+=v.cv;}
     const p=v.pigment+'|'+v.color,m=g.ink.get(p)||{n:0,v};m.n++;g.ink.set(p,m);map[i]=g.at;
   }
@@ -47416,6 +47538,9 @@ function wildModel(t,detail,perched=false,armor=null){
   }
   function tri(i,j,k){
     indices.push(i,j,k);
+    addNormal(i,j,k);
+  }
+  function addNormal(i,j,k){
     const a=vertices[i],u=vertices[j],v=vertices[k];
     const x=u.x-a.x,y=u.y-a.y,z=u.z-a.z,X=v.x-a.x,Y=v.y-a.y,Z=v.z-a.z;
     const nx=y*Z-z*Y,ny=z*X-x*Z,nz=x*Y-y*X;
@@ -47509,11 +47634,46 @@ function wildModel(t,detail,perched=false,armor=null){
   const [reach,tip,root,arch,lift]=[[1.69,.09,.50,.39,-.41],[2.56,.055,.29,.14,-.05],
     [1.88,.50,.46,.12,-.18],[1.32,.13,.56,.41,-.12],[2.32,.43,.32,.11,-.20],
     [2.11,.095,.31,.16,.19]][bill];
-  const face=R*(t.genes?beak?.55+.45*t.genes.snout:t.genes.snout:1)*(beak?reach:t.marine&&!t.marine.includes('blade')?.96:saw?2.8:snub?.98:fox?1.65:1.36),
-    jaw=beak?tip:heavy?.77:m.ape?.65:cat||crab?.67:saw?.22:.41;
+  const snout=t.genes?.snout??1;
+  const face=R*Math.max(.89,beak?(.55+.45*snout)*reach:snout*(t.marine&&!t.marine.includes('blade')?.96:saw?2.8:snub?.98:fox?1.65:1.36)),
+    jaw=beak?tip:heavy?.77:m.ape?.65:crab?.67:cat?.49:saw?.22:.41;
+  // Separate keratin shells share a cutting line. Their roots overlap
+  // the short premaxilla. Hook, scoop and tip width never deform the skull.
+  function billProfile(u){
+    const arching=Math.sin(Math.PI*u),hook=bill===0;
+    const width=root*(1-u)+tip*u+arching*(bill===4?-.24:bill===2?.092:.035);
+    const line=-.10*(1-u)+lift*u+(hook?.19:bill===5?-.11:.025)*arching;
+    return {z:Z-R*.6-(Math.max(face,1.12*R)-.6*R)*u,y:Y+R*line,
+      w:R*width,h:R*(.045+arch*(1-u)+.085*arching)};
+  }
+  function makeBill(fine){
+    const steps=fine?8:4,n=fine?12:6;
+    for(const lower of [false,true]){
+      const start=vertices.length,sign=lower?-1:1;
+      let last;
+      for(let i=0;i<=steps;i++){
+        const u=(i/steps)*(lower?(bill===0?.82:.94):1),p=billProfile(u);
+        const row=[],y=p.y+sign*.014*R;
+        for(let j=0;j<n;j++){
+          const a=-TAU*j/n,v=sign*Math.sin(a);
+          const height=v>0?v*p.h*(lower?.49:1):v*.012*R;
+          const paint=v<.01?ink:i===steps||v>.94?bone:lower?dark:b;
+          row.push(point(p.w*Math.cos(a)*(lower?.91:1),y+sign*height,p.z,paint));
+        }
+        if(last)stitch(last,row);
+        if(i===0||i===steps)cap(row,point(0,y+sign*p.h*(lower?.13:.27),p.z,i?bone:dark),!i);
+        last=row;
+      }
+      for(let i=start;i<vertices.length;i++){
+        vertices[i].plate=41;
+        if(lower)vertices[i].mandible=1;
+      }
+    }
+  }
   if(t.parts&&detail===-1){
     // Distance silhouette. Keep the same joint channels and rest positions.
-    sweep([[0,Y-.14*R,Z-face,R*jaw,.33*R,dark],
+    if(beak)makeBill(false);
+    sweep([[0,Y-.14*R,Z-(beak?.78*R:face),R*(beak?.54:jaw),.33*R,beak?c:dark],
       [0,Y,Z,R,R,c],[0,H+.48*N,-L-.12,.7*R,.84*R,soft],
       [0,H,-.63*L,W,1.08*D,c],[0,H,0,.86*W,.88*D,c],
       [0,H,.63*L,W,D,c],[0,H,L,.56*W,.56*D,c]],6);
@@ -47550,34 +47710,23 @@ function wildModel(t,detail,perched=false,armor=null){
       v.nx/=n;v.ny/=n;v.nz/=n;v.pigment=pigment.indexOf(v.color);
     }
     vertices.feet=[];
-    return body.models[cacheKey]={vertices,indices:new Uint32Array(indices),climbCount:0};
+    return body.models[cacheKey]={vertices,mouthY:Y-.10*R,hinge:Z-.38*R,indices:new Uint32Array(indices),climbCount:0};
   }
-  // One continuous surface from nose through skull, neck, rib cage and tail.
-  section(Y+R*(beak?lift:-.14),Z-face,R*jaw,R*(beak?.068:saw?.12:heavy?.48:.29),beak||saw?bone:ink);
+  if(beak){
+    section(Y-.07*R,Z-.88*R,R*.48,crown*.42,c);
+    cap(prev,point(0,Y-.07*R,Z-.91*R,c),true);
+  }else section(Y-.14*R,Z-face,R*jaw,R*(saw?.12:heavy?.48:.29),saw?bone:ink);
   const muzzle=prev;
   const slit=cat||drake||m.snake||f==='Canopy gecko'||t.snout==='Fangs';
   const grazer=!slit&&(heavy||hare||m.hoof||f==='Hornback');
   const mask=t.id%4;
   // Shape the bridge and cheekbones on the continuous head surface.
-  if(beak){
-    const stations=detail?4:2;
-    for(let j=1;j<=stations;j++){
-      const u=j/(stations+1),curve=Math.sin(Math.PI*u);
-      const width=tip+(root-tip)*u+(bill===4?-.235:bill===2?.08:.025)*curve;
-      const y=lift*(1-u)+(bill===0?.23:bill===5?-.13:.04)*curve;
-      section(Y+R*y,Z-face+(face-.74*R)*u,R*width,R*(.068+arch*u+.11*curve),b);
-      for(let k=0;k<12;k++){
-        const v=vertices[prev[k]];
-        v.color=k===3?bone:k>6?dark:j===1?bone:b;
-        if(k>6)v.y=Y+R*y+(v.y-Y-R*y)*.36;
-      }
-    }
-  }else if(detail&&face>1.08*R){
+  if(!beak&&detail&&face>1.08*R){
     section(Y-.075*R,Z-.74*R-(face-.74*R)*.52,R*(jaw*.65+.21),
-      crown*(beak?.26:saw?.18:heavy?.58:.43),beak?b:c);
+      crown*(saw?.18:heavy?.58:.43),c);
     vertices[prev[3]].color=mask===1?b:soft;
   }
-  section(Y-.08*R,Z-.74*R,R*(heavy?.91:.65),crown*(beak?.38:.59),beak?b:soft);
+  section(Y-.08*R,Z-.74*R,R*(heavy?.91:.65),crown*(beak?.55:.59),soft);
   if(detail){
     section(Y,Z-.54*R,R*(heavy?.95:.82),crown*(beak?.65:.78),c);
     for(let j=0;j<12;j++){
@@ -47598,7 +47747,18 @@ function wildModel(t,detail,perched=false,armor=null){
       section(Y-N*.57*u+.075*Math.sin(u*Math.PI),Z+.32*R+u*(-L-.08-N*.24-Z-.32*R),
         neck,neck*1.13,u<.45?soft:c,0,N*.14);
     }
-  }else section(H+N*.81,Z+.68*R,R*.67,R*.69,c,0,N*.21);
+  }else{
+    // Fit the poll and neck into the remaining gap. For a short neck the
+    // old fixed skull offset could put the poll behind the collar.
+    const start=Z+.32*R,end=-L-.08-N*.24;
+    const rings=detail&&N>.16?3:1;
+    for(let i=1;i<=rings;i++){
+      const u=i/(rings+1),arc=Math.sin(Math.PI*u);
+      const width=R*(.92-.24*arc)*(1-u)+Math.max(.59*R,.53*W)*u;
+      const height=R*(.95-.24*arc)*(1-u)+.67*D*u;
+      section(Y-.57*N*u+.06*N*arc,start+(end-start)*u,width,height,c,0,N*(.15+.07*u));
+    }
+  }
   section(H+N*.43,-L-.08-N*.24,Math.max(.59*R,.53*W),D*.67,t.mane?dark:c,0,N*.22);
   collar=prev;
   const terrestrial=!air&&!sea&&!m.undulate;
@@ -47625,20 +47785,31 @@ function wildModel(t,detail,perched=false,armor=null){
       ...(bip?[[.63,pelvis*.90,.89,.055],[.8,pelvis*.74,.72,.05]]:[]),
       [.91,pelvis*.76,.78,.04],[1,bip?.61:.48,bip?.64:.54,0]
     ];
+    // Sculpt every loop, including the extra close-up rows. The lumbar
+    // tuck lifts the abdomen without shrinking the rib cage or pinching hips.
+    function trunkRing(u,rx,ry,offset,port){
+      const bell=(center,width)=>Math.exp(-(((u-center)/width)**2));
+      const blade=bell(-.61,.28),sacrum=bell(hipStation,.26),loin=bell(.08,.31);
+      const ridge=blade*(body.withers??1),tuck=loin*(stocky?.055:bip?.10:.16);
+      section(H+D*(offset+(m.ape?-.31:heavy?-.09:0)*u),L*u,W*rx,D*ry,c,port);
+      for(let j=0;j<12;j++){
+        const v=vertices[prev[j]],top=(v.y-H)/D-offset-(m.ape?-.31:heavy?-.09:0)*u;
+        if(j===3)v.y+=D*(.12*ridge+.035*sacrum+.045*loin);
+        if(j===2||j===4)v.y+=D*(.145*ridge+.117*sacrum);
+        if(j===1||j===5)v.x*=1+.11*blade+.105*sacrum;
+        if(j===0||j===6)v.x*=1+.045*blade-.065*loin;
+        if(top<0)v.y+=D*(tuck-.06*blade)*top*top;
+      }
+    }
     for(let i=0;i<stations.length;i++){
       const [u,rx,ry,offset,port]=stations[i];
       if(detail&&i&&!port){
-        const [v,w,d,h]=stations[i-1];
-        section(H+D*((h+offset)*.5+(m.ape?-.31:heavy?-.09:0)*(u+v)*.5),
-          L*(v+u)*.5,W*(w+rx)*.505,D*(d+ry)*.505,c);
+        // Bounded cubic interpolation. Never split the welded limb sockets.
+        const a=stations[Math.max(0,i-2)],p=stations[i-1],q=stations[i],d=stations[Math.min(i+1,stations.length-1)];
+        const mid=k=>clamp((9*(p[k]+q[k])-a[k]-d[k])/16,Math.min(p[k],q[k]),Math.max(p[k],q[k]));
+        trunkRing((p[0]+u)*.5,mid(1),mid(2),mid(3),0);
       }
-      section(H+D*(offset+(m.ape?-.31:heavy?-.09:0)*u),L*u,W*rx,D*ry,c,port);
-      for(let j=0;j<12;j++){
-        const v=vertices[prev[j]];
-        if(j===3)v.y+=D*(u<-.35?.135:.045);
-        if(j===9&&u>-.3&&u<hipStation)v.y+=D*(stocky?.04:.13);
-        if((j===1||j===5)&&port)v.x*=1.09;
-      }
+      trunkRing(u,rx,ry,offset,port);
     }
   }else{
   const rows=flyer?12:m.worm?(detail?40:22):m.undulate?(detail?17:9):pairs===4?8:pairs===3?6:5;
@@ -47649,18 +47820,26 @@ function wildModel(t,detail,perched=false,armor=null){
     const ports=S&&i===(flyer?4:2)?'wing':air&&!moth&&i===(flyer?9:4)?'talon':m.roo&&i===1?'arm':pairs===1&&i===3?1:
       pairs===2&&(i===1||i===rows)?(i===1?1:2):pairs>2&&i%2?((i+1)/2):0;
     const axial=!sea&&!air&&m.undulate?.78+.28*Math.sin(Math.PI*u)+.08*Math.sin(2*Math.PI*u):1;
-    section(h,z,W*fullness*axial,D*fullness*axial,m.worm?(i%2?c:i%4?b:dark):(shell||body.pattern===0)&&i%2?dark:c,ports);
+    // Deep flight keel under the wing roots, tapered abdomen aft.
+    const keel=flyer?Math.exp(-(((u-.34)/.24)**2)):0;
+    section(h-D*.09*keel,z,W*fullness*axial,D*(fullness*axial+.135*keel),m.worm?(i%2?c:i%4?b:dark):(shell||body.pattern===0)&&i%2?dark:c,ports);
   }
   section(H,L,W*.56,D*.62,c);
   }
+  // The cheek, withers and pelvic edits move already stitched vertices.
+  // Recalculate just the axial strips once before growing limbs and tufts.
+  for(const v of vertices)v.nx=v.ny=v.nz=0;
+  for(let i=0;i<indices.length;i+=3)addNormal(indices[i],indices[i+1],indices[i+2]);
   const climbCount=t.leviathan?vertices.length:0;
   joint=3;
   const fluffy=fox||t.tail==='Plume',prehensile=t.tail==='Grasping tail'&&!fox;
   const tailAt=u=>[H+(longLandTail(t)?tailRest(t,u):m.roo?-.38*u+.09*u*u:m.worm||m.snake?-.085*u:m.ape?-.21*u:f==='Marsh hopper'?-.11*u:air?-.18*u:sea?.08*Math.sin(u*5):hare?.36*u:prehensile?u*u*.93:fox?.43*u:.15*Math.sin(6*u)),L+T*u];
   const segments=perched?PERCH_LINKS:flyer?(t.dragon?(detail?26:18):detail?16:8):t.leviathan?[18,12,8,4][lod]:t.parts?(detail?12:6):detail?8:4;
   for(let i=1;i<=segments;i++){
-    const u=i/segments,[y,z]=tailAt(u);weight=u;
-    const r=terrestrial?W*((bip||m.roo?.61:.48)*(1-u)**(m.roo||t.parts?1.25:stocky||m.run?4.8:2.45)
+    // Concentrate loops near the sacrum where the tail takes the most bend.
+    const fraction=i/segments,u=terrestrial&&!perched?fraction*(.61+.39*fraction):fraction;
+    const [y,z]=tailAt(u);weight=u;
+    const r=terrestrial?W*((bip||m.roo?.61:.48)*(1-u)**(m.roo||t.parts?1.25:stocky||m.run?3.45:2.45)
       +.044*u+(fluffy?.31*Math.sin(Math.PI*u):t.tail==='Club'?.18*smooth(.69,.94,u):.07*Math.sin(Math.PI*u))):
       flyer?W*(.11+.43*(1-u)**1.45):t.leviathan?W*(.12+.61*(1-u)**2):m.roo?W*.64*(1-.92*u):m.worm||m.snake?W*.62*(1-.93*u):(sea||pairs===1||drake?.17*(1-u*.79):fluffy?.07+.12*Math.sin(u*Math.PI):.088*(1-.63*u))*
       (t.tail==='Club'&&u>.7&&!sea?2:1);
@@ -47690,7 +47869,7 @@ function wildModel(t,detail,perched=false,armor=null){
   function digits(x,y,z,s,r,fore){
     const grip=m.grip,hoof=m.stance==='Unguligrade',claw=m.dig&&fore;
     const curled=m.ape&&fore,web=m.web&&(sea||!fore);
-    const spread=claw?1.45:web?1.24:m.climb?1.16:.87;
+    const spread=claw?.96:web?1.24:m.climb?1.16:.87;
     const count=hoof?2:claw||grip==='Prehensile'?5:grip?4:3;
     weight=1;
     if(hoof){
@@ -47710,8 +47889,8 @@ function wildModel(t,detail,perched=false,armor=null){
       const fused=grip==='Syndactyl'&&i<2;
       if(fused&&i===1)continue;
       const k=fused?u+.5:u,root=x+s*k*r*.45;
-      const size=r*(claw?.36:fused?.56:.275);
-      const reach=(claw?.34:web?.39:m.climb?.28:m.jump?.31:.21)*(rear?.79:1);
+      const size=r*(claw?.28:fused?.56:.275);
+      const reach=(claw?Math.min(.28,r*1.58):web?.39:m.climb?.28:m.jump?.31:Math.min(.21,r*1.68))*(rear?.79:1);
       const dx=s*(k*r*.76*spread+(rear&&back===1?-.086:0));
       const tx=x+dx,tz=z+dir*reach;
       if(curled){
@@ -47940,10 +48119,10 @@ function wildModel(t,detail,perched=false,armor=null){
     if(pairs>2)legSlot=(ports-1)*2+(s>0?1:0);
     joint=s*(fore?4:1);weight=0;
     const hip=s*W*.74,shovel=m.dig&&fore;
-    const r=terrestrial&&fore&&!m.ape&&!crab&&!mantis&&!m.roo?
+    const r=(body.limb??1)*(terrestrial&&fore&&!m.ape&&!crab&&!mantis&&!m.roo?
       Math.min(W*(stocky?.40:.36),D*(shovel?.52:m.pillar?.40:m.run?.28:.35),H*.29):
       (m.ape&&fore?(m.swing?.136:.196):m.pillar?.184:shovel?.148:crab||mantis?.069:m.run?.078:pairs===1?.128:.103)*
-      flare*(m.jump&&back?1.47:1);
+      flare*(m.jump&&back?1.47:1));
     if(sea&&m.web){
       joint=s*(fore?7:8);
       const x=s*(W+(fore?.44:.29)),y=H*.65,zz=z+(fore?-.15:.38);
@@ -47975,7 +48154,7 @@ function wildModel(t,detail,perched=false,armor=null){
     }else if(terrestrial&&back){
       // Pelvic socket, gluteal mass, femur, stifle, calf, hock and metatarsals.
       const spring=m.jump||m.roo,hoof=m.stance==='Unguligrade',flat=m.stance==='Plantigrade';
-      const thigh=Math.min(W*.73,D*(spring?.70:bip?.66:stocky?.54:.56),H*.37);
+      const thigh=Math.min(W*.83,(body.limb??1)*Math.min(W*.73,D*(spring?.70:bip?.66:stocky?.54:.56),H*.37));
       const legX=W*(spring?.91:m.pillar?.69:.79),out=m.climb?.46:m.dig?.25:.085;
       const bend=Math.min(H,L*1.45)*(m.pillar?.057:spring?.34:bip?.29:flat?.15:.205);
       const knee=z-bend,hock=z+bend*(spring?.79:bip?.56:.68);
@@ -47996,12 +48175,21 @@ function wildModel(t,detail,perched=false,armor=null){
         [1,.012,z-toe*.46,shin*1.21,toe*.64+shin*.59,ink,1]];
       let rim=loop;
       const n=detail?12:6;
+      // Support the patella and Achilles bend with short transition loops
+      // whose skin weights straddle the hinge rather than snapping across it.
+      if(detail)for(const k of [7,6,4,3]){
+        const a=path[k-1],b=path[k];
+        const row=a.map((v,i)=>i===5?a[i]:(v+b[i])*.5);
+        row[4]*=k===3?1.08:.97;
+        path.splice(k,0,row);
+      }
       for(const [scale,y,cz,rx,rz,paint,w] of path){
         weight=w;
         const row=[],cx=s*(legX*scale+W*out*smooth(.12,.61,w));
         for(let j=0;j<n;j++){
           const a=TAU*(j/n-2.5/6),dx=Math.cos(a),dz=Math.sin(a);
-          const muscle=w<.47?1+.14*Math.max(0,s*dx)+.09*dz:1;
+          const muscle=1+Math.sin(Math.PI*clamp(w/.52,0,1))*(.16*Math.max(0,s*dx)+.09*dz)
+            +.11*Math.max(0,dz)*Math.max(0,1-Math.abs(w-.57)*9);
           row.push(point(cx+rx*dx*muscle,y,cz+rz*dz*muscle,paint));
         }
         if(rim.length===n)stitch(rim,row);
@@ -48047,7 +48235,7 @@ function wildModel(t,detail,perched=false,armor=null){
       const kneeZ=z+(back?(m.roo?-.26:-.19):.103)*bend,ankleZ=z+(back?(m.roo?.21:.154):-.04)*bend;
       const footX=hip+s*(arm?.263:m.climb?.131:shovel?.111:.051);
       const foot=Math.min(hoof?.143:.106,H*.165);
-      const sole=hoof?.73:shovel?1.48:raised?.89:1.12;
+      const sole=hoof?.73:shovel?1.14:raised?.89:1.04;
       const heel=m.roo&&back?1.94:raised?.88:arm?1:1.55;
       const leg=[[hip,H*.71,z,r*1.24,r*1.34,c,.14],
         [hip+s*(arm?.235:.039),H*.49,kneeZ,r*.97,r*.93,soft,.47]];
@@ -48076,7 +48264,8 @@ function wildModel(t,detail,perched=false,armor=null){
         const row=[];
         for(let j=0;j<6;j++){
           const angle=TAU*(j-2.5)/6;
-          const index=point(x+rx*Math.cos(angle),y,zz+rz*Math.sin(angle),paint);
+          const flex=1+.13*Math.sin(Math.PI*w)*Math.max(0,s*Math.cos(angle));
+          const index=point(x+rx*Math.cos(angle)*flex,y,zz+rz*Math.sin(angle),paint);
           if(m.climb&&fore)vertices[index].ring=[x,zz];
           row.push(index);
         }
@@ -48090,29 +48279,28 @@ function wildModel(t,detail,perched=false,armor=null){
   }
   // A recessed oral disc, lips and a separate mandible share the muzzle axis.
   const insect=moth||mantis||crab,round=m.worm||eel,wideM=cat||f==='Marsh hopper'||sea;
-  const mouthWidth=R*(round?.47:beak?tip*.94:wideM?.64:jaw*[.84,.98,1.09,.94][lipStyle]),mouthY=Y+R*(beak?lift-.064:-.29);
-  const lipZ=Z-face-(beak?.032*R:.042);
-  const lipStart=vertices.length;
-  const rim=[],inner=[],steps=muzzle.length;
-  for(let j=0;j<steps;j++){
-    const a=TAU*j/steps,u=Math.cos(a),v=Math.sin(a);
-    const dy=R*((round?.47:insect?.26:beak?.033:[.09,.13,.105,.15][lipStyle])*v+
-      (beak?0:wideM?.09:[-.06,.065,.015,-.025][lipStyle])*u*u);
-    rim.push(point(u*mouthWidth,mouthY+dy,lipZ+.036*u*u,dark));
-    inner.push(point(u*mouthWidth*.82,mouthY+dy*.62,lipZ-.018+.025*u*u,ink));
-  }
-  stitch(rim,muzzle);stitch(inner,rim);cap(inner,point(0,mouthY,lipZ+.018,ink),true);
-  if(beak){
-    sweep([[0,Y-.20*R,Z-.45*R,R*root,R*.17,c],
-      [0,Y+R*(lift*.46+(bill===0?.23:bill===5?-.13:.04)-.18),Z-(face+.74*R)*.5,
-       R*((root+tip)*.5-(bill===4?.235:0)),R*.085,dark],
-      [0,mouthY-.065*R,lipZ+.035*R,mouthWidth,R*.055,bone]],detail?8:5);
-  }else sweep([[0,mouthY-.23*R,Z-.41*R,mouthWidth*.77,R*.19,c],
-    [0,mouthY-.18*R,lipZ+.07,mouthWidth,R*.12,beak?bone:belly],
-    [0,mouthY-.12*R,lipZ,mouthWidth*.76,R*.055,dark]],6);
-  // Bind lower lip and mandible to the jaw hinge. Keep the upper rim fixed.
-  for(let j=lipStart;j<vertices.length;j++){
-    const v=vertices[j];v.mandible=beak&&j>=lipStart+steps*2+1?1:smooth(0,(beak?.03:.1)*R,mouthY-v.y);
+  const mouthY=Y+R*(beak?-.10:cat||fox?-.32:-.29);
+  const lipZ=Z-face-(cat||fox?.048*R:.042);
+  if(beak)makeBill(detail);
+  else{
+    const mouthWidth=R*(round?.47:cat||fox?.335:wideM?.64:jaw*[.84,.98,1.09,.94][lipStyle]);
+    const lipStart=vertices.length;
+    const rim=[],inner=[],steps=muzzle.length;
+    for(let j=0;j<steps;j++){
+      const a=TAU*j/steps,u=Math.cos(a),v=Math.sin(a);
+      const dy=R*((round?.47:cat||fox?.042:insect?.26:[.09,.13,.105,.15][lipStyle])*v+
+        (wideM?.09:[-.06,.065,.015,-.025][lipStyle])*u*u);
+      rim.push(point(u*mouthWidth,mouthY+dy,lipZ+.036*u*u,dark));
+      inner.push(point(u*mouthWidth*.82,mouthY+dy*.62,lipZ-.018+.025*u*u,ink));
+    }
+    stitch(rim,muzzle);stitch(inner,rim);cap(inner,point(0,mouthY,lipZ+.018,ink),true);
+    sweep([[0,mouthY-.23*R,Z-.41*R,mouthWidth*.77,R*.19,c],
+      [0,mouthY-.18*R,lipZ+.07,mouthWidth,R*.12,belly],
+      [0,mouthY-.12*R,lipZ,mouthWidth*.76,R*.055,dark]],6);
+    // Bind lower lip and mandible to the jaw hinge. Keep the upper rim fixed.
+    for(let j=lipStart;j<vertices.length;j++){
+      const v=vertices[j];v.mandible=smooth(0,.1*R,mouthY-v.y);
+    }
   }
   if(insect)for(const side of [-1,1])sweep([[side*R*.57,Y-.1*R,Z-.66*R,.041,.047,dark],
     [side*R*.51,mouthY-.08,lipZ-.08,.032,.03,b],[side*R*.12,mouthY,lipZ-.14,0,0,bone]],4);
@@ -48234,7 +48422,7 @@ function wildModel(t,detail,perched=false,armor=null){
         ball(s*R*.92,top+1.35*R*g,Z-.68*R,.27*R,.27*R,.27*R,white);ball(s*R*.94,top+1.37*R*g,Z-.88*R,.14*R,.15*R,.13*R,ink);}
       if(has('Antennae')){sweep([[s*R*.35,top,Z-.4*R,.05*R,.05*R,dark],[s*R*.8,top+1.1*R*g,Z-.85*R,.04*R,.04*R,c],[s*R*1.2,top+1.45*R*g,Z-1.7*R*g,.03*R,.03*R,c],[s*R*1.25,top+1.2*R*g,Z-2.1*R*g,0,0,b]],4);
         ball(s*R*1.25,top+1.24*R*g,Z-2.05*R*g,.13*R,.13*R,.13*R,b);}
-      if(has('Barbels'))for(const d of [0,1])sweep([[s*R*(.4-.14*d),Y-.3*R,Z-face*.8,.06*R,.06*R,dark],[s*R*(.95-.35*d),Y-.85*R*g,Z-face*1.05,.045*R,.045*R,c],[s*R*(1.15-.4*d),Y-1.35*R*g,Z-face*.75,.03*R,.03*R,b],[s*R*(1.3-.4*d),Y-1.7*R*g,Z-face*.4,0,0,b]],4);
+      if(!beak&&has('Barbels'))for(const d of [0,1])sweep([[s*R*(.4-.14*d),Y-.3*R,Z-face*.8,.06*R,.06*R,dark],[s*R*(.95-.35*d),Y-.85*R*g,Z-face*1.05,.045*R,.045*R,c],[s*R*(1.15-.4*d),Y-1.35*R*g,Z-face*.75,.03*R,.03*R,b],[s*R*(1.3-.4*d),Y-1.7*R*g,Z-face*.4,0,0,b]],4);
       if(has('Extra eyes'))for(let i=0;i<3;i++){const e=R*(.17-.03*i),x=s*R*(.62-.17*i),y=Y+R*(.5+.16*i),z=Z-R*(.58-.13*i);ball(x,y,z,e*1.25,e*1.2,e*.9,dark);ball(x+s*e*.15,y+e*.1,z-e*.55,e,e,e*.7,b);ball(x+s*e*.2,y+e*.12,z-e*1.05,e*.45,e*.7,e*.3,ink);}
       if(has('Side fins'))for(let i=0;i<3;i++){const z=L*(-.35+.4*i),r=(1-.2*i)*g;sweep([[s*W*.72,H+.12*D,z,.05,.13,dark],[s*W*(1.05+.35*r),H+D*.3,z+.12,.03,.17*r,b],[s*W*(1.15+.75*r),H+D*.55*r,z+.34,0,0,soft]],q);}
       if(has('Stub wings')){for(let i=0;i<5;i++){const u=i/4;coatCard(s*W*.8,H+D*(.62+.05*i),L*(-.5+.14*i),0,.04,.1,s*(.75-.32*u)*g,(.42-.2*u)*g,.18+.24*u,i%2?b:soft,t.genes.hide==='fur'||t.genes.hide==='feather'?33:35);}
@@ -48457,50 +48645,67 @@ function wildModel(t,detail,perched=false,armor=null){
         cap(detail?cup:rim,pinna(.48,0,-.045,dark));
         cap(outer,pinna(.48,0,.20,c),true);
       }
-      if(detail&&(cat||fox||hare)){
-        for(let j=-1;j<=1;j++)sweep([[s*R*.45,Y-.06,Z-face*.77,.012,.012,belly],
-          [s*R*1.71,Y-.066+j*.066,Z-face-.092,0,0,bone]],3);
+      if(detail&&!beak&&(cat||fox||hare)){
+        for(let j=-1;j<=1;j++)sweep([[s*R*.29,Y-.16*R,Z-face-.08*R,.021*R,.021*R,belly],
+          [s*.83*R,Y+R*(-.16+j*.09),Z-face-.16*R,.013*R,.013*R,bone],
+          [s*R*1.42,Y+R*(-.23+j*.19),Z-face-.23*R,0,0,bone]],3);
       }
     }
-    if(tusk||(!hare&&!fox&&!beak&&!air&&!sea&&!crab&&!mantis&&(t.snout==='Tusks'||t.snout==='Fangs'))){
+    if(!beak&&(tusk||(!hare&&!fox&&!air&&!sea&&!crab&&!mantis&&(t.snout==='Tusks'||t.snout==='Fangs')))){
       const sign=t.snout==='Fangs'&&!tusk?-1:1;
       sweep([[s*R*.49,Y-R*.14,Z-.83*R,.057,.06,bone],[s*.19,Y-R*.54,Z-face,.041,.043,bone],
         [s*.24,Y+sign*(heavy?.26:.14),Z-face-(heavy?.26:.09),0,0,white]],5);
     }
-    // Inset eye mask, bright iris, pupil and glint on an angled orbital plane.
-    const eye=R*(moth||mantis?.47:heavy||m.ape?.21:cat?.34:.275)*(t.genes?.eye??1);
-    const ex=s*R*(m.ape?.485:.73),ey=Y+.19*crown,ez=Z-(m.ape?.81:.51)*R;
+    // Forward-looking predators and wide-field grazers use different orbital
+    // axes. The lid, limbus and cornea share a local tangent frame.
+    const yaw=(m.ape?.51:slit?.82:grazer||bird?1.14:.94)+(body.orbit??0);
+    const lateral=Math.sin(yaw),forward=Math.cos(yaw);
+    const eye=R*clamp((insect?.34:heavy||m.ape?.205:cat?.248:.235)*(t.genes?.eye??1),.165,insect?.40:.336);
+    const ex=s*R*lateral*(heavy?.99:.943),ey=Y+.19*crown,ez=Z-forward*R*.925;
+    // A short brow follows the orbital roof and recedes into the temple.
     if(detail&&(cat||drake||ox||f==='Hornback')){
-      sweep([[s*.36*R,ey+eye*.77,ez-.03,.046,.056,dark],
-        [s*.85*R,ey+eye*1.27,ez,.057,.071,b],[s*R*1.22,ey+eye*1.37,Z+.05,0,0,dark]],4);
+      sweep([[ex*.52,ey+eye*.54,ez+.12*R,.095*R,.08*R,c],
+        [ex*.91,ey+.94*eye,ez,.14*R,.13*R,soft],
+        [s*.83*R,ey+eye*1.01,Z-.31*R,.14*R,.12*R,c],
+        [s*.89*R,ey+.53*eye,Z+.08*R,0,0,dark]],6);
     }
-    // One curved socket per side. The rim sinks into the cheek and the
-    // iris brightens along its lower edge beneath the shadow of the lid.
-    const facets=detail?14:6,tilt=slit?.23:grazer?-.09:[.04,.14,-.08,.02][eyeStyle];
-    const eyeAspect=insect?1.08:[.94,.82,1.11,.78][eyeStyle];
-    const irisLight=b.map((v,i)=>v*.58+bone[i]*.42),irisShade=dye(b,.58);
-    const orbit=(u,v,d,paint)=>point(ex+s*eye*(d+.707*u),
-      ey+eye*(eyeAspect*v+tilt*u),ez+eye*(.707*u-d),paint);
-    let ring=null;
-    function orbitRing(w,h,depth,paint){
+    const facets=detail?16:8,tilt=slit?.19:grazer?-.08:[.04,.14,-.08,.02][eyeStyle];
+    const aspect=insect?1.07:cat?.79:[.91,.83,1,.79][eyeStyle];
+    const iris=b.map((v,i)=>v*.55+bone[i]*.45);
+    function orbit(u,v,d,paint){
+      const i=point(ex+s*eye*(lateral*d+forward*u),ey+eye*(aspect*v+tilt*u),
+        ez+eye*(lateral*u-forward*d),paint);
+      vertices[i].plate=40;
+      return i;
+    }
+    let ring;
+    function orbitRing(w,h,d,paint,lid=0){
       const row=[];
       for(let j=0;j<facets;j++){
-        const angle=-s*TAU*j/facets,u=Math.cos(angle),v=Math.sin(angle);
-        row.push(orbit(w*u,h*v,depth,typeof paint==='function'?paint(v,j):paint));
+        const a=s*TAU*j/facets,u=Math.cos(a),v=Math.sin(a);
+        row.push(orbit(w*u,h*v*(1-lid*u*u),d+lid*.2*v,typeof paint==='function'?paint(v,j):paint));
       }
       if(ring)stitch(ring,row);
       ring=row;
     }
-    if(detail)orbitRing(1.58,1.32,-.32,v=>v>.2?soft:v<-.3?belly:dark);
-    orbitRing(1.24,slit?.92:1.14,.20,ink);
-    orbitRing(.99,slit?.72:.93,.34,(v,j)=>insect&&j%2?irisShade:v>.3?irisShade:v<-.3?irisLight:b);
-    if(detail)orbitRing(slit?.36:grazer?.85:.70,slit?.68:grazer?.42:.71,.43,irisLight);
-    orbitRing(slit?.24:grazer?.76:eyeStyle===1?.38:.55,slit?.66:grazer?.30:.58,.47,ink);
-    cap(ring,orbit(0,0,.53,ink));
+    // Bury the outer rim in the cheek. Darken the upper iris under the
+    // overhanging lid, leaving the lower radial fibres visible in shadow.
+    orbitRing(1.52,1.39,-.60,v=>v>0?c:soft,.17);
+    if(detail)orbitRing(1.26,1.10,.16,v=>v>0?soft:dark,.30);
+    orbitRing(1.09,.97,.235,ink,.23);
+    const fibres=(v,j)=>dye(iris,(.70-.34*v)*(j%2?.78:1.09));
+    orbitRing(.91,.82,.31,fibres,.09);
+    const pw=slit?(t.cave?.33:.175):grazer?.72:eyeStyle===1?.37:.49,ph=slit?.69:grazer?.24:pw;
+    if(detail)orbitRing(pw+.105,ph+.085,.44,(v,j)=>dye(fibres(v,j),1.14));
+    orbitRing(pw,ph,.46,ink);
+    cap(ring,orbit(0,0,.535,ink));
     if(detail){
-      const shine=orbit(-.21,.22,.56,white);
-      const left=orbit(-.39,.35,.54,white),right=orbit(-.15,.45,.54,white);
-      if(s>0)tri(shine,left,right);else tri(shine,right,left);
+      const glint=[];
+      for(let j=0;j<7;j++){
+        const a=s*TAU*j/7;
+        glint.push(orbit(-.255+.114*Math.cos(a),.275+.105*Math.sin(a),.545,white));
+      }
+      cap(glint,orbit(-.255,.275,.56,white));
       // Layered cheek fans, swept plumage, gill covers or a short cheek stripe.
       const fans=insect?1:sea||bird||drake?3:mask===3?2:1;
       for(let k=0;k<fans;k++){
@@ -48510,13 +48715,25 @@ function wildModel(t,detail,perched=false,armor=null){
           [s*R*(1.06+.09*fans-.07*k),y+lift*R,Z+R*(.27+.14*k),0,0,k%2?b:dark]],4);
       }
       if(beak){
-        const u=.8,curve=Math.sin(Math.PI*u);
-        const x=s*R*(tip+(root-tip)*u+(bill===4?-.235:bill===2?.08:.025)*curve)*.68;
-        const y=Y+R*(lift*(1-u)+(bill===0?.23:bill===5?-.13:.04)*curve+.72*(.068+arch*u+.11*curve));
-        const z=Z-face+(face-.74*R)*u;
-        sweep([[x*.78,y-.09*R,z,.09*R,.145*R,b],
-          [x,y+.01*R,z,.067*R,.115*R,bone],
-          [x*1.02,y+.022*R,z,.045*R,.09*R,ink]],6);
+        const p=billProfile(.32),x=s*p.w*.63,y=p.y+p.h*.78+.014*R,start=vertices.length;
+        sweep([[x*.78,y-.09*R,p.z,.062*R,.107*R,b],
+          [x,y+.006*R,p.z,.053*R,.087*R,bone],
+          [x*1.02,y+.019*R,p.z,.031*R,.066*R,ink]],6);
+        for(let i=start;i<vertices.length;i++)vertices[i].plate=41;
+      }else if(cat||fox){
+        // Paired whisker pads meet below a tapered, bare nose leather.
+        sweep([[s*.19*R,Y-.15*R,Z-.63*R,.29*R,.25*R,c],
+          [s*.215*R,Y-.16*R,Z-face-.02*R,.27*R,.175*R,soft],
+          [s*.195*R,Y-.16*R,Z-face-.115*R,.203*R,.136*R,belly],
+          [s*.18*R,Y-.16*R,Z-face-.148*R,0,0,belly]],8);
+        if(s===1){
+          const start=vertices.length;
+          sweep([[0,Y+.04*R,Z-face+.12*R,.27*R,.13*R,dark],
+            [0,Y-.01*R,Z-face-.14*R,.245*R,.13*R,ink],
+            [0,Y-.095*R,Z-face-.19*R,.095*R,.067*R,ink],
+            [0,Y-.14*R,Z-face-.18*R,0,0,dark]],8);
+          for(let i=start;i<vertices.length;i++)vertices[i].plate=41;
+        }
       }else if(!insect&&!round&&!m.ape&&!saw&&t.snout!=='Trunk'){
         // Paired recessed nares on the sloping bridge.
         const x=s*R*jaw*[.36,.64,.52,.44][noseStyle],y=Y+R*(heavy?.26:.095);
@@ -48531,7 +48748,7 @@ function wildModel(t,detail,perched=false,armor=null){
       }
     }
   }
-  if(t.snout==='Trunk'&&(f==='Mammoth'||f==='Climber'||f==='Hornback')){
+  if(!beak&&t.snout==='Trunk'&&(f==='Mammoth'||f==='Climber'||f==='Hornback')){
     sweep([[0,Y-R*.2,Z-face+.065,.125,.12,c],[0,Y-.27,Z-face-.14,.095,.091,soft],
       [0,Y-.49,Z-face-.19,.086,.085,c],[0,Y-.56,Z-face-.34,.065,.062,dark],
       [0,Y-.48,Z-face-.47,.059,.055,b]],7);
@@ -48604,7 +48821,7 @@ function wildModel(t,detail,perched=false,armor=null){
   let hairs=0;
   for(let i=0;i<roots;i++){
     const v=vertices[i];
-    if(!v.glow&&(v.color===c||v.color===soft||v.color===dark||v.color===belly))v.coat=true;
+    if(!v.plate&&!v.glow&&(v.color===c||v.color===soft||v.color===dark||v.color===belly))v.coat=true;
     hairs+=tuft(v);
   }
   // over the limit the tufts are thinned evenly and each is made a little wider
@@ -49295,7 +49512,7 @@ function emitWildAnimal(a,t,time,dist,count,mint,ivory,peripheral=false,level=nu
       if(perch){
         const color=v.wing?ink:v.collar?mint:paint[v.pigment]??v.color;
         cbVtx(...shoulderVertex(perch,v),v.cu??(.5+v.z/(4*body.len)),v.cv??(v.y/(2*body.height)),
-          ...color,v.wing?255-127*v.pair:v.coat?v.ab??168:241,skyByte,v.glow||low,flash,192+(v.wing??v.card??coatId));
+          ...color,v.wing?255-127*v.pair:v.coat?v.ab??168:241,skyByte,v.glow||low,flash,192+(v.plate??v.wing??v.card??coatId));
         continue;
       }
       let {x,y,z,nx,ny,nz,joint,weight:w}=v;
@@ -49941,7 +50158,10 @@ function wildAction(action,i,arg){
   if(action==='butcher'&&a.mode!=='Dead')return 'Animal is alive';
   if(a.mode==='Wild'&&action!=='feed')return 'Tame first';
   if(['Attack','Stay','Follow'].includes(action)){if(a===wildRide)wildRide=null;if(action!=='Follow')a.airEscort=a.flying=false;a.mode=action;return;}
-  if(action==='butcher'){wild.meat+=t.size+1;wild.animals.splice(i,1);return;}
+  if(action==='butcher'){
+    if(a.mineral!=null){addElem(a.mineral,1);toast('+1 '+ALL_EL[a.mineral][1]);}
+    wild.meat+=t.size+1;wild.animals.splice(i,1);return;
+  }
   if(action==='feed'){
     if(a.mode==='Wild'){
       if(a.sleep&&t.temper!=='Aggressive')return 'Wait until awake to tame';
@@ -58811,6 +59031,13 @@ function specimenModel(F,item){
     for(let i=-2;i<=2;i++)tube(F,0,i*.26,0,.56,.10,[255,193,52]);return;
   }
   const e=item.element,c=rgb(ALL_EL[e][2]);
+  if(e===E_SHARD){
+    for(const [x,y,tilt,s] of [[-.37,-.19,.46,.72],[.36,-.16,-.4,.82],[0,.04,.05,1]]){
+      const f=childFrame(F,x,y,0,tilt);
+      emitLathe(f,0,0,0,[[-.82*s,.01,.01,130],[-.54*s,.24,.24,160],[.44*s,.21,.21,222],[s,.005,.005,255]],6,'y',M.GLASS,c);
+    }
+    return;
+  }
   if(e===E_WOOD){
     for(const [x,y,a] of [[-.36,-.3,.05],[.36,-.3,-.07],[0,.32,.03]]){
       const f=childFrame(F,x,y,0,a);
@@ -59283,7 +59510,7 @@ $('vitalRow').addEventListener('mousedown',e=>e.stopPropagation());
 function cycleSize(){brushI=(brushI+1)%3;updateChip();toast('Brush: '+BRUSHN[brushI]);}
 function toggleFlat(){flatMode=!flatMode;harvestMode=false;surveyMode=false;if(flatMode)gunPrefMode='dig';showSurvey(false);updateChip();toast(flatMode?'Flatten: hold to level the ground to where you started':'Mine mode');}
 function toggleFly(){if(wildRide)return;P.fly=!P.fly;P.vy=0;if(P.fly&&(CLIMB.active||CLIMB.mantleT>0))stopClimb(false);if(P.fly&&SCOUT_RIDE.ship&&typeof dismountScout==='function')dismountScout(false);toast(P.fly?'Flying':'Walking');const tf=$('tFly');if(tf)tf.classList.toggle('on',P.fly);if(typeof syncTouchWheels==='function')syncTouchWheels();}
-function updateSoil(){$('soiltxt').textContent='Soil '+Math.round(soil)+(crystals?'  ·  Crystals '+crystals:'');$('soilfill').style.width=(soil/SOILMAX*100).toFixed(1)+'%';}
+function updateSoil(){$('soiltxt').textContent='Soil '+Math.round(soil)+(LORE.elem[E_SHARD]?'  ·  Shards '+LORE.elem[E_SHARD]:'')+(crystals?'  ·  Crystals '+crystals:'');$('soilfill').style.width=(soil/SOILMAX*100).toFixed(1)+'%';}
 let pickerOpen=false;
 function openPicker(){if(tilePixels&&!iconsReady)ensureTileIcons();pickerOpen=true;$('pgrid').innerHTML=PLACE.map(id=>`<button class="pb${S.hot[sel]===id?' cur':''}" data-id="${id}"><img alt="" src="${ICON[id]||''}"><span>${NAME[id]}</span></button>`).join('');$('picker').classList.add('show');updateMinimapVis();if(document.pointerLockElement)document.exitPointerLock();pushBackState('picker');}
 function closePicker(relock){pickerOpen=false;$('picker').classList.remove('show');updateMinimapVis();if(relock&&!touchMode)lockPointer();}
