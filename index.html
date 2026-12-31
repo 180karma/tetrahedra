@@ -75130,7 +75130,7 @@ function renderFlightSpace(f,time,forward,eva,pos){
 // ===================== Vein Nine: the film of chapter three of Kestrel's story =====================
 // Everything on the screen and in the sound is a function of one clock, so the film can be paused and moved through freely.
 // The asteroid is meshed once from a distance field, the animals come out of the game's own wildlife generator (wildBody, wildAdapt,
-// emitWildAnimal), Kestrel, Loom, Hollis and the crew are the studio's cast, and the score and effects are played into one buffer.
+// emitWildAnimal), Kestrel, Loom, Hollis and the crew are the studio's cast, and only effects are rendered into the film buffer.
 const VEIN=(()=>{
 const CUTS=[[0,109],[300,315],[109,128],[131.2,154.2],[320,324.6],[158,196]],RUN=CUTS.reduce((s,c)=>s+c[1]-c[0],0);
 // The film's running time against the scenes' own clock. Scenes 300 and up are the General's: they were cut in between the others.
@@ -75624,43 +75624,62 @@ function room(t,kind){
   if(kind==='hollisECU'){const k=(t>=300?(t-313)/2*.4:(t-111.5)/6.5);return S([lerp(-.34,-.24,k),1.64,lerp(-.66,-.46,k)],[.0,1.67,.52],lerp(85,95,k),2);}
   const k=(t-131.2)/1.6;return S([lerp(.30,.18,k),1.42,lerp(-.52,-.42,k)],[.02,1.04,.0],46,2,.04);
 }
-// ---- the sound: a cello, a radio, a body of metal on stone, and a vacuum that carries none of it. Space is silent; what is heard is
-// what comes up through Kestrel's own frame. The whole film is played once into a buffer, and its clock is the film's clock.
-// It is kept as a file beside the game. Playing it into being takes a slow machine half a minute, so that is only for when the file is missing.
-async function loadScore(){
-  if(!AC)return null;
-  try{const r=await fetch('sounds/vein-nine.mp3');if(!r.ok)throw Error(r.status);return await AC.decodeAudioData(await r.arrayBuffer());}
-  catch(_){return renderScore();}
+const ORDER=96.7;
+function filmCues(){
+  // Reuse the two existing game playlist entries. The clock includes
+  // the extra bridge scene, so the cut to silence uses filmAt too.
+  const order=filmAt(ORDER),shot=filmAt(FIRE);
+  return [
+    [GAME_MUSIC.temple,'Dry%20Room%20temple.mp3',0,order+2],
+    [GAME_MUSIC.overworld,'Hollow%20tension.mp3',order,shot]
+  ].map(([list,name,start,end])=>{
+    const url=list.find(u=>u.endsWith('/'+name));
+    if(!url)return null;
+    const audio=new Audio();
+    audio.loop=true;audio.preload='auto';audio.volume=0;
+    const cue={audio,start,end,playing:false,failed:false};
+    audio.onerror=()=>{cue.failed=true;console.warn('Vein Nine cue unavailable',name);};
+    audio.src=url;
+    // Unlock both elements during the original tap, before loading the set.
+    if(S.sound){audio.play().catch(()=>{});audio.pause();}
+    return cue;
+  }).filter(Boolean);
 }
-async function renderScore(){
+function syncCues(b,play){
+  for(const c of b.cues){
+    const {audio,start,end}=c,t=b.t-start,left=end-b.t;
+    if(!play||t<0||left<=0||c.failed){
+      if(c.playing){audio.pause();c.playing=false;}
+      continue;
+    }
+    // Two-second equal-power handover. Cut the tension on the shot.
+    const fade=Math.min(1,t/(start ? 2 : 1),left/(start ? .08 : 2));
+    audio.volume=GAME_MUSIC.vol*Math.sin(fade*Math.PI*.5);
+    if(audio.duration>0&&Number.isFinite(audio.duration)){
+      const offset=t%audio.duration;
+      if(!c.playing||Math.abs(audio.currentTime-offset)>.35)audio.currentTime=offset;
+    }
+    if(!c.playing&&!c.blocked){
+      c.playing=true;
+      audio.play().catch(e=>{
+        if(e.name!=='AbortError'){c.blocked=true;c.playing=false;}
+      });
+    }
+  }
+}
+async function renderVeinEffects(){
   if(!AC)return null;arkLoadSounds();const t0=performance.now();while(arkPending.size&&performance.now()-t0<2600)await new Promise(r=>setTimeout(r,60));
   const sr=isTouch?22050:32000,C=new OfflineAudioContext(2,Math.ceil(RUN*sr),sr),R=mulberry32(1031);
   const G=(v,to)=>{const g=C.createGain();g.gain.value=v;if(to)g.connect(to);return g;},F=(type,f,q=.7,to)=>{const b=C.createBiquadFilter();b.type=type;b.frequency.value=f;b.Q.value=q;if(to)b.connect(to);return b;},pan=(p,to)=>{const q=C.createStereoPanner();q.pan.value=p;q.connect(to);return q;};
   const lim=C.createDynamicsCompressor();lim.threshold.value=-9;lim.knee.value=6;lim.ratio.value=5;lim.attack.value=.004;lim.release.value=.25;lim.connect(G(.92,C.destination));
   const hall=C.createBuffer(2,sr*4.6|0,sr),near=C.createBuffer(2,sr*1.1|0,sr);for(const [b,k] of [[hall,1.35],[near,5.5]])for(let c=0;c<2;c++){const d=b.getChannelData(c);let lp=0;for(let i=0;i<d.length;i++){const s=i/sr;lp+=((R()*2-1)-lp)*(.62*Math.exp(-s*.7)+.08);d[i]=lp*Math.exp(-s*k)*Math.min(1,s*60);}}
-  const music=G(1,lim),fx=G(1,lim),wet=C.createConvolver();wet.buffer=hall;wet.connect(G(.85,lim));const dry=C.createConvolver();dry.buffer=near;dry.connect(G(.5,lim));
+  const fx=G(1,lim),wet=C.createConvolver();wet.buffer=hall;wet.connect(G(.85,lim));const dry=C.createConvolver();dry.buffer=near;dry.connect(G(.5,lim));
   const white=C.createBuffer(1,sr*3,sr);{const d=white.getChannelData(0);for(let i=0;i<d.length;i++)d[i]=R()*2-1;}
   // gain through a list of [time, level]
   const env=(g,L)=>{g.gain.setValueAtTime(Math.max(1e-5,L[0][1]),L[0][0]);for(let i=1;i<L.length;i++)g.gain.linearRampToValueAtTime(Math.max(1e-5,L[i][1]),L[i][0]);};
   const osc=(type,f,a,b,to,det=0)=>{const o=C.createOscillator();o.type=type;o.frequency.value=Math.min(f,sr*.49);o.detune.value=det;o.connect(to);o.start(a);o.stop(b);return o;};
   const hiss=(a,b,to,rate=1)=>{const s=C.createBufferSource();s.buffer=white;s.loop=true;s.playbackRate.value=rate;s.connect(to);s.start(a,R()*2);s.stop(b);return s;};
   const noise=(a,len,type,f0,f1,q,lev,at=.01,to=fx,p=0)=>{const g=G(0,pan(p,to)),f=F(type,f0,q,g);f.frequency.setValueAtTime(f0,a);f.frequency.exponentialRampToValueAtTime(f1,a+len);env(g,[[a,0],[a+at,lev],[a+len*.45,lev*.5],[a+len,0]]);hiss(a,a+len+.02,f);};
-  const hz=m=>440*2**((m-69)/12);
-  // a bowed string: two saws a hair apart, a hand that starts to move after the note has settled, the wood of the body, and the hair of the bow
-  function cello(a,m,len,v=.5,{vib=1,to=music,send=.55,p=-.08,rough=0,slide=0,bright=1}={}){
-    const f=hz(m),b=a+len+.35,out=G(0),lp=F('lowpass',500+2300*v*bright,.5,out);env(out,[[a,0],[a+Math.min(.22,len*.3),v*.30],[a+len*.55,v*.34],[a+len,v*.22],[b,0]]);lp.frequency.setValueAtTime(380+900*v*bright,a);lp.frequency.linearRampToValueAtTime(600+2500*v*bright,a+len*.4);lp.frequency.linearRampToValueAtTime(420+800*v,b);
-    const w1=F('peaking',228,2.2,lp),w2=F('peaking',470,1.6,w1),w3=F('peaking',1080,1.3,w2);w1.gain.value=6;w2.gain.value=4;w3.gain.value=3.5;const hand=G(0);hand.gain.setValueAtTime(0,a+len*.18);hand.gain.linearRampToValueAtTime(f*.0072*vib,a+Math.min(len*.6,1.1));const lfo=osc('sine',5.1+R()*.5,a,b,hand);
-    for(const d of [-4,5]){const o=osc('sawtooth',f,a,b,w3,d);if(slide){o.frequency.setValueAtTime(f*2**(slide/12),a);o.frequency.exponentialRampToValueAtTime(f,a+.28);}hand.connect(o.frequency);}osc('triangle',f/1,a,b,G(.5,w3));
-    const hg=G(0),hf=F('bandpass',f*4.2,1.1,hg);env(hg,[[a,0],[a+.05,.05+.08*rough],[a+len*.8,.02+.05*rough],[b,0]]);hg.connect(lp);hiss(a,b,hf);
-    const q=pan(p,to);out.connect(q);out.connect(G(send,wet));
-  }
-  const phrase=(a,beat,L,v,o)=>{for(const [m,n,k=1] of L){if(m)cello(a,m,n*beat*.97,v*k,o);a+=n*beat;}return a;};
-  function strings(a,len,notes,v,{at=2.2,rel=2.4,trem=0,lp=1500,rise=0,to=music}={}){
-    const g=G(0,to),f=F('lowpass',lp,.4,g);g.connect(G(.7,wet));env(g,[[a,0],[a+at,v],[a+Math.max(at,len-rel),v*.9],[a+len,0]]);const t=G(1,f);if(trem){const k=G(trem*.5);osc('triangle',8.5,a,a+len,k);k.connect(t.gain);t.gain.value=1-trem*.5;}
-    notes.forEach((m,i)=>{for(const d of [-9,1,8]){const o=osc('sawtooth',hz(m),a,a+len,G(.05,pan(clamp((i-notes.length/2)*.28,-.8,.8),t)),d+R()*5);if(rise){o.frequency.setValueAtTime(hz(m),a);o.frequency.exponentialRampToValueAtTime(hz(m+rise),a+len);}}});
-  }
-  const sub=(a,len,f,v,at=1.5,rel=2)=>{const g=G(0,music);env(g,[[a,0],[a+at,v],[a+Math.max(at,len-rel),v],[a+len,0]]);osc('sine',f,a,a+len,g);osc('sine',f*2.003,a,a+len,G(.22,g));};
-  const bell=(a,m,v,len=2.6,p=0)=>{const g=G(0,pan(p,music));g.connect(G(.9,wet));env(g,[[a,0],[a+.012,v],[a+len*.2,v*.35],[a+len,0]]);for(const [k,l] of [[1,1],[2.76,.32],[5.4,.10]])if(hz(m)*k<sr*.46)osc('sine',hz(m)*k,a,a+len,G(l,g));};
   const thump=(a,f,v,len=.5,to=fx)=>{const g=G(0,to),o=osc('sine',f*2.4,a,a+len+.02,g);o.frequency.setValueAtTime(f*2.6,a);o.frequency.exponentialRampToValueAtTime(f,a+.07);env(g,[[a,0],[a+.006,v],[a+len*.35,v*.4],[a+len,0]]);};
   const tick=(a,f,v,p=0,len=.03)=>{noise(a,len,'bandpass',f,f*.7,5,v,.001,fx,p);const g=G(0,pan(p,fx));env(g,[[a,0],[a+.001,v*.5],[a+len,0]]);osc('square',f*.5,a,a+len+.01,g);};
   const take=(id,a,v,rate=1,p=0,lp=16000,len=9)=>{const b=arkBuffers.get(id);if(!b)return;const s=C.createBufferSource(),g=G(v,pan(p,fx)),f=F('lowpass',Math.min(lp,sr*.45),.6,g),d=Math.min(len,b.duration/rate);s.buffer=b;s.playbackRate.value=rate;s.connect(f);g.gain.setValueAtTime(v,a+d*.7);g.gain.linearRampToValueAtTime(1e-4,a+d);s.start(a);s.stop(a+d);};
@@ -75683,65 +75702,57 @@ async function renderScore(){
     take('bolt',a,.55*v,.70,p,9000,1.1);take('punch',a,.85*v,.58,p,5000,.8);take('blast',a+.004,.62*v,.92,p,2600,2.0);take('burn',a+.02,.26*v,1.35,p,4200,.9);take('steel',a+.05,.13*v,.55,p,2600,1.0);};
   // from here on the times are the scenes' own; the cut decides when they are heard
   const at=s=>filmAt(s)??(s<131.2?143:s<158?165.9:s);
-  compose({cello:(a,...r)=>cello(at(a),...r),phrase:(a,...r)=>phrase(at(a),...r),strings:(a,...r)=>strings(at(a),...r),sub:(a,...r)=>sub(at(a),...r),bell:(a,...r)=>bell(at(a),...r),thump:(a,...r)=>thump(at(a),...r),tick:(a,...r)=>tick(at(a),...r),take:(i,a,...r)=>take(i,at(a),...r),servo:(a,...r)=>servo(at(a),...r),boot:(a,...r)=>boot(at(a),...r),
+  compose({thump:(a,...r)=>thump(at(a),...r),tick:(a,...r)=>tick(at(a),...r),take:(i,a,...r)=>take(i,at(a),...r),servo:(a,...r)=>servo(at(a),...r),boot:(a,...r)=>boot(at(a),...r),
     chitter:(a,...r)=>chitter(at(a),...r),radio:(a,b,v)=>radio(at(a),at(b),v),heart:(a,...r)=>heart(at(a),...r),noise:(a,...r)=>noise(at(a),...r),env:(g,L)=>env(g,L.map(([a,v])=>[at(a),v])),osc:(t,f,a,b,...r)=>osc(t,f,at(a),at(b),...r),hiss:(a,b,...r)=>hiss(at(a),at(b),...r),blaster:(a,...r)=>blaster(at(a),...r)});
-  function compose({cello,phrase,strings,sub,bell,thump,tick,take,servo,boot,chitter,radio,heart,noise,env,osc,hiss,blaster}){
+  function compose({thump,tick,take,servo,boot,chitter,radio,heart,noise,env,osc,hiss,blaster}){
   // one: a light among the others
-  sub(0,35,36.71,.17,4,5);strings(1.5,18,[38,45,50,57],.55,{at:5,rel:5,lp:900});phrase(3,1.06,[[50,2],[57,2],[55,.75],[53,1.25],[52,2],[45,2.4]],.62);bell(.9,86,.030,3.5,-.3);bell(2.1,93,.020,3,.3);
   {const g=G(0,fx),f=F('lowpass',150,.7,g);env(g,[[2,0],[6,.05],[9.4,.20],[11.3,.46],[12.2,.34],[13.8,.36],[14.7,.05],[15.2,0]]);f.frequency.setValueAtTime(110,at(2));f.frequency.exponentialRampToValueAtTime(620,at(11.4));f.frequency.exponentialRampToValueAtTime(190,at(14.6));hiss(2,15.3,f);osc('sawtooth',41,2,15.2,G(.16,f));}
   take('pass',9.9,.17,.55,-.6,1500,3.2);take('burn',10.5,.20,.52,.35,900,4);thump(14.62,31,.75,1.1);take('lock',14.64,.42,.42,.2,700,1.6);take('steel',14.9,.14,.3,.3,800,2);servo(15.1,.8,70,128,.05,.2);
   for(const q of STRIKES)boot(q.t,q.w===0?.95:q.w===1?.55:.75,(q.f?.10:-.10)+(q.w===1?.12:0));for(const q of STRIKES)servo(Math.max(16,q.t-.42),.40,78+8*q.f,118,.022,q.f?.12:-.12);
   noise(18.08,1.5,'highpass',2600,5200,.5,.014,.2);servo(20.9,1.5,96,150,.045,-.15);
-  // two stones that will not let go of one another: two celli, a bar apart, in three
-  strings(23.5,12,[46,53,58,62],.5,{at:3,rel:3.5,lp:1100});phrase(24.6,.66,[[50,2],[53,1],[57,3],[60,2],[58,1],[57,3.4]],.60,{p:-.3});phrase(26.58,.66,[[41,2],[45,1],[50,3],[53,2],[50,1],[45,2.4]],.46,{p:.35});bell(26.6,81,.030,3,-.5);bell(29.2,86,.024,3,.5);bell(31.2,89,.018,3,-.2);
-  for(const [a,m] of [[33.75,88],[33.90,93],[35.0,88],[35.15,93]])bell(a,m,.075,.7,.12);servo(33.6,.55,120,190,.05,-.2);servo(36.1,.45,110,80,.04);
+  // two stones that will not let go of one another
+  servo(33.6,.55,120,190,.05,-.2);servo(36.1,.45,110,80,.04);
   // three: the ridge
-  sub(35,26,32.7,.12,3,4);strings(41,20,[45,52,57],.36,{at:4,rel:5,lp:700,trem:.35});for(const a of [44.6,46.9,49.2])bell(a,74,.03,2.4,-.1);
   servo(46.9,.8,84,142,.05,.2);osc('sine',61,47.2,50.2,G(.03,fx));servo(50.0,1.0,130,72,.055,.2);servo(51.0,2.2,64,92,.065);thump(53.25,44,.40,.4);noise(53.26,.7,'lowpass',700,220,.6,.10,.004);
   // four: amber
-  for(let i=0;i<9;i++)bell(54.4+i*.98,[74,78,81,74,78,85,81,86,78][i],.034+.004*(i%3),3.2,[-.35,.3,-.05][i%3]);strings(54,13,[50,57,62,66],.44,{at:3,rel:4,lp:1000});chitter(56.3,5,.014);chitter(58.6,7,.016,-.2);
-  noise(60.75,1.7,'lowpass',190,90,.8,.50,.12);take('shard',60.8,.20,.34,.35,500,2.4);thump(60.9,36,.42,.8);sub(60.4,9,34.6,.20,.8,2);chitter(62.4,9,.030,.35);for(let i=0;i<8;i++){const a=61.9+i*.47;tick(a,2100-i*70,.030,.45-.05*i,.02);thump(a,72,.06,.12);}chitter(66.4,14,.030,.05);chitter(68.3,10,.026);chitter(71.6,16,.030,-.05);chitter(73.5,8,.020);
+  chitter(56.3,5,.014);chitter(58.6,7,.016,-.2);
+  noise(60.75,1.7,'lowpass',190,90,.8,.50,.12);take('shard',60.8,.20,.34,.35,500,2.4);thump(60.9,36,.42,.8);chitter(62.4,9,.030,.35);for(let i=0;i<8;i++){const a=61.9+i*.47;tick(a,2100-i*70,.030,.45-.05*i,.02);thump(a,72,.06,.12);}chitter(66.4,14,.030,.05);chitter(68.3,10,.026);chitter(71.6,16,.030,-.05);chitter(73.5,8,.020);
   // five: something loves what comes after it
-  strings(72.5,18,[46,53,58,62,65],.72,{at:3.4,rel:6,lp:1500});sub(73,16,58.27,.12,3,5);phrase(74.2,.98,[[57,1.5],[58,.5],[62,2.2],[60,.8],[58,1],[57,2.6],[55,1.4],[53,3]],.70,{vib:1.15});
-  tick(80.2,1700,.05);radio(80.15,80.5,.035);servo(83.9,.6,100,130,.03,-.1);chitter(86.4,6,.016);radio(88.2,91.4,.105);sub(88,20,30.9,.13,1.5,3);
+  tick(80.2,1700,.05);radio(80.15,80.5,.035);servo(83.9,.6,100,130,.03,-.1);chitter(86.4,6,.016);radio(88.2,91.4,.105);
   // six: the bridge of Ark-01, and the warning
   {const g=G(0,fx),f=F('lowpass',260,.6,g);env(g,[[91.45,0],[91.5,.13],[98.95,.13],[99,0],[105,0],[105.02,.12],[304.2,.12],[304.25,.02],[306.75,.02],[306.8,.12],[311.15,.12],[311.25,.02],[312.95,.02],[313,.12],[117.95,.12],[118,0]]);hiss(91.4,118,f);osc('sawtooth',55,91.4,118,G(.05,f));osc('sine',110.7,91.4,118,G(.05,g));}
-  for(const a of [92.6,95.3,97.7,106.3,301.1,307.4,309.9,113.4,116.2]){tick(a,2600,.018,.5);bell(a+.02,96,.010,.4,.5);}
-  strings(94,15,[38,39,45],.40,{at:6,rel:2,lp:620,trem:.5});radio(99.1,99.45,.04);radio(104.7,104.98,.04);chitter(101.3,8,.018,.1);servo(99.3,.6,90,118,.04);
-  strings(300,15.2,[33,38,39,45,46],.56,{at:4,rel:.8,lp:760,trem:.6});sub(300,15,27.5,.17,4,1);cello(300.2,38,4.2,.36,{vib:.2,rough:1,bright:.6});cello(304.6,39,4.6,.42,{vib:.2,rough:1,bright:.6});cello(309.4,37,5.0,.50,{vib:.35,rough:1,bright:.7});radio(304.25,306.7,.022);radio(311.25,312.95,.022);chitter(311.4,9,.020);
+  for(const a of [92.6,95.3,97.7,106.3,301.1,307.4,309.9,113.4,116.2]){tick(a,2600,.018,.5);}
+  radio(99.1,99.45,.04);radio(104.7,104.98,.04);chitter(101.3,8,.018,.1);servo(99.3,.6,90,118,.04);
+  radio(304.25,306.7,.022);radio(311.25,312.95,.022);chitter(311.4,9,.020);
   for(const [i,a] of [301.2,303.6,306,308.2,310.2,312,313.6].entries())thump(a,41,.16+.03*i,.5);
   // the cover
   tick(109.92,3300,.42,.12,.028);tick(109.975,1500,.34,.12,.04);take('lock',109.93,.40,1.35,.1,6000,.5);thump(109.93,120,.22,.12);{const g=G(0,fx);env(g,[[110.1,0],[110.9,.035],[117.9,.05],[118,0]]);osc('triangle',119.6,110,118,g);osc('triangle',239.8,110,118,G(.35,g));}
   // seven: fear, which it had only read about
-  const dread=G(1,music);strings(113.5,14.5,[50,51,56,57,62,63],1.05,{at:6,rel:.05,lp:3000,trem:.75,rise:4,to:dread});strings(118.3,9.7,[74,75,80,81],.62,{at:7,rel:.05,lp:5200,trem:.6,rise:7,to:dread});
-  {let a=112,g=1.0;while(a<127.8){heart(a,.20+.42*smooth(112,124,a),40);a+=g;g=Math.max(.44,g*.925);}}{const g=G(0,dread);env(g,[[118,0],[127.9,.055],[127.95,0]]);const o=osc('sine',3100,118,127.99,g);o.frequency.linearRampToValueAtTime(5200,at(127.99));}{const g=G(0,dread),f=F('bandpass',300,1.4,g);env(g,[[118,0],[123.8,.30],[127.94,.36],[127.97,0]]);f.frequency.setValueAtTime(240,at(118));f.frequency.exponentialRampToValueAtTime(1900,at(127.9));hiss(118,127.99,f);}
-  for(let a=121;a<127.9;a+=.05+.03*R())tick(a,1700+R()*900,.010+.028*smooth(121,127,a),.2,.012);tick(125.3,2400,.06);bell(125.3,93,.035,.5);bell(126.4,93,.035,.5);bell(126.55,88,.035,.5);
-  // what there is to lose: one note of Loom's, and a page
-  cello(131.22,62,1.5,.70,{send:.95,vib:1.2});cello(131.24,57,1.5,.40,{send:.95,p:.3});noise(131.7,.34,'highpass',2600,4200,.6,.035,.09,fx,.2);noise(132.02,.22,'highpass',3000,1900,.6,.022,.03,fx,.25);
+  {let a=112,g=1.0;while(a<127.8){heart(a,.20+.42*smooth(112,124,a),40);a+=g;g=Math.max(.44,g*.925);}}{const g=G(0,fx);env(g,[[118,0],[127.9,.055],[127.95,0]]);const o=osc('sine',3100,118,127.99,g);o.frequency.linearRampToValueAtTime(5200,at(127.99));}{const g=G(0,fx),f=F('bandpass',300,1.4,g);env(g,[[118,0],[123.8,.30],[127.94,.36],[127.97,0]]);f.frequency.setValueAtTime(240,at(118));f.frequency.exponentialRampToValueAtTime(1900,at(127.9));hiss(118,127.99,f);}
+  for(let a=121;a<127.9;a+=.05+.03*R())tick(a,1700+R()*900,.010+.028*smooth(121,127,a),.2,.012);tick(125.3,2400,.06);
+  // the page turns
+  noise(131.7,.34,'highpass',2600,4200,.6,.035,.09,fx,.2);noise(132.02,.22,'highpass',3000,1900,.6,.022,.03,fx,.25);
   // the count
-  heart(132.82,.75,34);strings(132.85,2.5,[50,51,56,57,62,63,74,75],1.0,{at:.03,rel:.03,lp:3600,trem:.8,rise:2});heart(133.45,.6);heart(134.05,.6);heart(134.65,.6);
+  heart(132.82,.75,34);heart(133.45,.6);heart(134.05,.6);heart(134.65,.6);
   radio(135.2,135.42,.05);heart(135.5,.55);heart(136.4,.5);heart(137.25,.5);heart(137.95,.5);osc('sine',7100,135.3,FIRE,G(.0045,fx));chitter(135.9,9,.016);radio(136.95,137.15,.05);servo(137.5,.7,58,66,.05,.1);tick(FIRE-.035,1100,.16,.05,.02);
   // the shot, and then nothing but a ringing that was not there before
   blaster(FIRE,1);{const g=G(0,fx);env(g,[[FIRE+1.2,0],[FIRE+2.4,.013],[150,.011],[154.1,.009],[320,.006],[322,0]]);osc('sine',4180,FIRE+1.1,322,g);}
-  for(let i=0;i<70;i++){const a=FIRE+1.5+R()*6.5;bell(a,96+R()*16|0,.0022+.0034*R(),1.6,R()*1.6-.8);}
-  SHOTS.slice(1).forEach((a,i)=>{tick(a-.03,1100,.13,.05,.02);blaster(a,.92-.05*i,.06*(i%2?1:-1));});servo(146.1,.3,70,96,.03);for(let i=0;i<34;i++)bell(151+R()*2.8,98+R()*14|0,.0018+.0026*R(),1.4,R()*1.6-.8);
+  SHOTS.slice(1).forEach((a,i)=>{tick(a-.03,1100,.13,.05,.02);blaster(a,.92-.05*i,.06*(i%2?1:-1));});servo(146.1,.3,70,96,.03);
   // the General, satisfied
   {const g=G(0,fx),f=F('lowpass',240,.6,g);env(g,[[320,0],[320.03,.11],[324.55,.11],[324.59,0]]);hiss(320,324.6,f);osc('sine',110.7,320,324.6,G(.05,g));}tick(320.7,2600,.018,.5);tick(323.62,1500,.24,.1,.035);take('lock',323.6,.22,1.3,.1,5000,.4);
   // eleven minutes
-  sub(158,13.4,36.71,.085,3.5,4);servo(158.1,1.4,58,42,.03);phrase(159.2,1.12,[[50,1.6],[57,1.9],[0,.5],[55,.7,.8],[53,1.3,.7],[0,.4],[51,3.4,.55]],.42,{vib:.15,rough:1,send:.9,bright:.6});
+  servo(158.1,1.4,58,42,.03);
   // the recording
-  {const g=G(0,fx),f=F('bandpass',980,.8,g);env(g,[[169.95,0],[170,.045],[170.4,.032],[180,.032],[180.05,.11],[180.95,.13],[181,.032],[190.1,.032],[190.14,0]]);hiss(169.9,190.2,f);osc('sawtooth',50,169.9,190.2,G(.18,g));}bell(170.05,93,.05,.5);noise(170,.35,'bandpass',500,2400,1.2,.16,.01);chitter(170.8,16,.030);chitter(172.3,10,.026);tick(174.0,1900,.12);bell(174.02,81,.06,1.2);sub(174,6,46.25,.16,.6,.4);
+  {const g=G(0,fx),f=F('bandpass',980,.8,g);env(g,[[169.95,0],[170,.045],[170.4,.032],[180,.032],[180.05,.11],[180.95,.13],[181,.032],[190.1,.032],[190.14,0]]);hiss(169.9,190.2,f);osc('sawtooth',50,169.9,190.2,G(.18,g));}noise(170,.35,'bandpass',500,2400,1.2,.16,.01);chitter(170.8,16,.030);chitter(172.3,10,.026);tick(174.0,1900,.12);
   {const g=G(0,fx);env(g,[[180,0],[180.05,.10],[180.9,.13],[180.98,0]]);const o=osc('sawtooth',300,180,181,G(.5,g));o.frequency.linearRampToValueAtTime(2600,at(180.95));}for(let i=0;i<14;i++)noise(180+i*.068,.05,'bandpass',900+R()*3000,1600+R()*2600,3,.20,.004,fx,R()-.5);tick(181,1900,.14);
-  strings(181,9.2,[38,39,50,51],.8,{at:7,rel:.03,lp:1500,trem:.5,rise:1});sub(181,9.15,34.6,.24,6,.03);
   for(const [i,a] of [183.4,186.0,187.1,188.1,188.9].entries()){tick(a-.03,1100,.20+.03*i,.05,.022);thump(a,31,.55+.05*i,.6);noise(a,.30,'bandpass',900,260,1.1,.26,.002);}servo(181.6,1.6,58,70,.05,.1);
-  cello(190.9,38,4.2,.40,{vib:.1,rough:1,send:1,bright:.5});
   }
   return C.startRendering();
 }
 const LINES=[
  [74.6,76.4,'','A parent.',1],[76.7,79.8,'','Even out here on bare rock, in the freezing dark, something loves what comes after it.',1],
  [80.4,83.3,'KESTREL','There’s a nest here, sir. Indigenous silicon-based lifeforms.'],[83.5,85.6,'KESTREL','I’ve found another deposit four hundred metres north.'],[85.8,87.9,'KESTREL','Twelve percent less metal. Still enough for the filters. I can leave these animals alone.'],
- [91.9,93.9,'GENERAL HOLLIS  /  ARK-01','Vein Nine is the primary target.'],[94.1,96.5,'GENERAL HOLLIS  /  ARK-01','The northern seam burns through sixty percent of your thruster fuel.'],[96.7,98.9,'GENERAL HOLLIS  /  ARK-01','Clear the fissure. Switch to kinetic. Put them down.'],
+ [91.9,93.9,'GENERAL HOLLIS  /  ARK-01','Vein Nine is the primary target.'],[94.1,96.5,'GENERAL HOLLIS  /  ARK-01','The northern seam burns through sixty percent of your thruster fuel.'],[ORDER,98.9,'GENERAL HOLLIS  /  ARK-01','Clear the fissure. Switch to kinetic. Put them down.'],
  [99.3,101.4,'KESTREL','Negative. They are non-hostile.'],[101.6,104.7,'KESTREL','They have no way to breach the shuttle, and moving north fulfills the mission parameters without—'],
  [105.2,107.6,'GENERAL HOLLIS','Listen carefully, One.'], [300.3,302.9,'GENERAL HOLLIS','You don’t set mission parameters. You carry them out.'],[303.2,306.5,'GENERAL HOLLIS','It took four thousand dead chips to make one of you hold together.'],[306.9,309.0,'GENERAL HOLLIS','Refuse an order on my watch, and you stop being a prototype.'],[309.1,311.0,'GENERAL HOLLIS','You become a fault. I clear faults.'],[311.2,313.4,'GENERAL HOLLIS','There are six more of you on Ark-03. I can spare one.'],[313.5,314.95,'GENERAL HOLLIS','So choose your next word.'],
  [109.95,111.5,'GENERAL HOLLIS','My finger’s on the neural shutdown button.'],[111.7,114.2,'GENERAL HOLLIS','You are expensive hardware, Kestrel, not a conscience.'],[114.4,117.8,'GENERAL HOLLIS','If you don’t fire by the time I finish counting, I will wipe your core. You’ll never wake up again.'],
@@ -75764,18 +75775,23 @@ function open(fromT=0){
   </style><div id="vnHud"><span class="a"></span><span class="b"></span><span class="c"></span><span class="d"></span></div><div id="vnTitle"><i>THE WEIGHT OF THE TRIGGER</i><b>VEIN NINE</b></div><div id="vnSay" hidden><b></b><span></span></div><div id="vnCover">PREPARING THE FILM</div>
   <nav><span id="vnClock"></span><input id="vnBar" type="range" min="0" max="${RUN-.1}" step=".1" value="0" aria-label="Scene time"><button id="vnPause" type="button">Pause</button><button id="vnEnd" type="button">Exit</button></nav>`;
   document.body.append(ui);const $q=s=>ui.querySelector(s);
-  V={ui,t:fromT,step:'rock',paused:false,show:performance.now(),seen:0,old:canvas.style.cssText,cam:camPos.slice(),pm:PM.slice(),vm:VM.slice(),vp:VP.slice(),ivp:IVP.slice(),q:{cover:$q('#vnCover'),title:$q('#vnTitle'),say:$q('#vnSay'),hud:$q('#vnHud'),nav:$q('nav'),bar:$q('#vnBar'),clock:$q('#vnClock'),pause:$q('#vnPause')}};
+  V={ui,cues:filmCues(),t:fromT,step:'rock',paused:false,show:performance.now(),seen:0,old:canvas.style.cssText,cam:camPos.slice(),pm:PM.slice(),vm:VM.slice(),vp:VP.slice(),ivp:IVP.slice(),q:{cover:$q('#vnCover'),title:$q('#vnTitle'),say:$q('#vnSay'),hud:$q('#vnHud'),nav:$q('nav'),bar:$q('#vnBar'),clock:$q('#vnClock'),pause:$q('#vnPause')}};
   canvas.style.cssText+=';z-index:2147483645;display:block;visibility:visible;opacity:1;filter:none';
-  {const b=V;loadSky(b);loadScore().then(x=>{b.track=x;}).catch(e=>{console.warn('Vein Nine sound',e);}).finally(()=>{b.scored=true;});}
-  ui.onpointermove=ui.onpointerdown=()=>{V.show=performance.now();if(AC?.state==='suspended')AC.resume();};
+  {const b=V;loadSky(b);renderVeinEffects().then(x=>{if(V===b)b.track=x;}).catch(e=>{console.warn('Vein Nine sound',e);}).finally(()=>{b.scored=true;});}
+  ui.onpointermove=ui.onpointerdown=e=>{V.show=performance.now();
+    if(e.type==='pointerdown'&&V.step==='ready'){
+      for(const c of V.cues)c.blocked=false;
+      syncCues(V,S.sound&&!V.paused);
+    }
+    if(AC?.state==='suspended')AC.resume();};
   V.q.bar.oninput=()=>{V.t=+V.q.bar.value;V.show=performance.now();mute();};$q('#vnEnd').onclick=close;V.q.pause.onclick=e=>{pause(!V.paused);e.currentTarget.blur();};
 }
 function pause(on){V.paused=on;V.q.pause.textContent=on?'Resume':'Pause';V.show=performance.now();mute();}
-function mute(){if(V?.src){const {src,g}=V;V.src=null;try{g.gain.setTargetAtTime(0,AC.currentTime,.008);src.stop(AC.currentTime+.05);}catch(_){}}}
+function mute(){if(V)syncCues(V,false);if(V?.src){const {src,g}=V;V.src=null;try{g.gain.setTargetAtTime(0,AC.currentTime,.008);src.stop(AC.currentTime+.05);}catch(_){}}}
 function key(e,type){if(e.code==='Escape'){e.preventDefault();if(type==='keydown')close();}if(e.code==='Space'){e.preventDefault();if(type==='keydown'&&!e.repeat)pause(!V.paused);}
   if(type==='keydown'&&(e.code==='ArrowRight'||e.code==='ArrowLeft')){e.preventDefault();V.t=clamp(V.t+(e.code==='ArrowRight'?5:-5),0,RUN-.2);V.show=performance.now();mute();}}
 function close(){
-  const b=V;if(!b)return;mute();V=null;b.ui.remove();canvas.style.cssText=b.old;PM.set(b.pm);VM.set(b.vm);VP.set(b.vp);IVP.set(b.ivp);for(let i=0;i<3;i++)camPos[i]=b.cam[i];
+  const b=V;if(!b)return;mute();for(const c of b.cues){c.audio.onerror=null;gameMusicStop(c.audio);}V=null;b.ui.remove();canvas.style.cssText=b.old;PM.set(b.pm);VM.set(b.vm);VP.set(b.vp);IVP.set(b.ivp);for(let i=0;i<3;i++)camPos[i]=b.cam[i];
   for(const m of b.rock||[]){gl.deleteVertexArray(m.vao);gl.deleteBuffer(m.vbo);gl.deleteBuffer(m.ebo);}for(const m of [...(b.kin||[]).map(k=>k.mesh),b.shell])if(m){gl.deleteVertexArray(m.vao);gl.deleteBuffer(m.vbo);gl.deleteBuffer(m.sbo);}
   for(const m of [b.body,b.room,...Object.values(b.prop||{})])if(m)delMesh(m);for(const p of Object.values(b.prog||{}))gl.deleteProgram(p.p);for(const x of [b.tex,b.pic,b.shot])if(x)gl.deleteTexture(x);if(b.stars){gl.deleteVertexArray(b.stars.vao);gl.deleteBuffer(b.stars.vbo);}for(const k of b.made||[])if(!STUDIO.actors.some(e=>e._fhSeed+'|lod0'===k))fhDrop(k);
   charPoseK=null;enemyPoseK='';CLINE.n=0;fxo=0;gl.bindVertexArray(null);gl.enable(gl.CULL_FACE);gl.disable(gl.BLEND);gl.depthMask(true);gl.depthFunc(gl.LEQUAL);
@@ -75786,6 +75802,7 @@ function clock(dt){
     if(!b.src){const src=AC.createBufferSource(),g=AC.createGain();src.buffer=b.track;g.gain.value=0;g.gain.setTargetAtTime(.95,AC.currentTime,.012);src.connect(g);g.connect(AC.destination);src.start(0,Math.min(b.t,RUN-.05));b.src=src;b.g=g;b.from=b.t-AC.currentTime;}
     b.t=b.from+AC.currentTime;
   }else{if(b.src)mute();if(play)b.t+=dt;}
+  syncCues(b,play&&S.sound&&AC?.state==='running');
 }
 function words(t,T){
   const q=V.q,L=LINES.find(l=>t>=l[0]&&t<l[1]);q.say.hidden=!L;if(L&&L!==V.line){q.say.classList.toggle('think',!!L[4]);q.say.firstChild.textContent=L[2];q.say.firstChild.hidden=!L[2];q.say.lastChild.textContent=L[3];}V.line=L;
