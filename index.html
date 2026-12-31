@@ -60952,6 +60952,24 @@ function buildHead(Q,L,w){
    p=[p[0],p[1]+0.006*Q.al.brow*kb,p[2]-0.06*Q.al.brow*kb];}   // alien brow ridge
   if(ww&&p[0]<0){const k=smooth(Q.eyeX-0.06,Q.eyeX+0.02,ax)*(1-smooth(Q.eyeX+0.1,Q.eyeX+0.18,ax))*smooth(Q.mouthY,Q.eyeY-0.05,p[1])*(1-smooth(Q.eyeY-0.04,Q.eyeY+0.01,p[1]))*front;p=[p[0],p[1]+0.009*ww*k,p[2]-0.004*ww*k];}
   row.push(addP(p));}G.push(row);}
+ // Cut the sharp corner between the underside of the jaw and the chin.
+ // Both sides of the new loop share vertices. Leave the lip and neck fixed.
+ const jaw=G[2].map((id,i)=>{
+  const across=V3.lerp(pool[G[2][(i+NC-1)%NC]],pool[G[2][(i+1)%NC]],0.5);
+  return V3.lerp(pool[id],across,0.29*r);
+ });
+ const jawUnder=jaw.map((p,i)=>{
+  const front=1-smooth(0.8,1.65,Math.abs(cols[i]));
+  const rounded=r*front;
+  const q=V3.lerp(p,pool[G[1][i]],0.5-0.25*rounded);
+  q[1]-=rounded*0.005;
+  pool[G[2][i]]=V3.lerp(p,pool[G[3][i]],0.22*rounded);
+  return addP(q);
+ });
+ for(const c of [3,4,10,11]){
+  const id=G[3][c],across=V3.lerp(pool[G[3][c-1]],pool[G[3][c+1]],0.5);
+  pool[id]=V3.lerp(pool[id],across,0.18*r);
+ }
  // the bridge rises out of the face between the eyes (more for a realistic nose)
  {const a=G[6][0],b=G[7][0];pool[a]=[0,pool[a][1],pool[a][2]-Q.noseH*(0.42*r*Q.nBridge+Q.nHump*0.12)];pool[b]=[0,pool[b][1],pool[b][2]-Q.noseH*0.18*r*Q.nBridge];}
  const pole=addP(ray(0,Math.PI/2-1e-3,Q));
@@ -60960,7 +60978,10 @@ function buildHead(Q,L,w){
  const hole=(rr,c)=>{ // cells left out of the plain grid: eye sockets, nose, mouth, ears
   const eye=(c===1||c===2||c===11||c===12)&&rr>=6&&rr<8,nose=(c===13||c===0)&&rr>=4&&rr<6,mouth=(c===12||c===13||c===0||c===1)&&rr>=2&&rr<4,ear=(S.earType|0)<7&&(c===5||c===8)&&rr>=5&&rr<8;
   return eye||nose||mouth||ear;};
- for(let rr=0;rr<NR-1;rr++)for(let c=0;c<NC;c++){if(hole(rr,c))continue;const cn=(c+1)%NC;quad(G[rr][c],G[rr][cn],G[rr+1][cn],G[rr+1][c],SK);}
+ for(let rr=0;rr<NR-1;rr++)for(let c=0;c<NC;c++){if(hole(rr,c))continue;const cn=(c+1)%NC;
+  const next=rr===1?jawUnder:G[rr+1];
+  quad(G[rr][c],G[rr][cn],next[cn],next[c],SK);
+  if(rr===1)quad(next[c],next[cn],G[2][cn],G[2][c],SK);}
  for(let c=0;c<NC;c++)tris.push(Object.assign({v:[G[NR-1][c],G[NR-1][(c+1)%NC],pole]},SK));
  const fz=(x,y)=>frontZ(x,y,Q);
  // ---- nose: an edge flow down the bridge to the tip, a loop around each nostril wing (ala) and the nostril
@@ -60986,7 +61007,14 @@ function buildHead(Q,L,w){
  for(const sg of [1,-1]){
   const ci=sg>0?1:13,ce=sg>0?2:12,co=sg>0?3:11;
   const A=[G[6][ci],G[6][ce],G[6][co],G[7][co],G[8][co],G[8][ce],G[8][ci],G[7][ci]];
-  const Ec=ray(cols[ce],rows[7],Q),n=V3.nrm(V3.lerp([0,0,-1],V3.nrm(V3.sub(Ec,[0,0.45,0.05])),0.5)),O=V3.sub(Ec,V3.sc(n,Q.inset));
+  // Use the neutral orbital rim to set the angle of the globe. A ray into
+  // the carved socket alone places the iris too deep behind the nose.
+  const medial=L.rest[A[7]],lateral=L.rest[A[3]];
+  const Ec=L.rest[G[7][ce]];
+  const yaw=Math.atan2(lateral[2]-medial[2],Math.abs(lateral[0]-medial[0]));
+  const angle=clamp(yaw*0.76,0,0.48),n=[sg*Math.sin(angle),0,-Math.cos(angle)];
+  const rimDepth=V3.dot(V3.sub(V3.lerp(medial,lateral,0.5),Ec),n);
+  const O=V3.add(Ec,V3.sc(n,clamp(rimDepth,-0.008,0.036)*0.86-Q.inset*0.68));
   const ex=V3.nrm(V3.cr(n,[0,1,0])),ev=V3.nrm(V3.cr(ex,n)),hw=Q.eyeW*0.5,tn=Math.tan(Q.tilt);
   const hu=Q.eyeHu,hl=Q.eyeHl*(1-0.38*ws-0.5*sq),huE=hu*(1-0.18*sq),close=clamp((sg<0?ww:wR)+bl,0,1);
   // Matched samples let the upper lid travel farther and still meet the
@@ -61005,16 +61033,32 @@ function buildHead(Q,L,w){
    if(lo!==up)C[up]=addP(to3(a,base+tu));
    mid[i]=lo===up?C[lo]:addP(to3(a,base+(tu+tl)*0.5));
   }
-  const B=A.map((ai,i)=>{let p=V3.lerp(pool[ai],pool[C[i*3]],0.4);const dd=V3.dot(V3.sub(p,O),n);p=V3.sub(p,V3.sc(n,dd*0.5));return addP(p);});
-  const RIM={m:5,nm:'sph',uv:'auto'},lid={...RIM,nm:'avg',ref:n};
-  // Follow the globe from the recessed crease to the convex tarsal plate.
-  const lidBand=(t,roll)=>C.map((c,i)=>{
-   const j=Math.floor(i/3),p=V3.lerp(pool[B[j]],pool[B[(j+1)%8]],i%3/3);
-   const upper=i>9&&i<21,k=Math.abs(Math.sin(Math.PI*(i+3)/steps))*(upper?1:0.62)*(0.55+0.45*r);
-   const offset=roll?(0.004+0.008*S.lidRoll)*(1-0.34*close):-(0.001+0.006*S.lidFold)*(1-close)+close*0.003;
-   return addP(V3.add(V3.lerp(p,pool[c],t),V3.sc(n,offset*k)));
+  // Round the shared cheek, brow and nasal corners. These are the actual
+  // face vertices so the socket stays welded to the face during expressions.
+  for(let i=0;i<8;i+=2){
+   const p=pool[A[i]],q=V3.lerp(pool[A[(i+7)%8]],pool[A[i+1]],0.5);
+   pool[A[i]]=V3.lerp(p,q,0.22+0.13*r);
+  }
+  // The transition from the orbital rim to the lid follows a periodic
+  // cubic B-spline. Blend in the local tangent of the globe across the orbit.
+  const B=A.map((a,i)=>{
+   const p=V3.lerp(pool[a],pool[C[i*3]],0.38);
+   const depth=V3.dot(V3.sub(p,O),n),h=V3.dot(V3.sub(pool[C[i*3]],O),n);
+   return addP(V3.add(p,V3.sc(n,0.21*(h-depth)+0.002*r)));
   });
-  const fold=lidBand(0.39+0.10*close,false),roll=lidBand(0.79,true);
+  const orbit=C.map((_,i)=>{
+   const j=Math.floor(i/3),t=i/3-j,u=1-t;
+   const a=pool[B[(j+7)%8]],b=pool[B[j]],c=pool[B[(j+1)%8]],d=pool[B[(j+2)%8]];
+   const wa=u*u*u/6,wb=(4-6*t*t+3*t*t*t)/6,wc=(4-6*u*u+3*u*u*u)/6,wd=t*t*t/6;
+   return a.map((x,k)=>x*wa+b[k]*wb+c[k]*wc+d[k]*wd);
+  });
+  const RIM={m:5,nm:'sph',uv:'auto',ref:n},lid={...RIM,nm:'avg'};
+  const lidBand=(t,roll)=>C.map((c,i)=>{
+   const upper=i>9&&i<21,k=Math.abs(Math.sin(Math.PI*(i+3)/steps))*(upper?1:0.58)*(0.55+0.45*r);
+   const offset=roll?(0.0025+0.005*S.lidRoll)*(1-0.28*close):-(0.0008+0.0035*S.lidFold)*(1-close)+close*0.003;
+   return addP(V3.add(V3.lerp(orbit[i],pool[c],t),V3.sc(n,offset*k)));
+  });
+  const fold=lidBand(0.34+0.1*close,false),roll=lidBand(0.77,true);
   for(let i=0;i<8;i++){
    const j=(i+1)%8,f=i*3;
    quad(A[i],A[j],B[j],B[i],RIM);
@@ -61026,7 +61070,7 @@ function buildHead(Q,L,w){
    quad(fold[i],fold[j],roll[j],roll[i],lid);
    quad(roll[i],roll[j],C[j],C[i],lid);
   }
-  const k=0.86/(2*hw),eye={sg,O,ex,ev,n,k,hw,hu,hl:Q.eyeHl,C,A,B,upper,lower,centre,vOff:(hu-Q.eyeHl)*0.5*k};
+  const k=0.86/(2*hw),eye={sg,O,ex,ev,n,k,hw,hu,hl:Q.eyeHl,C,A,B,upper,lower,fold,roll,centre,vOff:(hu-Q.eyeHl)*0.5*k};
   eyes.push(eye);
   const globe={m:1,nm:'globe',ref:n,uv:'eye',eye:sg};
   for(const row of [lower,upper])for(let i=0;i<steps;i++){
@@ -62266,6 +62310,7 @@ function prepTris(pool,tris,eyes){
   else if(t.uv==='strip')uv=strip();
   else{uv=aFold(cen)<SEAM-1e-3?Pn.map(p=>faceUV(p[0],p[1])):strip();}
   out.push({v,uv,t});}
+ out.stencil=faceStencil(pool,out,eyes);
  return out;
 }
 // one triangle into the GPU layout: position, normal, uv, tangent (w = handedness), material
@@ -62277,13 +62322,74 @@ function packTri(f,o,P,Nn,uv,m){
  for(let k=0;k<3;k++){const p=P[k],n=Nn[k];let tt=V3.nrm(V3.sub(T,V3.sc(n,V3.dot(n,T))));const w=V3.dot(V3.cr(n,tt),B)<0?-1:1;
   f[o++]=p[0];f[o++]=p[1];f[o++]=p[2];f[o++]=n[0];f[o++]=n[1];f[o++]=n[2];f[o++]=uv[k][0];f[o++]=uv[k][1];f[o++]=tt[0];f[o++]=tt[1];f[o++]=tt[2];f[o++]=w;f[o++]=m;}
  return o;}
+// Smooth the normal field across shared face loops, without crossing material
+// boundaries into the eye, lashes, nostrils or mouth interior. Cache the
+// neighbours on the neutral mesh so expressions use exactly the same stencil.
+function faceStencil(pool,pt,eyes){
+ const strength=new Float32Array(pool.length),links=[],adj=[],sphere=new Float32Array(pool.length);
+ for(const {v,t} of pt){
+  if((t.m!==0&&t.m!==5)||t.uv!=='auto')continue;
+  for(const i of v){
+   const [,y,z]=pool[i];
+   if(z>-0.11||y<0.01||y>0.78)continue;
+   const k=t.nm==='nose'?0.20:t.nm==='avg'?0.12:0.38;
+   strength[i]=Math.max(strength[i],k);
+   sphere[i]=Math.max(sphere[i],t.nm==='nose'?0.35:t.nm==='avg'?0:1);
+  }
+ }
+ for(const e of eyes){
+  for(const i of e.A)strength[i]=0.66;
+  for(const i of e.B)strength[i]=0.74;
+  for(const i of e.fold){strength[i]=0.58;sphere[i]=0.48;}
+  for(const i of e.roll){strength[i]=0.32;sphere[i]=0.15;}
+  for(const i of e.C)strength[i]=0.15;
+ }
+ for(const [i,j] of quadEdges(pt)){
+  if(!strength[i]||!strength[j])continue;
+  (adj[i]??=[]).push(j);(adj[j]??=[]).push(i);
+ }
+ for(let i=0;i<adj.length;i++)if(adj[i])links.push([i,strength[i],adj[i]]);
+ return {links,sphere,tmp:new Float32Array(pool.length*3)};
+}
+function smoothFaceNormals(acc,{links,tmp}){
+ for(const [i] of links){
+  const a=i*3,s=1/(Math.hypot(acc[a],acc[a+1],acc[a+2])||1);
+  acc[a]*=s;acc[a+1]*=s;acc[a+2]*=s;
+ }
+ for(let pass=0;pass<2;pass++){
+  const src=pass?tmp:acc,dst=pass?acc:tmp;
+  for(const [i,k,ns] of links){
+   const a=i*3;
+   let x=0,y=0,z=0,w=0;
+   for(const j of ns){
+    const b=j*3,g=Math.max(0,src[a]*src[b]+src[a+1]*src[b+1]+src[a+2]*src[b+2]);
+    x+=src[b]*g;y+=src[b+1]*g;z+=src[b+2]*g;w+=g;
+   }
+   const t=w>0?k/w:0;
+   dst[a]=src[a]*(1-k)+x*t;dst[a+1]=src[a+1]*(1-k)+y*t;dst[a+2]=src[a+2]*(1-k)+z*t;
+  }
+ }
+}
 function expand(pool,pt){
  // smoothed vertex normals over the skin (area weighted)
  const acc=new Float64Array(pool.length*3);
  for(const {v,t} of pt){if(t.m!==0&&t.m!==5&&t.m!==14&&t.m!==15)continue;const a=pool[v[0]],b=pool[v[1]],c=pool[v[2]],n=V3.cr(V3.sub(b,a),V3.sub(c,a));for(const i of v){acc[i*3]+=n[0];acc[i*3+1]+=n[1];acc[i*3+2]+=n[2];}}
+ if(pt.stencil)smoothFaceNormals(acc,pt.stencil);
  const av=i=>{const x=acc[i*3],y=acc[i*3+1],z=acc[i*3+2],l=Math.hypot(x,y,z);return l>1e-12?[x/l,y/l,z/l]:null;};
+ // One normal per welded skin vertex, including where the nose and lid
+ // switch smoothing rules. Eye surfaces and lash cards keep independent normals.
+ const normals=[];
+ if(pt.stencil)for(const [i] of pt.stencil.links){
+  const n=av(i),s=pt.stencil.sphere[i]*S.spherize;
+  if(n)normals[i]=s?V3.nrm(V3.lerp(n,sphN(pool[i]),s)):n;
+ }
  const f=new Float32Array(pt.length*39);let o=0;
- for(const {v,uv,t} of pt){const P=v.map(i=>pool[i]),gn=triGeoN(P[0],P[1],P[2]);o=packTri(f,o,P,v.map((i,k)=>ruleN(t,P[k],gn,(t.m===0||t.m===5||t.m===14||t.m===15)?av(i):null)),t.globe?eyeUVs(t.globe,P):uv,t.m);}
+ for(const {v,uv,t} of pt){
+  const P=v.map(i=>pool[i]),gn=triGeoN(P[0],P[1],P[2]);
+  const skin=t.m===0||t.m===5||t.m===14||t.m===15;
+  const ns=v.map((i,k)=>skin&&normals[i]?normals[i]:ruleN(t,P[k],gn,skin?av(i):null));
+  o=packTri(f,o,P,ns,t.globe?eyeUVs(t.globe,P):uv,t.m);
+ }
  return f;
 }
 // Shared by Face Lab, exports and Studio. Split each source triangle into four.
@@ -62695,8 +62801,10 @@ function paintAll(Q,base,hair,w){
   gl(xH,[top,D,T],8*(0.6+0.5*Q.r),128+52*k,3.5);
   for(const sd of N.sides){const ci=sd.sg>0?1:13,B1=PX(G[4][ci]),B2=PX(G[5][ci]),B3=PX(G[6][ci]),AC=PX(sd.AC),AL=PX(sd.AL),SW=PX(sd.SW),TL=PX(sd.TL),NB=PX(sd.NB);
    const out=(q,d)=>[q[0]+sd.sg*-d,q[1]];   // fp x runs the other way: sg>0 is image-left, so outward is minus
-   gl(xH,[B3,SW,AC].map(q=>out(q,1)),8,128-84*k,3);gl(xA,[B3,SW,AC].map(q=>out(q,1)),9,null,5,css(mixc(skin,shade,0.7),0.2*k));                       // sidewall groove beside the bridge
-   gl(xM,[B3,SW,AC].map(q=>out(q,1)),11,128-26*k,5);
+   // Keep the broad nasal sidewall separate from the inner eye crease.
+   const side=[[SW[0]*0.75+B3[0]*0.25,SW[1]*0.48+B3[1]*0.52],SW,AC].map(q=>out(q,1));
+   gl(xH,side,13,128-40*k,6);gl(xA,side,13,null,7,css(mixc(skin,shade,0.7),0.11*k));
+   gl(xM,side,14,128-15*k,7);
    xH.save();xH.filter='blur(3px)';xH.fillStyle=gry(128+56*k);xH.beginPath();xH.ellipse((AC[0]+AL[0])*0.5,(AC[1]+AL[1])*0.5+1,Math.abs(AC[0]-AL[0])*0.5+6,(Math.abs(AC[1]-AL[1])*0.5+8),sd.sg*0.4,0,TAU);xH.fill();xH.restore();   // the wing
    const cz=[out(AC,5),out(AL,8),out(NB,6),out([B1[0],B1[1]+4],4)];
    gl(xH,cz,7.5,128-110*k,2.4);gl(xM,cz,12,128-34*k,5);gl(xA,cz,6,null,3,css(mixc(skin,shade,0.75),0.2*k));   // the alar crease
@@ -62734,15 +62842,21 @@ function paintAll(Q,base,hair,w){
   for(let i=-5;i<=5;i++){const q=resample(UPB.map(id=>PX(m.B[id])),11)[i+5],c=resample(UPB.map(id=>PX(m.C[id])),11)[i+5];xB.strokeStyle=gry(i%2?110:146);xB.lineWidth=1;xB.beginPath();xB.moveTo(q[0],q[1]);xB.lineTo(c[0],c[1]);xB.stroke();}
   // the crease between the lower lip and the chin
   if(r>0.2){const [cx2,cy2]=fp(0,Q.mouthY-Q.lipL-0.028);xH.save();xH.filter='blur(3px)';xH.strokeStyle=gry(128-18*r);xH.lineWidth=5;xH.beginPath();xH.moveTo(cx2-m.hw*AT*0.4,cy2-2);xH.quadraticCurveTo(cx2,cy2+4,cx2+m.hw*AT*0.4,cy2-2);xH.stroke();xH.restore();}}
- // eyes on the face: eyeliner along the upper lid line with a wing, a double-lid crease, a faint lower lash
+ // Bake the shadow into the skin atlas along the actual curved lid folds.
  for(const e of base.eyes){
-  const up=e.upper.map(i=>PX(e.C[i]));
-  const outer=up[up.length-1],dirX=Math.sign(outer[0]-up[0][0])||1;
-  const upC=resample(up,16);
-    const cr=upC.slice(4).map(q=>[q[0],q[1]-(0.01+0.012*S.eyeCrease)*AT*0.68]);if(S.eyeCrease>0.05){xA.strokeStyle=css(mixc(skin,lash,0.5),0.55*S.eyeCrease);xA.lineWidth=1.4;crPath(xA,cr,false);xA.stroke();
-  xH.strokeStyle=gry(128-32*S.eyeCrease);xH.lineWidth=3;crPath(xH,cr,false);xH.stroke();}
-  // socket shade under the brow in the mask
-  const [ex,ey]=fp(e.sg*Q.eyeX,Q.eyeY+Q.eyeHu*1.25);xM.save();xM.filter='blur(8px)';xM.fillStyle=gry(104);xM.beginPath();xM.ellipse(ex,ey,Q.eyeW*AT*0.42,14,0,0,TAU);xM.fill();xM.restore();
+  const crease=e.upper.map(i=>PX(e.fold[i])),lower=e.lower.map(i=>PX(e.roll[i]));
+  const arc=(ctx,pts,width,blur,col)=>{
+   ctx.save();ctx.filter='blur('+blur+'px)';ctx.strokeStyle=col;ctx.lineWidth=width;
+   crPath(ctx,pts,false);ctx.stroke();ctx.restore();
+  };
+  const cr=crease.slice(1,-1);
+  arc(xM,cr,15,7,gry(101));
+  arc(xA,cr,10,5,css(mixc(skin,lash,0.68),0.22*r));
+  if(S.eyeCrease>0.05){
+   arc(xA,cr,1.7,0.85,css(mixc(skin,lash,0.55),0.62*S.eyeCrease));
+   arc(xH,cr,3,1.2,gry(128-32*S.eyeCrease));
+  }
+  arc(xH,lower.slice(1,-1),4,2,gry(128+18*r));
   // eyebrow: a tapered arc, thick at the inner end
   const bx0=e.sg*(Q.eyeX-Q.eyeW*Q.L(0.42,0.62)),bx1=e.sg*(Q.eyeX+Q.eyeW*Q.L(0.56,0.66)),by=Q.L(Q.eyeY+Q.eyeHu*1.62,Q.eyeY+Q.eyeHu+0.052)+Math.tan(Q.tilt)*0.01;
   const bp=resample([fp(bx0,by-0.004),fp(e.sg*(Q.eyeX+Q.eyeW*0.1),by+Q.L(0.022,0.014)+0.05*(S.browArch-0.5)),fp(bx1,by-Q.L(0.012,0.01)+Math.tan(Q.tilt)*0.03)],14);
