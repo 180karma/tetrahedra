@@ -4336,21 +4336,19 @@ const deepTarget=low=>Math.max(0,Math.floor((low-26)/32)*32),caveR=()=>isTouch?4
 // chunks, but hold no ores, edits, water or plants. The main thread only works out the columns; a worker of their own (or, if
 // there is none, the frame loop) turns them into triangles, with stand-ins for what glows.
 // Two storeys: the upper halls and the lower ones.
-const CFAR={tiles:new Map(),jobs:new Map(),want:[],px:1e9,pz:1e9,pb:-1,idle:false,key:'',w:null,off:false,col:null,tick:0,built:0};
+const CFAR={regions:[],tiles:new Map(),jobs:new Map(),want:[],px:1e9,pz:1e9,pb:-1,idle:false,key:'',w:null,off:false,col:null,tick:0,built:0};
 const CF_BAND=[[0,128],[112,240]],CF_N=16;
 // (runs in the worker) d: {x,z,sp,y0,ny,cols,...}; cols: h, hall column, the storey's biome and light colours
 function caveFarMesh(d){const {x:tx,z:tz,sp,y0,ny,cols,rock,pools,small}=d,N=16,A=N+1,AA=A*A,g=new Float32Array(AA*(ny+1));
- // the wide noise caves change slowly: one sample in 16 m is enough for them
- const q=16,gn=Math.ceil(N*sp/q)+2,gy=Math.ceil(ny*sp/q)+2,F=[0,1,2,3,4,5].map(()=>new Float32Array(gn*gn*gy));
- for(let c=0;c<gy;c++)for(let b=0;b<gn;b++)for(let a=0;a<gn;a++){const i=(c*gn+b)*gn+a,ax=(tx+a*q+OFX)/3,ay=(y0+c*q-YOFF)/3,az=(tz+b*q+OFZ)/3;
-  F[0][i]=noise3(ax*0.041,ay*0.068,az*0.041)*0.72+noise3(ax*0.06+11.1,ay*0.09,az*0.06)*0.28;F[1][i]=noise3(ax*0.0068+31.7,ay*0.0125,az*0.0068);F[2][i]=noise3(ax*0.0068-17.3,ay*0.0125+40.1,az*0.0068+9.9);
-  F[3][i]=noise3(ax*0.0085-21.3,ay*0.0155+9.1,az*0.0085+4.4);F[4][i]=noise3(ax*0.0085+15.9,ay*0.0155-30.7,az*0.0085-8.8);F[5][i]=noise3(ax*0.012+3.3,ay*0.02-7.7,az*0.012+61.1);}
- const at=(T,X,Y,Z)=>{const x=X|0,y=Y|0,z=Z|0,u=X-x,v=Y-y,w=Z-z,i=(y*gn+z)*gn+x,n=gn,m=gn*gn;const a=T[i]+(T[i+1]-T[i])*u,b=T[i+n]+(T[i+n+1]-T[i+n])*u,c=T[i+m]+(T[i+m+1]-T[i+m])*u,e=T[i+m+n]+(T[i+m+n+1]-T[i+m+n])*u,f=a+(b-a)*w;return f+(c+(e-c)*w-f)*v;};
- for(let j=0;j<A;j++)for(let i=0;i<A;i++){const C=cols[j*A+i],X=i*sp/q,Z=j*sp/q;for(let k=0;k<=ny;k++){const y=y0+k*sp;let v=C.h-y;
-  if(k===0||k===ny||v<4)v=4;                                  // closed below, above and toward the open land
-  else{const Y=k*sp/q,s5=at(F[5],X,Y,Z);let cv=(at(F[0],X,Y,Z)-0.5+0.07*smooth(10,34,v))*12-smooth(0.48,0.7,s5)*10;
-   cv=Math.max(cv,(0.034+0.05*smooth(-0.55,0.55,s5)-Math.max(Math.abs(at(F[1],X,Y,Z)),Math.abs(at(F[2],X,Y,Z))))*180);
-   if(v>5)cv=Math.max(cv,(0.05-Math.max(Math.abs(at(F[3],X,Y,Z)),Math.abs(at(F[4],X,Y,Z))))*220-smooth(8,5,v)*2);
+ // Sample the same field as fillLat directly at each mesh vertex.
+ for(let j=0;j<A;j++)for(let i=0;i<A;i++){const C=cols[j*A+i],ax=(tx+i*sp+OFX)/3,az=(tz+j*sp+OFZ)/3;
+  for(let k=0;k<=ny;k++){const y=y0+k*sp;let v=C.h-y;
+  // Only close the world boundaries, never seal a passage between depth bands.
+  if(y===0||y===240||v<4)v=4;
+  else{const ay=(y-YOFF)/3,s5=noise3(ax*.012+3.3,ay*.02-7.7,az*.012+61.1);
+   let cv=(noise3(ax*.041,ay*.068,az*.041)*.72+noise3(ax*.06+11.1,ay*.09,az*.06)*.28-.5+.07*smooth(10,34,v))*12-smooth(.48,.7,s5)*10;
+   cv=Math.max(cv,(0.034+0.05*smooth(-0.55,0.55,s5)-Math.max(Math.abs(noise3(ax*.0068+31.7,ay*.0125,az*.0068)),Math.abs(noise3(ax*.0068-17.3,ay*.0125+40.1,az*.0068+9.9))))*180);
+   if(v>5)cv=Math.max(cv,(0.05-Math.max(Math.abs(noise3(ax*.0085-21.3,ay*.0155+9.1,az*.0085+4.4)),Math.abs(noise3(ax*.0085+15.9,ay*.0155-30.7,az*.0085-8.8))))*220-smooth(8,5,v)*2);
    if(cv>-v&&v>5.5)v=-cv;if(C.hall)v=hallDensity(C.hall,y,v);}
   g[(k*A+j)*A+i]=Math.max(-sp*1.5,Math.min(sp*1.5,v));}}
  let buf=new ArrayBuffer(1<<19),f=new Float32Array(buf),i8=new Int8Array(buf),u8=new Uint8Array(buf),o=0,lo=1e9,hi=-1e9;
@@ -4386,7 +4384,7 @@ function caveFarSource(){const k={GY,YOFF,DSCALE,M_STEM,M_CLAY,M_CRYSTAL,M_ICE,C
  return 'const '+Object.keys(k).map(n=>n+'='+JSON.stringify(k[n])).join(',')+',DMAX=127/DSCALE,smooth='+smooth+';let OFX,OFZ,grad3,perm,pm12,SEEDN;\n'+[noise3,hash4,hash3,vtx,hallDensity0,hallDensity,caveFarMesh].join('\n')+
  '\nonmessage=({data:d})=>{({OFX,OFZ,grad3,perm,pm12,SEEDN}=d);const r=caveFarMesh(d);postMessage({k:d.key,...r},[r.buf]);};';}
 function caveFarStop(){CFAR.w?.terminate();CFAR.w=null;CFAR.off=true;CFAR.jobs.clear();}
-function caveFarClear(){for(const t of CFAR.tiles.values())delMesh(t.m);CFAR.tiles.clear();CFAR.jobs.clear();CFAR.col=null;CFAR.px=1e9;CFAR.want.length=0;CFAR.key=SEEDN+'|'+OFX+'|'+OFZ;}
+function caveFarClear(){for(const t of CFAR.tiles.values())delMesh(t.m);CFAR.tiles.clear();CFAR.jobs.clear();CFAR.col=null;CFAR.px=1e9;CFAR.want.length=0;CFAR.regions.length=0;CFAR.key=SEEDN+'|'+OFX+'|'+OFZ;}
 function caveFarPut({k,buf,o,lo,hi}){if(!CFAR.jobs.has(k))return;CFAR.jobs.delete(k);if(CFAR.tiles.has(k))return;const m=o?makeMesh():null;if(o)upload(m,new Uint8Array(buf),o);const [,sp,x,z]=k.split('|').map(Number);CFAR.tiles.set(k,{m,x,z,s:sp*CF_N,lo,hi,used:frameNo});CFAR.built++;}
 // the columns of a tile, a row at a time
 function* caveFarCols(w){const N=CF_N+1,{x:tx,z:tz,sp,b}=w,cols=[],pools=[],G=Math.ceil(CF_N*sp/16)+1,gh=new Float32Array(G*G);
@@ -4400,12 +4398,21 @@ function* caveFarCols(w){const N=CF_N+1,{x:tx,z:tz,sp,b}=w,cols=[],pools=[],G=Ma
  const y0=CF_BAND[b][0];return {key:w.k,x:tx,z:tz,sp,y0,ny:(CF_BAND[b][1]-y0)/sp,cols,pools,rock:[...CAVE_ROCK,GLADE_ROCK],small:isTouch,OFX,OFZ,grad3,perm,pm12,SEEDN};}
 const caveHue=h=>h.pool?.kind==='lava'?7:h.bio.rocky?[6,1,5][h.k-13]:h.k===4?2:h.k===9?1:h.k===3||h.k===11?3:h.k===12?4:h.k===0||h.k===6?5:h.k===7?6:1;
 // which tiles to have, nearest first: a 128 m square is split in four within 190 m
+const caveOffsets=[[0,0],[64,0],[0,64],[64,64]];
+const caveChildren=(b,x,z)=>caveOffsets.map(([u,v])=>b+'|4|'+(x+u)+'|'+(z+v));
 function caveFarPlan(){const b=camY>=128?1:camY<100?0:CFAR.pb===0?0:1,key=SEEDN+'|'+OFX+'|'+OFZ;if(CFAR.key!==key)caveFarClear();
  if(Math.abs(P.x-CFAR.px)<12&&Math.abs(P.z-CFAR.pz)<12&&CFAR.pb===b&&!(CFAR.tick++%120===0))return;CFAR.px=P.x;CFAR.pz=P.z;CFAR.pb=b;
+ CFAR.regions.length=0;
  const R=isTouch?250:390,R1=isTouch?130:190,L=[],add=(x,z,sp,bb,d)=>L.push({k:bb+'|'+sp+'|'+x+'|'+z,x,z,sp,b:bb,d});
  const n=Math.ceil(R/128)+1,cx=Math.floor(P.x/128),cz=Math.floor(P.z/128),dist=(x,z,s)=>Math.hypot(Math.max(x-P.x,0,P.x-x-s),Math.max(z-P.z,0,P.z-z-s));
  for(const bb of camY>92&&camY<146?[b,1-b]:[b])for(let j=-n;j<=n;j++)for(let i=-n;i<=n;i++){const x=(cx+i)*128,z=(cz+j)*128,d=dist(x,z,128);if(d>(bb===b?R:120))continue;
-  if(d<R1-64)for(const [u,v] of [[0,0],[64,0],[0,64],[64,64]])add(x+u,z+v,4,bb,dist(x+u,z+v,64)+(bb===b?0:60));else add(x,z,8,bb,d+(bb===b?0:60));}
+  const base=d+(bb===b?0:60);
+  const kids=caveChildren(bb,x,z);
+  CFAR.regions.push({key:bb+'|8|'+x+'|'+z,kids,refine:d<R1-64});
+  if(d>=R1-64){add(x,z,8,bb,base);continue;}
+  // Cover a whole region first. Don't rebuild a parent if all children exist.
+  if(!kids.every(k=>CFAR.tiles.has(k)))add(x,z,8,bb,base);
+  for(const [u,v] of caveOffsets)add(x+u,z+v,4,bb,dist(x+u,z+v,64)+(bb===b?0:60)+144);}
  L.sort((a,c)=>a.d-c.d);CFAR.want=L;for(const w of L){const t=CFAR.tiles.get(w.k);if(t)t.used=frameNo;}
  if(CFAR.tiles.size>(isTouch?90:200)){const o=[...CFAR.tiles].filter(([k,t])=>t.used!==frameNo).sort((a,c)=>a[1].used-c[1].used);for(const [k,t] of o.slice(0,CFAR.tiles.size-(isTouch?70:160))){delMesh(t.m);CFAR.tiles.delete(k);}}}
 function caveFarWork(ms){if(!P.ready||AR.on||STUDIO.open)return;if(!caveView()){if(CFAR.tiles.size&&P.y>SEA&&++CFAR.tick%1800===0)caveFarClear();return;}
@@ -4420,15 +4427,19 @@ function caveFarWork(ms){if(!P.ready||AR.on||STUDIO.open)return;if(!caveView()){
 // how high the open space under the ground of a chunk (and of the borders of the next ones) reaches
 function caveTop(near){let t=-1;for(const c of near)if(c)for(let k=0;k<256;k++){let y=Math.min(CH-2,Math.floor(c.gh[k])-4);for(;y>t&&y>c.deepY;y--)if(c.den[y*256+k]<=0){t=y;break;}}return t;}
 // is there a tile to stand in for a chunk
-const caveFarHas=c=>{for(const [sp,s] of [[4,64],[8,128]]){const t=CFAR.tiles.get(CFAR.pb+'|'+sp+'|'+Math.floor(c.cx*16/s)*s+'|'+Math.floor(c.cz*16/s)*s);if(t)return true;}return false;};
+const caveFarHas=c=>{for(const [sp,s] of [[4,64],[8,128]]){const t=CFAR.tiles.get(CFAR.pb+'|'+sp+'|'+Math.floor(c.cx*16/s)*s+'|'+Math.floor(c.cz*16/s)*s);if(t?.m)return true;}return false;};
 // chunks that show the cave as it is, down to where it is being filled in; the rest are left to the tiles
 const caveShown=c=>c.mDeep<=deepTarget(camY)||!caveFarHas(c);
 function caveFarDraw(asp,fov,fogNear,fogFar,time){M4.persp(PML,fov,asp,.35,620);M4.mul(VPL,PML,VM);frustum(VPL);gp('caves further off');
  gl.enable(gl.DEPTH_TEST);gl.depthFunc(gl.LEQUAL);gl.depthMask(true);gl.enable(gl.CULL_FACE);gl.cullFace(gl.BACK);gl.disable(gl.BLEND);gl.useProgram(PTS.p);setTerrainU(PTS.u,VPL,true,false,fogNear,fogFar,time,true);
  setFadeU(PTS.u,{i:[1e8,2e8],o:OFFO,m:1},1);
- const L=[];for(const w of CFAR.want){let t=CFAR.tiles.get(w.k);
-  // while a fine tile is being made the coarse one it is part of stays, and the other way round
-  if(!t){const q=w.sp===4?[w.b+'|8|'+Math.floor(w.x/128)*128+'|'+Math.floor(w.z/128)*128]:[[0,0],[64,0],[0,64],[64,64]].map(([u,v])=>w.b+'|4|'+(w.x+u)+'|'+(w.z+v));for(const k of q){const s=CFAR.tiles.get(k);if(s&&!L.includes(s))L.push(s);}continue;}if(!L.includes(t))L.push(t);}
+ // Hand off all four children together so a coarse wall cannot cover a finer opening.
+ const L=[];
+ for(const {key,kids,refine} of CFAR.regions){
+  const parent=CFAR.tiles.get(key);
+  if(parent&&(!refine||!kids.every(k=>CFAR.tiles.has(k))))L.push(parent);
+  else for(const k of kids){const t=CFAR.tiles.get(k);if(t)L.push(t);}
+ }
  for(const t of L){t.used=frameNo;if(!t.m||!boxVis(t.x,t.lo,t.z,t.x+t.s,t.hi,t.z+t.s))continue;gl.bindVertexArray(t.m.vao);gl.drawArrays(gl.TRIANGLES,0,t.m.n);stats.lod++;}
  gl.clear(gl.DEPTH_BUFFER_BIT);}
 // a chunk's creek water level over the column at (x,z), or -1e9
@@ -72663,7 +72674,7 @@ if(worldLoadWanted()){
 if(!terrainLinked){
   stepWorldInit();
 }else{
-const budget=(RESPAWN_LOAD.active||WORLD_LOAD.cover||PCINE.kind==='tunnel'&&PCINE.on)?26:CINE.active?18:playing?(isTouch?5:7):26;stream(t0,budget);pm('chunks');foliageWork(t0,budget+1.5);pm('foliage');lodPlan(false);rockTilesFlush();caveFarWork(isTouch?2:3);if(!DDG||CFAR.idle)lodWork(performance.now(),(playing&&!RESPAWN_LOAD.active&&!WORLD_LOAD.cover)?(isTouch?2:3):10);
+const budget=(RESPAWN_LOAD.active||WORLD_LOAD.cover||PCINE.kind==='tunnel'&&PCINE.on)?26:CINE.active?18:playing?(isTouch?5:7):26;stream(t0,budget);pm('chunks');foliageWork(t0,budget+1.5);pm('foliage');lodPlan(false);rockTilesFlush();caveFarWork(isTouch?3:4);if(!DDG||CFAR.idle)lodWork(performance.now(),(playing&&!RESPAWN_LOAD.active&&!WORLD_LOAD.cover)?(isTouch?2:3):10);
 if(!P.ready){const c=getChunk(Math.floor(P.x)>>4,Math.floor(P.z)>>4);if(c&&c.meshed){if(P.needY){const sp=clearSpot(P.x,P.z);if(sp){P.x=sp[0];P.z=sp[1];P.y=sp[2];P.needY=false;}else{const y=surfaceY(P.x,P.z);if(y>0){P.y=y;P.needY=false;}}}else if(!P.chk){P.chk=true;if(densAt(P.x,P.y+0.9,P.z)>0)P.needY=true;}   // a saved spot the new terrain has buried: climb out to the surface
 if(!P.needY){P.ready=true;camY=P.y+EYE;CHAR.bodyYaw=P.yaw;
 // patrols and their ships near by are made while the loading screen still hides the wait
