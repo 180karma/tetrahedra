@@ -5224,7 +5224,7 @@ function wStore(c,k,y,x,z,v){
 }
 // A natural column can feed a hole only through an open face. Debit its
 // free surface, spreading the drawdown over connected wet neighbours.
-function wSupply(c,k,y,x,z,level,room){
+function wSupply(c,k,y,x,z,level,room,boost){
  const T=natTop(c,k,y);
  if(!T){
   // A generated spring can also feed an excavation through its running stream.
@@ -5237,7 +5237,7 @@ function wSupply(c,k,y,x,z,level,room){
  const spring=c.springs?.some(p=>p[0]===x&&p[1]===y&&p[2]===z);
  const ocean=T===SEA&&(c.nT[k]===SEA||c.nX?.has(y*256+k));
  // Q = Cd A sqrt(2 g head). A is one exposed voxel face.
- const flux=W_TICK*(ocean?.055:spring?.85:.42)*Math.sqrt(19.62*(T-level));
+ const flux=W_TICK*boost*(ocean?.055:spring?.85:.42)*Math.sqrt(19.62*(T-level));
  if(spring||ocean)return Math.min(room,flux);
  const field=T===c.nT[k]?'nT':T===c.cw?.[k]?'cw':T===c.pT?.[k]?'pT':T===c.pT2?.[k]?'pT2':null;
  if(!field)return 0;
@@ -5272,10 +5272,18 @@ function wVolumeStep(c,k,y,x,z){
  let v=c.waterVol?.get(i)||0;
  if(c.den[i]>0||natTop(c,k,y)){if(v||c.wv?.has(i))wStore(c,k,y,x,z,0);return;}
  const before=v;
- if(v<1&&c.den[i+256]<=0)v+=wSupply(c,k,y+1,x,z,y+v,1-v);
+ // Accelerate isolated pockets and narrow ends without increasing broad inflow.
+ let openings=0;
+ for(let q=0;q<6&&openings<2;q++){
+  const X=x+(W_DX[q]||0),Z=z+(W_DZ[q]||0),n=wCol(X,Z);
+  const j=(y+(q===4?1:q===5?-1:0))*256+wK(X,Z);
+  if(n?.den[j]<=0&&mods.get(ck(n.cx,n.cz))?.has(j)&&!natTop(n,j&255,j>>8))openings++;
+ }
+ const boost=openings===0?4:openings===1?2:1;
+ if(v<1&&c.den[i+256]<=0)v+=wSupply(c,k,y+1,x,z,y+v,1-v,boost);
  for(let q=0;q<4&&v<1;q++){
   const X=x+W_DX[q],Z=z+W_DZ[q],n=wCol(X,Z);
-  if(n?.nT&&n.den[y*256+wK(X,Z)]<=0)v+=wSupply(n,wK(X,Z),y,X,Z,y+v,1-v);
+  if(n?.nT&&n.den[y*256+wK(X,Z)]<=0)v+=wSupply(n,wK(X,Z),y,X,Z,y+v,1-v,boost);
  }
  if(v>0&&y>1&&c.den[i-256]<=0&&!natTop(c,k,y-1)&&mods.get(ck(c.cx,c.cz))?.has(i-256)&&!c.nO?.has(i-256)){
   const b=c.waterVol?.get(i-256)||0,d=Math.min(v,1-b);
@@ -5495,8 +5503,9 @@ return to;}
 // has body: behind its front a back face runs down the rock (found by feeling back from the front at each height, or a
 // sheet's thickness behind it where there is no rock near), and sides close its free ends. Front, back and sides all
 // carry the same streaming water (the texture is laid out across the fall and down it, so it lines up on every face).
-const FALL_BR=0.3,FALL_K=5.67,FALLR=[0,0.02,0.06,0.13,0.23,0.36,0.52,0.7,0.87,1];
-function fallX(s){const x0=FALL_BR/FALL_K,c=FALL_BR-FALL_BR*x0;return Math.sqrt(Math.max(s-c,0)/FALL_K)-x0;}
+const FALL_BR=0.3,FALL_K=5.67,FALLR=[0,.0004,.0016,.004,.009,.02,.036,.06,0.13,0.23,0.36,0.52,0.7,0.87,1];
+function fallX(s){const slope=2*FALL_BR/3;
+ return (Math.sqrt(slope*slope+4*FALL_K*Math.max(0,s-FALL_BR))-slope)/(2*FALL_K);}
 function drawFallsC(to,SG,lips){const E=new Map(),K=(x,z)=>Math.round(x*256)*1e8+Math.round(z*256),NR=FALLR.length;
 for(let k=0;k<SG.length;k+=9)for(const o of [0,2]){const key=K(SG[k+o],SG[k+o+1]);let e=E.get(key);if(!e){e=[0,0,0,0,-1e9,null];E.set(key,e);}const H=SG[k+4]-SG[k+8];
 e[0]+=SG[k+5];e[1]+=SG[k+6];if(H>e[2])e[2]=H;e[3]++;if(SG[k+4]>e[4])e[4]=SG[k+4];}
@@ -5576,15 +5585,30 @@ const FOC=new Float32Array(17*17);for(let j=0;j<17;j++)for(let i=0;i<17;i++)FOC[
 // the brink. Each corner holds the share of its four cells that stand at or above level w (within the 0.6 m a fall needs):
 // 1 inside the river, 1/2 on a straight lip, 1/4 on an outside corner, 3/4 on an inside one. Read bilinearly, the half
 // contour of that share runs along a straight lip but cuts diagonally across the steps of a lip that runs at an angle,
-// so the edge over which the water pours is a smooth line. Over the last metre before it the surface curves down
+// so the edge over which the water pours is a smooth line. Over the last three metres before it the surface curves down
 // (falling BR m by the edge, and tilting its normal to suit), and the curtain leaves the contour at that angle.
 const BR=FALL_BR,T_=0.52,mC=(w,ix,iz)=>((LV(ix-1,iz-1)>w-0.6)+(LV(ix,iz-1)>w-0.6)+(LV(ix-1,iz)>w-0.6)+(LV(ix,iz)>w-0.6))*0.25;
+// Distance to the low side of a fall. Shared corner samples include the chunk halo.
+const approaches=new Map();
+function approach(w,i,j){
+ let cache=approaches.get(w);
+ if(!cache)approaches.set(w,cache=new Float32Array(19*19).fill(-1));
+ const key=(j+1)*19+i+1;
+ if(cache[key]>=0)return cache[key];
+ let d=3;
+ for(let z=-3;z<3;z++)for(let x=-3;x<3;x++){
+  if(LV(i+x,j+z)>w-.6)continue;
+  d=Math.min(d,Math.hypot(Math.max(0,x,-1-x),Math.max(0,z,-1-z)));
+ }
+ return cache[key]=d;
+}
 const SG=[],SBS=4,PX=new Float32Array(25),PZ=new Float32Array(25),PF=new Float32Array(25);
 const brink=(lx,lz,w,c00,c10,c01,c11,ins,dv,tr,fo)=>{const X0=ox+lx-0.5,Z0=oz+lz-0.5;
+const a00=approach(w,lx,lz),a10=approach(w,lx+1,lz),a01=approach(w,lx,lz+1),a11=approach(w,lx+1,lz+1);
 const gcx=(c10-c00)*0.5+(c11-c01)*0.5,gcz=(c01-c00)*0.5+(c11-c10)*0.5,gl_=Math.hypot(gcx,gcz),f0=flowAt(ox+lx,oz+lz),ang=gl_>0.05?angB(-gcx,-gcz):angB(f0[0],f0[1]);
 for(let b=0;b<=SBS;b++)for(let a=0;a<=SBS;a++){const u=a/SBS,v=b/SBS,q=b*5+a;PX[q]=X0+u;PZ[q]=Z0+v;PF[q]=c00*(1-u)*(1-v)+c10*u*(1-v)+c01*(1-u)*v+c11*u*v;}
 // a vertex of the brink: height, normal and foam from the share field there
-const V=(x,z,f)=>{const u=x-X0,v=z-Z0,d=Math.min(1,Math.max(0,(f-T_)/(1-T_))),k=2*BR*(1-d)/(1-T_),gx=((c10-c00)*(1-v)+(c11-c01)*v)*k,gz=((c01-c00)*(1-u)+(c11-c10)*u)*k,l=Math.hypot(gx,1,gz);
+const V=(x,z,f)=>{const u=x-X0,v=z-Z0,d=f<=T_?0:((a00*(1-u)+a10*u)*(1-v)+(a01*(1-u)+a11*u)*v)/3,k=2*BR*(1-d)/3,gx=((a10-a00)*(1-v)+(a11-a01)*v)*k,gz=((a01-a00)*(1-u)+(a11-a10)*u)*k,l=Math.hypot(gx,1,gz);
 const fm=fo?fo[0]*(1-u)*(1-v)+fo[1]*u*(1-v)+fo[2]*(1-u)*v+fo[3]*u*v:0;vtx(STf,STi,STu,to,x,w-BR*(1-d)*(1-d),z,Math.round(-gx/l*127),Math.round(127/l),Math.round(-gz/l*127),ang,tr,100+Math.round(fm*40),dv,255,2);to+=24;};
 // where the contour crosses an edge; worked out from its lower end so both cells sharing the edge get the same point
 const X_=(p,q)=>{if(PX[q]<PX[p]||PZ[q]<PZ[p]){const t=p;p=q;q=t;}const t=(T_-PF[p])/(PF[q]-PF[p]);return [PX[p]+(PX[q]-PX[p])*t,PZ[p]+(PZ[q]-PZ[p])*t];};
@@ -5602,7 +5626,10 @@ if(own<0&&cl<0)continue;const tr=ins?Math.round(clamp(0.5+climAt(X,Z).t*1.35,0,1
 if(own>=0){const w=own,c00=mC(w,lx,lz),c10=mC(w,lx+1,lz),c01=mC(w,lx,lz+1),c11=mC(w,lx+1,lz+1),dv=clamp((w-LV(lx,lz)+(w-(ins?G_[(lz<<4)+lx]:ghAt(X,Z))))/10,0,1)*255|0;
 const fo=ins?[FOC[lz*17+lx],FOC[lz*17+lx+1],FOC[(lz+1)*17+lx],FOC[(lz+1)*17+lx+1]]:null;if(ins&&w+1>hiW)hiW=w+1;
 if(Math.min(c00,c10,c01,c11)>=1){if(!ins)continue;const f=flowAt(X,Z),ang=angB(f[0],f[1]);if(to+144>ST.byteLength)growT();
-const cvR=c.roof&&c.roof[(lz<<4)+lx]?127:0,W=(px,pz,fm)=>{vtx(STf,STi,STu,to,px,w,pz,0,127,0,ang,tr,100+Math.round(fm*40),dv,255,2,cvR);to+=24;};
+const cvR=c.roof&&c.roof[(lz<<4)+lx]?127:0,W=(px,pz,fm)=>{
+ const i=px-ox+.5,j=pz-oz+.5,d=1-approach(w,i,j)/3;
+ const k=BR*d/3,gx=k*(approach(w,i+1,j)-approach(w,i-1,j)),gz=k*(approach(w,i,j+1)-approach(w,i,j-1)),n=127/Math.hypot(gx,1,gz);
+ vtx(STf,STi,STu,to,px,w-BR*d*d,pz,Math.round(-gx*n),Math.round(n),Math.round(-gz*n),ang,tr,100+Math.round(fm*40),dv,255,2,cvR);to+=24;};
 W(X-0.5,Z-0.5,fo[0]);W(X-0.5,Z+0.5,fo[2]);W(X+0.5,Z+0.5,fo[3]);W(X-0.5,Z-0.5,fo[0]);W(X+0.5,Z+0.5,fo[3]);W(X+0.5,Z-0.5,fo[1]);}
 else brink(lx,lz,w,c00,c10,c01,c11,ins,dv,tr,fo);}
 if(cl>=0){const w=cl,c00=mC(w,lx,lz),c10=mC(w,lx+1,lz),c01=mC(w,lx,lz+1),c11=mC(w,lx+1,lz+1);if(Math.max(c00,c10,c01,c11)>T_){if(ins&&w+1>hiW)hiW=w+1;brink(lx,lz,w,c00,c10,c01,c11,ins,255,tr,null);}}}
