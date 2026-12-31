@@ -23,9 +23,9 @@ const batches=Array.from({length:FLEET_KITS},(_,i)=>{
 });
 for(let k=0;k<FLEET_KITS;k+=2)assert(batches[k+1].tri>batches[k].tri);
 const F={p:[0,0,0],R:m3Y(0)};
-for(let id=0;id<=3;id++){
+for(let id=0;id<=4;id++){
   cbo=0;
-  if(id)emitArk(F,id);else emitDreadnought(F);
+  if(id===4)emitAegis(F);else if(id)emitArk(F,id);else emitDreadnought(F);
   const m={};
   fleetAttach(m);
   const p=m.fleet;
@@ -85,6 +85,6 @@ for(let id=0;id<=3;id++){
   let clipped=0;for(let i=0;i<m.signs[0];i++){if(CBf[i*7+2]>=0)assert(kept[i],'visible hull vertex culled');clipped+=kept[i];}
   assert(clipped<m.signs[0]);
   console.log('  modules',m.cells.length,'· triangles from 20 m',shown,'· from 460 m',far);
-  console.log(id?'Ark-0'+id:'Tribunal',cbo/84,'hull triangles, all '+FLEET_KITS+' detail levels passed');
+  console.log(id===4?'Aegis Spire':id?'Ark-0'+id:'Tribunal',cbo/84,'hull triangles, all '+FLEET_KITS+' detail levels passed');
 }
 `)(assert);

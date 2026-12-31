@@ -11181,7 +11181,7 @@ void main(){
   vec3 a2=cross(dp2,N),a1=cross(N,dp1),T=a2*d1.x+a1*d2.x,B=a2*d1.y+a1*d2.y;float tm=max(dot(T,T),dot(B,B));
   if(tm>1e-20){float k=inversesqrt(tm);T*=k;B*=k;}else{T=normalize(cross(vec3(.3,.9,.2),N));B=cross(N,T);}
   vec3 base=pow(vCol,vec3(1.75)),emi=vec3(0.);float rough=.55,metal=.1,ao=1.,cav=0.;vec2 bmp=vec2(0.);
-  bool fed=uCap.x<.5;int m=vMat;
+  bool fed=uCap.x<.5,bone=uCap.x>7.5;int m=vMat;
   float broad=fbm(uv*.021+3.),wear=fbm(uv*vec2(.31,.23)+11.),streak=fbm(uv*vec2(.85,.045)+5.);
   float fine=1.-smoothstep(.05,.3,px);
   if(m==13){
@@ -11237,10 +11237,11 @@ void main(){
     rough=.42+.26*fract(Q.id*7.7)+.1*broad;metal=m==8?.92:m==5?.5:fed?.38:.12;
     if(m==8){base=mix(base,vec3(.45,.46,.48),.35);rough=.26+.2*fract(Q.id*5.3);}
     if(m==1){metal=.05;rough=.36+.12*broad;base*=1.12;}
+    if(bone&&m==0){metal=.06;rough=.30+.16*fract(Q.id*7.7);base=mix(base,base*vec3(.94,.98,1.05),.5*Q.id);}   // glazed plate, weathered like bone
     if(m==4){base*=.72;rough=.86;metal=.04;}
     float kind=fract(Q.id*53.7),small=min(Q.sz.x,Q.sz.y);
     vec2 q=Q.q-Q.sz*.5,e=Q.sz*.5-abs(q);float in_=min(e.x,e.y);
-    if(m!=4&&m!=8){
+    if(m!=4&&m!=8&&(!bone||kind>.33||kind<.05)){
       if(kind<.13&&small>1.){          // louvres
         float mask=step(.35,in_),f=fract(q.y*2.4)-.5;mask*=1.;float sl=min(1.,.3/px);
         base*=1.-mask*.45*mix(.5,smoothstep(.0,.35,abs(f)),sl);bmp.y+=mask*f*1.1*sl;cav=max(cav,mask*.35);
@@ -11271,7 +11272,7 @@ void main(){
     vec3 bare=fed?vec3(.36,.37,.40):vec3(.50,.48,.45);
     if(m!=4){base=mix(base,bare,chip*.8);metal=mix(metal,.88,chip*.85);rough=mix(rough,.36,chip*.7);bmp*=1.+chip*.3;}
     float soot=smoothstep(.50,.86,streak*.75+broad*.38),stain=smoothstep(.62,.9,fbm(uv*vec2(2.3,.16)+21.))*(.4+.6*smoothstep(1.6,.0,d1_));
-    base*=1.-soot*(fed?.34:.26);base=mix(base,base*vec3(.62,.50,.40),stain*(fed?.25:.45));rough=mix(rough,.8,max(soot*.6,stain*.5));
+    base*=1.-soot*(fed?.34:bone?.12:.26);base=mix(base,base*vec3(.62,.50,.40),stain*(fed?.25:.45));rough=mix(rough,.8,max(soot*.6,stain*.5));
     base*=.90+.2*n2(uv*.09);
     // tiny lit ports in rows on some of the large plates: they give the hull its scale
     if(m==0&&A.id>.52){float row=abs(Q.q.y-Q.sz.y*.5),n=step(1.7,small)*step(.62,fract(Q.id*29.));
@@ -11314,7 +11315,7 @@ void main(){
     // windows: a frame, and behind each pane a lit room you look into
     vec2 c=vec2(1.7,1.35),i=floor(uv/c),f=uv-(i+.5)*c;float r=h2(i+7.),r2=h1(r*17.),far=smoothstep(.22,.8,px);
     float fr=max(abs(f.x)-.62,abs(f.y)-.44),pane=1.-smoothstep(-px*.5,px*.6,fr);
-    float lit=step(.30,r)*(.45+.75*r2);vec3 tint=r2<.62?vec3(1.,.74,.42):r2<.86?vec3(1.,.90,.72):vec3(.62,.84,1.);if(fed)tint=r2<.7?vec3(1.,.50,.22):vec3(1.,.72,.50);
+    float lit=step(.30,r)*(.45+.75*r2);vec3 tint=r2<.62?vec3(1.,.74,.42):r2<.86?vec3(1.,.90,.72):vec3(.62,.84,1.);if(fed)tint=r2<.7?vec3(1.,.50,.22):vec3(1.,.72,.50);if(bone)tint=r2<.75?vec3(1.,.83,.58):vec3(.70,.90,1.);
     vec3 vt=vec3(dot(V,T),dot(V,B),max(dot(V,N),.12));vec2 dir=-vt.xy/vt.z;vec2 hit=(vec2(.8,.62)-sign(dir)*f)/max(abs(dir),vec2(1e-3));float z=min(1.7,min(hit.x,hit.y));vec2 q=f+dir*z;
     float room=z>=1.7?.75+.35*step(.2,q.y)-.45*step(q.y,-.32):hit.x<hit.y?.55:q.y>0.?1.45:.30;room*=1.-.18*z;
     if(z>=1.7&&r2>.5)room*=1.-.7*(1.-smoothstep(.10,.16,length((q-vec2(.25-r2*.4,-.15))*vec2(1.,.55))));   // someone at the window
@@ -55723,7 +55724,7 @@ function fleetSelect(plan,eye,batches,limit){
 }
 // ---- capital ships: mesh, signs, occupancy, drawing
 // Builders note how the metres of each part lie on it; anything they leave out is laid out along the ship's own axes.
-const CAPS={sp:[],prog:null,decal:null};
+const CAPS={sp:[],prog:null,decal:null},CAP_AEGIS=8;
 const capSpan=(F,mode,k,fn)=>{const o=cbo;fn();CAPS.sp.push([o,cbo,F,mode,k]);};
 // Rewrite the vertices from byte o0 on for the hull shader: metres in place of atlas coordinates, and the material by itself.
 function capFinish(o0,kit=1){
@@ -55764,7 +55765,7 @@ function capVoxels(m){
   gl.activeTexture(at);m.vox={t,o,s:D.map(d=>1/(d*cs))};
 }
 // The painted signs, one sheet for all four ships (white on black; the colour comes from the part)
-const CAP_SIGNS={ark1:[0,0,.5,.25],ark2:[.5,0,1,.25],ark3:[0,.25,.5,.5],fleet:[.5,.25,1,.375],earth:[0,.5,.25,1],fdn:[.5,.375,1,.625],trib:[.25,.625,1,.8125],crest:[.25,.8125,.4375,1],bay:[.4375,.8125,.75,1],warn:[.75,.8125,1,1],num:[.25,.5,.5,.625]};
+const CAP_SIGNS={ark1:[0,0,.5,.25],ark2:[.5,0,1,.25],ark3:[0,.25,.5,.5],fleet:[.5,.25,1,.375],earth:[0,.5,.25,1],fdn:[.5,.375,1,.625],trib:[.25,.625,1,.8125],crest:[.25,.8125,.4375,1],bay:[.4375,.8125,.75,1],accord:[.75,.8125,.875,1],fsv04:[.875,.8125,1,1],aegis:[.25,.5,.5,.625]};
 function capDecals(){
   if(CAPS.decal)return CAPS.decal;const W=2048,H=1024,c=document.createElement('canvas');c.width=W;c.height=H;const x=c.getContext('2d');
   x.fillStyle='#000';x.fillRect(0,0,W,H);x.fillStyle=x.strokeStyle='#fff';x.textAlign='center';x.textBaseline='middle';
@@ -55772,8 +55773,8 @@ function capDecals(){
   const word=(s,px,w)=>{x.font='900 '+px+'px "Arial Narrow","Roboto Condensed",Arial,sans-serif';const k=Math.min(1.35,w/x.measureText(s).width);x.scale(k,1);x.fillText(s,0,px*.04);x.fillStyle='#000';for(const g of [-.17,.19])x.fillRect(-2000,px*g,4000,px*.022);x.fillStyle='#fff';};   // (stencil bridges)
   for(const i of [1,2,3])at('ark'+i,(w,h)=>word('ARK-0'+i,h*.98,w*.94));
   at('fleet',(w,h)=>word('HUMAN EXODUS FLEET',h*.8,w*.94));at('fdn',(w,h)=>word('FDN-01',h*1.02,w*.94));at('trib',(w,h)=>word('TRIBUNAL',h*1.02,w*.95));
-  at('bay',(w,h)=>word('BAY 04',h*.9,w*.9));at('num',(w,h)=>word('07 · 40',h*.8,w*.8));
-  at('warn',(w,h)=>{for(let i=-12;i<12;i++){x.beginPath();x.moveTo(i*44,h/2);x.lineTo(i*44+22,h/2);x.lineTo(i*44+22+h,-h/2);x.lineTo(i*44+h,-h/2);x.fill();}});
+  at('bay',(w,h)=>word('BAY 04',h*.9,w*.9));at('aegis',(w,h)=>word('AEGIS SPIRE',h*.86,w*.95));at('fsv04',(w,h)=>word('FSV-04',h*.62,w*.92));
+  at('accord',(w,h)=>{const r=h*.44;x.lineWidth=h*.045;x.beginPath();x.arc(0,0,r,0,7);x.stroke();for(let i=0;i<9;i++){const a=i*Math.PI/8-Math.PI;x.save();x.rotate(a+Math.PI/2);x.beginPath();x.ellipse(0,-r*.68,r*.075,r*.17,0,0,7);x.fill();x.restore();}x.beginPath();x.moveTo(0,-r*.42);x.lineTo(r*.13,r*.2);x.lineTo(0,r*.62);x.lineTo(-r*.13,r*.2);x.fill();x.beginPath();x.arc(0,r*.02,r*.36,.35,Math.PI-.35);x.lineWidth=h*.03;x.stroke();});   // the Accord: nine worlds over one blade held point down
   at('earth',(w,h)=>{x.scale(.5,.5);x.lineWidth=26;x.beginPath();x.arc(0,0,w*.78,0,7);x.stroke();x.lineWidth=12;for(const k of [.35,.7]){x.beginPath();x.ellipse(0,0,w*.78*k,w*.78,0,0,7);x.stroke();}for(const k of [-.45,0,.45]){const r=w*.78*Math.sqrt(1-k*k);x.beginPath();x.moveTo(-r,k*w*.78);x.lineTo(r,k*w*.78);x.stroke();}x.beginPath();x.moveTo(0,-w*.95);x.lineTo(w*.16,w*.2);x.lineTo(0,w*.08);x.lineTo(-w*.16,w*.2);x.fill();});
   at('crest',(w,h)=>{const r=h*.46,hex=k=>{x.beginPath();for(let i=0;i<6;i++){const a=i*Math.PI/3+Math.PI/6;x.lineTo(Math.cos(a)*r*k,Math.sin(a)*r*k);}x.closePath();};hex(1);x.fill();x.fillStyle='#000';hex(.84);x.fill();x.fillStyle='#fff';for(const y of [-.42,-.08,.26]){x.beginPath();x.moveTo(-r*.58,r*(y+.34));x.lineTo(0,r*y);x.lineTo(r*.58,r*(y+.34));x.lineTo(r*.58,r*(y+.55));x.lineTo(0,r*(y+.21));x.lineTo(-r*.58,r*(y+.55));x.fill();}});
   const a0=gl.getParameter(gl.ACTIVE_TEXTURE),t=gl.createTexture();gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,t);
@@ -56984,6 +56985,114 @@ function emitDreadnought(F,sky=255){
     cTurn(E,0,0,0,[[-24,.3],[-22,1.6],[-20,3.3]],24,'z',M.METAL,C.metal,{c1:false});cHoop(E,14.2,7.3,.4,.6,M.METAL,C.dark,30);
     for(let k=0;k<8;k++){const g=childFrame(E,0,0,0,0,0,k*Math.PI/4+.39);cCham(g,0,8.2,-8,1.3,.5,5,k%4===0?M.PAINT:M.PLATE,k%4===0?C.red:C.hull2,{bev:.2});cBox(g,0,8.8,-8,.5,.12,3.4,M.VENT,C.metal);}
   }
+  CBTILE=T0;
+}
+
+// ================= FSV-04 "Aegis Spire" =================
+// The Federation's diplomatic cruiser, 225 metres of it. Where Tribunal is a wedge this is a spindle: a needle prow, a hull of bone-pale
+// plate with a lit walk down each side, the council chamber along its back behind a row of tall windows, an observation blister under
+// the bow, and abaft the waist ten silver ribs that stand open round a cold drive. A signal ring hangs on four blades about it all.
+const AEGIS_RIB=t=>{const z=6+100*t;return [z,8.6+17.5*Math.pow(Math.sin(Math.PI*Math.pow(t,.82)),.9)+2.2*t];};
+function emitAegis(F,sky=255){
+  const T0=CBTILE;CBTILE=0;const M=SMAT,R=mulberry32(0xAE615),HP=Math.PI/2,TAU=Math.PI*2;
+  const C={hull:[204,198,184],hull2:[184,181,171],dark:[74,84,102],metal:[204,210,216],red:[72,104,142],gun:[112,122,138],gold:[178,150,104],win:[255,222,168],ion:[186,226,255]};
+  const tones=[C.hull,C.hull,[197,192,180],[212,207,194],C.hull2],gp=[[150,156,164],[96,106,122],[204,206,206],[190,152,88],[66,76,94]];
+  const rad=(i,n,o=0)=>childFrame(F,0,0,0,0,0,-TAU*(i+o)/n);
+  // the hull's section at each station: z, half width, half height
+  const S=[[-96,2.5,2.3],[-82,5.6,4.5],[-67,8.9,6.7],[-51,11.8,8.4],[-35,14.0,9.7],[-18,15.3,10.5],[-1,15.4,10.6],[15,14.0,9.8],[29,11.6,8.6],[42,9.2,7.4],[54,7.4,6.6]];
+  const PR=[[0,1],[.36,.945],[.69,.72],[.92,.36],[1,.085],[.925,.06],[.925,-.06],[1,-.085],[.92,-.38],[.67,-.74],[.33,-.95],[0,-1]];
+  const pt=(s,k,i,g=1)=>[s*PR[k][0]*S[i][1]*g,PR[k][1]*S[i][2]*g,S[i][0]];
+  const at=z=>{let i=0;while(i<S.length-2&&z>S[i+1][0])i++;const k=clamp((z-S[i][0])/(S[i+1][0]-S[i][0]),0,1);return [S[i][1]+(S[i+1][1]-S[i][1])*k,S[i][2]+(S[i+1][2]-S[i][2])*k];};
+  const outN=(N,x,y)=>N[0]*x+N[1]*y<0?N.map(v=>-v):N;
+  for(let i=0;i<S.length-1;i++)for(const s of [-1,1]){
+    for(let k=0;k<11;k++){
+      const lift=p=>[p[0],p[1],p[2]],a=lift(pt(s,k,i)),b=lift(pt(s,k+1,i)),c=lift(pt(s,k,i+1)),d=lift(pt(s,k+1,i+1));
+      a[2]+=.28;b[2]+=.28;c[2]-=.28;d[2]-=.28;const mx=(a[0]+b[0])/2,my=(a[1]+b[1])/2;
+      if(k===5){const N=outN(cNorm(a,b,d,c),mx,0);capGap(F,0,0,()=>cQuad(F,a,b,d,c,N,M.HEAT,C.dark,130));continue;}
+      if(k===4||k===6){const N=outN(cNorm(a,b,d,c),0,k===4?-1:1);capGap(F,0,0,()=>cQuad(F,a,b,d,c,N,M.RIB,C.gun,170));continue;}
+      const N=outN(cNorm(a,b,d,c),mx,my);
+      cArmour(F,a,b,c,d,{R,N,tones,gp,under:[96,104,118],gap:.10,m:i>1&&i<9?2:1,n:2,th:.34,bev:.22,skip:k===10||k===0?.0:.035,
+        paint:(u,v)=>(k===3||k===7)&&(i===3||i===6)&&v>.36&&v<.66?[M.PAINT,C.red]:(k===2||k===8)&&i===6&&v>.44&&v<.56?[M.PAINT,C.gold]:null});
+      // a silver frame stands between the sections
+      if(i){const e=pt(s,k,i,1.004),f=pt(s,k+1,i,1.004);cBeam(F,[e[0],e[1],e[2]],[f[0],f[1],f[2]],.30,M.METAL,C.metal);}
+    }
+    // the walk: one long run of windows in the recess, a gold rail over and under it
+    const [w0]=[S[i][1]],w1=S[i+1][1],zc=(S[i][0]+S[i+1][0])/2,L=S[i+1][0]-S[i][0],sl=Math.atan((w1-w0)*.93/L),G=childFrame(F,s*.93*(w0+w1)/2,0,zc,0,s*sl);
+    if(i>0){const h=.045*(S[i][2]+S[i+1][2])/2+.05;cBox(G,s*.10,0,0,.08,h,L*.46,M.WINDOWS,C.win,235);for(const q of [-1,1])cBox(G,s*.34,q*(h+.12),0,.10,.05,L*.47,M.METAL,C.gold);for(let j=0;j<3;j++)cBox(G,s*.26,0,L*(j-1)*.30,.12,h,.14,M.RIB,C.metal);}
+  }
+  // ---- prow: a needle that listens, stepped down in collars
+  cTurn(F,0,0,-96,[[-34,.10],[-33.4,.34],[-24,.52],[-23.6,.95],[-22.4,.95],[-22,.62],[-12,.98],[-11.6,1.55],[-9.8,1.6],[-9.4,1.15],[-3,1.9],[-2.4,2.6],[.6,2.7]],20,'z',M.METAL,C.metal,{c1:false});
+  for(const [z,r] of [[-119.0,.98],[-106.7,1.64],[-98.0,2.7]])cHoop(F,z,r,.16,.5,M.PAINT,C.red,20);
+  for(let i=0;i<4;i++){const G=rad(i,4,.5);for(const [z,l] of [[-117,3.6],[-111,5.2],[-104,3.2]]){cBeam(G,[0,.7,z],[0,l,z+1.6],.07,M.METAL,C.metal);cLamp(G,0,l+.1,z+1.66,.09,[190,230,255],230);}}
+  cLamp(F,0,0,-130.2,.16,[190,230,255]);
+  // ---- the observation blister under the bow: a drum of glass where the councillors stand
+  {const G=childFrame(F,0,-6.0,-66);cTurn(G,0,0,0,[[-1.0,7.6],[-.6,8.2],[.6,8.2],[2.4,6.4]],36,'y',M.PLATE,C.hull,{c0:false,c1:false});
+    cTurn(G,0,0,0,[[-3.4,6.6],[-1.0,7.5]],36,'y',M.WINDOWS,C.win,{e:240,c0:false,c1:false});cTurn(G,0,0,0,[[-4.1,5.6],[-3.9,6.5],[-3.4,6.8]],36,'y',M.METAL,C.gold,{c0:false,c1:false});
+    cTurn(G,0,0,0,[[-6.6,2.0],[-5.6,4.4],[-4.1,5.7]],36,'y',M.GLASS,[150,214,255],{e:120,c0:true,c1:false});
+    for(let i=0;i<18;i++){const a=TAU*i/18,p=r=>[Math.sin(a)*r,Math.cos(a)*r];cBeam(G,[p(7.62)[0],-1.0,p(7.62)[1]],[p(6.72)[0],-3.5,p(6.72)[1]],.13,M.RIB,C.metal);if(i%2)cBeam(G,[p(5.8)[0],-4.1,p(5.8)[1]],[p(2.1)[0],-6.62,p(2.1)[1]],.12,M.METAL,C.metal);}
+    cTurn(G,0,0,0,[[-9.4,.08],[-8.8,.3],[-6.8,.5],[-6.6,2.1]],14,'y',M.METAL,C.gold);cLamp(G,0,-9.6,0,.14,[190,230,255]);}
+  // ---- the council chamber along her back: tall windows, buttresses, a roof of glass
+  {const z0=-44,z1=17,y=z=>at(z)[1]*.90,n=20,hw=z=>5.7-.055*Math.max(0,z-2)-.09*Math.max(0,-26-z),H=5.6;
+    for(let i=0;i<n;i++){const a=z0+(z1-z0)*i/n,b=z0+(z1-z0)*(i+1)/n,zc=(a+b)/2,y0=Math.min(y(a),y(b)),L=(b-a)/2;
+      for(const s of [-1,1]){const x=s*hw(zc);
+        cBox(F,x*.93,y0+H*.5,zc,.5,H*.5+.6,L*.98,M.RIB,C.dark);cBox(F,x+s*.10,y0+H*.55,zc,.14,H*.29,L*.60,M.CORE,[255,196,120],62);   // the window
+        cCham(F,x+s*.22,y0+H*.55,a,.62,H*.52,.34,M.PLATE,C.hull,{bev:.14,tx:.55});cBox(F,x+s*.5,y0+H*.95,zc,.32,.16,L,M.METAL,C.gold);
+        cBox(F,x+s*.24,y0+H*.55,zc,.10,.07,L*.62,M.METAL,C.metal);cCham(F,x+s*.35,y0+H*.12,zc,.62,.5,L*.92,M.PLATE,tones[(R()*5)|0],{bev:.15});}
+      const w=hw(zc);cCham(F,0,y0+H+.55,zc,w+.75,.5,L*.97,M.PLATE,tones[(R()*5)|0],{bev:.22,tx:.86});cBox(F,0,y0+H+1.12,zc,w*.34,.12,L*.72,M.GLASS,[255,226,176],150);for(const s of [-1,1])cBox(F,s*w*.44,y0+H+1.10,zc,.16,.2,L*.95,M.METAL,C.gold);
+      if(i%2)cGreeb(childFrame(F,0,y0+H+1.0,zc,0,0,0),w*.18,L*.5,R,{min:.8,h:.5,pal:gp});}
+    // the bridge stands at the head of it, the command pod at the foot
+    const yb=y(z0);const P=[[-6,7],[-5.4,1.5],[-2.4,-3.6],[2.4,-3.6],[5.4,1.5],[6,7]];
+    for(const [y0,y1,q0,q1,m,c,e] of [[.2,2.6,1.05,1,M.PLATE,C.hull,0],[2.6,4.2,1,.95,M.WINDOWS,C.win,240],[4.2,6.4,1.0,.80,M.PLATE,C.hull,0]])for(let k=0;k<5;k++){const a=P[k],b=P[k+1],zz=z0-3.4,A=[a[0]*q0,yb+y0,zz+a[1]*q0],B=[b[0]*q0,yb+y0,zz+b[1]*q0],D=[a[0]*q1,yb+y1,zz+a[1]*q1],E=[b[0]*q1,yb+y1,zz+b[1]*q1];let N=cNorm(A,B,E,D);if(N[0]*(a[0]+b[0])+N[2]*(a[1]+b[1]-4)<0)N=N.map(v=>-v);
+      if(e)capGap(F,0,0,()=>cQuad(F,A,B,E,D,N,m,c,235,e));else cSlab(F,A,B,E,D,N,.28,.18,k===2&&y0>4?M.PAINT:m,k===2&&y0>4?C.red:c);}
+    {const zz=z0-3.4,T=P.map(([a,b])=>[a*.8,yb+6.4,zz+b*.8]);for(let k=1;k<5;k++)capGap(F,0,0,()=>cTri(F,T[0],T[k],T[k+1],[0,1,0],M.PLATE,C.hull2,250));cGreeb(childFrame(F,0,yb+6.4,zz+2.4),3.6,2.6,R,{min:.9,h:.8,pal:gp,mast:true,lamp:[190,230,255]});cSign(childFrame(F,0,yb+7.4,zz+.0),0,.05,1.6,1.7,1.3,'accord',C.red);}
+    cTurn(F,0,yb+2.5,z1+3.5,[[-3,3.4],[0,4.6],[3.4,3.8],[4.4,2.2]],24,'y',M.PLATE,C.hull2);cTurn(F,0,yb+2.5,z1+3.5,[[1.0,4.42],[2.2,4.2]],24,'y',M.WINDOWS,C.win,{e:225,c0:false,c1:false});}
+  // ---- keel: the signals deck, a comb of aerials
+  for(let i=2;i<9;i++){const zc=(S[i][0]+S[i+1][0])/2,h=at(zc)[1];cGreeb(childFrame(F,0,-h-.25,zc,Math.PI),at(zc)[0]*.26,5.4,R,{min:1.2,h:1.0,pal:gp});}
+  for(let i=0;i<9;i++){const z=-30+i*6,h=at(z)[1];for(const s of [-1,1]){cBeam(F,[s*3.2,-h*.9,z],[s*4.6,-h-4.2-1.6*Math.sin(i*.8),z+2],.10,M.METAL,C.metal);}cBox(F,0,-h-1.7,z,3.6,.08,.08,M.METAL,C.gold);}
+  // ---- a guard, not a battery: four small turrets and the screen emitters
+  const T={...C,hull:C.hull2,red:C.red};
+  for(const s of [-1,1]){const [w,h]=at(24);cTurret(childFrame(F,s*w*.66,h*.72,24,0,-s*.12,-s*.75),1.25,T,2,.05);const [v,g]=at(-56);cTurret(childFrame(F,s*v*.62,-g*.78,-56,0,-s*.1,s*(Math.PI-.72)),1.1,T,2,.05);
+    for(let i=0;i<8;i++){const z=-74+i*15,[p,q]=at(z);cTurn(childFrame(F,s*p*.95,q*.34,z,0,0,-s*1.15),0,.3,0,[[0,.75],[.3,.75],[.42,.5],[.8,.34]],12,'y',M.METAL,C.gun,{c0:false});cLamp(childFrame(F,s*p*.95,q*.34,z,0,0,-s*1.15),0,1.2,0,.16,s<0?[120,200,255]:[255,226,170],200);}}
+  // ---- the drive: a cold spindle seen between the ribs
+  cTurn(F,0,0,0,[[50,6.4],[56,7.0],[58,5.2],[74,4.6],[76,6.2],[80,6.6],[82,5.0],[96,5.6],[98,7.8],[106,9.4],[111,9.8]],32,'z',M.PLATE,C.hull2,{c1:false});
+  for(const [z,r] of [[61,5.4],[65,5.2],[69,5.0],[73,4.9],[84,5.4],[88,5.6],[92,5.8]]){cHoop(F,z,r+.5,.55,.55,M.METAL,C.gun,32);cHoop(F,z+1.8,r+.2,.26,.42,M.CORE,[120,190,255],32,120);}
+  for(let i=0;i<8;i++)cGreeb(childFrame(rad(i,8),0,6.9,54),2.2,2.6,R,{min:.9,h:1.0,pal:gp});
+  for(let i=0;i<4;i++){const G=rad(i,4,.5),E=childFrame(G,0,6.4,112);cDrive(E,3.5,9,{hull:C.hull,dark:C.dark,metal:C.metal,red:C.gold},C.ion,24);}
+  cDrive(childFrame(F,0,0,112),2.6,8,{hull:C.hull2,dark:C.dark,metal:C.metal,red:C.gold},C.ion,20);
+  cHoop(F,107,11.6,1.0,1.4,M.PLATE,C.hull,40);cHoop(F,108.6,11.6,.35,.35,M.CORE,[120,190,255],40,110);
+  // ---- ten silver ribs
+  const NR=10;
+  for(let i=0;i<NR;i++){const G=rad(i,NR,.5),n=13,side=i%5<3;
+    for(let j=0;j<n;j++){const [z0,r0]=AEGIS_RIB(j/n),[z1,r1]=AEGIS_RIB((j+1)/n),t=(j+.5)/n,w=.55+1.0*Math.sin(Math.PI*t),d=1.1+1.5*Math.sin(Math.PI*t);
+      const v=shNorm([0,r1-r0,z1-z0]),N=[0,v[2],-v[1]],q=(x,h,p)=>shAdd(shAdd([0,p[1],p[0]],[1,0,0],x),N,h),A=[z0,r0],B=[z1,r1];
+      cSlab(G,q(-w,d*.4,A),q(w,d*.4,A),q(w,d*.4,B),q(-w,d*.4,B),N,.34,.24,j%4===2?M.PAINT:M.PLATE,j%4===2?C.gold:C.hull);
+      for(const s of [-1,1])cSlab(G,q(s*w,d*.4,A),q(s*w,-d*.6,A),q(s*w,-d*.6,B),q(s*w,d*.4,B),[s,0,0],.16,.12,M.METAL,C.metal);
+      capGap(G,0,0,()=>cQuad(G,q(-w,-d*.6,A),q(w,-d*.6,A),q(w,-d*.6,B),q(-w,-d*.6,B),[-N[0],-N[1],-N[2]],M.RIB,C.gun,170));
+      const c=q(0,-d*.66,[(z0+z1)/2,(r0+r1)/2]);cCham(G,...c,w*.7,.22,.9,M.GREEBLE,C.gun,{bev:.06});if(j>1&&j<n-1)cLamp(G,c[0],c[1]-.3,c[2],.16,C.ion,190);
+      if(j%3===1)cBeam(G,q(0,0,[(z0+z1)/2,(r0+r1)/2]),[0,5.4,(z0+z1)/2+3],.16,M.METAL,C.gun);}
+    // plates still furl between the ribs at their roots, like a flower about to open
+    const G2=rad(i,NR,1);for(let j=1;j<5;j++){const [z0,r0]=AEGIS_RIB(j/n),[z1,r1]=AEGIS_RIB((j+1)/n),a=Math.PI/NR,p=(r,z,s,k)=>[s*Math.sin(a)*r*k,Math.cos(a)*r,z],k0=.80-.16*(j-1),k1=.80-.16*j;
+      const A=p(r0,z0,-1,k0),B=p(r0,z0,1,k0),D=p(r1,z1,1,k1),E=p(r1,z1,-1,k1),N=outN(cNorm(A,B,D,E),0,1);cSlab(G2,A,B,D,E,N,.3,.22,j===4&&side?M.PAINT:M.PLATE,j===4&&side?C.red:tones[(R()*5)|0]);capGap(G2,0,0,()=>cQuad(G2,A,B,D,E,N.map(v=>-v),M.RIB,C.gun,150));}}
+  for(const t of [.30,.52,.74]){const [z,r]=AEGIS_RIB(t);cHoop(F,z,r-.7,.24,.4,M.METAL,C.metal,60);}
+  // ---- four blades, and the signal ring on them
+  const RR=43,ZR=40;
+  const blade=(a,V,tip)=>{const G=childFrame(F,0,0,0,0,0,-a);for(let i=0;i<V.length-1;i++)for(const s of [-1,1]){const [y0,a0,b0,t0]=V[i],[y1,a1,b1,t1]=V[i+1],m0=a0+(b0-a0)*.34,m1=a1+(b1-a1)*.34;
+      for(const [p,q,p1,q1,e0,e1] of [[a0,m0,a1,m1,.10,1],[m0,b0,m1,b1,1,.14]]){const A=[s*t0*e0,y0,p],B=[s*t0*e1,y0,q],E=[s*t1*e0,y1,p1],H=[s*t1*e1,y1,q1];let N=cNorm(A,B,H,E);if(N[0]*s<0)N=N.map(v=>-v);cArmour(G,A,B,E,H,{R,N,tones,gp,m:p===a0?1:2,n:2,th:.22,bev:.16,skip:.03,paint:(u,v)=>i===V.length-2&&v>.5?[M.PAINT,C.red]:null});}}
+    const e=V[V.length-1];cBox(G,0,e[0]+.3,(e[1]+e[2])/2,.35,.4,(e[2]-e[1])/2+.3,M.METAL,C.gold);tip?.(G,e);};
+  blade(0,[[9,14,46,1.5],[24,24,48,1.2],[40,33,51,1.0],[52,41,54,.7],[66,50,58,.35]],(G,e)=>{cTurn(G,0,e[0],54,[[0,.4],[8,.18],[13,.05]],10,'y',M.METAL,C.metal);cLamp(G,0,e[0]+13.4,54,.24,[190,230,255]);for(const h of [2,4.5,7]){cBox(G,0,e[0]+h,54,2.6-h*.22,.07,.07,M.METAL,C.gold);}});
+  blade(Math.PI,[[9,10,44,1.6],[26,22,46,1.3],[42,33,50,1.0],[56,42,54,.7],[70,50,58,.35]],(G,e)=>{for(const [y,z,r] of [[48,44,3.4],[30,34,2.6]])for(const s of [-1,1])cDish(G,s*2.6,y,z-4,r,0,s*.55,C.hull,C.gun);cTurn(G,0,e[0],54,[[0,.4],[7,.18],[10,.05]],10,'y',M.METAL,C.metal);cLamp(G,0,e[0]+10.4,54,.24,[190,230,255]);});
+  for(const s of [-1,1])blade(s*HP,[[13,16,40,1.3],[24,24,43,1.0],[34,31,46,.8],[42,35,46,.6]]);
+  cHoop(F,ZR,RR,1.15,2.5,M.HEAT,C.dark,96);
+  for(let i=0;i<72;i++){const G=rad(i,72,.5),q=i%18<2||i%18>15,l=RR*TAU/72*.47;cCham(G,0,RR+1.35,ZR,l,.28,2.3,q?M.PAINT:M.PLATE,q?C.red:tones[(R()*5)|0],{bev:.12});
+    for(const s of [-1,1]){cBox(G,0,RR,ZR+s*2.62,l*.94,.55,.10,i%2?M.PLATE:M.VENT,i%2?C.hull2:C.metal);}cBox(G,0,RR-1.3,ZR,l*.7,.16,1.5,M.GREEBLE,C.gun);if(i%3===0){cBeam(G,[0,RR-1.3,ZR],[0,RR-4.2,ZR],.09,M.METAL,C.metal);cLamp(G,0,RR-4.3,ZR,.17,C.ion,210);}
+    if(i%6===3)cGreeb(childFrame(G,0,RR+1.6,ZR),l*.8,1.6,R,{min:.7,h:.6,pal:gp});}
+  cHoop(F,ZR-2.5,RR-.9,.12,.12,M.CORE,[120,190,255],96,100);
+  // ---- the shuttle deck, aft on the port side, lit
+  {const z=33,[w]=at(z),G=childFrame(F,-w*.90,-3.6,z,0,-HP);cBox(G,0,-1.9,-.6,4.6,.25,2.6,M.PLATE,C.hull2);cCham(G,0,2.0,-.6,5.0,.45,2.7,M.PLATE,C.hull,{bev:.18});for(const k of [-1,1])cCham(G,k*4.8,0,-.6,.45,2.1,2.7,M.PLATE,C.hull,{bev:.16});cBox(G,0,0,1.6,4.4,1.8,.2,M.GREEBLE,C.dark);cBox(G,0,1.5,-.6,3.8,.08,1.9,M.CORE,[255,226,170],190);cBox(G,0,-1.6,-2.9,4.2,.05,.2,M.HAZARD,C.gold);}
+  // ---- names
+  const plate=(s,z,k0,k1,u,hx,hz,key,col)=>{const i=S.findIndex(q=>q[0]>z)-1,g=(z-S[i][0])/(S[i+1][0]-S[i][0]),a=shLerp(pt(s,k0,i),pt(s,k0,i+1),g),b=shLerp(pt(s,k1,i),pt(s,k1,i+1),g),N=outN(shNorm([(a[1]-b[1]),-(a[0]-b[0]),0]),a[0]+b[0],a[1]+b[1]),p=shLerp(a,b,u),Zf=shNorm(shSub(b,a)),Xf=shNorm(shCross(N,Zf)),sl=Math.atan((S[i+1][1]-S[i][1])/(S[i+1][0]-S[i][0]));
+    const G={p:xformPt(F,p[0]+N[0]*.72,p[1]+N[1]*.72,z),R:m3Mul(F.R,m3Mul(m3Y(s*sl),[Xf[0],N[0],Zf[0],Xf[1],N[1],Zf[1],Xf[2],N[2],Zf[2]]))};cSign(G,0,0,0,hx,hz,key,col);};
+  for(const s of [-1,1]){plate(s,-10,2,3,.52,7.6,1.45,'aegis',[52,74,108]);plate(s,-43,8,9,.5,3.0,1.6,'fsv04',[52,74,108]);plate(s,8,8,9,.5,2.3,1.9,'accord',[196,152,70]);}
   CBTILE=T0;
 }
 
@@ -66060,17 +66169,17 @@ const CUT_STORE='tetra.cut.v1';
 const CUT={lib:{scenes:[],cur:null,movies:[],curMovie:null},scene:null,movie:null,movieMode:false,mt:0,t:0,sel:null,rig:null,viewScene:false,pilot:false,meshDirty:true,props:[],ships:[],air:[],mesh:null,shipMesh:null,ents:{},left:'scene',voiceOn:false,lastLine:null,saveT:0,
  stopVoice(){try{speechSynthesis.cancel();}catch(_){}}};
 // ships and rocks from the built-in opening cutscene (the meshes the opening itself flies)
-const CUT_SHIPS=[['pl','UNS-07 (your ship)','The ship from the opening'],['pld','UNS-07 · damaged','Re-entry damage, as it crashes'],['fed0','FSV-14 "Iron Ward"','Federation patrol corvette'],['fed1','FVI-21 "Razor Wing"','Federation interceptor'],['fed2','FVI-22 "Red Halberd"','Federation interceptor'],['dread','Dreadnought "Tribunal"','Federation capital ship, about 220 m long'],['ark1','Ark-01','Terran flagship / dorsal launch bus'],['ark2','Ark-02','Terran habitat / catalyst banks'],['ark3','Ark-03','Terran carrier / Bay Four'],['rock0','Asteroid · grey','From the opening\'s belt'],['rock1','Asteroid · blue-grey','From the opening\'s belt'],['rock2','Asteroid · rust','From the opening\'s belt'],['rock3','Asteroid · dark','From the opening\'s belt']];
-const cutShipBase=a=>/^ark[123]$/.test(a.model)?Math.max(8,60*(a.scale||1)):a.model==='dread'?Math.max(90,48*(a.scale||1)):/^rock/.test(a.model||'')?3:5;
+const CUT_SHIPS=[['pl','UNS-07 (your ship)','The ship from the opening'],['pld','UNS-07 · damaged','Re-entry damage, as it crashes'],['fed0','FSV-14 "Iron Ward"','Federation patrol corvette'],['fed1','FVI-21 "Razor Wing"','Federation interceptor'],['fed2','FVI-22 "Red Halberd"','Federation interceptor'],['dread','Dreadnought "Tribunal"','Federation capital ship, about 220 m long'],['aegis','FSV-04 "Aegis Spire"','Federation diplomatic cruiser, about 225 m long'],['ark1','Ark-01','Terran flagship / dorsal launch bus'],['ark2','Ark-02','Terran habitat / catalyst banks'],['ark3','Ark-03','Terran carrier / Bay Four'],['rock0','Asteroid · grey','From the opening\'s belt'],['rock1','Asteroid · blue-grey','From the opening\'s belt'],['rock2','Asteroid · rust','From the opening\'s belt'],['rock3','Asteroid · dark','From the opening\'s belt']];
+const cutShipBase=a=>/^(ark[123]|aegis)$/.test(a.model)?Math.max(8,60*(a.scale||1)):a.model==='dread'?Math.max(90,48*(a.scale||1)):/^rock/.test(a.model||'')?3:5;
 // Editor-only vessels are built once, on first use, outside opening playback.
 function cutShipMesh(key){
-  if(!/^ark[123]$/.test(key)||CINE_MESH.has(key))return CINE_MESH.get(key);
+  if(!/^(ark[123]|aegis)$/.test(key)||CINE_MESH.has(key))return CINE_MESH.get(key);
   const old=[...CBORG],tile=CBTILE,rep=cbRep;
   try{
     cbo=0;CBORG[0]=CBORG[1]=CBORG[2]=0;cbRep=0;
     if(!fleetKits.length){fleetInit();cbo=0;}
-    CAPS.sp.length=0;emitArk({p:[0,0,0],R:m3Y(0)},Number(key[3]));
-    const m=makeCharMesh();capBake(m,Number(key[3]));CINE_MESH.set(key,m);return m;
+    const F={p:[0,0,0],R:m3Y(0)},ark=Number(key[3]);CAPS.sp.length=0;if(ark)emitArk(F,ark);else emitAegis(F);
+    const m=makeCharMesh();capBake(m,ark||CAP_AEGIS);CINE_MESH.set(key,m);return m;
   }finally{cbo=0;CBTILE=tile;cbRep=rep;for(let i=0;i<3;i++)CBORG[i]=old[i];}
 }
 function cutShipsReady(){if(typeof CINE_MESH!=='undefined'&&!CINE_MESH.has('fed0')){try{initCine();}catch(_){}}}
@@ -66117,7 +66226,7 @@ const CUT_ASSETS=[
  {grp:'Craft Buildings (In-Game)',type:'prop',kind:'gs_solar_relay',label:'Craft · Orbital Solar Relay',sub:'In-game parabolic comm mast'},
  {grp:'Vehicles',type:'skimmer',label:'Federation skimmer',sub:'Crashed recon craft',def:{}},
  {grp:'Vehicles',type:'airship',label:'Raider airship',sub:'Hovering or wrecked',def:{wreck:false}},
- ...CUT_SHIPS.map(([m,l,sub])=>({grp:m.startsWith('ark')?'Terran Arks':'Opening cutscene',type:'ship',label:l,sub,def:{model:m,scale:m.startsWith('ark')?.3:m==='dread'?.4:1}})),
+ ...CUT_SHIPS.map(([m,l,sub])=>({grp:m.startsWith('ark')?'Terran Arks':'Opening cutscene',type:'ship',label:l,sub,def:{model:m,scale:m.startsWith('ark')?.3:m==='dread'||m==='aegis'?.4:1}})),
  {grp:'Set pieces',type:'prop',kind:'wall',label:'Wall',sub:'Any width, height, colour & PBR texture'},{grp:'Set pieces',type:'prop',kind:'screen',label:'Backdrop flat',sub:'A big painted flat: green screen, sky cloth…'},
  {grp:'Set pieces',type:'prop',kind:'platform',label:'Platform / riser'},{grp:'Set pieces',type:'prop',kind:'stairs',label:'Stairs'},{grp:'Set pieces',type:'prop',kind:'ramp',label:'Ramp'},
  {grp:'Set pieces',type:'prop',kind:'pillar',label:'Pillar'},{grp:'Set pieces',type:'prop',kind:'arch',label:'Arch / doorway'},{grp:'Set pieces',type:'prop',kind:'fence',label:'Fence'},
@@ -73358,7 +73467,7 @@ function openFleetLab(){
   <div id="flLook" style="position:absolute;inset:0;cursor:grab"></div>
   <div class="flPanel" style="position:absolute;left:16px;top:16px;width:240px;max-height:calc(100% - 64px);overflow:auto">
     <div class="row"><b>FLEET / FLIGHT LAB</b><button id="flFlightClose">Exit</button></div>
-    <label>Rendezvous<select id="flTarget"><option>Tribunal</option><option>Ark-01</option><option>Ark-02</option><option>Ark-03</option></select></label>
+    <label>Rendezvous<select id="flTarget"><option>Tribunal</option><option>Ark-01</option><option>Ark-02</option><option>Ark-03</option><option>Aegis Spire</option></select></label>
     <button id="flMovie">Watch Battle of the Arks</button>
     <button id="flReset">Reset approach</button>
     <button id="flProfiler">Frame profiler (F8)</button>
@@ -73549,11 +73658,11 @@ function flightBeacons(capital){
 }
 function drawFlightBeacons(f,time){
   if(!f.beaconProgram){
-    f.beaconData=new Float32Array(14*4);
+    f.beaconData=new Float32Array(17*4);
     f.beaconProgram=prog(`#version 300 es
 precision highp float;
 uniform mat4 uClip;
-uniform vec4 uLamp[14];
+uniform vec4 uLamp[17];
 out vec3 glow;
 void main(){
   vec4 lamp=uLamp[gl_VertexID];
@@ -74723,7 +74832,7 @@ function drawArkBattle(f,draw,paint){
   };
   gp('Ark hulls');
   const {centers,feed,frame,point,muzzle}=arkBattery(time);
-  f.targets.forEach((m,i)=>{
+  f.targets.slice(0,4).forEach((m,i)=>{
     const p=centers[i],age=time-arkHits[i];
     if(age>5||i===2&&time>=43||!visible(p,550))return;
     const R=i===0?frame.R:m3Z(i===3?.35*smooth(28.6,31,t):i===2?.35:0).map(x=>2*x);
@@ -74979,9 +75088,9 @@ function arkDrawEffects(){
 function fleetLabFrame(dt,time){
   const f=fleetLab;
   if(!stepShipTextures(8).done||!stepCharTextures(8).done)return;
-  if(f.targets.length<4){
+  if(f.targets.length<(f.battle?4:5)){
     const i=f.targets.length;
-    f.targets.push(cutShipMesh(['dread','ark1','ark2','ark3'][i]));
+    f.targets.push(cutShipMesh(['dread','ark1','ark2','ark3','aegis'][i]));
   }
   frameNo++;
   if(f.battle){
