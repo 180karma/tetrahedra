@@ -75740,34 +75740,62 @@ function filmCues(){
     if(!url)return null;
     const audio=new Audio();
     audio.loop=true;audio.preload='auto';audio.volume=0;
-    const cue={audio,start,end,playing:false,failed:false};
-    audio.onerror=()=>{cue.failed=true;console.warn('Vein Nine cue unavailable',url);};
+    const cue={audio,start,end,serial:0,wanted:false};
+    audio.onerror=()=>{
+      cue.failed=({2:'Network error',3:'Decode error',4:'Unavailable or unsupported'})[audio.error?.code]||'Load failed';
+      console.warn('Vein Nine music',url,audio.error);
+    };
     audio.src=url;
-    // Unlock both elements during the original tap, before loading the set.
-    if(S.sound)audio.play().then(()=>{if(!cue.playing)audio.pause();}).catch(()=>{});
+    if(S.sound)startCue(cue);
     return cue;
   }).filter(Boolean);
+}
+function startCue(c){
+  // Prime silently on the opening tap. Reuse that play request if the film
+  // starts before the network responds. Ignore completions after a seek.
+  const id=++c.serial;
+  c.pending=true;
+  c.audio.play().then(()=>{
+    if(id!==c.serial)return;
+    c.pending=false;c.interrupted=false;
+    if(!c.wanted)c.audio.pause();
+  }).catch(e=>{
+    if(id!==c.serial)return;
+    c.pending=false;
+    if(e.name==='AbortError'&&!c.interrupted){c.interrupted=true;return;}
+    if(e.name==='NotAllowedError'||e.name==='AbortError')c.blocked=true;
+    else c.failed ||= 'Playback failed';
+    console.warn('Vein Nine music',c.audio.src,e);
+  });
+}
+function retryCue(c){
+  c.blocked=c.interrupted=false;
+  if(c.failed){
+    c.serial++;c.pending=c.wanted=false;c.failed=null;
+    c.audio.load();
+  }
 }
 function syncCues(b,play){
   for(const c of b.cues){
     const {audio,start,end}=c,t=b.t-start,left=end-b.t;
     if(!play||t<0||left<=0||c.failed){
-      if(c.playing){audio.pause();c.playing=false;}
+      if(c.wanted){
+        c.serial++;c.wanted=c.pending=false;
+        audio.pause();
+      }
       continue;
     }
+    if(!c.wanted){c.wanted=true;c.checkAt=0;}
     // Fade out five seconds before Kestrel calls. Cut tension on the shot.
     const fade=Math.min(1,t/(start ? 2 : 1),left/(start ? .08 : 5));
     audio.volume=GAME_MUSIC.vol*Math.sin(fade*Math.PI*.5);
-    if(audio.duration>0&&Number.isFinite(audio.duration)){
+    // Never chase the film clock while buffering or waiting for a range request.
+    if(t>=c.checkAt&&!audio.seeking&&audio.readyState>=3&&audio.duration>0&&Number.isFinite(audio.duration)){
       const offset=t%audio.duration;
-      if(!c.playing||Math.abs(audio.currentTime-offset)>.35)audio.currentTime=offset;
+      if(Math.abs(audio.currentTime-offset)>(c.checkAt ? 1.5 : .35))audio.currentTime=offset;
+      c.checkAt=t+4;
     }
-    if(!c.playing&&!c.blocked){
-      c.playing=true;
-      audio.play().catch(e=>{
-        if(e.name!=='AbortError'){c.blocked=true;c.playing=false;}
-      });
-    }
+    if(audio.paused&&!c.pending&&!c.blocked)startCue(c);
   }
 }
 async function renderVeinEffects(){
@@ -75888,11 +75916,11 @@ function open(fromT=0){
   loadSky(V);prepareEffects(V);
   V.q.sound.onclick=()=>{
     const b=V;
-    if(S.sound&&AC?.state==='running'&&b.track&&!b.cues.some(c=>c.blocked)){
+    if(S.sound&&AC?.state==='running'&&b.track&&!b.cues.some(c=>(c.blocked||c.failed)&&b.t>=c.start&&b.t<c.end)){
       S.sound=false;mute();
     }else{
       S.sound=true;audioInit();arkLoadSounds();prepareEffects(b);
-      for(const c of b.cues)c.blocked=false;
+      for(const c of b.cues)retryCue(c);
       syncCues(b,!b.paused);
     }
     $('sSound').checked=S.sound;saveSettings();
@@ -75911,7 +75939,7 @@ function mute(){if(V)syncCues(V,false);if(V?.src){const {src,g}=V;V.src=null;try
 function key(e,type){if(e.code==='Escape'){e.preventDefault();if(type==='keydown')close();}if(e.code==='Space'){e.preventDefault();if(type==='keydown'&&!e.repeat)pause(!V.paused);}
   if(type==='keydown'&&(e.code==='ArrowRight'||e.code==='ArrowLeft')){e.preventDefault();V.t=clamp(V.t+(e.code==='ArrowRight'?5:-5),0,RUN-.2);V.show=performance.now();mute();}}
 function close(){
-  const b=V;if(!b)return;mute();for(const c of b.cues){c.audio.onerror=null;gameMusicStop(c.audio);}V=null;b.ui.remove();canvas.style.cssText=b.old;PM.set(b.pm);VM.set(b.vm);VP.set(b.vp);IVP.set(b.ivp);for(let i=0;i<3;i++)camPos[i]=b.cam[i];
+  const b=V;if(!b)return;mute();for(const c of b.cues){c.serial++;c.audio.onerror=null;gameMusicStop(c.audio);}V=null;b.ui.remove();canvas.style.cssText=b.old;PM.set(b.pm);VM.set(b.vm);VP.set(b.vp);IVP.set(b.ivp);for(let i=0;i<3;i++)camPos[i]=b.cam[i];
   for(const m of b.rock||[]){gl.deleteVertexArray(m.vao);gl.deleteBuffer(m.vbo);gl.deleteBuffer(m.ebo);}for(const m of [...(b.kin||[]).map(k=>k.mesh),b.shell])if(m){gl.deleteVertexArray(m.vao);gl.deleteBuffer(m.vbo);gl.deleteBuffer(m.sbo);}
   for(const m of [b.body,b.room,...Object.values(b.prop||{})])if(m)delMesh(m);for(const p of Object.values(b.prog||{}))gl.deleteProgram(p.p);for(const x of [b.tex,b.pic,b.shot])if(x)gl.deleteTexture(x);if(b.stars){gl.deleteVertexArray(b.stars.vao);gl.deleteBuffer(b.stars.vbo);}for(const k of b.made||[])if(!STUDIO.actors.some(e=>e._fhSeed+'|lod0'===k))fhDrop(k);
   charPoseK=null;enemyPoseK='';CLINE.n=0;fxo=0;gl.bindVertexArray(null);gl.enable(gl.CULL_FACE);gl.disable(gl.BLEND);gl.depthMask(true);gl.depthFunc(gl.LEQUAL);
@@ -75923,10 +75951,11 @@ function clock(dt){
     b.t=b.from+AC.currentTime;
   }else{if(b.src)mute();if(play)b.t+=dt;}
   syncCues(b,play&&S.sound);
-  const blocked=AC?.state!=='running'||(!b.track&&!b.loadingFX)||b.cues.some(c=>c.blocked&&b.t>=c.start&&b.t<c.end);
-  const label=!S.sound||blocked?'Enable sound':'Mute';
+  const cue=b.cues.find(c=>b.t>=c.start&&b.t<c.end);
+  const blocked=AC?.state!=='running'||(!b.track&&!b.loadingFX)||cue?.blocked||cue?.failed;
+  const label=S.sound&&cue?.failed?cue.failed+' - Retry music':!S.sound||blocked?'Enable sound':'Mute';
   if(b.q.sound.textContent!==label)b.q.sound.textContent=label;
-  if(blocked&&S.sound)b.show=performance.now();
+  if(blocked||!S.sound)b.show=performance.now();
 }
 function words(t,T){
   const q=V.q,L=LINES.find(l=>t>=l[0]&&t<l[1]);q.say.hidden=!L;if(L&&L!==V.line){q.say.classList.toggle('think',!!L[4]);q.say.firstChild.textContent=L[2];q.say.firstChild.hidden=!L[2];q.say.lastChild.textContent=L[3];}V.line=L;
