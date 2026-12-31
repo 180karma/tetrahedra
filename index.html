@@ -5182,7 +5182,7 @@ function wCell(c,k,y){const i=y*256+k;if(c.den[i]>0){const T=natTop(c,k,y);retur
 function wFloor(c,k,y){if(y<1)return y;const v=c.den[(y-1)*256+k];if(v<=0)return -1;const u=c.den[y*256+k];return u>0?y:y-1+v/(v-u);}
 const wCol=(x,z)=>getChunk(x>>4,z>>4),wK=(x,z)=>((z&15)<<4)+(x&15);
 // the height of the water in a wet cell
-function wTopOf(c,k,y){const T=natTop(c,k,y);if(T)return Math.min(T,y+1);const v=c.wv.get(y*256+k)|0;if(v&W_SRC)return y+1;const f=wFloor(c,k,y);if(f<0)return y+.92;
+function wTopOf(c,k,y){const T=natTop(c,k,y);if(T)return Math.min(T,y+1);const v=c.wv.get(y*256+k)|0;if(v&W_VOLUME)return y+c.waterVol.get(y*256+k);if(v&W_SRC)return y+1;const f=wFloor(c,k,y);if(f<0)return y+.92;
 let t=Math.min(f+.16+.07*(v&15),y+.95);const X=c.cx*16+(k&15),Z=c.cz*16+(k>>4);for(let q=0;q<4;q++){const x=X+W_DX[q],z=Z+W_DZ[q],n=wCol(x,z);if(!n)continue;const m=wK(x,z),s=natTop(n,m,y)&&wCell(n,m,y)||(n.wv&&n.wv.get(y*256+m)&W_SRC)?wTopOf(n,m,y):0;if(s-.25>t)t=s-.25;}return t;}
 function wQueue(x,y,z){if(y<1||y>=CH-1)return;const c=wCol(x,z);if(!c)return;(c.wQ||(c.wQ=new Set())).add(y*256+wK(x,z));W_Q.add(c);}
 // ground was changed in a box: look at every open cell in and round it, and at running water a little further off
@@ -5199,17 +5199,103 @@ for(let q=0;q<4;q++){const sx=x+W_DX[q],sz=z+W_DZ[q];if(!wOpenAt(sx,y,sz))contin
 wDirs.set(key,b);return b;}
 // what a cell should hold, from the cells round it
 function wWant(c,k,y,x,z){const i=y*256+k;if(c.den[i]>0||natTop(c,k,y))return 0;const op=wOpened(c,i),bank=c.gh[k];
-if(c.den[i+256]<=0&&(natTop(c,k,y+1)?op:c.wv&&c.wv.has(i+256)))return 8|W_FALL;
+if(c.den[i+256]<=0&&(natTop(c,k,y+1)?op:c.wv&&c.wv.has(i+256)&&!(c.wv.get(i+256)&W_VOLUME)))return 8|W_FALL;
 const f=wFloor(c,k,y);let best=0,src=0;
 for(let q=0;q<4;q++){const X=x+W_DX[q],Z=z+W_DZ[q],n=wCol(X,Z);if(!n)continue;const m=wK(X,Z),j=y*256+m,T=natTop(n,m,y);
  if(T){if(!op&&!(T===n.nT[m]&&bank>=T-.6)||!wCell(n,m,y)||T<f+.05)continue;src++;if(best<7)best=7;continue;}
- const v=n.wv&&n.den[j]<=0?n.wv.get(j)|0:0;if(!v)continue;if(v&W_SRC)src++;else if(n.den[j-256]<=0)continue;
+ const v=n.wv&&n.den[j]<=0?n.wv.get(j)|0:0;if(!v||v&W_VOLUME)continue;if(v&W_SRC)src++;else if(n.den[j-256]<=0)continue;
  const l=(v&15)-1;if(l>best&&wTopOf(n,m,y)>f+.05&&(wSpread(X,y,Z)>>(q^1)&1))best=l;}
 if(src>1&&(f>=0||natTop(c,k,y-1)||(c.wv&&c.wv.get(i-256)&W_SRC)))return 8|W_SRC;return best;}
+// One cubic metre per dug voxel. Keep fractional storage separate from
+// the packed display flags. Only terrain edits opt into the volume solver.
+const W_VOLUME=64;
+function wStore(c,k,y,x,z,v){
+ const i=y*256+k;
+ if(v>0){
+  (c.waterVol??=new Map()).set(i,v);
+  (c.wv??=new Map()).set(i,W_VOLUME|W_SRC|Math.ceil(v*8));
+ }else{c.waterVol?.delete(i);c.wv?.delete(i);}
+ c.wdirty=true;
+ wQueue(x,y,z);wQueue(x,y-1,z);wQueue(x,y+1,z);
+ for(let q=0;q<4;q++){
+  const X=x+W_DX[q],Z=z+W_DZ[q],n=wCol(X,Z);
+  if(n){n.wdirty=true;wQueue(X,y,Z);}
+ }
+}
+// A natural column can feed a hole only through an open face. Debit its
+// free surface, spreading the drawdown over connected wet neighbours.
+function wSupply(c,k,y,x,z,level,room){
+ const T=natTop(c,k,y);
+ if(!T){
+  // A generated spring can also feed an excavation through its running stream.
+  const stream=c.wv?.get(y*256+k);
+  if(!stream||(stream&W_VOLUME)||!c.nO?.has(y*256+k))return 0;
+  const head=wTopOf(c,k,y)-level;
+  return head>.001?Math.min(room,head,W_TICK*.85*Math.sqrt(19.62*head)):0;
+ }
+ if(!wCell(c,k,y)||T<=level+.001)return 0;
+ const spring=c.springs?.some(p=>p[0]===x&&p[1]===y&&p[2]===z);
+ const ocean=T===SEA&&(c.nT[k]===SEA||c.nX?.has(y*256+k));
+ // Q = Cd A sqrt(2 g head). A is one exposed voxel face.
+ const flux=W_TICK*(ocean?.055:spring?.85:.42)*Math.sqrt(19.62*(T-level));
+ if(spring||ocean)return Math.min(room,flux);
+ const field=T===c.nT[k]?'nT':T===c.cw?.[k]?'cw':T===c.pT?.[k]?'pT':T===c.pT2?.[k]?'pT2':null;
+ if(!field)return 0;
+ const bottom=field==='nT'?'nB':field==='pT'?'pB':field==='pT2'?'pB2':null;
+ const cells=[[c,k,x,z]],seen=new Set([x+','+z]);
+ for(let j=0;j<cells.length&&cells.length<64;j++){
+  const [a,i,X,Z]=cells[j];
+  for(let q=0;q<4&&cells.length<64;q++){
+   const u=X+W_DX[q],v=Z+W_DZ[q],key=u+','+v;
+   if(seen.has(key))continue;seen.add(key);
+   const n=wCol(u,v),m=wK(u,v),h=n?.[field]?.[m];
+   if(!(h>level+.001)||Math.abs(h-T)>.25||field==='nT'&&SEA+n.wl[m]===SEA)continue;
+   const top=Math.ceil(Math.min(h,a[field][i]))-1;
+   if(!wCell(n,m,top)||!wCell(a,i,top))continue;
+   cells.push([n,m,u,v]);
+  }
+ }
+ let total=0;
+ for(const p of cells){
+  const [n,m]=p,h=n[field][m],floor=bottom?n[bottom][m]:n.gh[m];
+  p[4]=Math.max(0,h-Math.max(level,floor));total+=p[4];
+ }
+ const amount=Math.min(room,flux,total*.5);
+ if(amount<.0001)return 0;
+ for(const [n,m,,,share] of cells)if(share){
+  n[field][m]-=amount*share/total;n.wdirty=true;
+ }
+ return amount;
+}
+function wVolumeStep(c,k,y,x,z){
+ const i=y*256+k;
+ let v=c.waterVol?.get(i)||0;
+ if(c.den[i]>0||natTop(c,k,y)){if(v||c.wv?.has(i))wStore(c,k,y,x,z,0);return;}
+ const before=v;
+ if(v<1&&c.den[i+256]<=0)v+=wSupply(c,k,y+1,x,z,y+v,1-v);
+ for(let q=0;q<4&&v<1;q++){
+  const X=x+W_DX[q],Z=z+W_DZ[q],n=wCol(X,Z);
+  if(n?.nT&&n.den[y*256+wK(X,Z)]<=0)v+=wSupply(n,wK(X,Z),y,X,Z,y+v,1-v);
+ }
+ if(v>0&&y>1&&c.den[i-256]<=0&&!natTop(c,k,y-1)&&mods.get(ck(c.cx,c.cz))?.has(i-256)&&!c.nO?.has(i-256)){
+  const b=c.waterVol?.get(i-256)||0,d=Math.min(v,1-b);
+  if(d>0){wStore(c,k,y-1,x,z,b+d);v-=d;}
+ }
+ for(let q=0;q<4&&v>.001;q++){
+  const X=x+W_DX[q],Z=z+W_DZ[q],n=wCol(X,Z),m=wK(X,Z),j=y*256+m;
+  if(!n?.nT||n.den[j]>0||natTop(n,m,y)||!mods.get(ck(n.cx,n.cz))?.has(j)||n.nO?.has(j))continue;
+  const b=n.waterVol?.get(j)||0,d=(v-b)*.5;
+  if(d>.001){wStore(n,m,y,X,Z,b+d);v-=d;}
+ }
+ if(v!==before||(!v&&c.wv?.has(i)))wStore(c,k,y,x,z,v);
+
+}
 function wStep(){wDirs.clear();let n=0;const L=[...W_Q];W_Q.clear();
 for(const c of L){const Q=c.wQ;c.wQ=null;if(!Q||chunks.get(ck(c.cx,c.cz))!==c)continue;
  for(const i of Q){if(n++>2600){(c.wQ||(c.wQ=new Set())).add(i);W_Q.add(c);continue;}
-  const k=i&255,y=i>>8,x=c.cx*16+(k&15),z=c.cz*16+(k>>4),v=wWant(c,k,y,x,z),o=c.wv?c.wv.get(i)|0:0;if(v===o)continue;
+  const k=i&255,y=i>>8,x=c.cx*16+(k&15),z=c.cz*16+(k>>4);
+  if(c.waterVol?.has(i)||mods.get(ck(c.cx,c.cz))?.has(i)&&!c.nO?.has(i)){wVolumeStep(c,k,y,x,z);continue;}
+  const v=wWant(c,k,y,x,z),o=c.wv?c.wv.get(i)|0:0;if(v===o)continue;
   if(v)(c.wv||(c.wv=new Map())).set(i,v);else{c.wv.delete(i);if(!c.wv.size)c.wv=null;}
   wQueue(x,y-1,z);for(let q=0;q<4;q++){wQueue(x+W_DX[q],y,z+W_DZ[q]);const e=wCol(x+W_DX[q],z+W_DZ[q]);if(e)e.wdirty=true;}c.wdirty=true;}}}
 // a chunk has come in (or its deep has been filled in): the natural water beside a roofed hollow reaches a little way into
@@ -5449,6 +5535,7 @@ function seaBody(px,pz){
   for(let k=0;k<8&&far<2&&far+8-k>=2;k++){let n=0;while(n<5&&bedAt(gx*4+SBO[k*10+n*2],gz*4+SBO[k*10+n*2+1])<SEA-SBH[n])n++;if(n===5)far++;}
   SBG[s]=CLGEN;SBK[s*2]=gx;SBK[s*2+1]=gz;SBV[s]=far>=2?1:0;return far>=2;
 }
+function wDrawLevel(x,z){const n=wCol(x,z),k=wK(x,z);return n?.nT?.[k]>0?n.nT[k]:wlAt(x,z);}
 function buildWater(c){const ox=c.cx*16,oz=c.cz*16,ws=SEA>>4,G_=c.gh,lips=[],obC=new Map();let to=0,lo=SEA-1,hiW=SEA+1;
 // Only natural basins emit sea geometry. Connected floods and runoff draw separately.
 const colSeaH=(px,pz)=>ghAt(px,pz);
@@ -5478,7 +5565,7 @@ if(nbrHas('hasR')){
 // RW the river's level where a river runs (else -1). Falls are found out to 7 cells beyond the edge so that the churned
 // pools under falls in neighbouring chunks carry on across the seam.
 const M=32,LVg=new Float32Array(M*M),RWg=new Float32Array(M*M),WTg=new Uint8Array(M*M);
-for(let j=0;j<M;j++)for(let i=0;i<M;i++){const lx=i-8,lz=j-8,ins=lx>=0&&lx<16&&lz>=0&&lz<16,X=ox+lx,Z=oz+lz,w=ins?SEA+c.wl[(lz<<4)+lx]:wlAt(X,Z),gg=Math.max(ins?G_[(lz<<4)+lx]:ghAt(X,Z),ins?wGround(c,(lz<<4)+lx,w):colGround(X,Z,w));LVg[j*M+i]=gg<w?w:gg;RWg[j*M+i]=w>SEA&&gg<w?w:-1;WTg[j*M+i]=gg<w?1:0;}
+for(let j=0;j<M;j++)for(let i=0;i<M;i++){const lx=i-8,lz=j-8,ins=lx>=0&&lx<16&&lz>=0&&lz<16,X=ox+lx,Z=oz+lz,w=wDrawLevel(X,Z),gg=Math.max(ins?G_[(lz<<4)+lx]:ghAt(X,Z),ins?wGround(c,(lz<<4)+lx,w):colGround(X,Z,w));LVg[j*M+i]=gg<w?w:gg;RWg[j*M+i]=w>SEA&&gg<w?w:-1;WTg[j*M+i]=gg<w?1:0;}
 const LV=(lx,lz)=>LVg[(lz+8)*M+lx+8],RW=(lx,lz)=>RWg[(lz+8)*M+lx+8];
 const FO=new Float32Array(18*18);   // churned water under falls, per cell from -1 to 16
 for(let lz=-7;lz<=22;lz++)for(let lx=-7;lx<=22;lx++){const wl=RW(lx,lz);if(wl<0)continue;const ins=lx>=0&&lx<16&&lz>=0&&lz<16;
@@ -5540,7 +5627,7 @@ const tr=Math.round(clamp(0.5+climAt(ox+8,oz+8).t*1.35,0,1)*255),SUB=3,NV=16*SUB
 // the ground and any river or sea level per column, one column beyond the chunk all round
 const GG=new Float32Array(324),RV=new Float32Array(324);
 for(let j=-1;j<=16;j++)for(let i=-1;i<=16;i++){const X=ox+i,Z=oz+j,q=(j+1)*18+i+1,n=(i>=0&&i<16&&j>=0&&j<16)?c:getChunk(X>>4,Z>>4),L=creekAt(X,Z)?CKI.lev:-1e9;
- if(n){const k=((Z&15)<<4)+(X&15);GG[q]=L>-1e8?wGround(n,k,L):(n.surf0&&Math.abs(n.surf[k]-n.surf0[k])>0.02?n.surf[k]:n.gh[k]);const rl=SEA+n.wl[k];RV[q]=n.gh[k]<rl?rl:-1e9;}
+ if(n){const k=((Z&15)<<4)+(X&15);GG[q]=L>-1e8?wGround(n,k,L):(n.surf0&&Math.abs(n.surf[k]-n.surf0[k])>0.02?n.surf[k]:n.gh[k]);const rl=wDrawLevel(X,Z);RV[q]=n.gh[k]<rl?rl:-1e9;}
  else{GG[q]=ghAt(X,Z);const K=climAt(X,Z);RV[q]=GG[q]<K.wl?K.wl:-1e9;}}
 const gB=(x,z)=>{const fx=Math.floor(x),fz=Math.floor(z),u=x-fx,v=z-fz,q=(fz-oz+1)*18+fx-ox+1;return GG[q]*(1-u)*(1-v)+GG[q+1]*u*(1-v)+GG[q+18]*(1-u)*v+GG[q+19]*u*v;};
 const ACT=new Uint8Array(256);let nAct=0;for(let k=0;k<256;k++)if(creekAt(ox+(k&15),oz+(k>>4))&&CKI.d<CKI.hw+1.8){ACT[k]=1;nAct++;}
