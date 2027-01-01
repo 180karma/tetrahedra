@@ -2057,6 +2057,9 @@ function bootAfterPaint(){
 // lighter defaults: no MSAA, the low distant-detail rings, no sun shadows, a 1:1 pixel ratio and a shorter leaf range.
 // Touch devices are left exactly as they were.
 const GPU_NAME=(()=>{try{const e=gl.getExtension('WEBGL_debug_renderer_info');return String(gl.getParameter(e?e.UNMASKED_RENDERER_WEBGL:gl.RENDERER)||'');}catch(_){return '';}})();
+// Asking WebGL whether depth is being written stops the page until the graphics process has caught up, which on a laptop is a whole frame.
+// So the answer is kept here.
+let DEPTH_ON=true;{const f=gl.depthMask;gl.depthMask=function(v){DEPTH_ON=!!v;return f.call(gl,v);};}
 const GPU_SAFE=(()=>{try{return localStorage.getItem('tetra.safeGpu')==='1';}catch(_){return false;}})();
 canvas.addEventListener('webglcontextlost',e=>{
   e.preventDefault();
@@ -11689,6 +11692,7 @@ void main(){
  o=vec4(obscurance,packedZ,1.);
 }`;
 const COFS=`#version 300 es
+#define DOFN ${isTouch||GPU_LOW?16:32}
 precision highp float;in vec2 vU;uniform highp sampler2D uScene,uBloom,uShaft,uDep;uniform float uBloomK,uShaftOn,uUnder,uTime,uPitch,uGrappleBlur,uDmgFlash;uniform vec3 uRayCol;uniform vec2 uNF,uBlur,uBlurR;out vec4 o;
 uniform sampler2D uGTAO;
 uniform bool uUseGTAO,uLandBlur;
@@ -11750,7 +11754,7 @@ vec4 s0=texture(uScene,uv);vec3 c=s0.rgb;
 // pixel are held to this pixel's blur, so a sharp subject never takes on the soft background around it
 if(uDof.x>0.5&&uUnder<0.5){vec2 tx=1.0/vec2(textureSize(uScene,0));float dc=linD(uv),cc=cocR(dc),R=max(cc,abs(uDofM)*0.4);
  vec3 acc=c;float ws=1.0;float rot=h21(gl_FragCoord.xy)*6.2832;
- for(int i=0;i<32;i++){float fi=float(i)+0.5,r=sqrt(fi/32.0)*R,a=fi*2.39996+rot;vec2 q=uv+vec2(cos(a),sin(a))*(1.+uBok)*r*tx;float dq=linD(q),cq=cocR(dq);if(dq>dc)cq=min(cq,cc);
+ for(int i=0;i<DOFN;i++){float fi=float(i)+0.5,r=sqrt(fi/float(DOFN))*R,a=fi*2.39996+rot;vec2 q=uv+vec2(cos(a),sin(a))*(1.+uBok)*r*tx;float dq=linD(q),cq=cocR(dq);if(dq>dc)cq=min(cq,cc);
   float w=clamp(cq-r+1.0,0.0,1.0);acc+=texture(uScene,q).rgb*w;ws+=w;}
  c=acc/ws;}
 // subtle z-buffer distant blur for temple modules 3+ mods away (depth-weighted so near silhouettes never bleed)
@@ -53776,10 +53780,11 @@ gl.bindBuffer(gl.ARRAY_BUFFER,rboxVBO);gl.bufferData(gl.ARRAY_BUFFER,buf,gl.DYNA
 // Settings → Screen resolution (S.resI) picks a framebuffer size under that. Native matches the window, the same as before.
 // Every change of size rebuilds the canvas and all its targets, 50 ms on an integrated chip. So it goes down in one move, to the size
 // the frame time asks for, and the size that worked is where the next session begins.
+let filmOn=()=>false;   // (one of the films has the screen)
 const DRS={s:1,acc:0,n:0,cpu:0,floor:0.55,ceil:1,hold:0,last:null,up:null,wait:25,calm:0,key:'tetra.scale'};
 try{const v=JSON.parse(localStorage.getItem(DRS.key)||'null');if(v&&v[0]===GPU_NAME&&v[1]>=.55&&v[1]<=1)DRS.s=v[1];}catch(e){}
 const drsKeep=()=>{if(DRS.saved===DRS.s)return;DRS.saved=DRS.s;try{localStorage.setItem(DRS.key,JSON.stringify([GPU_NAME,DRS.s]));}catch(e){}};
-function drsTick(rdt,cpu){if(!S.autoRes||!playing&&!fleetLab&&!leviLab){if(!S.autoRes)DRS.s=1;DRS.acc=DRS.n=DRS.cpu=0;DRS.last=DRS.up=null;return;}
+function drsTick(rdt,cpu){if(!S.autoRes||!playing&&!fleetLab&&!leviLab&&!filmOn()){if(!S.autoRes)DRS.s=1;DRS.acc=DRS.n=DRS.cpu=0;DRS.last=DRS.up=null;return;}
 DRS.acc+=rdt;DRS.n++;DRS.cpu+=cpu;if(DRS.acc<1.5)return;
 const fps=DRS.n/DRS.acc,cpuF=DRS.cpu/1000/DRS.acc;DRS.acc=DRS.n=DRS.cpu=0;
 if(DRS.hold>0)DRS.hold-=1.5;else{DRS.floor=0.55;DRS.ceil=1;}
@@ -53797,7 +53802,7 @@ let viewWH=null;const viewStale=()=>{viewWH=null;};
 addEventListener('resize',viewStale);document.addEventListener('fullscreenchange',viewStale);const viewObs=typeof ResizeObserver==='function'?new ResizeObserver(viewStale):null;viewObs?.observe(canvas);
 function viewDims(){if(viewWH&&viewObs)return viewWH;return viewWH=[Math.max(1,canvas.clientWidth||innerWidth),Math.max(1,canvas.clientHeight||innerHeight)];}
 function nativeBuf(){const c=dprCap(),[vw,vh]=viewDims();return [Math.max(1,Math.floor(vw*c)),Math.max(1,Math.floor(vh*c))];}
-function resize(introSpace=false){let w,h;const menuSpace=typeof spaceMenuDraw!=='undefined'&&spaceMenuDraw&&!CINE.active&&!fleetLab&&!leviLab;const i=menuSpace?0:S.resI|0,pick=i>0?SCR[i]:null,[vw,vh]=viewDims();if(pick){const n=nativeBuf(),fit=Math.min(1,n[0]/pick[0],n[1]/pick[1]);w=Math.max(1,Math.round(pick[0]*fit*DRS.s));h=Math.max(1,Math.round(pick[1]*fit*DRS.s));}
+function resize(introSpace=false){let w,h;const menuSpace=typeof spaceMenuDraw!=='undefined'&&spaceMenuDraw&&!CINE.active&&!fleetLab&&!leviLab&&!filmOn();const i=menuSpace?0:S.resI|0,pick=i>0?SCR[i]:null,[vw,vh]=viewDims();if(pick){const n=nativeBuf(),fit=Math.min(1,n[0]/pick[0],n[1]/pick[1]);w=Math.max(1,Math.round(pick[0]*fit*DRS.s));h=Math.max(1,Math.round(pick[1]*fit*DRS.s));}
 else{const dpr=menuSpace?Math.min(window.devicePixelRatio||1,2):dprCap()*DRS.s;w=Math.max(1,Math.floor(vw*dpr));h=Math.max(1,Math.floor(vh*dpr));}
 if(introSpace&&S.autoRes){
   // Bound pixel cost on software rasterizers. The HUD remains native CSS.
@@ -55969,7 +55974,7 @@ function drawFleet(m,p,R,shadow=false,cu=PCHAR.u,released=0){
   }
   capRuns(m,view);if(!CAPR.n){if(body)leviU(u,null);return;}   // (wholly out of sight)
   // A ship at hand covers itself several times over, so its depth is laid down first and only the face in front is given its material.
-  const lay=!far&&gl.getParameter(gl.DEPTH_WRITEMASK);
+  const lay=!far&&DEPTH_ON;
   if(lay){
     const z=CAPS.depth;gl.useProgram(z.p);gl.uniform1i(z.u.uReleased,released);leviU(z.u,body);gl.colorMask(false,false,false,false);
     gl.uniformMatrix4fv(z.u.uVP,false,relVP(p));gl.uniform3fv(z.u.uOrg,p);gl.uniformMatrix3fv(z.u.uMdl,true,R);
@@ -59511,7 +59516,7 @@ function drawAnimalPortrait(cv,model,spin,pitch){
   if(!W||!H||gl.isContextLost())return;
   const fb=gl.getParameter(gl.FRAMEBUFFER_BINDING),viewport=gl.getParameter(gl.VIEWPORT);
   const flags=[gl.CULL_FACE,gl.BLEND,gl.DEPTH_TEST,gl.SCISSOR_TEST],enabled=flags.map(f=>gl.isEnabled(f));
-  const clear=gl.getParameter(gl.COLOR_CLEAR_VALUE),mask=gl.getParameter(gl.DEPTH_WRITEMASK);
+  const clear=gl.getParameter(gl.COLOR_CLEAR_VALUE),mask=DEPTH_ON;
   const r=portraitTarget??={mesh:makeCharMesh(),ebo:gl.createBuffer(),fb:gl.createFramebuffer(),
     color:gl.createRenderbuffer(),depth:gl.createRenderbuffer()};
   try{
@@ -64478,7 +64483,10 @@ function soldierModel(seed,fem,opt){opt=opt||{};
   if(opt.state){Object.assign(S,sculptDefaults,JSON.parse(JSON.stringify(opt.state)));S.lod=0;S.showHair=1;}
   else{randomize(seed>>>0,{shape:1,feat:1,color:1,hair:1,body:0,species:opt.species||'hybrid',helmet:opt.helmet!=null?opt.helmet:0.4});
    S.fem=fem?1:0;if(opt.noHelmet)S.helmet=0;}
-  const T0=performance.now(),TP=PROF.sm={};Qd=derive();Ld=layout(Qd);B0=buildHead(Qd,Ld,{});DL={};PT=prepTris(B0.pool,B0.tris,B0.eyes);LODH=null;TP.head=performance.now()-T0;
+  const T0=performance.now(),TP=PROF.sm={};Qd=derive();Ld=layout(Qd);B0=buildHead(Qd,Ld,{});
+  // A figure brings its own neck, which bends with it: the head's own, everything that reaches down to its collar ring, is left out
+  {const neck=new Set([...B0.G[0],...B0.G[1]]);B0.tris=B0.tris.filter(t=>!t.v.some(i=>B0.pool[i][1]<-.40)&&!t.v.every(i=>neck.has(i)));}
+  DL={};PT=prepTris(B0.pool,B0.tris,B0.eyes);LODH=null;TP.head=performance.now()-T0;
   const surface=opt.studio?headLOD0:expand;
   const head=surface(B0.pool,PT),shut=surface(B0.pool.map((p,i)=>V3.add(p,getDL('blink')[i])),PT);
   // expression shapes (for cutscene actors): how every head vertex moves for each of the face shapes, packed shape after shape
@@ -75349,6 +75357,7 @@ const sceneAt=T=>{for(const [a,b] of CUTS){if(T<b-a)return a+T;T-=b-a;}return 19
 const filmAt=s=>{let T=0;for(const [a,b] of CUTS){if(s>=a&&s<=b)return T+s-a;T+=b-a;}return null;};
 const ease=(a,b,t)=>{const k=clamp((t-a)/(b-a),0,1);return k*k*k*(10+k*(6*k-15));},lerp=(a,b,k)=>a+(b-a)*k,mixV=(a,b,k)=>a.map((v,i)=>v+(b[i]-v)*k);
 const wob=(t,s=0)=>Math.sin(t*1.13+s)*.5+Math.sin(t*2.17+s*2.3)*.3+Math.sin(t*3.71+s*.7)*.2;
+const KINCAM=[[.72,1.02,.22],[.50,.84,-.02],30];   // (beside the one who fires, a little above the young ones)
 const FIRE=138.4,SHOTS=[FIRE,146.7,148,149.15,150.05];
 let V=null;
 // ---- the asteroid
@@ -75908,6 +75917,8 @@ function adultAt(t){
   return {pos:[pos[0]-.10*guard,pos[1],pos[2]-flinch],yaw:Math.PI+lerp(1.15,0,q)+.20*guard,roll:.13*guard+.012*wob(p*2),pace:2.0*Math.sin(3.14*clamp(c,0,1))*(q<.995?1:0),gait:p*5.2,brace:ease(65,68.4,p),shake:ease(64,67,p)*(.7+.3*Math.sin(p*3.1)),core:.16+.05*Math.sin(p*2.3)+.05*ease(110,136,p)};
 }
 const KIN=[[-.36,.30,-1.16,.30,2.7],[.30,.27,-1.28,.33,3.5],[-.02,.24,-.94,.235,3.05],[.055,.32,-1.68,.285,3.18]];
+// what is left of each after its shot: it bursts as the parent did, only faster
+const burstOf=(i,t)=>t>=170||t<SHOTS[i+1]+.03?0:.24+(t-SHOTS[i+1]-.03)*(t-SHOTS[i+1]<.5?2.3:1.15)+(t-SHOTS[i+1]<.5?0:.575);
 const lifeOf=(i,t)=>t<FIRE?1:Math.max(0,1-ease(SHOTS[i+1]+.02,SHOTS[i+1]+.75,t));
 const pulse=(i,t)=>{const f=t<60?1.05:t<110?1.5:2.3;return .62+.38*Math.pow(.5+.5*Math.sin(t*f*1.35+i*1.9),2);};
 // The nest is a cavity under the cliff, so sample its inner floor, not land().
@@ -75966,6 +75977,7 @@ function frameAt(t){
     return S([-.19+.29*k,1.04+.07*k,.29-.14*k],[.015,.37,-1.22-.36*k],26,5.6,[0,.36,-1.28-.36*k],-.018+.018*k,{wide:4});
   }
   if(t<146){const q=t-FIRE,k=ease(FIRE,146,t);return S([lerp(3.05,1.85,k),lerp(.80,.98,k),lerp(1.18,1.62,k)],[lerp(.05,.02,k),lerp(.80,.66,k),lerp(1.02,.12,k)],lerp(40,35,k),2.8,[0,.6,lerp(.9,.2,ease(FIRE+.3,FIRE+1.4,t))],.03*k+.02*Math.sin(q*40)*Math.exp(-q*7),{wide:6});}
+  if(t>=146.55&&t<150.35){const k=(t-146.55)/3.8,q=KINCAM;return S(shAdd([lerp(q[0][0],q[1][0],k),lerp(q[0][1],q[1][1],k),lerp(q[0][2],q[1][2],k)],hand(.006),1),[.0,.34,-1.26],q[2],3.2,[0,.3,-1.2],.02,{wide:5});}
   if(t<150.9){const k=(t-146)/4.9;return S(shAdd([H[0]-.34+.05*k,H[1]-.06,H[2]-.98+.10*k],hand(.004),1),[H[0]-.01,H[1]-.03,H[2]],50,1.8,[H[0],H[1],H[2]-.16],.02,{wide:4});}
   if(t<154.2){const k=(t-150.9)/3.3,p=V.cast.kestrel._fr?.['ank-1']?.p||[0,.1,1.9];return S([p[0]-.80+.08*k,p[1]+.46,p[2]-.58],[p[0]+.05,p[1]+.05,p[2]-.02],62,2.4,[p[0],p[1],p[2]-.10],-.02,{wide:3,sun:[-.80,.50,.28]});}
   if(t<158){const k=(t-154.2)/3.8;return S([-1.7-.1*k,1.22,4.5+.1*k],[.10,.78,.9],38,2.8,[.1,1.0,2.35],.01,{wide:6});}
@@ -76322,7 +76334,7 @@ function world(b,t,W,ks,sun,day,fl,kick,vf){
     if(frame===(child.frame??0))continue;
     child.frame=frame;
     const pose=walk>0?{gait:i-12.57*retreat,pace:1.65*walk,curl:.55*(1-walk)}:{curl:.55};
-    child.mesh=shardMesh(child.mesh,beast(b.young,walk?W:i*3.1,pose),30);
+    child.mesh=shardMesh(child.mesh,beast(b.young,walk?W:i*3.1,pose),64);
   }
   const ship=fly(t),SR=flyFrame(t).R,air=CINE_MESH.get('arkKite'),rockIn=()=>{for(const m of b.rock){gl.bindVertexArray(m.vao);gl.drawElements(gl.TRIANGLES,m.n,gl.UNSIGNED_INT,0);}};
   const lit=shadowOK&&S.shadows;
@@ -76330,7 +76342,7 @@ function world(b,t,W,ks,sun,day,fl,kick,vf){
     gl.bindFramebuffer(gl.FRAMEBUFFER,shadowFB);gl.viewport(0,0,SM,SM);gl.depthMask(true);gl.enable(gl.DEPTH_TEST);gl.disable(gl.CULL_FACE);gl.disable(gl.BLEND);gl.clear(gl.DEPTH_BUFFER_BIT);gl.enable(gl.POLYGON_OFFSET_FILL);gl.polygonOffset(1.5,3);
     const PZ=PS||(b.prog.shade??=prog(SVS,SFS));gl.useProgram(PZ.p);const at=(p,R)=>gl.uniformMatrix4fv(PZ.u.uLVP,false,R?M4.atR(RLVP,LVP,p,R):LVP);if(PZ.u.uSkin)gl.uniform1f(PZ.u.uSkin,0);if(PZ.u.uObj)gl.uniform1i(PZ.u.uObj,0);if(PZ.u.uFleet)gl.uniform1i(PZ.u.uFleet,0);at();rockIn();
     drawGenesis(PZ,[K]);if(held){at(LF.p,LF.R);gl.bindVertexArray(P0.lance.vao);gl.drawArrays(gl.TRIANGLES,0,P0.lance.n);}
-    if(showKin&&t>=42)for(const k of kin){const m=b.kin[k.i].mesh;at(k.p,k.R);gl.bindVertexArray(m.vao);gl.drawArrays(gl.TRIANGLES,0,m.n);}
+    if(showKin&&t>=42)for(const k of kin){if(burstOf(k.i,t>=170?t:W))continue;const m=b.kin[k.i].mesh;at(k.p,k.R);gl.bindVertexArray(m.vao);gl.drawArrays(gl.TRIANGLES,0,m.n);}
     if(A&&!brk){at(A.pos,A.R);gl.bindVertexArray(b.shell.vao);gl.drawArrays(gl.TRIANGLES,0,b.shell.n);}
     if(air&&t<42&&t>=7){at(ship,SR);gl.bindVertexArray(air.vao);gl.drawArrays(gl.TRIANGLES,0,air.n);gearAt(t,ship,SR,P0,(m,p,R)=>{at(p,R);gl.bindVertexArray(m.vao);gl.drawArrays(gl.TRIANGLES,0,m.n);});}
     at();gl.disable(gl.POLYGON_OFFSET_FILL);
@@ -76352,7 +76364,7 @@ function world(b,t,W,ks,sun,day,fl,kick,vf){
   if(t>=16){setCharU(VP,lit,6000,60000,t,1,ORG0,false,3600);setCharModel(null);if(!(t>=170&&t<181))drawGenesis(PCHAR,[K]);if(held)person(P0.lance,LF.p,LF.R,false,lit,t);}
   // everyone who is built of quartz
   {const u=use(b.prog.quartz);light(u);const go=(m,p,R,core,big,pale,heart)=>{gl.uniformMatrix3fv(u.uR,true,R);gl.uniform3fv(u.uO,p);gl.uniform1f(u.uCore,core);gl.uniform1f(u.uBig,big);gl.uniform1f(u.uPale,pale);gl.uniform3fv(u.uHeart,heart);gl.bindVertexArray(m.vao);gl.drawArrays(gl.TRIANGLES,0,m.n);};
-    gl.uniform1f(u.uBreak,0);gl.uniform4fv(u.uGlo,new Float32Array(16));for(const k of kin)if(showKin)go(b.kin[k.i].mesh,k.p,k.R,3.6*glow[k.i][3]/.1,1,1,[0,.24,0]);gl.uniform4fv(u.uGlo,new Float32Array(glow.flat()));
+    gl.uniform4fv(u.uGlo,new Float32Array(16));for(const k of kin){const q=burstOf(k.i,t>=170?t:W);if(!showKin&&!(q&&q<9))continue;gl.uniform1f(u.uBreak,q);go(b.kin[k.i].mesh,k.p,k.R,q?5*Math.exp(-q*.9):3.6*glow[k.i][3]/.1,1,1,[0,.24,0]);}gl.uniform1f(u.uBreak,0);gl.uniform4fv(u.uGlo,new Float32Array(glow.flat()));
     if(A&&brk<9){gl.uniform1f(u.uBreak,brk);go(b.shell,A.pos,A.R,brk?.5*Math.exp(-brk*.8):A.core,1.4,1,[0,.36,.05]);gl.uniform1f(u.uBreak,0);}}
   // what light passes through
   gl.enable(gl.BLEND);gl.depthMask(false);gl.blendFunc(gl.ONE,gl.ONE_MINUS_SRC_ALPHA);
@@ -76371,7 +76383,8 @@ function world(b,t,W,ks,sun,day,fl,kick,vf){
       // the mist comes out with the shell, hangs, and falls as gold
       puff(16000,O,[.05,.25,1],1.35,1.15,.035,.75,q*.8,17,.22,1,.0105,.34,fr0,gold,hot,[.16,.10,.10],71);puff(2600,O,[0,.35,.9],.75,1.5,.012,.9,q*.8,11,.3,.15,.11,.030,-9,[1,.48,.12],[1,.66,.28],[.12,.10,.08],72);
       puff(1100,O,[0,.35,.8],2.6,1.5,.05,.5,q*.8,9,.05,1,.026,.50,fr0,[.75,.85,1],[1,.95,.86],[.2,.12,.1],73);puff(2600,[.1,1.5,2.0],[0,-1,0],.10,1.1,.015,.2,q-7.5,16,6,1,.0085,.34,land(.1,2.1)+.03,gold,hot,[.75,.7,.75],74);
-      for(let i=1;i<SHOTS.length;i++){const k=kin[i-1].p;puff(2600,[k[0],k[1]+.1,k[2]],[0,.3,1],.8,1.2,.03,.8,W-SHOTS[i],12,.1,1,.009,.30,.18,gold,hot,[.10,.06,.08],80+i);}
+      for(let i=1;i<SHOTS.length;i++){const k=kin[i-1].p;puff(2600,[k[0],k[1]+.1,k[2]],[0,.3,1],.8,1.2,.03,.8,W-SHOTS[i],12,.1,1,.009,.30,.18,gold,hot,[.10,.06,.08],80+i);
+        const q=W-SHOTS[i],c=[k[0],k[1]+.10,k[2]];puff(3200,c,[0,.5,.8],1.5,1.7,.04,.7,q,6,.05,1,.012,.55,.18,[.95,.97,1],hot,[.08,.06,.08],90+i);puff(700,c,[0,.3,.7],.6,1.5,.015,.9,q,7,.15,.15,.075,.045,-9,[1,.50,.14],[1,.70,.32],[.08,.06,.08],95+i);}
     }}
   if(t>=33.8&&t<36.6){   // the assay, drawn in light above the wrist
     const w=shAdd(wl,[.02,.13,0],1),k=smooth(33.8,34.3,t),ax=[.0,0,1],ay=shNorm([-.35,1,0]);for(let r=1;r<4;r++)cineLine(Array.from({length:41},(_,i)=>{const a=i/40*6.2832;return shAdd(shAdd(w,ax,Math.cos(a)*.021*r*k),ay,Math.sin(a)*.021*r*k);}),.0008,[255,176,80],150,.5);
@@ -76453,8 +76466,10 @@ AEG.R=m3Mul(m3Y(AEG.yaw),m3Z(AEG.roll));
 const onA=(x,y,z)=>shAdd(AEG.p,m3Vec(AEG.R,x,y,z),1);
 const bez=(P,k)=>{const j=1-k;return [0,1,2].map(i=>j*j*j*P[0][i]+3*j*j*k*P[1][i]+3*j*k*k*P[2][i]+k*k*k*P[3][i]);};
 // The missile stands in its tube and leaves it straight: twenty-two metres of climb before it begins to lean over
-const TUBE=[3,21.6,30],SHOT=[[3,43.6,30],[3,109.6,30],[-420,112,-190],onA(0,3,-14)];
-const missileAt=t=>{const k=Math.pow(clamp((t-B.fire)/(B.hit-B.fire),0,1),1.42);return k<.1?[3,TUBE[1]+220*k,30]:bez(SHOT,(k-.1)/.9);};
+const TUBE=[3,21.6,30],SHOT=[[3,43.6,30],[3,109.6,30],onA(-330,105,-330),onA(-12,7,-14)]   // (it comes in along the side the camera is on, so that it is seen against her the whole way)
+;
+const missileAt=t=>{if(t>227.45){const q=clamp((t-227.45)/(B.hit-227.45),0,1),k=q*(.72+.28*q);return shLerp(onA(-62,27,-176),onA(-15,9,-14),k);}   // the last second, flown where the camera can see it
+  const k=Math.pow(clamp((t-B.fire)/(B.hit-B.fire),0,1),1.42);return k<.1?[3,TUBE[1]+220*k,30]:bez(SHOT,(k-.1)/.9);};
 const missileDir=t=>t<B.fire+.35?[0,1,0]:shNorm(shSub(missileAt(t+.06),missileAt(t-.06)));
 // the duty shuttle: out of the port deck, round the ribs and away
 const FERRY=[onA(-13,-4,33),onA(-70,-10,36),onA(-150,6,90),onA(-265,58,30)];
@@ -77005,7 +77020,7 @@ function space(b,t,now,o={}){
     if(hit<.12)q.push({m:M.aegis,p:AEG.p,R:AEG.R,capital:true});
     else if(t<B.wakes+12)for(const m of b.wreck)q.push({m,...wreckAt(m,hit),capital:true,wreck:true});}
   if(t>=185.3&&t<B.hit+20&&!skip.includes('ferry')){const p=ferryAt(t),d=shNorm(shSub(ferryAt(t+.3),ferryAt(t-.3)));if(t<229)q.push({m:CINE_MESH.get('fed2'),p,R:shipFrameFromDir(p,d,.12*Math.sin(t*.7),.62*SMALL).R});}
-  if(t>=B.fire&&t<B.hit){const p=missileAt(t),d=missileDir(t),R=shipFrameFromDir(p,d,Math.max(0,t-B.fire-3)*.5,1).R;q.push({m:b.set.missile,p,R});for(const f of finsAt(p,R,t))q.push({m:b.set.fin,...f});}
+  if(t>=B.fire&&t<B.hit){const p=missileAt(t),d=missileDir(t),R=shipFrameFromDir(p,d,Math.max(0,t-B.fire-3)*.5,t>227.4?1.9:1).R;q.push({m:b.set.missile,p,R});for(const f of finsAt(p,R,t))q.push({m:b.set.fin,...f});}
   if(t>=B.wakes)for(let i=0;i<6;i++){const p=arriveAt(t,i),f=shipFrameFromDir(p,DR.dir,0,1).R;q.push(i?{m:CINE_MESH.get('fed0'),p,R:f.map(v=>v*2.6*SMALL)}:{m:M.dread,p,R:f,capital:true});}
   // silos: rebuilt each frame they move, so a seek finds them as they were
   if(t>=B.doors-.4&&!skip.includes('ark1')){
@@ -77038,10 +77053,10 @@ function space(b,t,now,o={}){
   for(const [i,a] of ARKS.entries())if(!skip.includes('ark'+(i+1)))for(let k=0;k<7;k++){const n=k*Math.PI/3,r=k===6?0:14.2,R=m3Mul(m3Y(a[3]),m3Z(a[4]));fxGlow(...shAdd(a.slice(0,3),m3Vec(R,Math.sin(n)*r,Math.cos(n)*r,171),1),8,[96,206,255],52);}
   if(t>=185.3&&t<229){const p=ferryAt(t),d=shNorm(shSub(ferryAt(t+.3),ferryAt(t-.3))),tail=shAdd(p,d,-3.4*SMALL);cineLine([tail,shAdd(tail,d,-7)],u=>.5*(1-u),ICE,u=>200*(1-u),1);flare(tail,1.5,ICE,.8);}
   // the launch. No sound, no smoke to speak of: gas that has nothing to stop it
-  if(t>=B.fire&&t<B.hit){const p=missileAt(t),d=missileDir(t),tail=shAdd(p,d,-5.4),q_=t-B.fire,on=smooth(25.2,27.4,tail[1]),side=shNorm(shCross(d,Math.abs(d[1])<.8?[0,1,0]:[1,0,0])),up=shCross(side,d);
+  if(t>=B.fire&&t<B.hit){const p=missileAt(t),d=missileDir(t),tail=shAdd(p,d,t>227.4?-10.3:-5.4),q_=t-B.fire,on=smooth(25.2,27.4,tail[1]),side=shNorm(shCross(d,Math.abs(d[1])<.8?[0,1,0]:[1,0,0])),up=shCross(side,d);
     cineLine([tail,shAdd(tail,d,-24*on)],u=>.42+1.5*u,[255,206,150],u=>150*(1-u)*(1-u)*on,.5);cineLine([tail,shAdd(tail,d,-7*on)],u=>.34*(1-u*.7),[255,244,226],u=>235*(1-u)*on,1.2);
     for(let i=0;i<44;i++){const R=mulberry32(i*53+Math.floor(t*0)),ph=(t*1.5+i/44)%1,a=R()*6.283,w=1.5+ph*17*(.5+R()),back=6+ph*62;const g=shAdd(shAdd(shAdd(tail,d,-back),side,Math.cos(a)*w),up,Math.sin(a)*w);fxGlow(...g,(1.6+ph*9)*on,[214,224,255],34*(1-ph)*on,10);}
-    star(tail,(o.needle||8)*(1+.06*Math.sin(t*61)),[255,238,214],on);
+    star(tail,(o.needle||8)*(1+.06*Math.sin(t*61)),[255,238,214],t>227.4?.45:on);
   }
   if(hit>=0&&hit<7){const k=Math.exp(-hit*.9);star(onA(0,0,8),(60+40*Math.min(1,hit))*k,[214,228,255],.8*k);}
   // six wakes
@@ -77234,11 +77249,12 @@ function room(b,t,C,now,cam){
   b.bodies??=[];const robots=cast.filter(e=>e.genesis),cloth=cast.filter(e=>!e.genesis),turn=b.bodyT===undefined||t<b.bodyT||t-b.bodyT>.12||b.bodyRoom!==kind+(C.door||0);b.bodyT=t;b.bodyRoom=kind+(C.door||0);
   const make=(m,L_)=>{cbo=0;try{buildEnemyMesh(t,L_);}finally{anatForceCpu=false;}m.n=cbo/28;if(cbo)streamUpload(m,CBu.subarray(0,cbo));cbo=0;};
   if(robots.length)make(b.body,robots);else b.body.n=0;
-  cloth.forEach((e,i)=>{const m=b.bodies[i]??=makeCharMesh();if(turn||cloth.length<2||(frameNo+i)%2===0)make(m,[e]);});
+  const inPicture=e=>{let n=0;for(const y of [.2,1,1.75])for(const d of [-.55,.55]){const x=e.x+d*VM[0],z=e.z+d*VM[8],w=VP[3]*x+VP[7]*y+VP[11]*z+VP[15];if(w>-.5&&Math.abs(VP[0]*x+VP[4]*y+VP[8]*z+VP[12])<w+.9&&Math.abs(VP[1]*x+VP[5]*y+VP[9]*z+VP[13])<w+.9)n++;}return n>0;};
+  cloth.forEach((e,i)=>{const m=b.bodies[i]??=makeCharMesh();m.seen=inPicture(e);if(turn||m.stale||m.seen&&(cloth.length<2?now-(m.at||0)>.030||now<m.at:(frameNo+i)%2===0)){if(!m.seen&&e._hf&&!turn){m.stale=true;return;}m.stale=false;m.at=now;make(m,[e]);}});
   CBORG.fill(0);cbo=0;CBTILE=0;extras(F0);b.extra.n=cbo/28;if(cbo)streamUpload(b.extra,CBu.subarray(0,cbo));cbo=0;
   gl.disable(gl.BLEND);for(const [m,p,R,soft] of parts){K.person(m,p||[0,0,0],R||MDL_ID,!soft,false,now);if(m.fine)K.person(m.fine,p||[0,0,0],R||MDL_ID,false,false,now);}
   fxo=0;CLINE.n=0;if(kind==='bay')seven(b,X.g7,t,now);
-  if(b.body.n)K.person(b.body,[0,0,0],MDL_ID,false,false,now);cloth.forEach((e,i)=>{if(b.bodies[i].n)K.person(b.bodies[i],[0,0,0],MDL_ID,false,false,now);});if(b.extra.n)K.person(b.extra,[0,0,0],MDL_ID,false,false,now);
+  if(b.body.n)K.person(b.body,[0,0,0],MDL_ID,false,false,now);cloth.forEach((e,i)=>{if(b.bodies[i].n&&b.bodies[i].seen)K.person(b.bodies[i],[0,0,0],MDL_ID,false,false,now);});if(b.extra.n)K.person(b.extra,[0,0,0],MDL_ID,false,false,now);
   if(cast.length){setCharU(VP,false,6000,60000,now,1,ORG0,false,3600);setCharModel(null);drawGenesis(PCHAR,cast);drawFaceHeads(VP,false,6000,60000,t,cast);}
   if(kind==='bridge'){const op=1.95*ease(199.6,200.2,t),c=childFrame({p:[.21,.985,-.09],R:m3Y(.04)},0,.030,.058,op);K.person(b_.switchCover,c.p,c.R,false,false,now);if(C.scram){const h=.034+.05*(1-ease(200.8,203,t))+.0014*Math.sin(t*31);K.person(b_.fingers,shAdd([.21,.985,-.09],[.03*(1-ease(200.8,203,t)),h,.012],1),m3Y(.04),false,false,now);}if(op>1)fxGlow(.21,1.03,-.09,.16,RED,110,14);}
   after();arkDrawEffects();fxo=0;CLINE.n=0;
@@ -77316,7 +77332,7 @@ function frameAt(t){
   if(t<223.6){k=(t-221)/2.6;return r('obs',[1.15-.1*k,1.52,-1.25-.1*k],[.05,1.72,-5.2],38,{stop:4,mark:[.3,1.6,-3.3]});}
   if(t<226){k=(t-223.6)/2.4;return r('obs',[-.12,1.66,-4.86+.16*k],[.31,1.67,-3.36],76,{mark:[.30,1.61,-3.46]});}
   if(t<227.5){k=(t-226)/1.5;return r('cabin',[-.42+.05*k,1.62,.46-.10*k],[.03,1.52,-3],32,{back:1,stop:8,mark:[0,1.5,-3]});}
-  if(t<229.9){k=(t-227.5)/2.4;return s(onA(-190-16*k,52+6*k,-150-14*k),onA(lerp(10,-6,k),4,lerp(-14,12,k)),30+2*k,{at:onA(0,0,10),r:150,roll:.07-.05*k,shake:Math.exp(-Math.max(0,t-B.hit)*1.2)*(t>B.hit?1:0)});}
+  if(t<229.9){k=(t-227.5)/2.4;return s(onA(-190-16*k,52+6*k,-150-14*k),onA(lerp(10,-6,k),4,lerp(-14,12,k)),30+2*k,{at:onA(0,0,10),r:150,roll:.07-.05*k,needle:3.4,shake:Math.exp(-Math.max(0,t-B.hit)*1.2)*(t>B.hit?1:0)});}
   if(t<233.4){k=(t-229.9)/3.5;return s([-150-16*k,74+9*k,300-26*k],shAdd(AEG.p,[330-40*k,-40,210],1),24,{at:[0,0,60],r:210,roll:-.05+.06*k,shake:.35*smooth(231.6,232.6,t)*(1-smooth(232.8,233.4,t))});}
   if(t<239.4){k=(t-233.4)/6;return r('cabin',[.10-.06*k,1.66,-1.70+.10*k],[0,1.70,-.5],52,{mark:[0,1.63,-.62]});}
   if(t<B.wakes){k=(t-239.4)/8.2;return s(onA(-205+26*k,-54+30*k,-150+44*k),onA(0,6,38),30,{at:onA(0,0,40),r:260,roll:-.12+.16*k});}
@@ -77486,6 +77502,7 @@ function frame(dt,now){
 }
 return {open,close,frame,key,get on(){return !!V;},get lens(){return V?.lens;},get state(){return V;},frameAt,B,RUN,LINES};
 })();
+filmOn=()=>VEIN.on||REFUSAL.on;
 $('bRefusal').onclick=()=>REFUSAL.open();
 
 
