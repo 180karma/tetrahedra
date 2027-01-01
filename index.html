@@ -11122,7 +11122,7 @@ void leviBend(inout vec3 p,inout vec3 n,int tag,vec3 at){
   p=vec3(s+p.x*c,p.y,p.z-p.x*d*c);n=vec3((n.x+n.z*d)*c,n.y,(n.z-n.x*d)*c);
 }
 invariant gl_Position;
-out vec3 vW,vN,vCol,vP,vL_;out vec2 vUV;out float vAO,vSky,vEmi;out vec4 vL;flat out int vMat;
+out vec3 vW,vN,vP,vL_;out vec2 vUV;centroid out vec3 vCol;centroid out float vAO,vSky;out float vEmi;out vec4 vL;flat out int vMat;
 void main(){vec3 ap=aP,an=aN.xyz;vMat=int(aN.w*127.+.5);vUV=vMat==13?aUV:(aUV-.5)*512.;vCol=aC.rgb;
   if(uFleet!=0){mat3 B=fleetBasis();ap=aFleetPos.xyz+B*aP*aFleetPos.w;an=B*an;vUV=vUV*.0625*aFleetPos.w+aFleetPos.xz*3.1;if(aE.y<.01)vCol*=mix(vec3(1.),aFleetTint,.8)*.84;}
   if(uReleased>0&&uFleet==0&&abs(aE.w*255.-247.)<.25&&int(aE.z*255.+.5)<=uReleased){
@@ -11137,7 +11137,7 @@ const HULLZFS=`#version 300 es
 precision mediump float;void main(){}`;
 const HULLFS=`#version 300 es
 precision highp float;precision highp int;precision highp sampler2DShadow;precision highp sampler3D;
-in vec3 vW,vN,vCol,vP,vL_;in vec2 vUV;in float vAO,vSky,vEmi;in vec4 vL;flat in int vMat;
+in vec3 vW,vN,vP,vL_;in vec2 vUV;centroid in vec3 vCol;centroid in float vAO,vSky;in float vEmi;in vec4 vL;flat in int vMat;
 uniform vec3 uCam,uSunDir,uSunCol,uSkyCol,uGndCol,uFogCol,uZen,uHor,uGlow;uniform vec2 uFog;uniform mat3 uMdl;
 uniform int uShadowOn,uNL;uniform sampler2DShadow uShadow;uniform float uTexel,uTime,uUnder,uNight,uSunset,uAlpha;
 uniform vec4 uLights[12];uniform vec3 uLCol[12];
@@ -11186,7 +11186,7 @@ void main(){
   float px=clamp(sqrt(max(dot(d1,d1),dot(d2,d2)))*.8,1e-4,40.);   // metres of hull to a pixel
   vec3 a2=cross(dp2,N),a1=cross(N,dp1),T=a2*d1.x+a1*d2.x,B=a2*d1.y+a1*d2.y;float tm=max(dot(T,T),dot(B,B));
   if(tm>1e-20){float k=inversesqrt(tm);T*=k;B*=k;}else{T=normalize(cross(vec3(.3,.9,.2),N));B=cross(N,T);}
-  vec3 base=pow(vCol,vec3(1.75)),emi=vec3(0.);float rough=.55,metal=.1,ao=1.,cav=0.;vec2 bmp=vec2(0.);
+  vec3 base=pow(clamp(vCol,0.,1.),vec3(1.75)),emi=vec3(0.);float rough=.55,metal=.1,ao=1.,cav=0.;vec2 bmp=vec2(0.);
   bool fed=uCap.x<.5,bone=uCap.x>7.5;int m=vMat;
   float broad=fbm(uv*.021+3.),wear=fbm(uv*vec2(.31,.23)+11.),streak=fbm(uv*vec2(.85,.045)+5.);
   float fine=1.-smoothstep(.05,.3,px);
@@ -11333,8 +11333,21 @@ void main(){
   }
   cav*=1.-.15*step(8.5,float(m))*step(float(m),15.5);
   if(uHang.x>0.){   // roots and vines lose their colour level by level
-    float hd=distance(uCam,vW),k=.34*smoothstep(uHang.x*.75,uHang.x*1.15,hd)+.32*smoothstep(uHang.y*.75,uHang.y*1.15,hd);float gy=dot(base,vec3(.30,.55,.15));base=mix(base,vec3(gy),k);emi=mix(emi,vec3(dot(emi,vec3(.30,.55,.15))),k);
+    float hd=distance(uCam,vW),k=.34*smoothstep(uHang.x*.75,uHang.x*1.15,hd)+.32*smoothstep(uHang.y*.75,uHang.y*1.15,hd);float gy=dot(base,vec3(.30,.55,.15));base=mix(base,vec3(gy),k);
     if(uHang.z>.5){base=mix(base,uHang.z>4.5?vec3(1.,.12,.1):uHang.z>3.5?vec3(1.,.55,.05):uHang.z>2.5?vec3(.2,.9,.2):uHang.z>1.5?vec3(.1,.5,1.):vec3(.55,.2,.9),.75);}
+    // Thin leaves cover only a few MSAA samples. Keep their centroid colour
+    // and use diffuse transmission instead of the hull's glossy sky and rim.
+    vec3 leafN=normalize(N+(T*bmp.x+B*bmp.y)*(.42*(1.-smoothstep(8.,uHang.x,hd))));
+    float nl=dot(leafN,normalize(uSunDir)),sky=clamp(vSky,0.,1.);
+    float sunMask=(uShadowOn==1?shadowF(vL):1.)*smoothstep(.08,.55,sky);
+    float diffuse=max(nl,0.)+(m==23||m==19?.24:0.)*max(-nl,0.);
+    float shade=(1.-.72*clamp(cav,0.,1.))*mix(.45,1.,clamp(vAO,0.,1.));
+    vec3 ambient=mix(uGndCol,uSkyCol,.5+.5*leafN.y)*(.10+.18*sky+.72*sky*sky);
+    vec3 lamp=pointLights(vW,leafN,0.)*shade;
+    vec3 lit=base*((ambient+vec3(.030,.036,.050))*shade+uSunCol*diffuse*sunMask+lamp);
+    if(uUnder>.5)lit*=uwAtt(vW.y,.85);
+    o=vec4(fogApply(liftDark(lit,sky,lamp),vW),uAlpha);
+    return;
   }
   if(uGrid>0.){float sz=32.,dm=dist/S;for(int i=0;i<4;i++)if(sz*uGrid/dm>=80.)sz*=.5;vec3 q=vP/sz,f=abs(fract(q)-.5),id=floor(q);float e=max(f.x,max(f.y,f.z));base=mix(base,(.5+.5*cos(vec3(0.,2.1,4.2)+h1(dot(id,vec3(1.,57.,113.)))*6.28)),.55);emi*=.5;}
   // light
