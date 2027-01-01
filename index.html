@@ -1378,6 +1378,10 @@ body #distressToast{transform:translate(-50%,10px)}body #distressToast.show{tran
             <span>New Game</span>
             <small>Launch orbital descent sequence</small>
           </button>
+          <button id="bStartCuts" class="startBtn subtle" type="button">
+            <span>Cut Scenes</span>
+            <small>Watch the story in four episodes</small>
+          </button>
           <button id="bStartLoad" class="startBtn subtle" type="button">
             <span>Load a Save</span>
             <small>From a file or a progress seed</small>
@@ -1484,10 +1488,7 @@ body #distressToast{transform:translate(-50%,10px)}body #distressToast.show{tran
     <p class="lede">An endless, fully deformable world in the style of Astroneer: terrain is a voxel density field turned into a smooth surface with marching cubes. Mine, fill and flatten it with the terrain tool, chop trees, mine glowing crystals and light the night with lamps.</p>
     <div class="row"><button id="play" class="primary">Play</button><button class="ghost" id="bToStartScreen" type="button">Start Screen</button><button class="ghost" id="bOpenMapMenu">World Map</button><button class="ghost" id="bOpenBook">Encyclopedia</button><button class="ghost" id="bOpenLoreMenu">Mission Logs</button><span id="status">Shaping terrain…</span></div>
     <div class="menuUtilRow">
-      <button class="ghost" id="bArkBattle" type="button">Battle of the Arks</button>
-      <button class="ghost" id="bVeinNine" type="button">Vein Nine · Kestrel's Story</button>
-      <button class="ghost" id="bRefusal" type="button">The Refusal · Chapters 4 and 5</button>
-      <button class="ghost" id="bWatchIntro" type="button">Watch Intro Cutscene</button>
+      <button class="ghost" id="bCutScenes" type="button">Cut Scenes</button>
       <button class="ghost" id="bSaveMenu" type="button">Save or load a file or seed</button>
       <button class="ghost" id="bTakePhoto" type="button">Take Photo</button>
       <button class="ghost" id="bRecordVideo" type="button">Record Video · 50 FPS</button>
@@ -1997,17 +1998,17 @@ textarea{width:100%;min-height:90px;padding:8px;font:11px ui-monospace,monospace
 const $=id=>document.getElementById(id);
 let fleetLab=null,leviLab=null;
 for(const type of ['keydown','keyup'])window.addEventListener(type,e=>{
-  if(VEIN.on&&e.code!=='F8'&&e.code!=='F9'){e.stopImmediatePropagation();VEIN.key(e,type);return;}
-  if(REFUSAL.on&&e.code!=='F8'&&e.code!=='F9'){e.stopImmediatePropagation();REFUSAL.key(e,type);return;}
+  const film=window.filmPlaying?.();   // (the films are made much further down, out of this block's sight)
+  if(film&&e.code!=='F8'&&e.code!=='F9'){e.stopImmediatePropagation();film.key(e,type);return;}
   if(!fleetLab||e.code==='F8'||e.code==='F9')return;
   e.stopImmediatePropagation();
   if(fleetLab.battle){
     const b=fleetLab.battle;
-    if(e.code==='Escape'){e.preventDefault();if(type==='keydown')endArkBattle();}
-    if(e.code==='Space'){e.preventDefault();if(type==='keydown'&&!e.repeat)arkPause(b,!b.paused);}
+    if(e.code==='Escape'){e.preventDefault();if(type==='keydown')window.fleetKeys.end();}
+    if(e.code==='Space'){e.preventDefault();if(type==='keydown'&&!e.repeat)window.fleetKeys.pause(b);}
     return;
   }
-  if(e.code==='Escape'){closeFleetLab();return;}
+  if(e.code==='Escape'){window.fleetKeys.close();return;}
   if(e.target.tagName==='SELECT'&&e.code!=='KeyE')return;
   if(!['KeyW','KeyA','KeyS','KeyD','Space','KeyC','ShiftLeft','ShiftRight','KeyE'].includes(e.code))return;
   e.preventDefault();
@@ -58490,6 +58491,10 @@ function stepIntroCutscene(dt){
     if(CINE.shake>0.01){const sh=CINE.shake*0.65;CINE.camPos[0]+=Math.sin(t*58)*sh;CINE.camPos[1]+=Math.cos(t*51)*sh;}
   }
   updateCineHUD(t);
+  if(CINE.episode){   // fades to black before the ship meets the air of Tetrahedria
+    if(t>CT.W-1.6){const f=$('cineFlash');f.style.background='#000';f.style.opacity=smooth(CT.W-1.6,CT.W-.2,t);}
+    if(t>=CT.W-.15){finishIntroCutscene();return;}
+  }
   if(t>=CINE_DUR)finishIntroCutscene();
 }
 
@@ -58634,7 +58639,7 @@ function startIntroCutscene(isReplay=false){
   if(document.pointerLockElement)document.exitPointerLock();
   playing=false;
   initCine();
-  CINE.active=true;CINE.t=0;CINE.phase=0;CINE.reentry=0;CINE.blur=0;CINE.dmgFlash=0;CINE.shake=0;CINE.wide=1;
+  CINE.episode=null;CINE.active=true;CINE.t=0;CINE.phase=0;CINE.reentry=0;CINE.blur=0;CINE.dmgFlash=0;CINE.shake=0;CINE.wide=1;
   CINE.track=null;CINE.wreckSpawned=false;CINE.rose=false;CINE.lastLineIdx=-1;CINE.replay=!!isReplay;CINE.cues.clear();
   if(RAGDOLL.active)stopRagdoll(false);
   findIntroCrashSpot();
@@ -58656,18 +58661,21 @@ function finishIntroCutscene(skipped=false){
   CINE.active=false;
   cineMusicStop();
   cineStopAudio();
-  introSeen=true;
+  const episode=!!CINE.episode;
+  if(!episode)introSeen=true;
   if(!CINE.track)findIntroCrashSpot();
-  ensurePlayerCrashSite();
+  if(!episode)ensurePlayerCrashSite();
   if(RAGDOLL.active)stopRagdoll(false);
   // the robot starts facing its wreck
-  if(!CINE.replay||skipped){P.yaw=Math.atan2(-(CINE.crashX-P.x),-(CINE.crashZ-P.z));P.pitch=-0.06;CHAR.bodyYaw=P.yaw;}
+  if(!episode&&(!CINE.replay||skipped)){P.yaw=Math.atan2(-(CINE.crashX-P.x),-(CINE.crashZ-P.z));P.pitch=-0.06;CHAR.bodyYaw=P.yaw;}
   document.body.classList.remove('cine-active');
   const ov=$('cineOverlay');if(ov)ov.classList.remove('show','bars-open');
   $('cineComm').className='';$('cineAlert').className='';$('cineTitleCard').className='';
   $('cineFlash').style.opacity='0';
   CINE.track=null;CINE.draws.length=0;cineMesh.n=0;cineFxMesh.n=0;freeCineMeshes();
-  wreckDirty=true;saveDirty=true;
+  wreckDirty=true;
+  if(episode){finishIntroEpisode(skipped);return;}
+  saveDirty=true;
   openingAfterBuiltin(skipped);
 }
 function skipIntroCutscene(){finishIntroCutscene(true);}
@@ -71441,7 +71449,6 @@ if($('bDeathTitle'))$('bDeathTitle').addEventListener('click',()=>deathToTitle()
 
 function updatePlayBtn(){$('play').textContent=menuFromStart?'Back':everPlayed?'Resume':'Play';}
 $('play').addEventListener('click',()=>{if(menuFromStart&&!everPlayed){openStartScreen();return;}play();});
-if($('bWatchIntro'))$('bWatchIntro').addEventListener('click',()=>{GAME_FS.userExited=false;GAME_FS.userExited=false;enterGameFullscreen();startOpening(true);});
 if($('bCineSkip'))$('bCineSkip').addEventListener('click',()=>{GAME_FS.userExited=false;enterGameFullscreen();skipIntroCutscene();});
 function play(fromCine=false){if(!ASSET.ready&&!fromCine){ASSET.want='play';setBootLoadVisible(true);return;}audioInit();GAME_FS.userExited=false;GAME_FS.userExited=false;enterGameFullscreen();closeStartScreen();if(!fromCine&&!everPlayed&&!introSeen&&!CINE.active){startIntroCutscene(false);return;}$('menu').classList.remove('show');playing=true;everPlayed=true;hasSavedGame=true;updatePlayBtn();updateStartScreenUI();pushBackState('play');if(!terrainLinked){WORLD_LOAD.cover=true;bootSet(Math.max(4,WORLD_LOAD.pct||4),'Preparing planet surface…');setBootLoadVisible(true);}if(gpuMoved){gpuMoved=false;saveSettings();toast('Lighter graphics for this laptop GPU · change them in World and graphics');}
 if(touchMode||isTouch){touchMode=true;document.body.classList.add('touch-ui');$('touch').hidden=false;$('keysTouch').hidden=false;enterGameFullscreen();}else lockPointer();updateMinimapVis();syncBuildBar();canvas.focus();}
@@ -71456,6 +71463,7 @@ function pushBackState(tag){
   }catch(_){}
 }
 function closeTopPopup(){
+  if(closeEpisodes())return true;
   if(CINE.active){skipIntroCutscene();return true;}
   if(DEATH.active){if(DEATH.shown){deathToTitle();return true;}return true;}
   if(DISTRESS.scene.on){closeDistressScene(true);return true;}
@@ -73641,6 +73649,7 @@ function closeFleetLab(){
   gl.bindVertexArray(null);gl.enable(gl.CULL_FACE);
 }
 $('bFleetLab').onclick=openFleetLab;
+window.fleetKeys={close:closeFleetLab,end:()=>endArkBattle(),pause:b=>arkPause(b,!b.paused)};
 // ---- Leviathan Lab (Dev tools): one animal in open water, a camera to go round it, and the state of its modules
 function openLeviLab(){
   if(leviLab||fleetLab)return;
@@ -74215,7 +74224,6 @@ function endArkBattle(){
   f.keys.clear();CLINE.n=0;fxo=0;
   if(!b.fromLab)closeFleetLab();
 }
-$('bArkBattle').onclick=startArkBattle;
 function arkTick(b,dt){
   if(b.loading){
     if(fleetLab.targets.length<4||!arkPrepare(b))return;
@@ -74223,7 +74231,7 @@ function arkTick(b,dt){
     if(!b.paused)cineStartAudio();
   }else if(!b.paused&&!document.hidden)b.t+=dt;
   const t=b.t;
-  if(t>=ARK_RUN){endArkBattle();return;}
+  if(t>=ARK_RUN){const lab=b.fromLab;endArkBattle();if(!lab)showEpisodes(3);return;}
   arkMusic(b);
   if(b.localArt)b.art.hidden=true;
   b.bar.value=t;$('abClock').textContent=arkClock(t)+' / '+arkClock(ARK_RUN);
@@ -76425,7 +76433,7 @@ function roomScene(b,t,C,now){
 function frame(dt,now){
   if(!stepShipTextures(8).done||!stepCharTextures(8).done)return;const b=V;
   if(b.step!=='ready'){prepare(b);b.seen++;if(b.step!=='ready')return;b.show=performance.now();}
-  clock(dt);if(!V)return;if(b.t>=RUN){close();return;}const st=sceneAt(b.t);words(st,b.t);draw(st,now);
+  clock(dt);if(!V)return;if(b.t>=RUN){close();showEpisodes(1);return;}const st=sceneAt(b.t);words(st,b.t);draw(st,now);
 }
 // The nest at any second of it, for another film. begin() makes the keeper of it all, warm() the small things a step at a time, make() the
 // rock (a job to be run in slices), shoot() one frame of it, with the camera where the other film has put it.
@@ -76445,7 +76453,6 @@ const guest={
 const kit={begin,person,bakeProp,killSwitch,switchCover,fingers,startCue,retryCue};   // (the next film is made with these too)
 return {open,close,frame,key,get on(){return !!V;},get lens(){return V?.lens;},get state(){return V;},frameAt,species,beast,kit,guest};
 })();
-$('bVeinNine').onclick=()=>VEIN.open();
 
 // ===================== The Refusal: the film of chapters four and five =====================
 // Five minutes, from tea aboard the Aegis Spire to the first battle of Operation Glass Curtain. Like Vein Nine it is a function
@@ -77521,14 +77528,14 @@ function open(from=0){
   #rfNext{z-index:2;position:absolute;inset:0;display:none;place-items:center;align-content:center;gap:22px;text-align:center}#rfNext p{font:400 clamp(15px,1.7vw,26px)/1.5 Georgia,serif;color:#c9ccd2;margin:0}#refusal button{background:#14181dcc;color:#fff;border:1px solid #4a4f57;border-radius:7px;padding:7px 12px;font:inherit;cursor:pointer}#rfNext button{padding:13px 22px;font-size:16px;border-color:#a9c4de}
   #refusal nav{position:absolute;top:1vh;right:2vw;display:flex;gap:8px;align-items:center;transition:opacity .3s;z-index:2;font-variant-numeric:tabular-nums}#refusal nav.dim{opacity:0}#refusal nav.dim:focus-within{opacity:1}#refusal input{width:24vw;accent-color:#9fc4e8}#refusal.idle{cursor:none}
   </style><div id="rfBin"></div><div id="rfSet"></div><div id="rfHud"><div class="k"></div><div class="n"></div><div class="t"></div></div><div id="rfWhite"></div><div id="rfTitle"><i>THE QUIET WORM</i><b>THE REFUSAL</b></div><div id="rfSay" hidden><b></b><span></span></div><div id="rfCover">PREPARING THE FILM</div>
-  <div id="rfNext"><p>The Battle of the Arks had begun.</p><button id="rfBattle" type="button">Watch Battle of the Arks</button></div>
+  <div id="rfNext"><p>The Battle of the Arks had begun.</p><button id="rfBattle" type="button">Watch next · Episode 3: Battle of the Arks</button><button id="rfList" type="button">All episodes</button></div>
   <nav><span id="rfClock"></span><input id="rfBar" type="range" min="0" max="${RUN-.1}" step=".1" value="0" aria-label="Scene time"><button id="rfSound" type="button">Sound</button><button id="rfPause" type="button">Pause</button><button id="rfEnd" type="button">Exit</button></nav>`;
   document.body.append(ui);const $q=s=>ui.querySelector('#rf'+s);
   V={ui,t:from,step:'shaders',paused:false,show:performance.now(),old:canvas.style.cssText,cam:camPos.slice(),pm:PM.slice(),vm:VM.slice(),vp:VP.slice(),ivp:IVP.slice(),q:{cover:$q('Cover'),white:$q('White'),title:$q('Title'),say:$q('Say'),set:$q('Set'),hud:$q('Hud'),bin:$q('Bin'),next:$q('Next'),nav:ui.querySelector('nav'),bar:$q('Bar'),clock:$q('Clock'),pause:$q('Pause'),sound:$q('Sound')}};
   V.cues=musicCues();loadTrack(V);canvas.style.cssText+=';z-index:2147483645;display:block;visibility:visible;opacity:1;filter:none';
   V.q.sound.onclick=()=>{const b=V;if(S.sound&&AC?.state==='running'&&!b.cues.some(c=>c.blocked||c.failed)){S.sound=false;mute();}else{S.sound=true;audioInit();loadTrack(b);const seen=new Set();for(const c of b.cues){if(!seen.has(c.audio))K.retryCue(c);else c.failed=c.blocked=false;seen.add(c.audio);}syncMusic(b,!b.paused);}$('sSound').checked=S.sound;saveSettings();};
   ui.onpointermove=ui.onpointerdown=e=>{V.show=performance.now();if(e.type==='pointerdown'&&e.target!==V.q.sound)for(const c of V.cues)c.blocked=false;if(AC?.state==='suspended')AC.resume();};
-  V.q.bar.oninput=()=>{V.t=+V.q.bar.value;V.show=performance.now();mute();};$q('End').onclick=close;V.q.pause.onclick=e=>{pause(!V.paused);e.currentTarget.blur();};$q('Battle').onclick=()=>{close();startArkBattle();};
+  V.q.bar.oninput=()=>{V.t=+V.q.bar.value;V.show=performance.now();mute();};$q('End').onclick=close;V.q.pause.onclick=e=>{pause(!V.paused);e.currentTarget.blur();};$q('Battle').onclick=()=>{close();startArkBattle();};$q('List').onclick=()=>{close();showEpisodes();};
 }
 function pause(on){V.paused=on;V.q.pause.textContent=on?'Resume':'Pause';V.show=performance.now();mute();}
 function mute(){if(!V)return;syncMusic(V,false);if(V.src){const {src,g}=V;V.src=null;try{g.gain.setTargetAtTime(0,AC.currentTime,.008);src.stop(AC.currentTime+.05);}catch(_){}}}
@@ -77626,7 +77633,57 @@ const fx={star,fires,flying,streak,ready(b){
 return {open,close,frame,key,fx,get on(){return !!V;},get lens(){return V?.lens;},get state(){return V;},frameAt,B,RUN,LINES};
 })();
 filmOn=()=>VEIN.on||REFUSAL.on;
-$('bRefusal').onclick=()=>REFUSAL.open();
+window.filmPlaying=()=>VEIN.on?VEIN:REFUSAL.on?REFUSAL:null;
+
+// ===================== Cut scenes as episodes =====================
+// In story order. Each ends on a card that offers the next; the list is reached from the start screen and the menu.
+const EPISODES=[
+  {title:'Vein Nine',sub:"Kestrel's story, on the asteroid",play:()=>VEIN.open()},
+  {title:'The Refusal',sub:'The quiet worm, and what Kestrel refuses',play:()=>REFUSAL.open()},
+  {title:'Battle of the Arks',sub:'Operation Glass Curtain',play:()=>startArkBattle()},
+  {title:'The Last Seed',sub:'GEN-07 runs for Tetrahedria',play:()=>playIntroEpisode()}
+];
+function closeEpisodes(){const el=$('episodes');if(!el)return false;el.remove();return true;}
+// ended: the number of the episode that has just run out (none: the plain list)
+function showEpisodes(ended){
+  closeEpisodes();
+  const el=document.createElement('div');el.id='episodes';el.setAttribute('role','dialog');el.setAttribute('aria-modal','true');el.setAttribute('aria-label','Cut Scenes');
+  const row=(e,i,lead,cls='')=>`<button type="button" data-ep="${i}" class="${cls}"><i>${lead}Episode ${i+1}</i><b>${e.title}</b><span>${e.sub}</span></button>`;
+  const next=ended&&EPISODES[ended];
+  el.innerHTML=`<style>
+  #episodes{position:fixed;inset:0;z-index:2147483647;display:flex;flex-direction:column;overflow:auto;padding:24px 16px;background:radial-gradient(120% 90% at 50% 0,#10202c,#020409 70%);color:#e9eef2;font:14px system-ui}
+  #episodes>div{margin:auto;width:min(440px,100%);display:grid;gap:10px}
+  #episodes h2{font:400 clamp(22px,5vw,34px) Georgia,serif;letter-spacing:.12em;text-align:center;margin:0 0 8px}
+  #episodes button{background:#14181dd9;color:inherit;border:1px solid #3c4651;border-radius:10px;padding:12px 16px;font:inherit;cursor:pointer;text-align:left}
+  #episodes button:hover,#episodes button:focus-visible,#episodes button.next{border-color:#9fc4e8}
+  #episodes i{display:block;font-style:normal;font-size:11px;letter-spacing:.24em;text-transform:uppercase;color:#9fc4e8}
+  #episodes b{display:block;font-size:17px;margin:3px 0 1px}#episodes span{opacity:.7}
+  #episodes button.plain{text-align:center}
+  </style><div>`+(ended
+    ?`<h2>End of Episode ${ended}</h2>`+(next?row(next,ended,'Watch next · ','next'):'<p style="text-align:center;margin:0 0 6px">The story continues on Tetrahedria.</p>')+'<button type="button" class="plain" data-list>All episodes</button>'
+    :'<h2>Cut Scenes</h2>'+EPISODES.map((e,i)=>row(e,i,'')).join(''))
+    +'<button type="button" class="plain" data-close>Close</button></div>';
+  el.onclick=e=>{const b=e.target.closest('button');if(!b)return;
+    if('list' in b.dataset){showEpisodes();return;}
+    closeEpisodes();
+    if(b.dataset.ep){GAME_FS.userExited=false;enterGameFullscreen();EPISODES[b.dataset.ep].play();}};
+  document.body.append(el);el.querySelector('button').focus();pushBackState('episodes');
+}
+// the opening, watched as an episode: it stops short of Tetrahedria and gives the screen back without touching the game
+function playIntroEpisode(){
+  if(!ASSET.ready){setBootLoadVisible(true);setTimeout(()=>{if(ASSET.ready){setBootLoadVisible(false);playIntroEpisode();}else playIntroEpisode();},250);return;}
+  const menu=$('menu').classList.contains('show');
+  const at=[P.x,P.y,P.z,P.yaw,P.pitch,CHAR.bodyYaw];
+  cineMusicPrime();OPEN.ret=false;OPEN.after=false;startIntroCutscene(true);
+  CINE.episode={menu,at};$('bCineSkip').textContent='Skip ⏭';
+}
+function finishIntroEpisode(skipped){
+  const {menu,at}=CINE.episode;CINE.episode=null;[P.x,P.y,P.z,P.yaw,P.pitch,CHAR.bodyYaw]=at;$('bCineSkip').textContent='Skip Intro ⏭';
+  if(menu){$('menu').classList.add('show');updateMinimapVis();}else openStartScreen();
+  showEpisodes(skipped?0:EPISODES.length);
+}
+$('bStartCuts').onclick=$('bCutScenes').onclick=()=>showEpisodes();
+addEventListener('keydown',e=>{if(e.code==='Escape'&&$('episodes')){e.preventDefault();e.stopImmediatePropagation();closeEpisodes();}},true);
 
 
 function frame(now){requestAnimationFrame(frame);
