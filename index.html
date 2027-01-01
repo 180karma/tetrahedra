@@ -77041,10 +77041,10 @@ const LOOK_A=onD(0,16,640);   // where the camera waits for the second wave
 // Two staggered files straddle Tribunal. Keep transverse separation even at warp.
 const arrival=i=>SHOTB[0]-.35+i*.34;
 const wave2=(i,t)=>{
-  const age=t-arrival(i);if(age<0)return null;
-  const far=Math.pow(1-clamp(age/1.9,0,1),4.4);
+  const age=t-arrival(i);if(age<-.65)return null; // enter beyond the far plane
+  const path=Math.pow(Math.max(0,1-age/1.9),4.4),far=Math.min(1,path);
   const side=i%2?1:-1,row=i>>1;
-  return {p:onD(side*(52+15*(row%2)),(row-2)*38+side*5,-6200*far-190+58*age,LOOK_A),far};
+  return {p:onD(side*(52+15*(row%2)),(row-2)*38+side*5,-6200*path-190+58*age,LOOK_A),far};
 };
 // the duel: one Ark fighter on the tail of one gunship, down a long curve towards the enemy
 const duel=t=>{const k=t-SHOTB[3];return [-190-78*k-3*k*k,58+16*Math.sin(k*1.1+.4)+5*k,-300-104*k];},DUEL={at:SHOTB[3]+2.35};
@@ -77065,14 +77065,29 @@ function battle(b,t){
     late.push(()=>{for(let i=0;i<WAVE_COUNT;i++){const w=wave2(i,t);if(w&&w.far>.0002){const tail=shAdd(w.p,DR.dir,-14*SMALL);cineLine([tail,shAdd(tail,DR.dir,-3600*w.far-40)],u=>(.9+4*w.far)*(1-u*.8),[150,120,255],u=>235*(1-u)*Math.min(1,.12+w.far*12),1.5);}
       const t0=arrival(i)+1.9*.42,a=t-t0;if(a>0&&a<.5){const c=wave2(i,t).p;star(shAdd(c,DR.dir,-30),26*Math.exp(-a*7),[170,146,255],Math.exp(-a*5));}}});
   }
-  if(N===1){   // along Tribunal's flank with every small gun she has
-    const guns=[[-9,9.5,-16],[9,9.5,-16],[-13,8.6,4],[13,8.6,4],[0,12.5,-10],[0,24,6]],aim=(x,y,z,s)=>shAdd(trib(x*3+40*Math.sin(s*.9+x),y-120+30*Math.sin(s*.6+z),-900),[0,0,0],1);
-    guns.forEach(([x,y,z],i)=>gun({from:s=>trib(x,y+1.4,z-7,s),to:s=>aim(x,y,z,s),rate:7,v:760,col:VOLT,w:.42,len:26,life:1.3,flash:2.8,spread:.012,seed:i,on:burst(.55,.62,i*.21)}));
-    for(let i=0;i<9;i++)for(const s_ of [-1])gun({from:s=>trib(s_*20.4,-3.4,-66+i*11.4,s),to:s=>shAdd(trib(s_*(260+60*Math.sin(s*.8+i)),-70+50*Math.sin(s*1.1+i*2),-420),[0,0,0],1),rate:19,v:640,col:VOLT,w:.13,len:9,life:.9,flash:1.5,spread:.03,seed:20+i,on:burst(.8,.55,i*.37)});
+  // Track real world-space hulls across the arrival, flank pass and counter-launch cuts.
+  if(N<=2){
+    const target=i=>ARKS[i%3].slice(0,3);
+    const guns=[[-9,9.5,-16],[9,9.5,-16],[-13,8.6,4],[13,8.6,4],[0,12.5,-10],[0,24,6]];
+    guns.forEach(([x,y,z],i)=>gun({from:s=>trib(x,y+1.4,z-7,s),to:()=>target(i),rate:7,v:1120,col:VOLT,w:.42,len:32,life:2.55,flash:2.8,spread:.005,seed:i,on:burst(.55,.62,i*.21)}));
+    for(let i=0;i<9;i++)gun({from:s=>trib(-20.4,-3.4,-66+i*11.4,s),to:()=>target(i),rate:9,v:1040,col:VOLT,w:.16,len:15,life:2.75,flash:1.5,spread:.008,seed:20+i,on:burst(.8,.55,i*.37)});
+  }
+  if(N===1){
     for(let i=0;i<6;i++)fed(i,q=>trib(-65-18*i+3*Math.sin(q*1.3+i),2+7*Math.sin(i*2.2)+2*Math.sin(q+i),70+22*i-74*(q-SHOTB[1]-.15*i)),1.7,.25*Math.sin(t*1.2+i));
   }
   if(N===2){   // the Arks answer: everything on the racks, out past the bows
-    for(let i=0;i<16;i++){const t0=SHOTB[2]-1.75+i*.30,s_=i&1?1:-1,R=mulberry32(i*13+3),X=5+R()*13,Y=-24+R()*46,at=q=>{const a=Math.max(0,q-t0);return [s_*(56+X*Math.min(1,a*.5)+a*a*2.2),Y*.6+Y*.10*a*a+2*Math.sin(a*2+i),-112-38*a-17*a*a];};if(t>t0)ark(i,at,1.3,s_*-.5*smooth(.6,2.2,t-t0));}
+    // Run the entire flight path before each bow crossing, including on a seek.
+    // Approach from astern in staggered lanes outside the rings, then fan out.
+    for(let i=0;i<16;i++){
+      const t0=SHOTB[2]-1.75+i*.30,side=i&1?1:-1,lane=i>>1;
+      const at=q=>{
+        const a=q-t0,out=Math.max(0,a),inbound=Math.max(0,-a);
+        return [side*(82+6*(lane%3)+out*out*2.3),
+          (lane-3.5)*9+2*Math.sin(a*1.4+i)+(lane-3.5)*.65*out*out,
+          -112-62*a+19*inbound*inbound-8*out*out];
+      };
+      ark(i,at,1.3,-side*.5*smooth(.6,2.2,t-t0));
+    }
   }
   if(N===3){   // one of theirs, one of ours
     const L_=ark(0,duel,1.1,.55*Math.sin((t-SHOTB[3])*1.1+1.6)),dead=t>=DUEL.at;if(!dead)fed(0,prey,1.5,.9*Math.sin((t-SHOTB[3])*3.1));
@@ -77124,7 +77139,8 @@ function space(b,t,now,o={}){
     if(key<0||b.siloKey!==key){cbo=0;silos(row,t>=195,t);b.silo.n=cbo/28;streamUpload(b.silo,CBu.subarray(0,cbo));cbo=0;b.siloKey=key<0?null:key;}
     q.push({m:b.silo,p:[0,0,0],R:MDL_ID});
   }
-  if(war)for(const c of war.craft){const near=shLen(shSub(c.p,camPos))<900;if(near)q.push({m:CINE_MESH.get(c.key),p:c.p,R:shipFrameFromDir(c.p,c.d,c.roll,1).R.map(v=>v*c.k)});}
+  // The shot lists are bounded. Draw hulls all the way out to their engine trails.
+  if(war)for(const c of war.craft)q.push({m:CINE_MESH.get(c.key),p:c.p,R:shipFrameFromDir(c.p,c.d,c.roll,1).R.map(v=>v*c.k)});
   gl.activeTexture(gl.TEXTURE1);gl.bindTexture(gl.TEXTURE_2D,shadowTex);gl.activeTexture(gl.TEXTURE0);
   const sh=o.r?fleetSunPass(q.filter(e=>!e.wreck&&Math.hypot(...shSub(e.p,o.at))<o.r+420),o.at,o.r):false;
   for(const e of q){const near=sh&&Math.hypot(...shSub(e.p,o.at))<o.r*1.2+200;if(e.capital)drawCapital(e.m,e.p,e.R,near,6000,60000,now,true);else{K.person(e.m,e.p,e.R,true,near,now);gl.uniform1i(PCHAR.u.uOrbitalHull,0);}}
@@ -77308,12 +77324,15 @@ function room(b,t,C,now,cam){
     light([-.42,.40,-.82],[.98+2*b0,.88+2*b0,.78+1.9*b0],[.19,.16,.17],[.09,.07,.07]);
     lampAt(0,-.55,1.05,-.45,1.0,.42,.62,.86);lampAt(1,1.9,2.4,1.3,1.6+2.4*pu,1.25,.13,.06);lampAt(2,-1.9,2.3,1.9,1.5+1.9*pu,1.2,.18,.08);lampAt(3,.21,1.10,-.10,.5+.6*red,1.2,.14,.07);lampAt(4,0,1.7,-5.4,5.2*arc,.86,.93,1.1);lampAt(5,-1.5,2.8,-2.4,1.0,.9,.55,.28);
     const h=sp('HOLLIS'),shove=ease(147.7,148.3,t)*(1-ease(148.8,149.8,t)),near=ease(200,203,t),hv=near*(1-ease(205.3,205.5,t));
-    act(X.hollis,0,.55,.06+.5*shove-.75*ease(190.4,191,t)*(1-ease(194.4,195,t)),[{clip:'ease',t},{clip:'argue',t:t<170?t-157+5.0:t-190+12.2,w:.9*Math.max(ease(156,157,t)*(1-ease(167,168,t)),ease(190,190.8,t)*(1-ease(194.6,195.4,t)))}],{ly:.03*Math.sin(t*1.9)-.12*hv,lp:-.02-.12*hv+.03*h*Math.sin(t*5.1),R:hv>0?{p:[.20,1.13+.012*Math.sin(t*9),.07],pole:[.8,-.8,.2],w:hv}:shove>0?{p:[-.62,1.12,-.02],pole:[.6,-1,.3],w:shove}:null,L:hv>0?{p:[-.34,1.04,.06],pole:[-.8,-.8,.2],w:hv}:shove>0?{p:[-.86,1.12,.12],pole:[-.6,-1,.3],w:shove}:null,face:[[2,talk(h,t)*1.45],[8,.55+.2*h],[5,.0]]});cast.push(X.hollis);
+    act(X.hollis,0,.55,.06+.5*shove-.75*ease(190.4,191,t)*(1-ease(194.4,195,t)),[{clip:'ease',t},{clip:'argue',t:t<170?t-157+5.0:t-190+12.2,w:.9*Math.max(ease(156,157,t)*(1-ease(167,168,t)),ease(190,190.8,t)*(1-ease(194.6,195.4,t)))}],{ly:.03*Math.sin(t*1.9)-.12*hv,lp:-.02-.12*hv+.03*h*Math.sin(t*5.1),R:hv>0?{p:[.20,1.13+.012*Math.sin(t*9),.07],pole:[.8,-.8,.2],w:hv}:shove>0?{p:[-.62,1.12,-.02],pole:[.6,-1,.3],w:shove}:null,L:hv>0?{p:[-.34,1.04,.06],pole:[-.8,-.8,.2],w:hv}:shove>0?{p:[-.86,1.12,.12],pole:[-.6,-1,.3],w:shove}:null,face:[[2,talk(h,t)*1.45],[8,.55+.2*h],[5,.0]]});if(!C.scram)cast.push(X.hollis);   // Macro insert uses only the sculpted pressing hand.
     if(C.door){for(const [i,k,x,z,s] of [[0,'m1',-1.15,-3.0,1],[1,'m2',1.05,-2.55,-1]]){const kick=Math.max(0,Math.sin(t*38+i*2))*(Math.sin(t*2.3+i*2)>-.2?1:0);put(X[k],x,z,.10*s,{aimS:1,lp:-.02+.02*kick,m:{w:0}});cast.push(X[k]);}}
     parts.push([b_.bridge],[b_.doorway]);
-    const d=t-B.breach,o=d<0?0:Math.min(1.52,2.6*d*d),lf=d>.76?-.012*Math.sin((d-.76)*30)*Math.exp(-(d-.76)*8):0;parts.push([b_.leaf,[0,.02,-6.28],m3X(-(o+lf))]);   // it comes in like a tree
+    // Bridge is +Z. Lift the hinge by the depth of the raised latch as it lands.
+    const d=t-B.breach,impact=Math.sqrt(Math.PI/5.2),bounce=Math.max(0,d-impact),
+      angle=Math.min(Math.PI/2,2.6*Math.max(0,d)**2)-.07*Math.abs(Math.sin(19*bounce))*Math.exp(-7*bounce);
+    parts.push([b_.leaf,[0,.02+.25*Math.sin(angle),-6.28],m3X(angle)]);
     for(let i=0;i<3;i++){const w=d>1.2?(d-1.2)*[.40,.26,.30][i]:0,x=[-.05,-1.15,1.2][i],z=[-7.35,-8.3,-8.6][i]+Math.min(w,[1.7,1.2,1.2][i])+.02*Math.sin(t*9+i),y=.05*Math.abs(Math.sin(w*5));parts.push([b_.loader,[x*(d>1.2?.8:1),y,z],m3Y(Math.PI+.10*Math.sin(t*1.7+i*2))]);}
-    extras=E=>{if(C.scram){const P=[.21,.985,-.09];}   // blood from the hairline
+    extras=E=>{if(C.scram)return;   // blood from the hairline
       const f=X.hollis._fr.head;emitTube(E,[xformPt(f,-.055,.052,-.080),xformPt(f,-.058,.030,-.081),xformPt(f,-.066,.008,-.077),xformPt(f,-.065,-.022,-.079),xformPt(f,-.072,-.055,-.072)],.0013,.0013,6,CMAT.VISOR??CMAT.SKIN,[158,18,12],250,255);};
     parts.push([b_.killSwitch,[.21,.985,-.09],m3Y(.04),1]);
     after=()=>{
@@ -77360,7 +77379,7 @@ function room(b,t,C,now,cam){
 const PATH=[[0,-12,-20,128,0,6,40],[3.2,-34,-36,98,-2,0,30],[6.2,-70,-56,58,-8,2,8],[9.0,-58,-28,14,-6,4,-24],[12.4,-30,6,-24,-1,8,-60],[15.4,-18,19,-62,2,4,-130],[18.2,-11,22,-113,50,-10,-420],[20.4,-7,22,-140,90,-24,-640]];
 const along=(T,t)=>{let i=0;while(i<T.length-2&&t>=T[i+1][0])i++;const a=T[i],b=T[i+1],h=b[0]-a[0],k=clamp((t-a[0])/h,0,1),d=(j,c)=>{const p=T[Math.max(0,j-1)],q=T[Math.min(T.length-1,j+1)];return (q[c]-p[c])/(q[0]-p[0]);};return a.slice(1).map((_,n)=>{const c=n+1,k2=k*k,k3=k2*k;return (2*k3-3*k2+1)*a[c]+(k3-2*k2+k)*h*d(i,c)+(3*k2-2*k3)*b[c]+(k3-k2)*h*d(i+1,c);});};
 const hand=(t,k,s=0)=>[k*(wob(t*1.3,s)),k*wob(t*1.6,s+3),k*.5*wob(t*1.1,s+6)];
-const NEAREST=[0,0,-129];
+const LOCK_IN=196.3,LOCK_OUT=199.3;
 function frameAt(t){
   const s=(eye,aim,mm,o={})=>({eye,aim,mm,stop:11,mark:o.mark||aim,...o}),r=(room,eye,aim,mm,o={})=>({room,eye,aim,mm,stop:2.4,mark:aim,...o});let k;
   if(t<20){const p=along(PATH,t);return s(onA(p[0],p[1],p[2]),mix(onA(p[3],p[4],p[5]),[230,-10,130],ease(13.4,17.6,t)),24+24*ease(13.6,20,t),{roll:-.10*Math.sin(t*.33),at:AEG.p,r:135});}
@@ -77414,9 +77433,11 @@ function frameAt(t){
   if(t<185.1){k=(t-181.2)/3.9;return r('obs',[-1.20+.05*k,1.60,-4.75+.08*k],[-.02,1.52,-3.05],40,{mark:[.32,1.58,-3.32]});}
   if(t<190.4){k=(t-185.1)/5.3;const p=ferryAt(t);return s(onA(-58-34*k,-20+16*k,-26-10*k),mix(p,onA(0,6,-6),.35),30,{at:onA(0,0,10),r:140,roll:.06});}
   if(t<195){k=(t-190.4)/4.6;return r('bridge',shAdd([.62-.1*k,1.60,-1.05],sh(.014,8),1),[-.02,1.63,.52],62,{mark:[0,1.65,.44]});}
-  if(t<197.3){k=(t-195)/2.3;return s([-3.6+.5*k,25.2+.7*k,19.5+.8*k],[3.2,26.6,30],30,{at:[0,20,40],r:70,roll:-.08,stop:8});}
-  if(t<199.3){k=(t-197.3)/2;const e=[0,60,0],near=onA(...NEAREST),far=shLen(shSub(near,e));   // the lens hunts for her, runs past, and finds the nearest part of her: the needle at the bow
-    const pull=far*(1-.62*(1-ease(0,.34,k))+.30*Math.sin(3.1416*clamp((k-.26)/.40,0,1))*(1-ease(.50,.70,k)));return s(e,shLerp(onA(0,2,10),near,.30),170+190*ease(0,.35,k),{hud:'lock',at:AEG.p,r:140,stop:1.5,far:pull,reach:.115});}
+  if(t<LOCK_IN){k=(t-195)/(LOCK_IN-195);return s([-3.6+.5*k,25.2+.7*k,19.5+.8*k],[3.2,26.6,30],30,{at:[0,20,40],r:70,roll:-.08,stop:8});}
+  if(t<LOCK_OUT){ // Track the Spire from above its bow. The focus pull must never clip the target.
+    k=(t-LOCK_IN)/(LOCK_OUT-LOCK_IN);
+    const eye=onA(-485+35*k,122-18*k,-360+20*k),aim=onA(0,2,-6);
+    return s(eye,aim,61+17*ease(.05,.85,k),{hud:'lock',at:AEG.p,r:150,stop:5.6,focusDistance:shLen(shSub(aim,eye))*(.93+.07*ease(0,.42,k))});}
   if(t<202.9){return r('bridge',[.02,1.30,-.52],[.20,1.00,-.08],46,{mark:[.21,1.01,-.10],stop:4,scram:1});}
   if(t<205.35){return r('bridge',shAdd([-.26,1.66,-.62],sh(.006,9),1),[.0,1.67,.5],88,{mark:[0,1.68,.40]});}
   // ---- one shot. From here nothing makes a sound
@@ -77550,7 +77571,7 @@ function words(t){
   q.title.style.opacity=smooth(14.6,16,t)*(1-smooth(18.6,19.8,t));q.bar.value=at;q.clock.textContent=arkClock(at)+' / '+arkClock(RUN);const idle=!V.paused&&performance.now()-V.show>2200;q.nav.classList.toggle('dim',idle);V.ui.classList.toggle('idle',idle);
   const P_=PLACES.find(p=>t>=p[0]&&t<p[1]);if(P_){if(q.set.textContent!==P_[2])q.set.textContent=P_[2];q.set.style.opacity=smooth(P_[0],P_[0]+.4,t)*(1-smooth(P_[1]-.5,P_[1],t));}else q.set.style.opacity=0;
   let dark=1-smooth(.3,3,t);dark=Math.max(dark,smooth(47.9,48.55,t)*(1-smooth(48.6,49.6,t)),t>=B.end?1:0,t>=205.35&&t<206?1:0);q.cover.textContent='';q.cover.style.opacity=dark;q.white.style.opacity=t>=B.hit&&t<B.hit+3?.92*Math.exp(-Math.max(0,t-B.hit-.05)*5):t>=B.end-.34&&t<B.end?smooth(B.end-.34,B.end-.06,t):0;
-  const n=t<199.3?'':t<201.1?'00:04':t<202.6?'00:03':t<203.9?'00:02':t<205.35?'00:01':t<206?'00:00':'',H=q.hud,big=t>=205.35,lock=t>=197.3&&t<199.3;H.style.opacity=n||lock?1:0;H.className=big&&n?'big':lock?'lock':'';H.style.zIndex=big?3:1;if(H.children[1].textContent!==n)H.children[1].textContent=n;
+  const n=t<199.3?'':t<201.1?'00:04':t<202.6?'00:03':t<203.9?'00:02':t<205.35?'00:01':t<206?'00:00':'',H=q.hud,big=t>=205.35,lock=t>=LOCK_IN&&t<LOCK_OUT;H.style.opacity=n||lock?1:0;H.className=big&&n?'big':lock?'lock':'';H.style.zIndex=big?3:1;if(H.children[1].textContent!==n)H.children[1].textContent=n;
   const T=lock?'TUBE 01   ARMED\nKEY A     ACCEPTED\nKEY B     ACCEPTED\nTARGET    FSV-04 AEGIS SPIRE\nRANGE     11 980 km':'';if(H.children[2].textContent!==T)H.children[2].textContent=T;
   const bin=t>=117.6&&t<B.breaker+.12;q.bin.style.opacity=bin?.75*(.5+.5*Math.sin(t*47)):0;if(bin){const R=mulberry32(Math.floor(t*16));let z='';for(let i=0;i<3400;i++)z+=R()<.5?'0':'1';q.bin.textContent=z;}
   q.next.style.display=t>=B.end+.7?'grid':'none';
@@ -77579,7 +77600,7 @@ function draw(t,now){
   resize();ensureTargets(canvas.width,canvas.height);frameNo++;const C=frameAt(t),asp=canvas.width/canvas.height,vf=2*Math.atan(Math.tan(Math.atan(10.125/C.mm))*Math.max(1,1.45/asp)),dir=shNorm(shSub(C.aim,C.eye)),right=shNorm(shCross(dir,[0,1,0])),up=shAdd(shCross(right,dir),right,Math.tan(C.roll||0)),inside=!!(C.room||C.vision);
   if(C.shake){const q=C.shake,h=.004*shLen(shSub(C.aim,C.eye));C.eye=shAdd(C.eye,[Math.sin(t*61),Math.sin(t*73+1),Math.sin(t*53+2)],h*q*.5);C.aim=shAdd(C.aim,[Math.sin(t*67+4),Math.sin(t*79),Math.sin(t*59+5)],h*q);}
   for(let i=0;i<3;i++)camPos[i]=C.eye[i];const nf=[C.near||(inside?.05:1.5),C.far||(inside?300:14000)];M4.persp(PM,vf,asp,...nf);M4.look(VM,...C.eye,...C.aim,...up);M4.mul(VP,PM,VM);M4.inv(IVP,VP);
-  b.lens={oval:true,reach:C.reach,mm:inside?C.mm:Math.min(35,C.mm),portrait:!!C.room&&C.mm>=60||!!C.soft,stop:C.room&&C.mm>=60?1.5:C.stop,focus:C.vision!=="gate"&&C.far||Math.max(.08,shSub(C.mark,C.eye).reduce((v,x,i)=>v+x*dir[i],0))};b.flash=t>=B.breaker&&t<B.breaker+1?.10*Math.exp(-(t-B.breaker)*6):0;
+  b.lens={oval:true,reach:C.reach,mm:inside?C.mm:Math.min(35,C.mm),portrait:!!C.room&&C.mm>=60||!!C.soft,stop:C.room&&C.mm>=60?1.5:C.stop,focus:C.focusDistance||(C.vision!=="gate"&&C.far)||Math.max(.08,shSub(C.mark,C.eye).reduce((v,x,i)=>v+x*dir[i],0))};b.flash=t>=B.breaker&&t<B.breaker+1?.10*Math.exp(-(t-B.breaker)*6):0;
   const held=[fogKv,fogP.slice(),L.sun,L.light,L.sunCol,L.sky,L.gnd,L.night,L.sunset,headWater,blurK,GRAPPLE.blurS,VITAL.dmgFlash,nLights,blurNF.slice(),blurD.slice()],lamps=[LU.slice(0,24),LCu.slice(0,18),LAMPSRC[3]],fxs=[glowN,ringN,CLINE.px];
   blurNF[0]=nf[0];blurNF[1]=nf[1];fogKv=0;fogP[0]=fogP[1]=fogP[2]=0;L.night=0;L.sunset=.05;headWater=false;VITAL.dmgFlash=0;blurK=0;GRAPPLE.blurS=b.paused||C.room||C.vision?0:t>=210.2&&t<214.5?.55:t>=253&&t<258?.3:t>=SHOTB[3]&&t<SHOTB[4]?.6:t>=SHOTB[0]&&t<SHOTB[1]?.4:.16;glowN=32;ringN=16;fxo=0;CLINE.n=0;CLINE.px=2/(canvas.height*PM[5]);
   try{
