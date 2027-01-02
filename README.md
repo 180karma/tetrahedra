@@ -22,7 +22,7 @@ Progress and settings are saved in the browser's local storage.
 The online build requires an account. Players get 48 hours free from sign-up, then a one-time A$10 unlock through Stripe Checkout.
 
 - `aws/template.yaml` is the CloudFormation stack (`tetrahedra`, region `ap-southeast-2`): Cognito sign-up/sign-in, a DynamoDB table of players (trial start, paid flag), Lambda functions behind an HTTP API (`/api/me`, `/api/checkout`, `/api/stripe/webhook`), and a private S3 bucket served through CloudFront.
-- `aws/site/index.html` is the sign-in and unlock page served at `/`. The game (`index.html`) is uploaded to `/play/index.html`, along with `aws/site/play/access.json`.
+- `aws/site/index.html` is the landing page served at `/`: sign-in, unlock, and the four story episodes. `aws/site/favicon.svg` is the loading-crest favicon. The game (`index.html`) is uploaded to `/play/index.html`, along with `aws/site/play/access.json` and the `sounds/` folder the films use.
 - Everything under `/play/*` needs CloudFront signed cookies. `/api/me` only issues them while the trial is running (expiring when it ends) or after payment, so the game can't be loaded directly once the trial is over.
 - Payment is granted only by the Stripe webhook (`checkout.session.completed` / `checkout.session.async_payment_succeeded`), never by the success page.
 - Stripe keys live in the Secrets Manager secret `tetrahedra/stripe` as `{"secretKey":"...","webhookSecret":"whsec_..."}`. Use a restricted key with write access to Checkout Sessions only.
