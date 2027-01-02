@@ -12536,7 +12536,7 @@ const rlv={};for(const [k,st] of removedLeaves)if(st.size)rlv[k]=[...st];
 const hvs={};for(const [k,mp] of harvested)if(mp.size){const a=[];for(const [key,v] of mp)a.push(key,v[0],v[1],v[2]);hvs[k]=a;}
 const rc={};for(const [k,a] of ROCKCUT)if(a.length)rc[k]=a;const rd={};for(const [k,v] of RDROP)if(v)rd[k]=v;
 return {wild,yv:2,seed:seedStr,introSeen:!!introSeen,mods:m,removed:[...removed],rockcut:rc,rockdrop:rd,rsv:1,placed:pl,fallen:fl,leaves:rlv,harvested:hvs,botany,botanyV:2,worldT:Math.round(worldT),p:[+arSavePos().x.toFixed(2),+arSavePos().y.toFixed(2),+arSavePos().z.toFixed(2),+P.yaw.toFixed(3),+P.pitch.toFixed(3),P.fly?1:0],wp:waypoint?[+waypoint.x.toFixed(1),+waypoint.z.toFixed(1),waypoint.name||'',waypoint.col||'',waypoint.kind||'']:null,pins:mapPins.map(p=>[p.x,p.z]),fell:deathMark?[deathMark.x,deathMark.z]:null,day:dayT,soil:Math.round(soil),crystals,prog:exportProg(),structs:STRUCTS.slice(),respawnPos:VITAL.respawnPos,vitals:{hp:+VITAL.hp.toFixed(1),en:+VITAL.energy.toFixed(1),sh:+(VITAL.shield||0).toFixed(1)},been:[...BEEN].slice(-6000),lore:typeof exportLore==='function'?exportLore():null};}
-function saveWorld(){if(noSave)return;storageOK=saveJSON(SAVE_KEY,saveData());saveDirty=false;if(storageOK&&typeof hasSavedGame!=='undefined'){hasSavedGame=true;if(typeof updateStartScreenUI==='function')updateStartScreenUI();}
+function saveWorld(){if(noSave||window.TETRA_BLOCK_SAVE)return;storageOK=saveJSON(SAVE_KEY,saveData());saveDirty=false;if(storageOK&&typeof hasSavedGame!=='undefined'){hasSavedGame=true;if(typeof updateStartScreenUI==='function')updateStartScreenUI();}
 $('saveHint').textContent=storageOK?'Your edits and position are kept in this browser.':'This browser is not letting the game save (or its storage is full), so recent edits last until you close the page.';if(typeof updateStorageStat==='function')updateStorageStat();}
 
 // ================= explorer progression & overdrive upgrades =================
@@ -73432,6 +73432,7 @@ const PREV_KEY='tetrahedria.world.before',CARRY='tetrahedria-load:';
 const SAVEUI={busy:false,ask:null,text:'',name:''};
 function saveSay(t,bad){const el=$('svMsg');el.textContent=t||'';el.classList.toggle('bad',!!bad);}
 function openSavePanel(){
+  if(window.TETRA_NO_SAVE)return;
   const can=hasSavedGame||everPlayed;for(const id of ['svFile','svFull','svShort'])$(id).disabled=!can;
   $('svNote').hidden=can;$('svUndo').hidden=!localStorageHas(PREV_KEY);$('svGo').hidden=true;SAVEUI.ask=null;$('svOutRow').hidden=true;$('svOut').value='';saveSay('');
   const d=$('savePanel');if(!d.open)d.showModal();
@@ -73482,6 +73483,7 @@ async function readSaveFile(f){
 }
 // Puts a world in place of the present one and starts the page again, since the game reads its world only at the start.
 function installSave(text){
+  if(window.TETRA_NO_SAVE)return false;
   if(!noSave)saveWorld();let before=null;
   try{before=localStorage.getItem(SAVE_KEY);localStorage.removeItem(PREV_KEY);localStorage.setItem(SAVE_KEY,text);}
   catch(_){try{if(before!=null)localStorage.setItem(SAVE_KEY,before);}catch(_){}saveSay('This browser has no room to keep that world.',true);return false;}
@@ -77982,7 +77984,57 @@ window.TETRA={arm:equipArm,pzTest:i=>pzDemoRoom(i),pzRooms:PUZZLES,pzDemo:()=>pz
 // Hosted build only: show the legal links, and since CloudFront stops serving /play/* once the trial pass expires, send the player back to sign in.
 (()=>{if(location.protocol!=='https:'||!location.pathname.startsWith('/play/'))return;
 document.getElementById('startLegal').hidden=false;
-const check=()=>fetch('/play/access.json',{cache:'no-store',credentials:'same-origin'}).then(r=>r.ok?r.json().catch(()=>null):null,()=>({ok:true})).then(j=>{if(!j||!j.ok)location.replace('/?expired=1');});
+const STORE='tt.auth', REGION='ap-southeast-2', CLIENT='2nohgo5inpm9s6t678lnt60b6l';
+const WORLD_KEYS=['tetrahedria.world.v2','tetrahedria.world.before'];
+const hideSave=()=>{
+  window.TETRA_NO_SAVE=true;
+  for(const id of ['bSaveMenu','bStartLoad']){const el=document.getElementById(id);if(el)el.hidden=true;}
+  const hint=document.getElementById('saveHint');
+  if(hint)hint.textContent='Trial progress stays in this browser until the 48 hours end. Saving a file or seed needs the full game.';
+};
+const clearWorld=()=>{window.TETRA_BLOCK_SAVE=true;try{for(const k of WORLD_KEYS)localStorage.removeItem(k);}catch(_){}};
+hideSave();
+async function cognito(action, body){
+  const r=await fetch(`https://cognito-idp.${REGION}.amazonaws.com/`,{method:'POST',headers:{'content-type':'application/x-amz-json-1.1','x-amz-target':`AWSCognitoIdentityProviderService.${action}`},body:JSON.stringify({ClientId:CLIENT,...body})});
+  const j=await r.json().catch(()=>({}));
+  if(!r.ok)throw new Error(j.message||'Request failed');
+  return j;
+}
+async function idToken(){
+  let s=JSON.parse(localStorage.getItem(STORE)||'null');
+  if(!s)return null;
+  if(Date.now()>s.exp){
+    try{
+      const res=await cognito('InitiateAuth',{AuthFlow:'REFRESH_TOKEN_AUTH',AuthParameters:{REFRESH_TOKEN:s.refresh}});
+      const a=res.AuthenticationResult;
+      s={id:a.IdToken,refresh:a.RefreshToken||s.refresh,exp:Date.now()+(a.ExpiresIn-60)*1000};
+      localStorage.setItem(STORE,JSON.stringify(s));
+    }catch(_){localStorage.removeItem(STORE);return null;}
+  }
+  return s.id;
+}
+async function account(){
+  const tok=await idToken();
+  if(!tok)return null;
+  const r=await fetch('/api/me',{credentials:'same-origin',headers:{authorization:`Bearer ${tok}`}});
+  if(!r.ok)return null;
+  return r.json().catch(()=>null);
+}
+const check=async()=>{
+  const access=await fetch('/play/access.json',{cache:'no-store',credentials:'same-origin'}).then(r=>r.ok?r.json().catch(()=>null):null,()=>({ok:true}));
+  if(!access||!access.ok){clearWorld();location.replace('/?expired=1');return;}
+  const me=await account();
+  if(me&&me.paid){
+    window.TETRA_NO_SAVE=false;
+    for(const id of ['bSaveMenu','bStartLoad']){const el=document.getElementById(id);if(el)el.hidden=false;}
+    const hint=document.getElementById('saveHint');
+    if(hint)hint.textContent='Your edits and position are kept in this browser.';
+    return;
+  }
+  hideSave();
+  if(me&&!me.paid&&me.trialEnd<=me.now){clearWorld();location.replace('/?expired=1');}
+};
+check();
 setInterval(check,5*60e3);document.addEventListener('visibilitychange',()=>{if(!document.hidden)check();});})();
 </script>
 </body>
